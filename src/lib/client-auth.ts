@@ -24,12 +24,16 @@ export function breakGlassToken(): string {
   return localStorage.getItem(BREAK_GLASS_STORAGE_KEY) || '';
 }
 
+export function csrfCookie(): string {
+  return readCookie(CSRF_COOKIE);
+}
+
 /** Headers for any web UI API call (safe to spread into every request). */
 export function uiAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   const token = breakGlassToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const csrf = readCookie(CSRF_COOKIE);
+  const csrf = csrfCookie();
   if (csrf) headers['X-PCP-CSRF'] = csrf;
   return headers;
 }
@@ -40,6 +44,21 @@ export interface SignedInUser {
   picture_url?: string | null;
   is_admin: boolean;
   method: 'oidc' | 'break_glass';
+  session_expires_at: string | null;
+  server_time: string;
+}
+
+/** Map the server's remaining duration onto the browser clock just once. */
+export function sessionDeadline(user: SignedInUser, now = Date.now()): number | null {
+  if (user.method !== 'oidc' || !user.session_expires_at) return null;
+  const remaining = Date.parse(user.session_expires_at) - Date.parse(user.server_time);
+  return Number.isFinite(remaining) ? now + remaining : null;
+}
+
+export function formatSessionTime(remainingMs: number): string {
+  const seconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(value => String(value).padStart(2, '0')).join(':');
 }
 
 /** Current user, or null when anonymous (401). */

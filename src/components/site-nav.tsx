@@ -7,7 +7,7 @@ import { Code2, Database, FolderGit2, KeyRound, Menu, MessageSquare, X } from 'l
 import { SessionSearch } from './session-search';
 import { AccountMenu } from './account-menu';
 import { ThemeToggle } from './theme-toggle';
-import { fetchSignedInUser, signOut, SignedInUser } from '@/lib/client-auth';
+import { csrfCookie, fetchSignedInUser, signOut, SignedInUser } from '@/lib/client-auth';
 import { APP_VERSION } from '@/lib/version';
 
 const ENTRY = 'inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white';
@@ -23,7 +23,28 @@ export function SiteNav() {
   const pathname = usePathname() || '/';
 
   useEffect(() => {
-    fetchSignedInUser().then(setUser);
+    let active = true;
+    let csrf = csrfCookie();
+    function refresh() {
+      const current = csrf;
+      fetchSignedInUser().then(user => {
+        if (active && current === csrfCookie()) setUser(user);
+      });
+    }
+    // A fresh login in another tab rotates both cookies, including the readable CSRF cookie.
+    function onVisible() {
+      if (document.hidden) return;
+      const next = csrfCookie();
+      if (next === csrf) return;
+      csrf = next;
+      refresh();
+    }
+    refresh();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   useEffect(() => setMenuOpen(false), [pathname]);
