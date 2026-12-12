@@ -61,13 +61,14 @@ export async function destroyWebSession(sessionValue: string | undefined) {
 }
 
 export type WebSessionLookup =
-  | { found: true; user: WebSessionUser; csrfHash: string }
+  | { found: true; user: WebSessionUser; csrfHash: string; expiresAt: Date }
   | { found: false };
 
 export async function lookupWebSession(sessionValue: string, now = new Date()): Promise<WebSessionLookup> {
   const [row] = await db
     .select({
       csrfHash: webSessions.csrfHash,
+      expiresAt: webSessions.expiresAt,
       userId: users.id,
       sub: users.oidcSub,
       displayName: users.displayName,
@@ -85,6 +86,7 @@ export async function lookupWebSession(sessionValue: string, now = new Date()): 
   return {
     found: true,
     csrfHash: row.csrfHash,
+    expiresAt: row.expiresAt,
     user: {
       userId: row.userId,
       sub: row.sub,

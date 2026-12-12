@@ -105,8 +105,11 @@ for the login page. `oidc_error` names missing variables, never values.
 
 ### GET `/auth/me`
 
-The signed-in user: `{ "user_id", "display_name", "is_admin", "method" }`
-where `method` is `oidc` or `break_glass`. `401` when anonymous.
+The signed-in user: `{ "user_id", "display_name", "picture_url", "is_admin",
+"method", "session_expires_at", "server_time" }`. The timestamps are ISO 8601
+UTC. `session_expires_at` is the PCP browser session deadline for `oidc`,
+not the provider token expiry, and is `null` for `break_glass`. Reading this
+endpoint does not extend the session. `401` when anonymous.
 
 ## Identity claims
 

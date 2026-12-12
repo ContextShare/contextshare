@@ -20,7 +20,7 @@ export type UiActor =
   | { kind: 'break_glass'; userId: 'admin'; displayName: 'Break-glass admin'; isAdmin: true };
 
 export type UiAuthError = { error: string; code: string; status: number };
-export type UiAuthResult = { success: true; actor: UiActor; userId: string } | UiAuthError;
+export type UiAuthResult = { success: true; actor: UiActor; userId: string; sessionExpiresAt: Date | null } | UiAuthError;
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -40,7 +40,7 @@ export async function authenticateUi(request: NextRequest): Promise<UiAuthResult
     // A Bearer header is never sent automatically by a browser, so the
     // break-glass path is not exposed to cross-site request forgery.
     const actor: UiActor = { kind: 'break_glass', userId: 'admin', displayName: 'Break-glass admin', isAdmin: true };
-    return { success: true, actor, userId: actor.userId };
+    return { success: true, actor, userId: actor.userId, sessionExpiresAt: null };
   }
 
   const sessionValue = request.cookies.get(SESSION_COOKIE)?.value;
@@ -77,7 +77,7 @@ export async function authenticateUi(request: NextRequest): Promise<UiAuthResult
       pictureUrl: lookup.user.pictureUrl,
       isAdmin: lookup.user.isAdmin,
     };
-    return { success: true, actor, userId: actor.userId };
+    return { success: true, actor, userId: actor.userId, sessionExpiresAt: lookup.expiresAt };
   } catch (error) {
     logError({
       consequence: 'Unable to verify sign-in session',

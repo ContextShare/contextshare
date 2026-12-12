@@ -37,7 +37,8 @@ their values). Nothing falls back to an open or token-only login.
 
 ## Login flow
 
-1. `/login` shows "Continue with Casdoor", which goes to `GET /auth/login`.
+1. `/login` normally goes straight to `GET /auth/login`. After a callback
+   error it shows "Continue with Casdoor" for a manual retry.
 2. PCP creates random `state`, `nonce` and PKCE verifier, stores them in
    `oidc_login_states` keyed by the SHA-256 of a random value held in the
    HttpOnly `__Host-pcp_oidc` cookie (10-minute TTL), and redirects to Casdoor.
@@ -57,6 +58,13 @@ value and only its SHA-256 is stored. Cookies use the `__Host-` prefix, are
 membership and admin status are re-read at every login, so removing someone
 from a Casdoor group takes effect at their next login (at most 12 hours).
 Sign-out (`POST /auth/logout`) deletes the server-side session.
+
+The cookies have a fixed 12-hour `Max-Age`, so reopening the same browser
+profile can reuse the remaining time unless it clears cookies. Activity does
+not renew the session. The timer under the account icon counts down to the
+PCP session deadline. At expiry, sign in again via Casdoor. Whether Casdoor
+can reuse its own login depends on the provider's settings and cookies. PCP
+does not store a password or provider refresh token.
 
 ### CSRF
 
