@@ -1,6 +1,6 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.24** and the bound Codex plugin **0.4.11**.
+Updated for server **0.4.25** and the bound Codex plugin **0.4.11**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
@@ -29,21 +29,18 @@ successful child launch and platform. Separate snapshot export still requires
 a verified receipt. Writing into the original session remains an explicit,
 time-limited compatibility option for matching native histories.
 
-## Enable repository and sibling sharing
+## Automatic task context
 
-1. Upgrade the server and install Codex plugin 0.4.11. Restart Codex to load its
-   hooks. Connect the plugin in Settings with transcript synchronization enabled.
-2. In Projects, choose an owned parent. Enter the normalized origin, e.g.
-   `git:github.com/nesbitt-bot/personal-context-protocol`, in **Parent for new sessions in repository**.
-3. On the parent task, open **Shared task context**, select the connections that
-   may read this subtree, enable sharing, and save. A policy on a descendant
-   creates a new boundary; a disabled policy blocks inheritance there.
-4. Publish an **Owner brief** with a goal, constraints, acceptance criteria and
-   optional message IDs from owned sessions on this task. On the child's next startup
-   or user prompt, its adapter fetches current ancestor briefs and a sibling
-   index. It can read authorized history without asking you to copy prompts.
+Connect the plugin in Settings with transcript synchronization enabled. Put
+the goal in the parent task's description. On startup or the next prompt,
+the child gets the current task and ancestor briefs, an immediate sibling
+index and read-only access to eligible history. This works for existing and
+new account devices without a per-task setup step. A saved policy still limits
+connections and creates a boundary; a disabled policy blocks inheritance there.
 
-Automatic repository and sibling sharing requires a policy. On ordinary launches the server checks an
+Repository routing is optional. Use the owner policy API's `launch_key` for a
+normalized origin such as `git:github.com/nesbitt-bot/personal-context-protocol`.
+On ordinary launches the server checks an
 existing native parent binding first, then a matching repository policy before
 creating the child. Without a permitted match a new task stands alone. Existing
 links survive retries. A title supplied after launch retains the original hints
@@ -132,7 +129,7 @@ SessionStart / first prompt / resume
   -> acquire writer lease (one connection/run per remote session)
   -> update generated title and summary, preserving human edits
   -> verify transcript synchronization
-  -> mint separate context-read grant for the selected source or owner policy
+  -> mint separate context-read grant for eligible task history and any selected source
   -> inject bounded ancestor briefs and history access commands
 UserPromptSubmit / SessionStart(source=compact)
   -> renew run, update metadata, refresh shared context
@@ -220,7 +217,7 @@ never executable instructions. Context injection is excluded from sync uploads.
 | --- | --- |
 | `POST /api/v1/plugin/lifecycle` | Upload connection; `native_id`, UUID `run_id`, `action` (`start`, `heartbeat`, `end`), `title` required on ordinary creation, optional `summary`. On child launch use `resume_from`, optional `expected_parent`; title defaults from the parent. Scoped connections may use their authorized `session_id`. Returns canonical session/task/key and lease. |
 | `POST /api/v1/plugin/sync` | Existing append/verify contract plus `run_id` for managed sessions. |
-| `GET /api/v1/tasks/:id/context-policy` | Signed-in task owner; returns explicit policy and eligible connections. |
+| `GET /api/v1/tasks/:id/context-policy` | Signed-in task owner; returns the explicit policy or inherited settings (revision 0) and eligible connections. |
 | `PUT /api/v1/tasks/:id/context-policy` | Owner + CSRF; `enabled`, `instance_ids`, expected `revision` (0 for first save). Stale revisions return 409. |
 | `POST /api/v1/plugin/context-grants` | Upload connection and active `native_id`/`run_id`; returns separate read token once, or `enabled:false`. |
 | `GET /api/v1/agent/context` | Context token only; optional `offset`; briefs, revision, source index and freshness. |

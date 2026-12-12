@@ -1,5 +1,4 @@
 'use client';
-import { ContextPolicyPanel } from './context-policy';
 
 import { useLights, PresenceLight } from '@/components/presence';
 
@@ -340,8 +339,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
               </label>
             </div>
           </header>
-
-          <ContextPolicyPanel taskId={task.id} />
 
           <section>
             <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Projects</h2>

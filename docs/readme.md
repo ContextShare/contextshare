@@ -25,8 +25,8 @@ with read-only source context, using the destination's own session identity.
 
 The [session lifecycle](session-lifecycle.md) implements generated session/task
 names, exclusive writer leases, verified sync and shutdown, and automatic parent
-goals with read-only sibling history in the bound Codex plugin. Enable a parent
-task policy and select permitted connections. See [task context](task-context.md)
+goals with read-only sibling history in the bound Codex plugin. Sharing is on by
+default for synced account devices. See [task context](task-context.md)
 for the authorization design and remaining work.
 
 ---
