@@ -764,3 +764,11 @@ Append what this round actually did below:
   preview via curl and dashboard clipboard through adapter context in Chromium.
 - No new environment settings, ports or credentials. Kept unrelated edits in
   the primary checkout. Live Windows restart remains a device-side check.
+
+### 0.4.25: Automatic task context
+
+- Removed the sharing panel. Synced account devices inherit related task context
+  by default. Existing restrictions and session write boundaries remain in effect.
+- Passed 510 tests with disposable PostgreSQL, typecheck and production build.
+  Verified a parent goal and sibling history with no policy via curl. Checked
+  desktop and mobile task detail in Chromium, including network requests.

@@ -213,7 +213,7 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     expect((await checkin.POST(req({},destination.token))).status).toBe(401);
     expect((await handoff.POST(req({session_id:first.session_id},destination.token))).status).toBe(401);
   });
-  it('resumes to one leased child per destination with live, source-only access',async()=>{
+  it('resumes to one leased child with a selected preview and default read-only task context',async()=>{
     const {POST:start}=await import('../src/app/api/v1/plugin/lifecycle/route');
     const {POST:grant}=await import('../src/app/api/v1/plugin/context-grants/route');
     const {GET:manifest}=await import('../src/app/api/v1/agent/context/route');
@@ -238,7 +238,8 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     const token=(await (await grant(req(run,device.token))).json()).access_token;
     const read=()=>manifest(req(undefined,token,'GET'));
     const before=await (await read()).json();
-    expect(before.sources.map((s:{id:string})=>s.id)).toEqual(['ses_original']);
+    expect(before.sources.map((s:{id:string})=>s.id)).toEqual([child.session_id,'ses_hidden','ses_original'].sort());
+    expect(before.continuation.source_id).toBe('ses_original');
     expect(before.continuation.recent[0].content).toBe('First');
     const ui=req(undefined,browser,'GET');ui.nextUrl.searchParams.set('resume','1');
     const info=await (await detail(ui,{params:{id:'ses_original'}})).json();
@@ -247,8 +248,13 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     const after=await (await read()).json();
     expect(after.continuation.recent[0].content).toBe('Updated');
     expect(after.continuation.revision).not.toBe(before.continuation.revision);
+    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled) VALUES('tsk_parent','usr_plugin',false)`;
+    expect((await read()).status).toBe(403);
+    const restricted=await (await grant(req(run,device.token))).json();
+    const sourceOnly=()=>manifest(req(undefined,restricted.access_token,'GET'));
+    expect((await (await sourceOnly()).json()).sources.map((s:{id:string})=>s.id)).toEqual(['ses_original']);
     await raw`UPDATE sessions SET archived=true WHERE id='ses_original'`;
-    expect((await read()).ok).toBe(false);
+    expect((await sourceOnly()).ok).toBe(false);
     expect((await post({...launch,native_id:crypto.randomUUID()})).status).toBe(404);
     await raw`UPDATE sessions SET archived=false,class='group' WHERE id='ses_original'`;
     expect((await post({...launch,native_id:crypto.randomUUID()})).status).toBe(404);

@@ -131,19 +131,17 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     expect((await checked.json()).verified).toBe(true);
     await expect(raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES ('bypass',${sessionId},2,'user','unauthorized',now())`).rejects.toThrow('SESSION_LOCK_REQUIRED');
   });
-  it('sharing requires explicit owner policy and separate credential; does not widen upload token',async()=>{
-    expect(await issue()).toBeUndefined();
+  it('shares owned task context by default with a separate read credential',async()=>{
+    const root=await (await context.GET(req(undefined,await issue(),'GET'))).json();
+    expect(root.siblings).toEqual([]);
     await raw`INSERT INTO tasks(id,title,description,owner_user_id) VALUES ('parent','Parent','Preserve isolation','u1'),('sibling','Sibling','Sibling assignment','u1'),('foreign','Foreign',NULL,'u2'),('unrelated','Unrelated',NULL,'u1')`;
     await raw`UPDATE tasks SET parent_id='parent' WHERE id IN (${taskId},'sibling','foreign')`;
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,class) VALUES ('sib','Sibling session','sibling','u1','trusted'),('foreign_source','Foreign session','sibling','u2','trusted'),('group_source','Group session','sibling','u1','group'),('root_source','Unrelated','unrelated','u1','trusted')`;
     await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES ('s1','sib',1,'assistant','Use lease before writing',now()),('s2','sib',2,'user','Keep reads separate',now())`;
-    const body={enabled:true,instance_ids:['pin_life'],revision:0},params={params:{id:'parent'}};
-    expect((await policy.PUT(req(body,other,'PUT'),params)).status).toBe(404);
-    expect((await policy.PUT(req(body,{...browser,csrfValue:'bad'},'PUT'),params)).status).toBe(403);
-    expect((await policy.PUT(req(body,browser,'PUT'),params)).status).toBe(200);
-    expect((await policy.PUT(req(body,browser,'PUT'),params)).status).toBe(409);
     readToken=await issue();expect(readToken).toMatch(/^pcpc_/);
-    const [stored]=await raw`SELECT token_hash FROM task_context_grants`;expect(stored.token_hash).toBe(hash(readToken));
+    const [stored]=await raw`SELECT token_hash,policy_task_id FROM task_context_grants`;expect(stored.token_hash).toBe(hash(readToken));
+    expect(stored.policy_task_id).toBeNull();
+    expect(await raw`SELECT task_id FROM task_context_policies`).toHaveLength(0);
     expect((await context.GET(req(undefined,token,'GET'))).status).toBe(401);
     expect((await sync.POST(req({native_id:native,run_id:run,messages:[],fingerprint:'a'.repeat(64)},readToken))).status).toBe(401);
     const manifest=await (await context.GET(req(undefined,readToken,'GET'))).json();
@@ -158,6 +156,37 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     expect(second.messages[0].content).toBe('Keep reads separate');
     expect((await history.GET(req(undefined,readToken,'GET'),{params:{id:'foreign_source'}})).status).toBe(404);
   });
+  it('does not implicitly authorize a session-scoped upload credential',async()=>{
+    const secret='pcpi_'+'d'.repeat(64),identity={session_id:'sib',run_id:randomUUID()};
+    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type,scope_session_id)
+      SELECT 'pin_scope','u1','scoped','Scoped',${hash(secret)},desired_config,credential_expires_at,'manual','sib' FROM plugin_instances WHERE id='pin_life'`;
+    expect((await lifecycle.POST(req({...identity,action:'start'},secret))).status).toBe(200);
+    expect(await (await grants.POST(req(identity,secret))).json()).toEqual({enabled:false});
+  });
+  it('includes new account devices until an explicit owner policy limits access',async()=>{
+    const secret='pcpi_'+'e'.repeat(64),identity={native_id:randomUUID(),run_id:randomUUID()};
+    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type)
+      SELECT 'pin_new','u1','new','New',${hash(secret)},desired_config,credential_expires_at,'helper' FROM plugin_instances WHERE id='pin_life'`;
+    const child=await (await lifecycle.POST(req({...identity,action:'start',title:'Review default sharing'},secret))).json();
+    await raw`UPDATE tasks SET parent_id='parent' WHERE id=${child.task_id}`;
+    const grant=async()=> (await grants.POST(req(identity,secret))).json();
+    const settings=async()=> (await policy.GET(req(undefined,browser,'GET'),{params:{id:child.task_id}})).json();
+    const defaults=await settings();
+    expect(defaults).toMatchObject({inherited:true,policy:{enabled:true,revision:0}});
+    expect(defaults.policy.instance_ids.sort()).toEqual(['pin_life','pin_new']);
+    const {access_token}=await grant();
+    const read=()=>context.GET(req(undefined,access_token,'GET'));
+    expect((await (await read()).json()).briefs[0].task_id).toBe('parent');
+    const body={enabled:true,instance_ids:['pin_life'],revision:0},params={params:{id:'parent'}};
+    expect((await policy.PUT(req(body,other,'PUT'),params)).status).toBe(404);
+    expect((await policy.PUT(req(body,{...browser,csrfValue:'bad'},'PUT'),params)).status).toBe(403);
+    expect((await policy.PUT(req(body,browser,'PUT'),params)).status).toBe(200);
+    expect((await policy.PUT(req(body,browser,'PUT'),params)).status).toBe(409);
+    expect((await read()).status).toBe(403);
+    expect(await grant()).toEqual({enabled:false});
+    expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true,instance_ids:['pin_life'],revision:0}});
+    readToken=await issue();
+  });
   it('refresh sees edited goals; reparent, policy revoke and grant expiry invalidate reads',async()=>{
     await raw`UPDATE tasks SET description='Updated parent goal' WHERE id='parent'`;
     expect((await (await context.GET(req(undefined,readToken,'GET'))).json()).briefs[0].description).toBe('Updated parent goal');
@@ -168,6 +197,7 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     expect((await context.GET(req(undefined,readToken,'GET'))).status).toBe(401);readToken=await issue();
     expect((await policy.PUT(req({enabled:false,instance_ids:[],revision:1},browser,'PUT'),{params:{id:'parent'}})).status).toBe(200);
     expect((await context.GET(req(undefined,readToken,'GET'))).status).toBe(403);
+    expect(await issue()).toBeUndefined();
   });
   it('expiry and takeover fence the old run; end retires the writer permanently',async()=>{
     await raw`UPDATE session_writer_locks SET expires_at=now()-interval '1 second' WHERE session_id=${sessionId}`;
