@@ -205,8 +205,10 @@ self-reported and the page asks users to approve only a connection they initiate
 ## Task context and writer separation
 
 The [session lifecycle](session-lifecycle.md) separates upload authority, an
-exclusive 65-second writer lease, and short-lived context-read grants. An owner
-selects connections per subtree; migration never grants sharing implicitly.
+exclusive 65-second writer lease, and short-lived context-read grants. Synced
+account devices automatically share owned task, ancestor and immediate sibling
+history. Explicit subtree restrictions take precedence. Session-scoped credentials
+do not inherit this default.
 Every read checks current ownership, policy, hierarchy, source membership,
 connection/account validity and the active run. Context tokens cannot write and
 are never returned in model-visible hook output. Group/foreign/unowned sources

@@ -942,7 +942,7 @@ See [the lifecycle contract](session-lifecycle.md) for bodies, permissions and e
 
 - `POST /api/v1/plugin/lifecycle`: canonical registration, generated metadata, writer start/heartbeat/end.
 - `POST /api/v1/plugin/sync`: `run_id` is required after lifecycle management begins.
-- `GET /api/v1/tasks/:id/context-policy`, `PUT /api/v1/tasks/:id/context-policy`: owner-only subtree policy and connection allowlist; expected revision and CSRF on writes.
+- `GET /api/v1/tasks/:id/context-policy`, `PUT /api/v1/tasks/:id/context-policy`: optional owner-only subtree override. Inherited settings have revision 0 and default to all account devices when no ancestor override exists. Writes require the expected revision and CSRF.
 - `POST /api/v1/plugin/context-grants`: separate short-lived read grant for an authorized active run.
 - `GET /api/v1/agent/context`: paginated ancestor/sibling manifest, `offset`.
 - `GET /api/v1/agent/context/sources/:id/messages`: scoped history, `after`, `limit`, `snapshot`.

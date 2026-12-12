@@ -46,6 +46,6 @@ The bound plugin uses the native thread title or asks the submitting agent for
 an action and target via the prompt hook before creating a task. It records the
 actual model on each assistant response, acquires a writer lease before sync,
 preserves human edits, and verifies final sync before
-release. Owner-enabled task context arrives through startup/prompt hooks; the
+release. Task context arrives by default through startup/prompt hooks; the
 injected `bin/pcp-context.mjs` commands read parent/sibling history using separate
 private read credentials. See [lifecycle setup](../../docs/session-lifecycle.md).

@@ -1,6 +1,6 @@
 # Task context inheritance and read-only history
 
-Status: server 0.4.24 and Codex plugin 0.4.11. See [Session lifecycle](session-lifecycle.md)
+Status: server 0.4.25 and Codex plugin 0.4.11. See [Session lifecycle](session-lifecycle.md)
 for setup, implemented APIs, failure handling and adapter boundaries.
 
 ## Intended experience
@@ -23,7 +23,7 @@ Shared directory, project tag, category, or similar title is not that mapping.
 
 ## Current implementation and gap
 
-Implemented: owner subtree policies with explicit connection selection; separate
+Implemented: automatic account-device sharing with optional subtree restrictions; separate
 short-lived read grants; ancestor title/description revisions; immediate sibling
 and session indexes; bounded transcript reads; canonical session/task registration;
 writer leases; prompt-derived naming; verified final sync and release; Codex
@@ -53,28 +53,28 @@ host files or execute commands. Session and message identities remain unchanged.
 
 ## Authorization and lifecycle
 
-An owner enables context sharing for a task subtree and selects which connected
-agents may use it. The policy can then cover future children in that subtree,
-avoiding a separate approval for each sibling lookup. Existing tasks and
-credentials gain no new authority merely from this design or a migration.
+All synced account devices inherit context within the owner's task tree by
+default. No policy row is needed. The nearest explicit policy overrides that
+default, including disabled policies and connection allowlists. A session-scoped
+credential does not qualify for automatic sharing.
 
 The server computes the readable set on every request:
 
 ```text
 readable sources = current task relationship set
-                 intersect owner-authorized context-sharing policy
+                 intersect account-device default or nearest explicit policy
                  intersect current task and session visibility
                  intersect connection/run read grant
 ```
 
 For [child-task resume](session-lifecycle.md#resume-on-another-device) an enrolled
-device can select a session owned by its account. Without wider policy access,
-the child receives only its own and the parent brief, plus the selected source
-history. Reparenting, disconnecting or archiving disallows further reads under
-that link. Sibling access still requires the subtree policy.
+device can select a session owned by its account. The selected source provides
+the preview. Normal task sharing applies independently. When a policy denies
+wider access, the child gets just its own and the parent brief, plus the selected
+source history. Reparenting, disconnecting or archiving invalidates the link.
 
-For automatic subtree sharing, policy delegates read authority; an upload or resume
-grant is not substituted for it. Task visibility does not imply visibility of
+Context reads require a separate grant, never an upload or resume token.
+Task visibility does not imply visibility of
 every session attached to that task. Check task metadata and individual sessions
 before returning titles, IDs, counts, summaries, snippets, or resource links.
 
@@ -141,7 +141,7 @@ a context grant; subsequent context reads require that separate credential.
 
 | Operation | Purpose |
 | --- | --- |
-| `POST /api/v1/plugin/context-grants` | Derive home task and issue a short-lived read grant for a continuation or an existing policy |
+| `POST /api/v1/plugin/context-grants` | Derive home task and issue a short-lived read grant for eligible task history or a continuation |
 | `GET /api/v1/agent/context` | Return current brief bundle, manifest pages, revision and source freshness |
 | `GET /api/v1/agent/context/search?q=...` | Hybrid search only over allowed source handles |
 | `GET /api/v1/agent/context/sources/:handle/messages` | Read a bounded, cursor-based range from an allowed session |

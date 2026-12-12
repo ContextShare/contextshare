@@ -22,7 +22,7 @@ export async function authenticatePlugin(request: NextRequest): Promise<Connecti
   return row.instance;
 }
 
-export function accountDevice(instance: Connection) {
+export function accountDevice(instance: Pick<Connection, 'scopeSessionId' | 'purpose' | 'clientType'>) {
   return !instance.scopeSessionId && instance.purpose === 'upload' && ['plugin','helper'].includes(instance.clientType);
 }
 

@@ -678,7 +678,8 @@ read recomputes source authorization. See [lifecycle](session-lifecycle.md).
 `session_continuations` (039) maps one destination to a source, original parent,
 owner, reported platform and launch time. Deleting the source clears its pointer;
 deleting the destination removes the link. A null policy on a context grant
-requires a live source link, valid writer and matching task ownership and lineage.
+can represent default account-device sharing. Every grant requires a valid
+writer and matching task ownership and lineage.
 
 `session_spawns` (040) is a directed forest of session IDs. `child_id` is
 unique; `parent_id` points to the immediate spawning session. A pending claim

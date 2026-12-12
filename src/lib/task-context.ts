@@ -10,7 +10,7 @@ import { pluginConfigSchema } from './plugin-contract';
 export const contextHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ContextPolicy = {task_id:string;owner_user_id:string;instance_ids:string[];enabled:boolean;revision:number;launch_key:string|null};
 
-/** The tree discovers candidates; ownership and an explicit connection policy authorize them. */
+/** Account devices inherit owned task context unless a nearer policy restricts it. */
 export async function contextScope(instance: Connection, homeId: string, run: string) {
   if(!pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) throw new LifecycleError('SYNC_DISABLED',403);
   const [home]=await db.select().from(sessions).where(eq(sessions.id,homeId));
@@ -25,27 +25,33 @@ export async function contextScope(instance: Connection, homeId: string, run: st
     lineage.push(row);seen.add(current);current=row.parentId;
     if(lineage.length>32) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
   }
+  if(!lineage.length) return null;
   const policies=await db.execute<ContextPolicy>(sql`SELECT * FROM task_context_policies WHERE owner_user_id=${instance.ownerUserId}`);
-  // Nearest policy is a boundary, including an explicitly disabled policy.
-  const boundary=lineage.find(t=>policies.some(p=>p.task_id===t.id));
-  const policy=policies.find(p=>p.task_id===boundary?.id && p.enabled && p.instance_ids.includes(instance.id));
+  const byTask=new Map(policies.map(p=>[p.task_id,p]));
+  const boundary = lineage.findIndex(t => byTask.has(t.id));
+  const policy = boundary < 0 ? undefined : byTask.get(lineage[boundary].id);
+  const shared = policy ? policy.enabled && policy.instance_ids.includes(instance.id) : accountDevice(instance);
   const [link]=accountDevice(instance) && lineage[1] ? await db.execute<{source_id:string}>(sql`
     SELECT c.source_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
     WHERE c.destination_id=${homeId} AND c.owner_user_id=${instance.ownerUserId} AND c.parent_id=${lineage[1].id}
       AND s.task_id=c.parent_id AND s.owner_user_id=c.owner_user_id AND NOT s.archived AND s.class<>'group'`) : [];
-  if(!policy && !link) return null;
-  const ancestors=lineage.slice(0,policy ? Math.max(link ? 2 : 1,lineage.findIndex(t=>t.id===policy.task_id)+1) : 2);
-  const task=ancestors[0];
-  if(!task) throw new LifecycleError('CONTEXT_NOT_ACCESSIBLE',404);
-  const siblings=policy && task.id!==policy.task_id && task.parentId ? owned.filter(t=>t.parentId===task.parentId && t.id!==task.id && !policies.some(p=>p.task_id===t.id)) : [];
+  if(!shared && !link) return null;
+  const task = lineage[0];
+  const sharedPath = shared ? lineage.slice(0, boundary < 0 ? lineage.length : boundary + 1) : [];
+  // A continuation independently permits the parent brief and its selected source.
+  const ancestors = link && sharedPath.length < 2 ? lineage.slice(0,2) : sharedPath;
+  const siblings = sharedPath.length > 1
+    ? owned.filter(t => t.parentId === task.parentId && t.id !== task.id && !byTask.has(t.id))
+    : [];
   siblings.sort((a,b)=>Number(a.completed)-Number(b.completed) || a.id.localeCompare(b.id));
   const related=[...ancestors,...siblings];
   const candidates=await db.select({id:sessions.id,task_id:sessions.taskId,title:sessions.title,summary:sessions.contextSummary,updated_at:sessions.updatedAt,
     state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt}).from(sessions).leftJoin(syncReceipts,eq(syncReceipts.sessionId,sessions.id))
     .where(and(inArray(sessions.taskId,related.map(t=>t.id)),eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),ne(sessions.sessionClass,'group'))).orderBy(sessions.id);
-  const sources=candidates.filter(s=>s.id===link?.source_id || (policy && (policy.task_id!==task.id || s.task_id===task.id)));
+  const sharedIds = new Set([...sharedPath,...siblings].map(t => t.id));
+  const sources = candidates.filter(s => s.id === link?.source_id || (s.task_id && sharedIds.has(s.task_id)));
   const resume=sources.find(s=>s.id===link?.source_id && s.task_id===lineage[1]?.id);
-  if(!policy && !resume) return null;
+  if(!shared && !resume) return null;
   const scopeHash=contextHash(JSON.stringify([policy?.task_id,policy?.revision,resume?.id,home.taskId,related.map(t=>[t.id,t.parentId]).sort(),sources.map(s=>[s.id,s.task_id])]));
   return {home,policy,resume,ancestors,siblings,sources,scopeHash,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
 }
