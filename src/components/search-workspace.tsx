@@ -1,9 +1,11 @@
 'use client';
 import Link from 'next/link';
+import { Monitor, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { keywordPattern, scopeLabels, searchScopes, type SearchHit, type SearchMode, type SearchResults, type SearchScope } from '@/lib/search-options';
 import { searchUrl, SessionSearch } from './session-search';
+import { parseSearch, type SearchQuery } from '@/lib/search-query';
 
 function Highlight({ text, pattern }: { text: string; pattern: RegExp }) {
   return <>{text.split(pattern).map((part, i) => i % 2
@@ -19,6 +21,8 @@ function ResultSection({ section, hits, pattern }: { section: Exclude<SearchScop
           ? `/dashboard?session=${encodeURIComponent(hit.id)}` : `/${section}/${encodeURIComponent(hit.id)}`}>
           <Highlight text={hit.title} pattern={pattern} />
         </Link>
+        {hit.device && <span className="ml-2 inline-flex max-w-full items-center gap-1 align-middle text-xs text-slate-500 dark:text-slate-400">
+          <Monitor size={13} className="shrink-0" /><span className="truncate">{hit.device}</span></span>}
         {hit.snippet && <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600 dark:text-slate-300"><Highlight text={hit.snippet} pattern={pattern} /></p>}
       </li>)}
     </ul>}
@@ -29,7 +33,12 @@ export function SearchWorkspace({ q, scope, mode }: { q: string; scope: SearchSc
   const [data, setData] = useState<SearchResults | null>(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const valid = q.length > 0 && q.length <= 500;
+  let parsed: SearchQuery | undefined;
+  let syntaxError: string | undefined;
+  if (q && q.length <= 500) {
+    try { parsed = parseSearch(q); } catch (err) { syntaxError = (err as Error).message; }
+  }
+  const valid = !!parsed;
   useEffect(() => {
     if (!valid) return;
     const controller = new AbortController();
@@ -49,11 +58,21 @@ export function SearchWorkspace({ q, scope, mode }: { q: string; scope: SearchSc
     return () => controller.abort();
   }, [q, scope, mode, valid, retry]);
   const alert = error || Object.values(data?.categoryErrors ?? {}).join(' ');
-  const pattern = (indexedWords = false) => new RegExp(`(${valid ? keywordPattern(q, indexedWords) : '(?!)'})`, 'iu');
+  const pattern = (indexedWords = false) => new RegExp(`(${parsed?.text ? keywordPattern(parsed.text, indexedWords) : '(?!)'})`, 'iu');
   const linkClass = (active: boolean) => `block rounded-md px-3 py-2 text-sm ${active ? 'bg-sky-100 font-semibold text-sky-900 dark:bg-sky-950 dark:text-sky-200' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`;
   return <div className="space-y-5 px-4 py-8 sm:px-6">
     <h1 className="text-2xl font-semibold">Search PCP</h1>
-    <SessionSearch query={q} scope={scope} mode={mode} />
+    <SessionSearch query={q} scope={scope} mode={mode} showFilters />
+    {!!parsed?.filters.length && <div aria-label="Active filters" className="flex flex-wrap gap-2">
+      {parsed.filters.map(({ start, end }) => {
+        const label = q.slice(start, end);
+        const next = [q.slice(0, start).trim(), q.slice(end).trim()].filter(Boolean).join(' ');
+        return <Link key={start} href={searchUrl(next, scope, mode)} aria-label={`Remove ${label}`} title={`Remove ${label}`}
+          className="inline-flex max-w-full items-center gap-1 rounded-md bg-sky-100 px-2 py-1 text-xs text-sky-900 hover:bg-sky-200 dark:bg-sky-950 dark:text-sky-200">
+          <span className="truncate">{label}</span><X size={14} className="shrink-0" />
+        </Link>;
+      })}
+    </div>}
     <div className="grid gap-6 md:grid-cols-[13rem_minmax(0,1fr)]">
       <aside className="space-y-4">
         <nav aria-label="Search scope"><h2 className="mb-2 text-sm font-semibold">Search in</h2>
@@ -68,13 +87,14 @@ export function SearchWorkspace({ q, scope, mode }: { q: string; scope: SearchSc
         </nav>}
       </aside>
       <div className="min-w-0 space-y-4">
-        {!valid ? <p role="status">{q ? 'Use at most 500 characters.' : 'Enter a keyword to search PCP.'}</p> : <>
-          <p role="status" className="break-words text-sm text-slate-600 dark:text-slate-300">{!data && !error ? 'Searching…' : `Results for “${q}”`}</p>
+        {!valid ? <p role="status">{syntaxError || (q ? 'Use at most 500 characters.' : 'Enter a keyword or choose a filter.')}</p> : <>
+          <p role="status" className="break-words text-sm text-slate-600 dark:text-slate-300">{!data && !error ? 'Searching…'
+            : data?.counts[scope] === 0 ? 'No matches.' : parsed?.text ? `Results for “${parsed.text}”` : 'Filtered results'}</p>
           {alert && <p role="alert" className="rounded-md border p-3 text-sm">{alert} <button className="underline" onClick={() => { setError(''); setData(null); setRetry(n => n + 1); }}>Try again</button></p>}
-          {data?.projects && <ResultSection section="projects" hits={data.projects} pattern={pattern()} />}
-          {data?.tasks && <ResultSection section="tasks" hits={data.tasks} pattern={pattern()} />}
-          {data?.results && <ResultSection section="sessions" hits={data.results} pattern={pattern(true)} />}
-          {mode === 'hybrid' && data?.results && !data.semantic && <p className="text-sm text-slate-500">Only keyword results are available for this search.</p>}
+          {!!data?.projects?.length && <ResultSection section="projects" hits={data.projects} pattern={pattern()} />}
+          {!!data?.tasks?.length && <ResultSection section="tasks" hits={data.tasks} pattern={pattern()} />}
+          {!!data?.results?.length && <ResultSection section="sessions" hits={data.results} pattern={pattern(true)} />}
+          {mode === 'hybrid' && parsed?.text && data?.results && !data.semantic && <p className="text-sm text-slate-500">Only keyword results are available for this search.</p>}
         </>}
       </div>
     </div>

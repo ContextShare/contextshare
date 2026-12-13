@@ -2,7 +2,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { useRouter } from 'next/navigation';
-import { Search } from 'lucide-react';
+import { Folder, ListChecks, Monitor, Plus, Search } from 'lucide-react';
+import { filterKeys, pendingFilter, type FilterKey } from '@/lib/search-query';
 import type { SearchMode, SearchScope } from '@/lib/search-options';
 
 export function searchUrl(q: string, scope: SearchScope, mode: SearchMode) {
@@ -12,14 +13,16 @@ export function searchUrl(q: string, scope: SearchScope, mode: SearchMode) {
   return `/search?${params}`;
 }
 
-type Suggestion = { text: string; count: number };
+type Suggestion = { text: string; count: number } | { text: string; filter: FilterKey; value: string };
+const icons = { project: Folder, task: ListChecks, device: Monitor };
 
-export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Search PCP', onQueryChange }: {
-  query?: string; scope?: SearchScope; mode?: SearchMode; label?: string; onQueryChange?: (q: string) => void;
+export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Search PCP', onQueryChange, showFilters }: {
+  query?: string; scope?: SearchScope; mode?: SearchMode; label?: string; onQueryChange?: (q: string) => void; showFilters?: boolean;
 }) {
   const router = useRouter();
   const listId = useId();
   const listRef = useRef<HTMLUListElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(query);
   const [enabled, setEnabled] = useState(false);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
@@ -65,6 +68,28 @@ export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', lab
     router.push(searchUrl(q, scope, mode));
   }
 
+  function edit(text: string) {
+    setValue(text);
+    onQueryChange?.(text);
+    setActive(-1);
+    setSuggestions([]);
+    setEnabled(true);
+  }
+
+  function choose(item: Suggestion) {
+    if ('filter' in item) {
+      edit(item.text.length < 500 ? item.text + ' ' : item.text);
+      input.current?.focus();
+    } else navigate(item.text);
+  }
+
+  function addFilter(key: FilterKey) {
+    const pending = pendingFilter(value);
+    const stem = pending?.prefix === '' ? pending.stem : value.trim();
+    edit(`${stem ? stem + ' ' : ''}${key}:`);
+    input.current?.focus();
+  }
+
   function handleKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'Escape') {
@@ -83,32 +108,45 @@ export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', lab
       setActive(next);
     } else if (open && event.key === 'Enter' && active >= 0) {
       event.preventDefault();
-      navigate(suggestions[active].text);
+      choose(suggestions[active]);
     }
   }
 
-  return <form role="search" action="/search" className="relative flex min-w-0 flex-1 items-center" onSubmit={event => {
+  return <form role="search" action="/search" className="min-w-0 flex-1" onSubmit={event => {
     event.preventDefault();
     navigate(value);
   }}>
     {scope !== 'all' && <input type="hidden" name="scope" value={scope} />}
     {mode !== 'keyword' && <input type="hidden" name="mode" value={mode} />}
-    <input name="q" type="search" role="combobox" value={value} autoComplete="off" required maxLength={500}
-      aria-label={label} placeholder={label} aria-autocomplete="list" aria-expanded={open}
+    <div className="relative flex items-center">
+    <input ref={input} name="q" type="search" role="combobox" value={value} autoComplete="off" required maxLength={500}
+      aria-label={label} placeholder={onQueryChange ? label : 'Search PCP or filter by project:, task:, device:'} aria-autocomplete="list" aria-expanded={open}
       aria-controls={open ? listId : undefined} aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
       aria-describedby={`${listId}-help`} onFocus={() => setEnabled(true)} onBlur={dismiss} onKeyDown={handleKey}
-      onChange={event => { setValue(event.target.value); onQueryChange?.(event.target.value); setActive(-1); setSuggestions([]); setEnabled(true); }}
+      onChange={event => edit(event.target.value)}
       className="w-full rounded-md border border-slate-300 bg-white py-2 pl-3 pr-9 text-sm dark:border-slate-700 dark:bg-slate-900" />
     <span id={`${listId}-help`} className="sr-only">Use the arrow keys or Tab and Shift+Tab to browse suggestions. Enter searches; Escape closes suggestions.</span>
     <button type="submit" aria-label="Submit search" className="absolute inset-y-0 right-0 px-3"><Search size={16} /></button>
-    {open && <ul ref={listRef} id={listId} role="listbox" aria-label="Keyword suggestions"
+    {open && <ul ref={listRef} id={listId} role="listbox" aria-label="Search suggestions"
       className="absolute inset-x-0 top-full z-10 mt-1 max-h-64 overflow-y-auto rounded-md border border-slate-300 bg-white py-1 text-sm shadow-lg dark:border-slate-700 dark:bg-slate-900">
-      {suggestions.map(({ text, count }, i) => <li key={text} id={`${listId}-${i}`} role="option" aria-selected={active === i}
-        onMouseDown={event => event.preventDefault()} onClick={() => navigate(text)}
+      {suggestions.map((item, i) => <li key={item.text} id={`${listId}-${i}`} role="option" aria-selected={active === i}
+        onMouseDown={event => event.preventDefault()} onClick={() => choose(item)}
         className={`flex cursor-pointer items-center justify-between gap-2 px-3 py-2 ${active === i ? 'bg-sky-100 dark:bg-sky-950' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-        <span className="min-w-0 break-words">{text}</span>
-        <span className="shrink-0 rounded-full bg-slate-100 px-2 text-xs tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{count}<span className="sr-only"> {count === 1 ? 'match' : 'matches'}</span></span>
+        <span className="min-w-0 break-words">{'filter' in item ? item.value : item.text}</span>
+        <span className="shrink-0 rounded-full bg-slate-100 px-2 text-xs tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          {'filter' in item ? item.filter : <>{item.count}<span className="sr-only"> {item.count === 1 ? 'match' : 'matches'}</span></>}</span>
       </li>)}
     </ul>}
+    </div>
+    {showFilters && <div className="mt-2 flex flex-wrap gap-2">
+      {filterKeys.map(key => {
+        const Icon = icons[key];
+        return <button type="button" key={key} onClick={() => addFilter(key)} disabled={value.length + key.length + 2 > 500}
+          aria-label={`Add ${key} filter`} title={`Add ${key}:`}
+          className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium capitalize hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800">
+          <Icon size={14} />{key}<Plus size={13} />
+        </button>;
+      })}
+    </div>}
   </form>;
 }
