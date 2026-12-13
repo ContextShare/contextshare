@@ -185,7 +185,8 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     await raw`UPDATE plugin_instances SET credential_expires_at=now()-interval '1 second' WHERE id=${upload.id}`;
     expect((await checkin.POST(req({},upload.token))).status).toBe(401);
   });
-  it('destination authorization preserves canonical identities and disconnect revokes grants',async()=>{
+  it('destination authorization cannot transfer recording identity and disconnect revokes grants',async()=>{
+    const native=crypto.randomUUID();
     const {POST:authorize}=await import('../src/app/api/v1/connections/authorize/route');
     const source=await pair('source');
     const destination=await pair('destination');
@@ -198,9 +199,8 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     expect((await authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'resume'},browser))).status).toBe(200);
     expect((await handoff.POST(req({session_id:first.session_id},destination.token))).status).toBe(200);
     expect((await authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'upload',native_id:native},browser))).status).toBe(200);
-    const continued=await sync.POST(req(body,destination.token));expect(continued.status).toBe(200);
-    expect((await continued.json()).session_id).toBe(first.session_id);
-    expect((await sync.POST(req(verified,destination.token))).status).toBe(200);
+    expect((await sync.POST(req(body,destination.token))).status).toBe(403);
+    expect((await sync.POST(req(verified,destination.token))).status).toBe(403);
     expect(Number((await raw`SELECT count(*) AS n FROM messages WHERE session_id=${first.session_id}`)[0].n)).toBe(1);
     expect((await raw`SELECT external_key FROM sessions WHERE id=${first.session_id}`)[0].external_key).toBe(`source:codex:${native}`);
     const {POST:presence}=await import('../src/app/api/v1/plugin/presence/route');
@@ -213,7 +213,7 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     expect((await checkin.POST(req({},destination.token))).status).toBe(401);
     expect((await handoff.POST(req({session_id:first.session_id},destination.token))).status).toBe(401);
   });
-  it('resumes to one leased child with a selected preview and default read-only task context',async()=>{
+  it('retries a historical leased child in place with selected preview and read-only task context',async()=>{
     const {POST:start}=await import('../src/app/api/v1/plugin/lifecycle/route');
     const {POST:grant}=await import('../src/app/api/v1/plugin/context-grants/route');
     const {GET:manifest}=await import('../src/app/api/v1/agent/context/route');
@@ -223,7 +223,14 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('tsk_parent','Parent work','usr_plugin')`;
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES('ses_original','Original','tsk_parent','usr_plugin'),('ses_hidden','Unselected','tsk_parent','usr_plugin')`;
     await raw`INSERT INTO messages(id,session_id,role,content,ordinal,observed_at) VALUES('msg_original','ses_original','user','First',1,now())`;
-    const run={native_id:native,run_id:crypto.randomUUID()};
+    const run={native_id:crypto.randomUUID(),run_id:crypto.randomUUID()};
+    const key=`windows:codex:${run.native_id}`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES('tsk_old','Continue Parent work','usr_plugin','tsk_parent')`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,device_id,agent_name,external_key)
+      VALUES('ses_old','Continue Parent work','tsk_old','usr_plugin','windows','codex',${key})`;
+    await raw`INSERT INTO connection_sessions(instance_id,session_id,purpose,local_key) VALUES(${device.id},'ses_old','upload',${key})`;
+    await raw`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES('ses_old','ses_original','tsk_parent','usr_plugin','win32')`;
     const launch={...run,action:'start',resume_from:'ses_original',expected_parent:'tsk_parent'};
     const post=(data=launch)=>start(req(data,device.token));
     expect((await post({...launch,expected_parent:'tsk_wrong'})).status).toBe(409);
@@ -349,7 +356,8 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     const tree=await parents();
     expect(ids.map(id=>tree[id])).toEqual([null,ids[0],ids[1],ids[2],ids[1]]);
     const second=await pair('other-spawn-tree');
-    const isolated=await (await launch(3,2,second.token)).json();
+    expect((await launch(3,2,second.token)).status).toBe(409);
+    const isolated=await (await start(req({...nodes[3],native_id:crypto.randomUUID(),parent_native_id:nodes[2].native_id},second.token))).json();
     expect((await parents())[isolated.session_id]).toBeNull();
     await raw`UPDATE sessions SET class='group' WHERE id=${ids[1]}`;
     const visible=await parents();
