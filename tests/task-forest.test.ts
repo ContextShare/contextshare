@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildForest, splitBranches } from '../src/components/tasks/board/forest';
+import { buildForest, splitBranches, visibleSessionCount } from '../src/components/tasks/board/forest';
 import type { TaskItem } from '../src/lib/task-types';
 
 function task(id: string, parent_id: string | null, last_activity_at: string): TaskItem {
@@ -29,6 +29,21 @@ function task(id: string, parent_id: string | null, last_activity_at: string): T
 }
 
 describe('projects task forest', () => {
+  it('counts all nested sessions only while a row is collapsed', () => {
+    const root = { ...task('root', null, ''), session_count: 2 };
+    const child = task('child', 'root', '');
+    const leaf = { ...task('leaf', 'child', ''), session_count: 3 };
+    const done = { ...task('done', 'root', ''), session_count: 1, completed: true };
+    const other = { ...task('other', null, ''), session_count: 10 };
+    const { children } = buildForest([leaf, done, root, child, other]);
+
+    expect(visibleSessionCount(root, children, true)).toBe(6);
+    expect(visibleSessionCount(root, children, false)).toBe(2);
+    expect(visibleSessionCount(child, children, true)).toBe(3);
+    expect(visibleSessionCount(child, children, false)).toBe(0);
+    expect(visibleSessionCount(leaf, children, true)).toBe(3);
+  });
+
   it('keeps mixed branches intact and orders open siblings first',()=>{
     const done=(id:string,parent:string|null)=>({...task(id,parent,''),completed:true});
     const {activeForest,archivedForest}=splitBranches([done('root',null),done('closed','root'),task('open','root',''),done('archive',null)]);
