@@ -545,7 +545,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
     const {sql} = await import('drizzle-orm');
     const {db} = await import('../src/lib/db');
     const {projects,tasks} = await import('../src/lib/schema');
-    const {projectTagMatch,taskNameMatch} = await import('../src/lib/search-catalog');
+    const {projectTagMatch,taskNameMatch} = await import('../src/lib/search-filters');
     const q = String.raw`50%_\off`;
     for (const [id, label] of [['literal', q], ['decoy', String.raw`50xx\off`]]) {
       await raw`insert into projects(id,canonical_key,display_name) values (${`prj_${id}`},${`key:${id}`},'Example')`;
@@ -556,6 +556,45 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       expect(await db.select({id:projects.id}).from(projects).where(projectTagMatch(candidate))).toEqual([{id:'prj_literal'}]);
       expect(await db.select({id:tasks.id}).from(tasks).where(taskNameMatch(candidate))).toEqual([{id:'tsk_literal'}]);
     }
+  });
+
+  it('filters visible results, counts and suggestions using the same session associations', async () => {
+    await raw`insert into projects(id,canonical_key,display_name,owner_user_id) values
+      ('p_filter','name:sample-filter','Quartz Client','usr_alice'), ('p_secret','name:secret-filter','Quartz Hidden',null)`;
+    await raw`insert into project_aliases(alias_key,project_id) values ('name:quartz-alias','p_filter')`;
+    await raw`insert into tasks(id,title,owner_user_id) values
+      ('t_filter','Quartz rollout','usr_alice'), ('t_tag','Quartz tagged','usr_alice'), ('t_secret','Quartz hidden',null)`;
+    await raw`insert into task_projects(task_id,project_id) values ('t_tag','p_filter')`;
+    await raw`insert into sessions(id,title,owner_user_id,project_id,task_id,device_id) values
+      ('s_lap','Visible laptop','usr_alice','p_filter','t_filter','lap_1'),
+      ('s_desk','Visible desktop','usr_alice','p_filter','t_filter','desktop'),
+      ('s_hidden','Private shared task',null,'p_filter','t_filter','lap_2'),
+      ('s_secret','Private',null,'p_secret','t_secret','lap_3')`;
+    const search = (q: string, scope = 'all') => call('search', 'POST', { browser: aliceBrowser, body: { scope, q, mode: 'keyword' } });
+    const suggest = async (q: string, scope = 'all') => (await call('suggest', 'POST', { browser: aliceBrowser, body: { q, scope } })).body.suggestions;
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const req = JSON.parse(String(init?.body));
+      expect(req.query.bool.filter[0].terms.sid).toEqual(['s_lap']);
+      expect(req.query.bool.must[0].multi_match.query).toBe('visible');
+      return Response.json({ hits: { total: { value: 1, relation: 'eq' }, hits: [{ _id: 's_desk' }, { _id: 's_lap' }] } });
+    });
+    try {
+      const q = 'project:quartz-alias task:"Quartz rollout" device:lap';
+      expect((await search('project:')).status).toBe(400);
+      expect((await search(q)).body).toMatchObject({counts:{projects:1,tasks:1,sessions:1,all:3},results:[{id:'s_lap',device:'lap_1'}]});
+      expect((await search('project:p_filter -device:desk')).body.results).toHaveLength(1);
+      expect((await search('project:p_filter device:lap device:desk')).body.counts.sessions).toBe(2);
+      expect((await search('project:p_filter','tasks')).body.counts.tasks).toBe(2);
+      expect((await search('device:lap_2')).body.counts.all).toBe(0);
+      expect((await search('device:%')).body.counts.all).toBe(0);
+      expect(await suggest('project:quartz')).toEqual([{filter:'project',value:'Quartz Client',text:'project:"Quartz Client"'}]);
+      expect(await suggest('device:lap')).toEqual([{filter:'device',value:'lap_1',text:'device:"lap_1"'}]);
+      expect(await suggest('project:p_filter device:lap task:qua')).toHaveLength(1);
+      expect(await suggest('project:p_filter device:lap qua','tasks')).toEqual([{text:'project:p_filter device:lap quartz',count:1}]);
+      expect(upstream).not.toHaveBeenCalled();
+      expect((await search(`${q} visible`)).body.results).toEqual([expect.objectContaining({id:'s_lap'})]);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally { upstream.mockRestore(); }
   });
 
   it('opens the member board, persists their tasks, and refuses foreign task and session IDs', async () => {
