@@ -91,9 +91,9 @@ export function sessionActions(session: Pick<TaskSession, 'codex_thread_id' | 'h
   const matches = !!device && device === session.hosted_machine;
   const thread = session.codex_thread_id;
   const href = thread && (matches || !device) ? `codex://threads/${thread}` : null;
-  // Without a companion, keep the native link explicit for users who know
-  // which machine holds the file. Never guess a device from the browser OS.
-  const primary = href && matches ? 'open' : session.can_copy_resume ? 'copy' : 'view';
+  // Browsers can block loopback detection. For historical imports without
+  // a prompt, the desktop link is still usable unless another host is known.
+  const primary = href && (matches || !session.can_copy_resume) ? 'open' : session.can_copy_resume ? 'copy' : 'view';
   return { href, primary };
 }
 

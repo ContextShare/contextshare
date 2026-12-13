@@ -31,6 +31,8 @@ The launcher also identifies the local device to the Board. In task details,
 click a matching session row to open its original chat in Codex Desktop.
 Allow the browser to open Codex if prompted. If device detection is
 unavailable, use **Open in Codex** on the machine shown in the row.
+Rows with a desktop link and no cross-device prompt also open Codex
+directly. **View session** always opens the PCP recording.
 A desktop link needs the original local thread and a registered `codex://`
 handler. It sends no prompt and cannot grant access to a PCP recording.
 
