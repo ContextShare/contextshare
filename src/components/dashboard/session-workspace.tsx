@@ -15,6 +15,7 @@ import { MessageList } from './message-list';
 import { CompactionList } from './compaction-list';
 import { ImportExportPanel } from './import-export-panel';
 import { EventLog, Message, Session, Topic } from './types';
+import { SessionLaunchButton } from '@/components/session-launch-button';
 
 function formatCountdown(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
@@ -230,6 +231,7 @@ export function SessionWorkspace({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  <SessionLaunchButton session={selectedSession} />
                   <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Resume or connect" aria-label="Resume or connect">
                     <KeyRound size={16} />
                   </button>

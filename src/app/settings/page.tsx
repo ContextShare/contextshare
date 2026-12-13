@@ -13,6 +13,7 @@ import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { SessionLaunchSettings } from '@/components/session-launch-settings';
 
 
 /**
@@ -165,6 +166,7 @@ export default function SettingsPage() {
 
         {signedIn && !showRecoverySettings && <PluginInstances />}
         {signedIn && !showRecoverySettings && <NotificationSettingsPanel />}
+        {signedIn && !showRecoverySettings && <SessionLaunchSettings />}
 
         {signedIn && <section className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
           <h2 className="mb-2 text-lg font-semibold text-slate-950 dark:text-white">Preferences</h2>
