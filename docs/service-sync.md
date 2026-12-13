@@ -86,7 +86,9 @@ broker's delegate credential only, read-only.
 - `POST /api/v1/service/sync`
   `{ "session_key", "external_key": "turn-123", "messages": [{ "role", "content", ... }] }`
   appends the turn to the grant's **home session only**, idempotently: the
-  same `external_key` again returns `duplicate: true` and records nothing.
+  same `external_key` again returns `duplicate: true` without appending messages.
+  Both new turns and retries confirm a sync receipt for that PCP home session.
+  Linked channels that share an OpenClaw `session_key` keep separate receipts.
 - `POST /api/v1/service/recall` `{ "session_key", "session_id"?, "limit"? }`
   returns recent messages from the readable set (or one readable session;
   any other session is `403`).

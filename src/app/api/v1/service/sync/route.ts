@@ -32,7 +32,8 @@ export async function POST(request: NextRequest) {
     }
     await upsertSyncReceipt({
       sessionId: result.sessionId,
-      sourceKey: `service:${ctx.body.session_key}`,
+      // Linked channels can share an OpenClaw routing key but have distinct PCP homes.
+      sourceKey: `service-session:${result.sessionId}`,
       provider: ctx.credential.name.slice(0, 64),
       cursor: result.messageCount,
       state: 'synced',
