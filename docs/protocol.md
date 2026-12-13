@@ -2,6 +2,11 @@
 
 Base path: `/api/v1`
 
+`GET /profile` requires web UI authentication. It returns `account_url` for
+Casdoor settings and `stats` with `tasks`, `completed`, `sessions`, `archived`.
+Totals include completed tasks and archived sessions. Counts are personal even
+for admins and exclude group sessions. Break-glass login returns two nulls.
+
 See [account resume](protocol-connections.md#account-resume) for child launches
 and the owner-only session resume preview.
 
