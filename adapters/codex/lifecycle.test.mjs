@@ -26,6 +26,19 @@ async function fixture(){
   }
   return {cfg,hook,calls,request,transcript};
 }
+test('failed board launch cannot become a background task and only confirmed threads are tracked',async()=>{
+  const {cfg,hook,calls,request,transcript}=await fixture();await transcript();
+  const launchTicket='d'.repeat(64);
+  hook.task_title='Check the sprint board';
+  await assert.rejects(runLifecycle(cfg,hook,async()=>{throw Error('offline');},{launchTicket}));
+  assert.equal(await runLifecycle(cfg,hook,request,{poll:true}),undefined);
+  assert.equal(calls.length,0);
+  assert.ok(!(await readFile(lifecycleFile(cfg,id),'utf8')).includes(launchTicket));
+  const state=await runLifecycle(cfg,hook,request,{launchTicket});
+  assert.equal(state.taskId,'task_home');
+  assert.equal(calls[0].body.launch_ticket,launchTicket);
+  assert.equal(JSON.parse(await readFile(join(cfg.stateDir,'sessions',`${id}.json`))).session_id,id);
+});
 test('forked subagents do not upload or resume from copied parent history',async()=>{
   const {cfg,hook,calls,request,transcript}=await fixture();await transcript();
   const parent='01a26797-4086-7f02-919f-aa29fb245141';
