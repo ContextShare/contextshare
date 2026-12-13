@@ -783,3 +783,12 @@ Append what this round actually did below:
   runtime guides. Marked superseded access-link planning notes as historical.
 - Strict Sphinx HTML build and whitespace checks passed. Documentation only:
   no runtime tests, release bump, deployment, credential or data changes.
+
+### December 13, 2026 — Board session resume (0.4.28)
+
+- Separated desktop links for existing Codex threads from owner-only prompt
+  copying. Tested an unattributed historical import and mismatched devices.
+- Typecheck, production build, curl against a disposable database, 534 Linux
+  tests with PostgreSQL and 37 Codex adapter tests passed. Windows also
+  passed the launcher tests. Its filesystem cannot reproduce the operator
+  CLI suite's POSIX mode assertion.

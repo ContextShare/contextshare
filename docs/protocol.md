@@ -40,15 +40,9 @@ Web UI authorization:
 
 ## Open a recorded Codex thread
 
-Each visible session in `GET /tasks/:id` includes `can_copy_resume` and a
-nullable `codex_thread_id`. Only the session and task owner can copy a
-continuation prompt. Desktop links require a matching machine and native
-Codex UUID for the owner or an administrator viewing an unattributed import.
-Archived and group sessions have neither action.
-
-The loopback launcher's origin-restricted `GET /detect` returns `device_id`
-alongside `agent` and `instance_id`. The browser uses it for routing only.
-Opening a desktop link issues no launch ticket or transcript grant.
+`GET /tasks/:id` includes `can_copy_resume` and nullable `codex_thread_id` per visible session.
+The loopback `GET /detect` adds `device_id` to `agent` and `instance_id` for [desktop routing](readme.md#reopen-an-existing-codex-thread).
+Opening a link issues no ticket or transcript grant.
 
 ## Start a local session
 
