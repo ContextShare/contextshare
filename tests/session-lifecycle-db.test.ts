@@ -247,7 +247,7 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     expect(legacy).toMatchObject({codex_thread_id:thread,can_copy_resume:false});
     expect(sessionActions(legacy,'win-test')).toEqual({primary:'open',href:'codex://threads/'+thread});
     expect(sessionActions(legacy,'other')).toEqual({primary:'view',href:null});
-    expect(sessionActions(legacy,null)).toEqual({primary:'view',href:'codex://threads/'+thread});
+    expect(sessionActions(legacy,null)).toEqual({primary:'open',href:'codex://threads/'+thread});
     expect(await taskDetail({...actor,isAdmin:false},'tsk_old')).toBeNull();
     await raw`UPDATE tasks SET owner_user_id='u1' WHERE id='tsk_old'`;
     await raw`UPDATE sessions SET owner_user_id='u1' WHERE id='ses_old'`;
