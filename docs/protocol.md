@@ -33,6 +33,26 @@ Web UI authorization:
   token from the `__Host-pcp_csrf` cookie in the `X-PCP-CSRF` header, or get
   `403 CSRF_REJECTED`.
 
+## Start a local session
+
+Board and task responses include `can_launch` for open tasks owned by the
+signed-in user without a direct, unarchived agent. A child task does not
+occupy its parent's slot. A disconnected agent is still assigned.
+
+1. `POST /tasks/:id/launch` with `{"instance_id":"pin_..."}` requires a human
+   browser session and CSRF header. Returns a single-use `ticket` valid for
+   60 seconds on that owner's paired, sync-enabled upload device. Only its
+   SHA-256 digest is stored. Never put this value in URLs or logs.
+2. The browser sends only the ticket to the loopback launcher. The companion
+   uses its own paired credential with `POST /plugin/task-launch` and
+   `{"ticket":"..."}` for the selected `task_id`, `title` and optional
+   `project_key`. This cannot read transcripts or issue context grants.
+3. `POST /plugin/lifecycle` with action `start`, a fresh Codex `native_id`,
+   `run_id` and `launch_ticket` rechecks assignment and consumes the ticket
+   in the writer transaction. Parent, project, resume and session overrides
+   are rejected. A conflict returns `409`; unauthorized or expired requests
+   return `403`. The next sync uses the normal bound session, never the ticket.
+
 ## Error Shape
 
 ```json

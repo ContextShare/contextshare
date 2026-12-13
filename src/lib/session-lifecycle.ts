@@ -10,7 +10,8 @@ import { launchParent, type LaunchHints } from './launch-parent';
 import { accountDevice } from './plugin-auth';
 import { resumeParent, recordContinuation } from './session-continuation';
 import { recordSpawn } from './session-spawns';
-export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string};
+import { launchTarget } from './task-launch';
+export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string; launch_ticket?:string};
 
 const placeholder = (title: string) => /^(?:Codex session|New Session|Codex #[\da-f]{8})(?: \d+)?$/i.test(title);
 const generated = (row: {title: string; generatedTitle: string | null}) =>
@@ -31,6 +32,7 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   const [binding] = await tx.select().from(connectionSessions).where(and(eq(connectionSessions.instanceId,instance.id),eq(connectionSessions.localKey,key),eq(connectionSessions.purpose,'upload'))).limit(1);
   const target = instance.scopeSessionId || binding?.sessionId;
   let [session] = await tx.select().from(sessions).where(target ? eq(sessions.id,target) : eq(sessions.externalKey,key)).for('update');
+  if (body.launch_ticket && (session || target)) throw new LifecycleError('FRESH_SESSION_REQUIRED');
   if (body.resume_from && session) {
     const [same] = await tx.execute(sql`SELECT 1 FROM session_continuations c JOIN sessions s ON s.id=c.source_id
       JOIN tasks t ON t.id=${session.taskId} JOIN tasks p ON p.id=c.parent_id
@@ -41,14 +43,16 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   }
   if (!session && !target && create) {
     const source = body.resume_from ? await resumeParent(tx,instance,body.resume_from,body.expected_parent) : undefined;
-    const requested = agentTaskTitle(body.title, body.summary) ?? (source && `Continue ${source.title.slice(0,90)}`);
+    const launch = body.launch_ticket ? await launchTarget(tx,instance,body.launch_ticket,true) : undefined;
+    const requested = launch?.task.title ?? agentTaskTitle(body.title, body.summary) ?? (source && `Continue ${source.title.slice(0,90)}`);
     if (!requested) throw new LifecycleError('TASK_TITLE_REQUIRED', 422);
-    const taskId = createId('tsk'), id = createId('ses');
+    const taskId = launch?.task.id ?? createId('tsk'), id = createId('ses');
     const title = await uniqueSessionTitle(tx, requested, { pairedTaskId: taskId });
     const common = {title, generatedTitle:title, externalKey:key, ownerUserId:instance.ownerUserId};
-    const parentId=source?.id ?? await launchParent(tx,instance,body);
-    await tx.insert(tasks).values({id:taskId,parentId,...common});
-    [session] = await tx.insert(sessions).values({id,taskId,...common,contextTitle:title,sessionClass:'trusted',agentName:provider,deviceId:instance.deviceId}).returning();
+    const parentId=launch ? launch.task.parentId : source?.id ?? await launchParent(tx,instance,body);
+    if (!launch) await tx.insert(tasks).values({id:taskId,parentId,...common});
+    [session] = await tx.insert(sessions).values({id,taskId,...common,topicId:launch?.task.topicId,projectId:launch?.project?.id,
+      contextTitle:title,sessionClass:'trusted',agentName:provider,deviceId:instance.deviceId}).returning();
     await tx.insert(connectionSessions).values({instanceId:instance.id,sessionId:id,purpose:'upload',localKey:key});
     if (source && body.resume_from) await recordContinuation(tx,instance,id,body.resume_from,source.id);
     await tx.insert(events).values({id:createId('evt'),sessionId:id,action:'session.created',actor:`plugin:${instance.id}`,detailsJson:{task_id:taskId,parent_id:parentId}});
@@ -73,7 +77,8 @@ export async function updateLifecycleMetadata(tx: LifecycleTx, id: string, metad
   if (session.taskId) {
     const [linked] = await tx.select().from(tasks).where(eq(tasks.id,session.taskId)).for('update');
     const [count] = await tx.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM sessions WHERE task_id=${session.taskId}`);
-    if (linked && count.n === 1 && (!linked.externalKey || linked.externalKey === session.externalKey)) task = linked;
+    // Only a task created for this agent can receive generated metadata.
+    if (linked && count.n === 1 && linked.externalKey === session.externalKey) task = linked;
   }
   const titleAllowed = generated(session);
   const pairedTaskId = task && generated(task) ? task.id : undefined;

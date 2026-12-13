@@ -39,6 +39,7 @@ export interface TaskItem {
   subtask_count: number;
   /** Sessions linked directly to this task (not its subtasks). */
   session_count: number;
+  can_launch?: boolean;
   /** Sum of turns across this task and all its subtasks' sessions. */
   current_turns: number;
   /** current_turns / expected_turns, or null when expected_turns is unset. */

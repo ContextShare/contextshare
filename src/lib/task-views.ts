@@ -6,11 +6,14 @@ import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm'
 import { db } from './db';
 import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, tasks, topics } from './schema';
 import { boardIdFor, ensureBoard } from './task-store';
+import { assignedAgent } from './task-launch';
 import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
 
 interface TaskMeta {
+  owner?: string;
+  assigned: Set<string>;
   taskIds: Set<string>;
   topics: Map<string, string>;
   projects: Map<string, { id: string; display_name: string }>;
@@ -46,16 +49,18 @@ async function taskProjectLinks(): Promise<{ projectIds: Map<string, string[]>; 
   return { projectIds, primaryProject };
 }
 
-async function sessionCounts(actor: UiActor): Promise<{ sessionCount: Map<string, number>; turns: Map<string, number>; lastActivity: Map<string, Date | null> }> {
+async function sessionCounts(actor: UiActor) {
+  const assigned = new Set<string>();
   const sessionCount = new Map<string, number>();
   const turns = new Map<string, number>();
   const lastActivity = new Map<string, Date | null>();
   const rows = await db
-    .select({ taskId: sessions.taskId, n: count(sessions.id) })
+    .select({ taskId: sessions.taskId, n: count(sessions.id), agent: sql<boolean>`bool_or(${assignedAgent})` })
     .from(sessions)
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of rows) sessionCount.set(row.taskId!, Number(row.n));
+  for (const row of rows) if (row.agent) assigned.add(row.taskId!);
 
   const turnRows = await db
     .select({ taskId: sessions.taskId, n: count(messages.id) })
@@ -73,7 +78,7 @@ async function sessionCounts(actor: UiActor): Promise<{ sessionCount: Map<string
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of actRows) lastActivity.set(row.taskId!, row.last ? new Date(row.last) : null);
-  return { sessionCount, turns, lastActivity };
+  return { sessionCount, turns, lastActivity, assigned };
 }
 
 /** Roll each task's own turns up through its subtree. */
@@ -150,6 +155,7 @@ async function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): Pr
     project_ids: projectIds,
     subtask_count: meta.subtaskCount.get(row.id) ?? 0,
     session_count: meta.sessionCount.get(row.id) ?? 0,
+    can_launch: !!meta.owner && row.ownerUserId === meta.owner && !row.completed && !meta.assigned.has(row.id),
     current_turns: currentTurns,
     progress: expected ? currentTurns / expected : null,
   };
@@ -167,6 +173,7 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
 
   const meta: TaskMeta = {
     taskIds: new Set(taskRows.map(t => t.id)),
+    owner: actor.kind === 'user' ? actor.userId : undefined, assigned: counts.assigned,
     topics: await topicTitles(actor),
     projects: projectResult.refs,
     projectIds: links.projectIds,
@@ -239,6 +246,7 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
   const allTasks = await db.select().from(tasks).where(visibleTasksFilter(actor));
   const meta: TaskMeta = {
     taskIds: new Set(allTasks.map(t => t.id)),
+    owner: actor.kind === 'user' ? actor.userId : undefined, assigned: counts.assigned,
     topics: await topicTitles(actor),
     projects: projectResult.refs,
     projectIds: links.projectIds,
