@@ -2,9 +2,10 @@
 
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
 
-import { useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, Link2, Unlink } from 'lucide-react';
-import type { TaskSession } from '@/lib/task-types';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, Link2, MonitorPlay, Unlink } from 'lucide-react';
+import { sessionActions, type TaskSession } from '@/lib/task-types';
+import { detectCodex } from '../start-local-session';
 import { LiveTime } from '@/components/live-time';
 
 const HEALTH_STYLE: Record<TaskSession['health'], string> = {
@@ -20,7 +21,8 @@ const SYNC_STYLE = {
   never: 'text-slate-500 dark:text-slate-400',
 } as const;
 
-function SessionRow({ session, onUnlink, onGenerateLink, onCopyResume, busy }: {
+function SessionRow({ session, device, onUnlink, onGenerateLink, onCopyResume, busy }: {
+  device: string | null;
   session: TaskSession;
   onUnlink: (id: string) => void;
   onGenerateLink: (id: string) => void;
@@ -30,6 +32,9 @@ function SessionRow({ session, onUnlink, onGenerateLink, onCopyResume, busy }: {
   const lights = useLights();
   const [copied, setCopied] = useState(false);
 
+  const { href, primary } = sessionActions(session, device);
+  const openLabel = `Open in Codex on ${session.hosted_machine}`;
+  const rowLabel = primary === 'open' ? openLabel : primary === 'copy' ? 'Copy resume prompt for a new child task' : 'View session';
   const copying = useRef(false);
   const [manual, setManual] = useState('');
   const sync = lights.sync[session.id] ?? { state: session.sync_state, cursor: session.sync_cursor, confirmedAt: session.sync_confirmed_at ? Date.parse(session.sync_confirmed_at) : null, attemptedAt: session.sync_attempted_at ? Date.parse(session.sync_attempted_at) : null, lastError: session.sync_last_error };
@@ -57,8 +62,13 @@ function SessionRow({ session, onUnlink, onGenerateLink, onCopyResume, busy }: {
     <tr
       className="cursor-pointer border-t border-slate-100 first:border-t-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50"
       data-presence={lights.sessions[session.id]}
-      onClick={copyResume}
-      title="Copy resume prompt for a new child task"
+      onClick={() => {
+        if (busy || copying.current) return;
+        if (primary === 'open' && href) window.location.assign(href);
+        else if (primary === 'copy') void copyResume();
+        else window.open(session.session_url, '_blank', 'noopener,noreferrer');
+      }}
+      title={rowLabel}
     >
       <td className="whitespace-nowrap px-3 py-2">
         <PresenceLight state={lights.sessions[session.id]} />{lights.sessions[session.id] === 'problem' && <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300">Live warning</span>}<span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${HEALTH_STYLE[session.health]}`}>{session.health}</span>
@@ -78,18 +88,21 @@ function SessionRow({ session, onUnlink, onGenerateLink, onCopyResume, busy }: {
           <LiveTime value={session.last_updated} fallback="—" />
         )}
       </td>
-      <td className="whitespace-nowrap px-3 py-2 text-right">
+      <td className="whitespace-nowrap px-3 py-2 text-right" onClick={e => e.stopPropagation()}>
         <div className="inline-flex items-center gap-1">
           {manual && <label className="text-xs">Clipboard unavailable. Copy the resume prompt:
             <input autoFocus readOnly value={manual} onFocus={e => e.currentTarget.select()} onCopy={() => setManual('')} />
           </label>}
-          <button type="button" title="Copy resume prompt" aria-label="Copy resume prompt" disabled={busy}
-            className="rounded-md border p-1.5" onClick={e => { e.stopPropagation(); void copyResume(); }}><Copy size={14} /></button>
+          {href && <a href={href} title={openLabel} aria-label={openLabel}
+            className="inline-flex items-center gap-1 rounded-md border p-1.5 text-xs text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950">
+            <MonitorPlay size={14} /> Open in Codex
+          </a>}
+          {session.can_copy_resume && <button type="button" title="Copy resume prompt" aria-label="Copy resume prompt" disabled={busy}
+            className="rounded-md border p-1.5" onClick={copyResume}><Copy size={14} /></button>}
           <a
             href={session.session_url}
             target="_blank"
             rel="noreferrer"
-            onClick={(e) => e.stopPropagation()}
             className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
             title="View session"
             aria-label="View session"
@@ -98,7 +111,7 @@ function SessionRow({ session, onUnlink, onGenerateLink, onCopyResume, busy }: {
           </a>
           <button
             type="button"
-            onClick={(e) => { e.stopPropagation(); onGenerateLink(session.id); }}
+            onClick={() => onGenerateLink(session.id)}
             disabled={busy}
             className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:text-sky-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-sky-300"
             title="Temporary access link"
@@ -108,7 +121,7 @@ function SessionRow({ session, onUnlink, onGenerateLink, onCopyResume, busy }: {
           </button>
           <button
             type="button"
-            onClick={(e) => { e.stopPropagation(); onUnlink(session.id); }}
+            onClick={() => onUnlink(session.id)}
             disabled={busy}
             className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:text-rose-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-rose-300"
             title="Unlink session"
@@ -130,6 +143,18 @@ export function SessionsTable({ sessions, onUnlink, onGenerateLink, onCopyResume
   onCopyResume: (session: TaskSession) => Promise<string | null>;
   busy: boolean;
 }) {
+  const [device, setDevice] = useState<string | null>(null);
+  const hasThreads = sessions.some(s => s.codex_thread_id);
+  useEffect(() => {
+    if (!hasThreads) return;
+    let active = true;
+    const refresh = () => void detectCodex().then(result => {
+      if (active) setDevice(result?.deviceId ?? null);
+    });
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { active = false; window.removeEventListener('focus', refresh); };
+  }, [hasThreads]);
   if (sessions.length === 0) return <p className="text-sm text-slate-500 dark:text-slate-400">No sessions linked yet.</p>;
   return (
     <div className="overflow-x-auto rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -146,7 +171,7 @@ export function SessionsTable({ sessions, onUnlink, onGenerateLink, onCopyResume
           </tr>
         </thead>
         <tbody>
-          {sessions.map((s) => <SessionRow key={s.id} session={s} onUnlink={onUnlink} onGenerateLink={onGenerateLink} onCopyResume={onCopyResume} busy={busy} />)}
+          {sessions.map((s) => <SessionRow key={s.id} session={s} device={device} onUnlink={onUnlink} onGenerateLink={onGenerateLink} onCopyResume={onCopyResume} busy={busy} />)}
         </tbody>
       </table>
     </div>

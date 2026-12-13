@@ -7,19 +7,21 @@ import type { TaskItem } from '@/lib/task-types';
 
 const local = 'http://127.0.0.1:17643';
 const launched = 'pcp:task-launched';
-let checking: Promise<string> | undefined;
+type LocalCodex = { instanceId: string; deviceId: string | null };
+let checking: Promise<LocalCodex | null> | undefined;
 let lastCheck = 0;
 
 // One probe per board, not one per row. Always probe again on a click.
-function detect(force = false) {
+export function detectCodex(force = false): Promise<LocalCodex | null> {
   if (checking && (!lastCheck || (!force && Date.now()-lastCheck<15000))) return checking;
   lastCheck=0;
   return checking = fetch(`${local}/detect`, {
     credentials:'omit', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(4000),
   }).then(async response => {
     const data = await response.json();
-    return response.ok && data.agent === 'codex' && typeof data.instance_id === 'string' ? data.instance_id : '';
-  }).catch(()=>'').finally(()=>{ lastCheck=Date.now(); });
+    if (!response.ok || data.agent !== 'codex' || typeof data.instance_id !== 'string' || !data.instance_id) return null;
+    return {instanceId: data.instance_id, deviceId: typeof data.device_id === 'string' ? data.device_id : null};
+  }).catch(()=>null).finally(()=>{ lastCheck=Date.now(); });
 }
 
 export function useLaunchRefresh(refresh: () => void, id?: string) {
@@ -42,7 +44,7 @@ export function StartLocalSession({task,compact=false}:{task:TaskItem;compact?:b
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   useEffect(()=>{
-    if (task.can_launch) void detect().then(id=>setReady(!!id));
+    if (task.can_launch) void detectCodex().then(result=>setReady(!!result));
   },[task.can_launch]);
   if (!task.can_launch) return null;
 
@@ -50,7 +52,7 @@ export function StartLocalSession({task,compact=false}:{task:TaskItem;compact?:b
     const refresh = (notice:string) => window.dispatchEvent(new CustomEvent(launched,{detail:{id:task.id,notice}}));
     setBusy(true);setError('');
     try {
-      const instance_id = await detect(true);
+      const instance_id = (await detectCodex(true))?.instanceId;
       setReady(!!instance_id);
       if (!instance_id) {
         setError('Local Codex unavailable. Start the PCP launcher and allow local network access.');

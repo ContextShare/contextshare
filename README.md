@@ -15,6 +15,9 @@ sessions using local embeddings. Matching words are highlighted in titles and
 live excerpts. Project and task names come from PostgreSQL; session ranking uses
 private OpenSearch and is checked against current session visibility. See [search scopes and API](docs/scoped-search.md) and [session search deployment](docs/deployment-docker-compose.md).
 
+On the Board, [reopen a local Codex thread](docs/readme.md#reopen-an-existing-codex-thread)
+from task details or copy an eligible resume prompt for another device.
+
 Global sync tokens need **Manage projects** for project/task registration.
 Version 0.4.4 fixes the token form permission being discarded by API validation;
 create a replacement token after upgrading.

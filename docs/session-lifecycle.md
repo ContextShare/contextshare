@@ -10,7 +10,10 @@ its authorization model and the remaining design work.
    Codex, install [0.4.11](releases/codex-0.4.11.md) or newer and restart it.
 2. Open the source session's key icon (**Resume or connect**). Check **Parent
    task**, sync status and last resume platform. Choose **Copy resume prompt**.
-   Clicking a session row in task detail copies the same prompt.
+   In task details, use the copy icon for the same prompt. A matching
+   local session row [opens Codex Desktop](readme.md#reopen-an-existing-codex-thread).
+   An unowned legacy import can be opened locally by an administrator,
+   but it has no cross-device prompt.
 3. Paste it alone as the first message of a **new chat**. The marker carries
    the session ID, expected task and revision, with no credential. A minimal
    `PCP-RESUME ses_...` also works but has no prior revision to compare.

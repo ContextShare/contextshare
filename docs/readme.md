@@ -25,6 +25,15 @@ If the terminal fails, reopen the named thread in Codex. The helper accepts
 requests only from the configured PCP origin on `127.0.0.1:17643`. Stop it
 to disable detection. No inbound LAN port or browser-stored plugin token is needed.
 
+## Reopen an existing Codex thread
+
+The launcher also identifies the local device to the Board. In task details,
+click a matching session row to open its original chat in Codex Desktop.
+Allow the browser to open Codex if prompted. If device detection is
+unavailable, use **Open in Codex** on the machine shown in the row.
+A desktop link needs the original local thread and a registered `codex://`
+handler. It sends no prompt and cannot grant access to a PCP recording.
+
 ## Overview
 
 PCP is a Vercel + Neon Postgres web app for scoped AI session recording.
