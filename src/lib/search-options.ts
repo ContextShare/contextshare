@@ -7,7 +7,7 @@ export const scopeLabels: Record<SearchScope, string> = {
 export function isSearchScope(value: unknown): value is SearchScope {
   return searchScopes.some(scope => scope === value);
 }
-export interface SearchHit { id: string; title: string; snippet?: string | null }
+export interface SearchHit { id: string; title: string; snippet?: string | null; device?: string | null }
 export type SearchCategory = Exclude<SearchScope, 'all'>;
 // A missing task count is unauthorized; null is an authorized but unavailable count.
 export type SearchCounts = Record<Exclude<SearchScope, 'tasks'>, number | null> & { tasks?: number | null };

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { boundedText } from '@/lib/bounded-body';
 import { searchProjectTags, searchTaskNames, searchSessionContent } from '@/lib/search-catalog';
+import { parseSearch } from '@/lib/search-query';
+import { searchFilters } from '@/lib/search-filters';
 import { isSearchScope, type SearchCategory, type SearchCounts, type SearchResults } from '@/lib/search-options';
 
 export const dynamic = 'force-dynamic';
@@ -15,6 +17,12 @@ export async function POST(request: NextRequest) {
   if (!q || q.includes('\0') || q.length > 500 || !isSearchScope(scope) || !['keyword', 'hybrid'].includes(mode)) {
     return NextResponse.json({ error: 'Unable to search: enter 1–500 characters and choose a valid search scope and mode.' }, { status: 400 });
   }
+  let query;
+  try { query = parseSearch(q); }
+  catch (err) {
+    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+  }
+  const filters = searchFilters(query, auth.actor);
   const selected = (category: SearchCategory) => scope === 'all' || scope === category;
   const categoryErrors: Partial<Record<SearchCategory, string>> = {};
   async function read<T>(category: SearchCategory, operation: Promise<T>, message: string) {
@@ -22,9 +30,9 @@ export async function POST(request: NextRequest) {
     catch { categoryErrors[category] = message; }
   }
   const [projects, tasks, session] = await Promise.all([
-    read('projects', searchProjectTags(q, auth.actor, selected('projects')), 'Unable to search project tags: the database could not be queried.'),
-    read('tasks', searchTaskNames(q, auth.actor, selected('tasks')), 'Unable to search task names: the database could not be queried.'),
-    read('sessions', searchSessionContent(q, auth.actor, mode, selected('sessions')), 'Unable to search sessions: the session index or database could not be queried.'),
+    read('projects', searchProjectTags(query, filters, selected('projects')), 'Unable to search project tags: the database could not be queried.'),
+    read('tasks', searchTaskNames(query, filters, selected('tasks')), 'Unable to search task names: the database could not be queried.'),
+    read('sessions', searchSessionContent(query, filters, mode, selected('sessions')), 'Unable to search sessions: the session index or database could not be queried.'),
   ]);
   const counts: SearchCounts = { projects: projects?.total ?? null, sessions: session?.total ?? null, all: null };
   counts.tasks = tasks?.total ?? null;

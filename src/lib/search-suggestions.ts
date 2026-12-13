@@ -1,12 +1,10 @@
-import { visibleTasksFilter } from '@/lib/board-access';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm';
 import { os } from '../../search/client';
 import { db } from './db';
-import { visibleProjectsFilter } from './project-access';
 import { compactions, messages, projectAliases, projects, sessions, tasks } from './schema';
-import { projectTagMatch, taskNameMatch } from './search-catalog';
+import { catalogText, literalLike, projectTagMatch, searchFilters, taskNameMatch, type SearchFilters } from './search-filters';
+import { parseSearch, pendingFilter, type SearchQuery } from './search-query';
 import type { SearchScope } from './search-options';
-import { visibleSessionsFilter } from './session-access';
 import { lexicalSessionQuery } from './session-search';
 import type { UiActor } from './ui-auth';
 
@@ -29,17 +27,17 @@ async function prefixSessions(prefix: string, allowed: string[]) {
 
 /** OpenSearch nominates IDs, never text. Extract words only from live, authorized
  * rows; sample a few matching messages per session instead of scanning the corpus. */
-async function candidateWords(prefix: string, scope: SearchScope, actor: UiActor, sessionIds: string[]) {
+async function candidateWords(prefix: string, scope: SearchScope, filters: SearchFilters, sessionIds: string[]) {
   const pattern = `\\m${prefix}[[:alnum:]]{0,64}\\M`;
   const fields: SQL[] = [];
   if (scope === 'all' || scope === 'projects') {
     fields.push(sql`select concat_ws(' ', ${projects.displayName}, ${projects.canonicalKey},
       (select string_agg(${projectAliases.aliasKey}, ' ') from ${projectAliases} where ${eq(projectAliases.projectId, projects.id)})) as body
-      from ${projects} where ${visibleProjectsFilter(actor) ?? sql`true`}`);
+      from ${projects} where ${filters.projects ?? sql`true`}`);
   }
-  if (scope === 'all' || scope === 'tasks') fields.push(sql`select ${tasks.title} as body from ${tasks} where ${visibleTasksFilter(actor) ?? sql`true`}`);
+  if (scope === 'all' || scope === 'tasks') fields.push(sql`select ${tasks.title} as body from ${tasks} where ${filters.tasks ?? sql`true`}`);
   if (sessionIds.length) {
-    const visible = and(inArray(sessions.id, sessionIds), visibleSessionsFilter(actor));
+    const visible = and(inArray(sessions.id, sessionIds), filters.sessions);
     fields.push(sql`select piece.body from ${sessions} cross join lateral (
       select ${sessions.title} as body union all select ${sessions.contextTitle} union all select ${sessions.contextSummary}
       union all (select ${messages.content} from ${messages} where ${eq(messages.sessionId, sessions.id)}
@@ -57,16 +55,16 @@ async function candidateWords(prefix: string, scope: SearchScope, actor: UiActor
 
 /** Count the submitted queries, not occurrences in sampled text. A term in a
  * hundred messages in one session still contributes just one search result. */
-async function suggestionCounts(queries: string[], scope: SearchScope, actor: UiActor, allowed: string[]) {
+async function suggestionCounts(queries: string[], scope: SearchScope, filters: SearchFilters, allowed: string[], query: SearchQuery) {
   const projectCount = scope === 'projects' || scope === 'all' ? sql`(select count(*) from ${projects}
-    where ${and(visibleProjectsFilter(actor), projectTagMatch(sql`s.q`))})` : sql`0`;
+    where ${and(filters.projects, catalogText(query, projectTagMatch, sql`s.q`))})` : sql`0`;
   const taskCount = (scope === 'tasks' || scope === 'all') ? sql`(select count(*) from ${tasks}
-    where ${and(visibleTasksFilter(actor), taskNameMatch(sql`s.q`))})` : sql`0`;
+    where ${and(filters.tasks, catalogText(query, taskNameMatch, sql`s.q`))})` : sql`0`;
   const [rows, sessionCounts] = await Promise.all([
     db.execute<{ q: string; n: number }>(sql`select s.q, (${projectCount} + ${taskCount})::int as n
       from (values ${sql.join(queries.map(q => sql`(${q}::text)`), sql`,`)}) as s(q)`),
     allowed.length ? os('/_search', 'POST', { size: 0, track_total_hits: false, query: { terms: { sid: allowed } },
-      aggs: { matches: { filters: { filters: queries.map(q => lexicalSessionQuery(q)) } } } }).then(r => {
+      aggs: { matches: { filters: { filters: queries.map(q => lexicalSessionQuery(q, undefined, query.phrases)) } } } }).then(r => {
         if (r.timed_out || r._shards?.failed) throw Error('Incomplete suggestion counts');
         return r.aggregations.matches.buckets.map((b: { doc_count: number }) => b.doc_count) as number[];
       }) : [],
@@ -75,17 +73,46 @@ async function suggestionCounts(queries: string[], scope: SearchScope, actor: Ui
   return queries.map((text, i) => ({ text, count: (counts.get(text) ?? 0) + (sessionCounts[i] ?? 0) }));
 }
 
+async function filterValues(pending: NonNullable<ReturnType<typeof pendingFilter>>, filters: SearchFilters) {
+  const { key, prefix } = pending;
+  const rows = key === 'project'
+    ? await db.selectDistinct({ value: projects.displayName }).from(projects)
+      .where(and(filters.projects, projectTagMatch(prefix))).orderBy(asc(projects.displayName)).limit(6)
+    : key === 'task'
+      ? await db.selectDistinct({ value: tasks.title }).from(tasks)
+        .where(and(filters.tasks, taskNameMatch(prefix))).orderBy(asc(tasks.title)).limit(6)
+      : await db.selectDistinct({ value: sessions.deviceId }).from(sessions)
+        .where(and(filters.sessions, ilike(sessions.deviceId, literalLike(prefix)))).orderBy(asc(sessions.deviceId)).limit(6);
+  return rows.flatMap(({ value }) => {
+    if (!value?.trim()) return [];
+    const text = pending.complete(value);
+    return text.length <= 500 ? [{ text, filter: key, value }] : [];
+  });
+}
+
 export async function searchSuggestions(q: string, scope: SearchScope, actor: UiActor) {
+  const pending = pendingFilter(q);
+  let query;
+  try { query = parseSearch(pending?.stem ?? q); }
+  catch { return []; } // Incomplete input while typing.
+  if (pending) {
+    // A repeated field adds an alternative, so offer values outside the first selection.
+    const filters = query.filters.filter(f => f.key !== pending.key || f.exclude);
+    return filterValues(pending, searchFilters({ ...query, filters }, actor));
+  }
+  const filters = searchFilters(query, actor);
   const parts = completionPrefix(q);
-  if (!parts) return [];
+  if (!parts || !query.keywords) return [];
   const allowed = scope === 'sessions' || scope === 'all' ? (await db.select({ id: sessions.id }).from(sessions)
-    .where(visibleSessionsFilter(actor))).map(s => s.id) : [];
+    .where(filters.sessions)).map(s => s.id) : [];
   const ids = await prefixSessions(parts.prefix, allowed);
-  const words = await candidateWords(parts.prefix, scope, actor, ids);
+  const words = await candidateWords(parts.prefix, scope, filters, ids);
   const site = siteWords.filter(word => word.startsWith(parts.prefix));
   const queries = [...new Set([...site, ...words])].map(w => parts.stem + w).filter(text => text.length <= 500);
   if (!queries.length) return [];
-  const hits = await suggestionCounts(queries, scope, actor, allowed);
+  const keywords = queries.map(text => parseSearch(text).keywords);
+  const counts = await suggestionCounts(keywords, scope, filters, allowed, query);
+  const hits = counts.map(({ count }, i) => ({ text: queries[i], count }));
   // Prefer PCP vocabulary when it matches; otherwise order by the number of results.
   const priority = (text: string) => {
     const index = site.indexOf(text.slice(parts.stem.length));

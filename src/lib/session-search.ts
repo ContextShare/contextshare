@@ -10,10 +10,12 @@ type SearchResponse = {
 const size = 30;
 
 /** Query body shared by ranked results and keyword counts. */
-export function lexicalSessionQuery(query: string, allowed?: string[]) {
+export function lexicalSessionQuery(query: string, allowed?: string[], phrases: string[] = []) {
   if (allowed?.length === 0) return { match_none: {} };
+  const fields = ['title^4', 'summary^2', 'messages.content'];
+  const must = query ? [{ multi_match: { query, fields } }] : [];
   return { bool: { filter: allowed ? [{ terms: { sid: allowed } }] : [],
-    must: [{ multi_match: { query, fields: ['title^4', 'summary^2', 'messages.content'] } }],
+    must: [...must, ...phrases.map(phrase => ({ multi_match: { query: phrase, type: 'phrase', fields } }))],
   } };
 }
 
@@ -30,10 +32,10 @@ async function completeSearch(body: unknown): Promise<SearchResponse> {
   return result;
 }
 
-export async function searchSessions(query: string, allowed?: string[], mode: SearchMode = 'hybrid', includeHits = true) {
+export async function searchSessions(query: string, allowed?: string[], mode: SearchMode = 'hybrid', includeHits = true, phrases: string[] = []) {
   if (allowed?.length === 0) return { ids: [], total: 0, semantic: false };
   let related: Hit[] = [];
-  if (mode === 'hybrid') {
+  if (mode === 'hybrid' && !phrases.length) {
     try {
       const [vector] = await embed([`task: search result | query: ${query}`], 8000);
       const hits = (await completeSearch(vectorQuery(vector, allowed, size))).hits.hits;
@@ -45,7 +47,7 @@ export async function searchSessions(query: string, allowed?: string[], mode: Se
   // Count overlap against ALL keyword matches, not just their first ranked page.
   const relatedIds = [...new Set(related.map(hit => hit._id))];
   const text = await completeSearch({ size: includeHits ? size : 0, track_total_hits: true, _source: false,
-    query: lexicalSessionQuery(query, allowed), ...(relatedIds.length > 0 && {
+    query: lexicalSessionQuery(query, allowed, phrases), ...(relatedIds.length > 0 && {
       aggs: { overlap: { filter: { terms: { sid: relatedIds } } } },
     }),
   });
