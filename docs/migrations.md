@@ -322,3 +322,15 @@ Both initialization paths install this idempotently without rewriting history.
 and unresolved native IDs. Setup and deploy initialization both install it.
 No existing session is rewritten or classified from its name or task. An
 existing session can acquire a link when its adapter reports the parent on start.
+
+## 041: Dedicated delegation tasks
+
+Both bootstraps install `041_task_delegations.sql` after 040. This additive
+migration records provenance and completion receipts for new assignments.
+It does not classify, move or archive historical sessions or tasks on upgrade.
+
+## 042: Immutable session bindings
+
+Both bootstraps install `042_session_bindings.sql` after 041. It indexes native
+IDs by account and agent and installs an identity guard. Historical copies
+stay separate. Neither this migration nor 041 retires credentials.

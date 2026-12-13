@@ -688,3 +688,15 @@ until an authorized binding exists. Removing either session removes only the
 edge, not the other session. Depth is computed from visible edges, starting at
 zero. Task moves, context policies, undirected links and continuations are
 separate from this tree. A spawn never grants transcript access.
+
+`task_delegations` (041) pairs a unique spawned session with the unique task
+allocated in its registration transaction. `initial_parent_id` fences pending
+placement; `creator_id` and `parent_task_id` are set once on resolution. They
+do not follow later moves. `completion_id` and `completed_at` survive reopening;
+`archived_at` is the execution cutoff for each archived worker, including
+descendants. `delegation.created`, `delegation.completed` and
+`delegation.reopened` events record the transitions.
+
+Migration 042 protects established device, agent and native thread bindings
+on sessions. New claims are serialized by owner, agent and normalized native
+ID. Existing duplicates remain distinct; OpenCode IDs are case sensitive.

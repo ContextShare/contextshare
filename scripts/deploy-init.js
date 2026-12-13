@@ -625,6 +625,10 @@ async function main() {
       if (!continuations) await tx.unsafe(await readFile(join(__dirname, '../drizzle/039_session_continuations.sql'), 'utf8'));
       const [spawns] = await tx`SELECT 1 FROM schema_migrations WHERE version = '040_session_spawns'`;
       if (!spawns) await tx.unsafe(await readFile(join(__dirname, '../drizzle/040_session_spawns.sql'), 'utf8'));
+      const [delegations] = await tx`SELECT 1 FROM schema_migrations WHERE version = '041_task_delegations'`;
+      if (!delegations) await tx.unsafe(await readFile(join(__dirname, '../drizzle/041_task_delegations.sql'), 'utf8'));
+      const [bindings] = await tx`SELECT 1 FROM schema_migrations WHERE version = '042_session_bindings'`;
+      if (!bindings) await tx.unsafe(await readFile(join(__dirname, '../drizzle/042_session_bindings.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });
