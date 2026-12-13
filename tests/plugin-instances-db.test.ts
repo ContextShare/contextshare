@@ -330,13 +330,13 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     await raw`UPDATE plugin_instances SET revoked=true WHERE token_hash=${hash}`;
     expect((await rotate(req({credential_hash:'a'.repeat(64)},next))).status).toBe(401);
   });
-  it('links nested agent sessions out of order without granting access or moving tasks',async()=>{
+  it('links nested agent sessions and dedicated tasks out of order without granting access',async()=>{
     const {POST:start}=await import('../src/app/api/v1/plugin/lifecycle/route');
     const {GET:list}=await import('../src/app/api/v1/sessions/route');
     const device=await pair('spawn-tree');
     const nodes=Array.from({length:5},(_,i)=>({native_id:crypto.randomUUID(),run_id:crypto.randomUUID(),title:`Explore branch ${i}`,action:'start'}));
     const launch=(child:number,parent?:number,secret=device.token)=>start(req({...nodes[child],parent_native_id:parent===undefined?undefined:nodes[parent].native_id},secret));
-    const ids:string[]=[];
+    const ids:string[]=[],tasks:string[]=[];
     const parents=async()=>{
       const result=await (await list(req(undefined,browser,'GET'))).json();
       return Object.fromEntries(result.sessions.map((s:{id:string;parent_session_id:string|null})=>[s.id,s.parent_session_id]));
@@ -345,10 +345,13 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
       const response=await launch(i,i===0?undefined:i===4?1:i-1);
       expect(response.status).toBe(200);
       const row=await response.json();ids[i]=row.session_id;
-      expect((await raw`SELECT parent_id FROM tasks WHERE id=${row.task_id}`)[0].parent_id).toBeNull();
+      tasks[i]=row.task_id;
       if(i===3)expect((await parents())[ids[3]]).toBeNull();
     }
     expect(new Set(ids).size).toBe(5);
+    expect(new Set(tasks).size).toBe(5);
+    const placement=await raw`SELECT id,parent_id FROM tasks WHERE id IN ${raw(tasks)}`;
+    expect(tasks.map(id=>placement.find(t=>t.id===id)?.parent_id)).toEqual([null,tasks[0],tasks[1],tasks[2],tasks[1]]);
     expect((await (await launch(3,2)).json()).session_id).toBe(ids[3]);
     expect((await launch(0,0)).status).toBe(400);
     expect((await (await launch(0,3)).json()).code).toBe('SESSION_PARENT_CYCLE');
