@@ -2,6 +2,16 @@
 
 Owner-visible future work for Personal Context Protocol. Keep this list focused on versioned product work, not per-round scratch notes.
 
+## Task-centric collaboration
+
+The [December 12 design](plans/task-centric-collaboration.md) supersedes older
+plans for temporary links, manual uploads and transferable coding sessions.
+
+- [ ] Verify dedicated subagent tasks and creator-only automatic archival on completion.
+- [ ] Enforce immutable device bindings and same-task continuation; retire legacy access after migration checks.
+- [ ] Verify shared knowledge, resource retrieval and access changes across tasks.
+- [ ] Extend adapter coverage, artifact storage and independent vault integration.
+
 ## Task context inheritance
 
 See [lifecycle setup](session-lifecycle.md) and [design](task-context.md).
@@ -742,7 +752,7 @@ transcript is now the canonical, human-readable wire format in both directions.
 - [ ] Independent watchdog/LKG, build/deploy isolation and OpenClaw state relocation from the checkout.
 
 
-## Next Steps
+## Historical planning notes (superseded)
 
 Fix the bug, temporary link is not recorded and timer is not on (note for each session, there should only be on active temporary link, auto destroy the old when new one is created).
 

@@ -11,6 +11,7 @@
    adapter-install
    plugin-feature-matrix
    plans/agent-plugin-migration
+   plans/task-centric-collaboration
    agent-instructions
 
 .. toctree::

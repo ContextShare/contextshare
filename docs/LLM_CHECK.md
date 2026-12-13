@@ -772,3 +772,10 @@ Append what this round actually did below:
 - Passed 510 tests with disposable PostgreSQL, typecheck and production build.
   Verified a parent goal and sibling history with no policy via curl. Checked
   desktop and mobile task detail in Chromium, including network requests.
+
+### December 12, 2026: Task-centric collaboration design
+
+- Recorded the target design and migration sequence separately from current
+  runtime guides. Marked superseded access-link planning notes as historical.
+- Strict Sphinx HTML build and whitespace checks passed. Documentation only:
+  no runtime tests, release bump, deployment, credential or data changes.

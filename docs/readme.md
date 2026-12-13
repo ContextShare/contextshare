@@ -1,5 +1,8 @@
 # Personal Context Protocol — Documentation
 
+For the next design, see [Task-centric agent collaboration](plans/task-centric-collaboration.md).
+The guide below describes the current implementation.
+
 PCP is a Vercel + Neon Postgres web app for scoped AI session recording.
 Humans create topics and sessions; AI agents record messages into assigned
 sessions using only a recording URL + access token.
