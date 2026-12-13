@@ -657,6 +657,16 @@ the original require an explicit row. Migration 031 adopts unambiguous existing 
 pairs; other existing sessions require explicit owner approval. Revoked, expired, archived, group,
 or differently owned sessions fail the connection gate.
 
+### task_versions
+
+`task_versions` is an append-only task activity ledger introduced by migration
+034. Each row stores the task id, actor, action, changed fields, and before and
+after task snapshots. The task id is intentionally not a foreign key, so the
+history remains readable after a task is deleted. A confirmed revert applies a
+previous snapshot and writes a new `task.reverted` row with `reverted_version_id`.
+Task and session reassignment triggers capture direct SQL organization changes as
+well as application writes.
+
 ## Lifecycle and task context (migrations 035–036)
 
 Migration 038 adds `task_context_policies.launch_key` (unique per owner),

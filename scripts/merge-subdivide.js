@@ -72,6 +72,7 @@ function parentTitle(folder) {
 }
 
 async function main() {
+  await sql`SELECT set_config('pcp.actor', 'organization:merge-subdivide', false)`;
   const sessions = await sql`
     SELECT s.id, s.task_id, s.topic_id, s.title,
            split_part(split_part(s.title, ':', 3), ' [', 1) AS folder

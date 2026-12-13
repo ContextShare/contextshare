@@ -660,6 +660,8 @@ async function applySchema() {
     if (!connections) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/031_connections.sql'), 'utf8')));
     const [devicesInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '033_notification_devices'`);
     if (!devicesInstalled) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/033_notification_devices.sql'), 'utf8')));
+    const [taskVersionsInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '034_task_versions'`);
+    if (!taskVersionsInstalled) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/034_task_versions.sql'), 'utf8')));
     const [writerLocksInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '035_session_writer_locks'`);
     if (!writerLocksInstalled) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/035_session_writer_locks.sql'), 'utf8')));
     const [contextInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '036_task_context'`);

@@ -12,6 +12,7 @@ const sql = postgres(process.env.DATABASE_URL, { connect_timeout: 10, max: 1 });
 const FILES = ['channel', 'small', 'genlife', 'divedeep', 'uncat'];
 
 async function main() {
+  await sql`SELECT set_config('pcp.actor', 'organization:apply-naming', false)`;
   const renames = [];
   for (const f of FILES) {
     const p = `/tmp/rename-${f}.json`;

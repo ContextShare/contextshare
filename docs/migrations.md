@@ -290,6 +290,13 @@ Clears stored plugin model and reasoning defaults. The MVP leaves these values
 unknown so PCP cannot overwrite a local Codex profile or session with an incorrect
 model policy.
 
+### 034_task_versions
+
+Adds the append-only `task_versions` ledger, task mutation snapshot trigger,
+and session-to-task reassignment trigger. Reverts require an explicit
+confirmation request and create a new history record. Existing task and session
+identity values are preserved.
+
 ### 037_plugin_outdated_notifications
 
 Both bootstrap paths create `plugin_update_notifications` once. The composite

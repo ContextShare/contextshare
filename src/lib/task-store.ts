@@ -1,10 +1,14 @@
 import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db } from './db';
-import { events, projects, sessions, taskBoards, taskProjects, taskResources, tasks, topics } from './schema';
+import { events, projects, sessions, taskBoards, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { createId } from './auth';
 import { generateUniqueTitle } from './naming';
 import { lockTitleAllocation } from './session-store';
 import { agentTaskTitle } from './agent-task-title';
+import { visibleSessionsFilter } from './session-access';
+import { visibleTasksFilter, visibleTopicsFilter } from './board-access';
+import { visibleProjectsFilter } from './project-access';
+import type { UiActor } from './ui-auth';
 
 /**
  * Sprint-board writes (migration 017). Tasks are units of work inside a
@@ -32,6 +36,11 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function audit(tx: Tx, action: string, actor: string, details: Record<string, unknown>, now: Date) {
   await tx.insert(events).values({ id: createId('evt'), action, actor, detailsJson: details, createdAt: now });
+}
+
+async function setTaskActor(tx: Tx, actor: string, revertedVersionId?: string) {
+  await tx.execute(sql`SELECT set_config('pcp.actor', ${actor}, true)`);
+  if (revertedVersionId) await tx.execute(sql`SELECT set_config('pcp.reverted_version_id', ${revertedVersionId}, true)`);
 }
 
 /** Keep a member's board name with their workspace. Preserve the original board for administrators. */
@@ -90,6 +99,7 @@ export interface CreateTaskInput {
 export async function createTask(input: CreateTaskInput, actor: string, now = new Date()) {
   if (input.projectIds?.length) await assertProjectIds([...new Set(input.projectIds)]);
   return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
     let topicId = input.topicId ?? null;
     let parentId = input.parentId ?? null;
     if (parentId) {
@@ -153,50 +163,58 @@ export interface UpdateTaskInput {
   position?: number;
 }
 
+async function assertAcyclic(tx: Tx, id: string, parentId: string) {
+  const cycle = await tx.execute(sql`with recursive ancestors(id, parent_id) as (
+    select id, parent_id from tasks where id = ${parentId} union
+    select t.id, t.parent_id from tasks t join ancestors a on t.id = a.parent_id
+  ) select 1 from ancestors where id = ${id} limit 1`);
+  if (cycle.length) throw new TaskError('a task cannot be placed inside its own subtree');
+}
+
 export async function updateTask(id: string, patch: UpdateTaskInput, actor: string, now = new Date()) {
-  const [current] = await db.select().from(tasks).where(eq(tasks.id, id)).limit(1);
-  if (!current) return null;
+  return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
+    const [current] = await tx.select().from(tasks).where(eq(tasks.id, id)).limit(1);
+    if (!current) return null;
 
-  const set: Partial<TaskRow> = { updatedAt: now };
-  if (patch.title !== undefined) set.title = patch.title.trim().slice(0, 200) || current.title;
-  if (patch.description !== undefined) set.description = patch.description || null;
-  if (patch.priority !== undefined) set.priority = clampPriority(patch.priority);
-  if (patch.expectedTurns !== undefined) set.expectedTurns = patch.expectedTurns;
-  if (patch.dueAt !== undefined) set.dueAt = patch.dueAt ? new Date(patch.dueAt) : null;
-  if (patch.position !== undefined) set.position = patch.position;
-  if (patch.topicId !== undefined) set.topicId = patch.topicId;
-  if (patch.parentId !== undefined) {
-    set.parentId = patch.parentId;
-    if (patch.parentId) {
-      const cycle = await db.execute(sql`with recursive ancestors(id, parent_id) as (
-        select id, parent_id from tasks where id = ${patch.parentId} union
-        select t.id, t.parent_id from tasks t join ancestors a on t.id = a.parent_id
-      ) select 1 from ancestors where id = ${id} limit 1`);
-      if (cycle.length) throw new TaskError('a task cannot be placed inside its own subtree');
-      const [parent] = await db.select().from(tasks).where(eq(tasks.id, patch.parentId)).limit(1);
-      if (!parent) throw new TaskError('parent task not found');
-      set.topicId = parent.topicId; // inherit the new parent's category
+    const set: Partial<TaskRow> = { updatedAt: now };
+    if (patch.title !== undefined) set.title = patch.title.trim().slice(0, 200) || current.title;
+    if (patch.description !== undefined) set.description = patch.description || null;
+    if (patch.priority !== undefined) set.priority = clampPriority(patch.priority);
+    if (patch.expectedTurns !== undefined) set.expectedTurns = patch.expectedTurns;
+    if (patch.dueAt !== undefined) set.dueAt = patch.dueAt ? new Date(patch.dueAt) : null;
+    if (patch.position !== undefined) set.position = patch.position;
+    if (patch.topicId !== undefined) set.topicId = patch.topicId;
+    if (patch.parentId !== undefined) {
+      set.parentId = patch.parentId;
+      if (patch.parentId) {
+        await assertAcyclic(tx, id, patch.parentId);
+        const [parent] = await tx.select().from(tasks).where(eq(tasks.id, patch.parentId)).limit(1);
+        if (!parent) throw new TaskError('parent task not found');
+        set.topicId = parent.topicId;
+      }
     }
-  }
-  if (patch.completed !== undefined) {
-    set.completed = patch.completed;
-    set.completedAt = patch.completed ? now : null;
-  }
+    if (patch.completed !== undefined) {
+      set.completed = patch.completed;
+      set.completedAt = patch.completed ? now : null;
+    }
 
-  const [row] = await db.update(tasks).set(set).where(eq(tasks.id, id)).returning();
-  await db.insert(events).values({ id: createId('evt'), action: 'task.updated', actor, detailsJson: { task_id: id, fields: Object.keys(patch) }, createdAt: now });
-  return row;
+    const [row] = await tx.update(tasks).set(set).where(eq(tasks.id, id)).returning();
+    await audit(tx, 'task.updated', actor, { task_id: id, fields: Object.keys(patch) }, now);
+    return row;
+  });
 }
 
 /** Delete a task only when it has no subtasks (a completed task may be deleted too). */
 export async function deleteTask(id: string, actor: string, now = new Date()) {
-  const [children] = await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.parentId, id)).limit(1);
-  if (children) throw new TaskError('task has subtasks; delete them first', 409);
-  const [row] = await db.delete(tasks).where(eq(tasks.id, id)).returning();
-  if (row) {
-    await db.insert(events).values({ id: createId('evt'), action: 'task.deleted', actor, detailsJson: { task_id: id, title: row.title }, createdAt: now });
-  }
-  return row ?? null;
+  return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
+    const [children] = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.parentId, id)).limit(1);
+    if (children) throw new TaskError('task has subtasks; delete them first', 409);
+    const [row] = await tx.delete(tasks).where(eq(tasks.id, id)).returning();
+    if (row) await audit(tx, 'task.deleted', actor, { task_id: id, title: row.title }, now);
+    return row ?? null;
+  });
 }
 
 async function setTaskProjectsInternal(tx: Tx, taskId: string, projectIds: string[], primaryProjectId: string | null, now: Date) {
@@ -215,6 +233,7 @@ export async function setTaskProjects(taskId: string, projectIds: string[], prim
   if (primaryProjectId && !ids.includes(primaryProjectId)) throw new TaskError('primary project must be one of the linked projects');
   await assertProjectIds(ids);
   return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
     await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('update');
     const previous = await tx.select().from(taskProjects).where(eq(taskProjects.taskId, taskId));
     const changes = previous.length !== ids.length || previous.some(row =>
@@ -234,45 +253,45 @@ async function assertProjectIds(ids: string[]) {
 }
 
 export async function addTaskResource(taskId: string, input: { title: string; url: string; kind?: 'doc' | 'remote' | 'local'; source?: 'agent' | 'human' }, actor: string, now = new Date()) {
-  const [row] = await db
-    .insert(taskResources)
-    .values({ id: createId('res'), taskId, title: input.title.trim(), url: input.url.trim(), kind: input.kind ?? 'doc', source: input.source ?? 'human', createdAt: now })
-    .returning();
-  await db.insert(events).values({ id: createId('evt'), action: 'task.resource_added', actor, detailsJson: { task_id: taskId, resource_id: row.id, kind: row.kind, source: row.source }, createdAt: now });
-  return row;
+  return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
+    const [row] = await tx.insert(taskResources)
+      .values({ id: createId('res'), taskId, title: input.title.trim(), url: input.url.trim(), kind: input.kind ?? 'doc', source: input.source ?? 'human', createdAt: now })
+      .returning();
+    await audit(tx, 'task.resource_added', actor, { task_id: taskId, resource_id: row.id, kind: row.kind, source: row.source }, now);
+    return row;
+  });
 }
 
 export async function removeTaskResource(taskId: string, resourceId: string, actor: string, now = new Date()) {
-  const [row] = await db
-    .delete(taskResources)
-    .where(and(eq(taskResources.id, resourceId), eq(taskResources.taskId, taskId)))
-    .returning();
-  if (row) {
-    await db.insert(events).values({ id: createId('evt'), action: 'task.resource_removed', actor, detailsJson: { task_id: taskId, resource_id: resourceId }, createdAt: now });
-  }
-  return row ?? null;
+  return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
+    const [row] = await tx.delete(taskResources)
+      .where(and(eq(taskResources.id, resourceId), eq(taskResources.taskId, taskId)))
+      .returning();
+    if (row) await audit(tx, 'task.resource_removed', actor, { task_id: taskId, resource_id: resourceId }, now);
+    return row ?? null;
+  });
 }
 
 export async function linkTaskSession(taskId: string, sessionId: string, actor: string, now = new Date()) {
-  const [task] = await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
-  if (!task) throw new TaskError('task not found');
-  const [row] = await db.update(sessions).set({ taskId, updatedAt: now }).where(eq(sessions.id, sessionId)).returning();
-  if (row) {
-    await db.insert(events).values({ id: createId('evt'), action: 'task.session_linked', actor, detailsJson: { task_id: taskId, session_id: sessionId }, createdAt: now });
-  }
-  return row ?? null;
+  return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
+    const [task] = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
+    if (!task) throw new TaskError('task not found');
+    const [row] = await tx.update(sessions).set({ taskId, updatedAt: now }).where(eq(sessions.id, sessionId)).returning();
+    if (row) await audit(tx, 'task.session_linked', actor, { task_id: taskId, session_id: sessionId }, now);
+    return row ?? null;
+  });
 }
 
 export async function unlinkTaskSession(taskId: string, sessionId: string, actor: string, now = new Date()) {
-  const [row] = await db
-    .update(sessions)
-    .set({ taskId: null, updatedAt: now })
-    .where(and(eq(sessions.id, sessionId), eq(sessions.taskId, taskId)))
-    .returning();
-  if (row) {
-    await db.insert(events).values({ id: createId('evt'), action: 'task.session_unlinked', actor, detailsJson: { task_id: taskId, session_id: sessionId }, createdAt: now });
-  }
-  return row ?? null;
+  return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
+    const [row] = await tx.update(sessions).set({ taskId: null, updatedAt: now }).where(and(eq(sessions.id, sessionId), eq(sessions.taskId, taskId))).returning();
+    if (row) await audit(tx, 'task.session_unlinked', actor, { task_id: taskId, session_id: sessionId }, now);
+    return row ?? null;
+  });
 }
 
 /**
@@ -297,6 +316,7 @@ export async function moveSessionWithTask(sessionId: string, topicId: string | n
   if (!session) return null;
 
   return db.transaction(async (tx) => {
+    await setTaskActor(tx, actor);
     const taskId = session.taskId;
     if (!taskId) {
       await tx.update(sessions).set({ topicId, updatedAt: now }).where(eq(sessions.id, sessionId));
@@ -309,6 +329,109 @@ export async function moveSessionWithTask(sessionId: string, topicId: string | n
     await tx.update(tasks).set({ topicId, updatedAt: now }).where(eq(tasks.id, taskId));
     await tx.insert(events).values({ id: createId('evt'), sessionId, action: 'task.moved_with_sessions', actor, detailsJson: { task_id: taskId, topic_id: topicId, session_ids: movedSessionIds }, createdAt: now });
     return { movedSessionIds, movedTaskId: taskId };
+  });
+}
+
+export async function revertTaskVersion(taskId: string, versionId: string, user: UiActor, now = new Date()) {
+  const actor = `human:${user.userId}`;
+  return db.transaction(async (tx) => {
+    const [version] = await tx.select().from(taskVersions)
+      .where(and(eq(taskVersions.id, versionId), eq(taskVersions.taskId, taskId)))
+      .limit(1);
+    if (!version) throw new TaskError('version not found', 404);
+    const snapshot = version.beforeSnapshotJson as Record<string, unknown> | null;
+    if (!snapshot) throw new TaskError('the selected version has no prior task state', 409);
+
+    await setTaskActor(tx, actor, versionId);
+    const [current] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+    if (!current || (!user.isAdmin && current.ownerUserId !== user.userId)) throw new TaskError('task not found', 404);
+
+    const changes = (version.changedFieldsJson ?? {}) as Record<string, { before?: unknown; after?: unknown }>;
+    if (version.action === 'task.project_linked' || version.action === 'task.project_unlinked' || version.action === 'task.project_updated') {
+      const relation = changes.project;
+      const target = relation?.before as Record<string, unknown> | null | undefined;
+      const currentRelation = relation?.after as Record<string, unknown> | null | undefined;
+      const projectId = String(target?.project_id ?? currentRelation?.project_id ?? '');
+      if (!projectId) throw new TaskError('the selected version has no project identity to revert', 409);
+      const [project] = await tx.select({id: projects.id}).from(projects).where(and(eq(projects.id,projectId),visibleProjectsFilter(user)));
+      if (!project) throw new TaskError('the selected project is no longer available', 409);
+      if (target) {
+        const isPrimary = target.is_primary === true;
+        if (isPrimary) await tx.update(taskProjects).set({isPrimary:false}).where(and(eq(taskProjects.taskId,taskId),eq(taskProjects.isPrimary,true)));
+        await tx.insert(taskProjects).values({ taskId, projectId, isPrimary, createdAt: now })
+          .onConflictDoUpdate({target:[taskProjects.taskId,taskProjects.projectId],set:{isPrimary}});
+      } else {
+        await tx.delete(taskProjects).where(and(eq(taskProjects.taskId, taskId), eq(taskProjects.projectId, projectId)));
+      }
+    } else if (version.action === 'task.resource_added' || version.action === 'task.resource_removed' || version.action === 'task.resource_updated') {
+      const relation = changes.resource;
+      const target = relation?.before as Record<string, unknown> | null | undefined;
+      const currentRelation = relation?.after as Record<string, unknown> | null | undefined;
+      const resourceId = String(target?.resource_id ?? currentRelation?.resource_id ?? '');
+      if (!resourceId) throw new TaskError('the selected version has no resource identity to revert', 409);
+      if (target) {
+        const restored = await tx.execute(sql`INSERT INTO task_resources (id, task_id, title, url, kind, source, created_at)
+          VALUES (${resourceId}, ${taskId}, ${String(target.title ?? '')}, ${String(target.url ?? '')}, ${String(target.kind ?? 'doc')}, ${String(target.source ?? 'human')}, ${String(target.created_at ?? now.toISOString())}::timestamptz)
+          ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, url = EXCLUDED.url, kind = EXCLUDED.kind, source = EXCLUDED.source
+          WHERE task_resources.task_id = EXCLUDED.task_id RETURNING id`);
+        if (!restored.length) throw new TaskError('the resource now belongs to another task', 409);
+      } else {
+        await tx.delete(taskResources).where(and(eq(taskResources.id, resourceId), eq(taskResources.taskId, taskId)));
+      }
+    } else if (version.action === 'task.session_linked' || version.action === 'task.session_unlinked') {
+      const sessionChange = changes.session_id;
+      const taskChange = changes.session_task_id;
+      const sessionId = String(sessionChange?.after ?? sessionChange?.before ?? '');
+      if (!sessionId) throw new TaskError('the selected version has no session identity to revert', 409);
+      const targetTaskId = typeof taskChange?.before === 'string' ? taskChange.before : null;
+      const expected = typeof taskChange?.after === 'string' ? taskChange.after : null;
+      for (const ref of new Set([expected, targetTaskId])) {
+        if (!ref || ref === taskId) continue;
+        const [other] = await tx.select({id: tasks.id}).from(tasks).where(and(eq(tasks.id,ref),visibleTasksFilter(user)));
+        if (!other) throw new TaskError('the related task is no longer available', 409);
+      }
+      const moved = await tx.update(sessions).set({ taskId: targetTaskId, updatedAt: now }).where(and(
+        eq(sessions.id, sessionId), visibleSessionsFilter(user), expected ? eq(sessions.taskId, expected) : isNull(sessions.taskId),
+      )).returning({id:sessions.id});
+      if (!moved.length) throw new TaskError('the session has moved or is no longer available', 409);
+    } else if (version.action === 'task.created') {
+      throw new TaskError('the task creation entry has no prior task state', 409);
+    } else {
+      const parentId = typeof snapshot.parent_id === 'string' ? snapshot.parent_id : null;
+      const topicId = typeof snapshot.topic_id === 'string' ? snapshot.topic_id : null;
+      if (parentId) {
+        const [parent] = await tx.select({ id: tasks.id, topicId: tasks.topicId }).from(tasks).where(and(eq(tasks.id, parentId), visibleTasksFilter(user))).limit(1);
+        if (!parent) throw new TaskError('the selected version refers to a parent task that no longer exists', 409);
+        await assertAcyclic(tx, taskId, parentId);
+        if (parent.topicId !== topicId) throw new TaskError('the selected version has an invalid category for its parent task', 409);
+      }
+      if (topicId) {
+        const [topic] = await tx.select({ id: topics.id }).from(topics).where(and(eq(topics.id, topicId),visibleTopicsFilter(user))).limit(1);
+        if (!topic) throw new TaskError('the selected version refers to a category that no longer exists', 409);
+      }
+
+      await tx.update(tasks).set({
+        parentId,
+        topicId,
+        title: typeof snapshot.title === 'string' ? snapshot.title : current.title,
+        description: typeof snapshot.description === 'string' ? snapshot.description : null,
+        completed: snapshot.completed === true,
+        completedAt: typeof snapshot.completed_at === 'string' ? new Date(snapshot.completed_at) : null,
+        priority: typeof snapshot.priority === 'number' ? snapshot.priority : null,
+        expectedTurns: typeof snapshot.expected_turns === 'number' ? snapshot.expected_turns : null,
+        dueAt: typeof snapshot.due_at === 'string' ? new Date(snapshot.due_at) : null,
+        position: typeof snapshot.position === 'number' ? snapshot.position : current.position,
+        updatedAt: now,
+      }).where(eq(tasks.id, taskId));
+    }
+
+    const [recorded] = await tx.select({id:taskVersions.id}).from(taskVersions).where(and(
+      eq(taskVersions.taskId, taskId), eq(taskVersions.revertedVersionId, versionId), sql`task_versions.xmin = pg_current_xact_id()::xid`,
+    )).limit(1);
+    if (!recorded) throw new TaskError('this revert would make no change', 409);
+    await audit(tx, 'task.reverted', actor, { task_id: taskId, version_id: versionId }, now);
+    const [row] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
+    return row!;
   });
 }
 

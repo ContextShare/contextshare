@@ -55,6 +55,7 @@ function cleanTitle(session, isOpencode) {
 }
 
 async function main() {
+  await sql`SELECT set_config('pcp.actor', 'organization:backfill-tasks', false)`;
   const sessions = await sql`
     SELECT id, title, topic_id, project_id, external_key, principal, created_at
     FROM sessions

@@ -451,6 +451,8 @@ Permanently deletes ALL archived sessions and topics. Returns
 - DELETE `/tasks/:id/resources/:resourceId`
 - POST `/tasks/:id/sessions`
 - DELETE `/tasks/:id/sessions/:sessionId`
+- GET `/tasks/:id/versions` (owner or admin history; session-linked viewers receive an empty list)
+- POST `/tasks/:id/versions/:versionId/revert` with `{ "confirm": true }` after the user confirms the revert. Requires owner or admin and task write access. Stale session placement or unavailable references prevent restoration.
 
 ## Projects for agents and plugins (scoped manager)
 

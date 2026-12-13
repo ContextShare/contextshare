@@ -615,6 +615,8 @@ async function main() {
       if (!connections) await tx.unsafe(await readFile(join(__dirname, '../drizzle/031_connections.sql'), 'utf8'));
       const [devicesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '033_notification_devices'`;
       if (!devicesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/033_notification_devices.sql'), 'utf8'));
+      const [taskVersionsInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '034_task_versions'`;
+      if (!taskVersionsInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/034_task_versions.sql'), 'utf8'));
       const [writerLocksInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '035_session_writer_locks'`;
       if (!writerLocksInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/035_session_writer_locks.sql'), 'utf8'));
       const [contextInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '036_task_context'`;

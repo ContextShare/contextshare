@@ -69,6 +69,7 @@ function extractProject(title) {
 }
 
 async function main() {
+  await sql`SELECT set_config('pcp.actor', 'organization:organize-tasks', false)`;
   const sessions = await sql`SELECT id, title, external_key, task_id, topic_id, principal FROM sessions`;
   const topics = await sql`SELECT id, title FROM topics WHERE archived = false`;
   const topicId = new Map(topics.map((t) => [t.title, t.id]));

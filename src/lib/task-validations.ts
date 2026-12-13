@@ -60,3 +60,5 @@ export const boardNameSchema = z.object({
 export const linkTaskSessionSchema = z.object({
   session_id: z.string().min(1),
 });
+
+export const revertTaskVersionSchema = z.object({ confirm: z.literal(true) });

@@ -22,6 +22,7 @@ function descriptionFor(title) {
 }
 
 async function main() {
+  await sql`SELECT set_config('pcp.actor', 'organization:rename-tasks', false)`;
   const rows = await sql`SELECT task_id, title FROM sessions WHERE task_id IS NOT NULL`;
   let renamed = 0;
   for (const r of rows) {

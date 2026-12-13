@@ -199,6 +199,21 @@ export const taskProjects = pgTable('task_projects', {
   projectIdIdx: index('task_projects_project_id_idx').on(table.projectId),
 }));
 
+export const taskVersions = pgTable('task_versions', {
+  id: text('id').primaryKey(),
+  taskId: text('task_id').notNull(),
+  action: text('action').notNull(),
+  actor: text('actor').notNull(),
+  changedFieldsJson: jsonb('changed_fields_json').notNull().default({}),
+  beforeSnapshotJson: jsonb('before_snapshot_json'),
+  afterSnapshotJson: jsonb('after_snapshot_json'),
+  revertedVersionId: text('reverted_version_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  taskIdCreatedAtIdx: index('task_versions_task_id_created_at_idx').on(table.taskId, table.createdAt),
+  revertedVersionIdx: index('task_versions_reverted_version_id_idx').on(table.revertedVersionId),
+}));
+
 // Resources bound to a task: key docs, remote sources, or local dir paths.
 export const taskResources = pgTable('task_resources', {
   id: text('id').primaryKey(),

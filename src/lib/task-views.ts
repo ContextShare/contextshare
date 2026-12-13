@@ -4,10 +4,10 @@ import { visibleProjectsFilter } from '@/lib/project-access';
 import type { UiActor } from './ui-auth';
 import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm';
 import { db } from './db';
-import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, tasks, topics } from './schema';
+import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { boardIdFor, ensureBoard } from './task-store';
 import { assignedAgent } from './task-launch';
-import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir } from './task-types';
+import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
 
@@ -331,6 +331,27 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     });
   }
 
+  // Access through one linked session does not grant access to historical snapshots.
+  const versionRows = !actor.isAdmin && row.ownerUserId !== actor.userId ? [] : await db.select().from(taskVersions)
+    .where(and(eq(taskVersions.taskId, id), actor.isAdmin ? undefined : sql`(
+      ${taskVersions.changedFieldsJson}->'session_id' IS NULL OR
+      ${taskVersions.changedFieldsJson} #>> '{session_id,after}' IN (
+        ${db.select({id:sessions.id}).from(sessions).where(visibleSessionsFilter(actor))}
+      )
+    )`))
+    .orderBy(desc(taskVersions.createdAt), desc(taskVersions.id));
+  const versions: TaskVersion[] = versionRows.map((version) => ({
+    id: version.id,
+    task_id: version.taskId,
+    action: version.action,
+    actor: version.actor,
+    changed_fields: (version.changedFieldsJson ?? {}) as TaskVersion['changed_fields'],
+    before_snapshot: (version.beforeSnapshotJson ?? null) as TaskVersion['before_snapshot'],
+    after_snapshot: (version.afterSnapshotJson ?? null) as TaskVersion['after_snapshot'],
+    reverted_version_id: version.revertedVersionId,
+    created_at: version.createdAt.toISOString(),
+  }));
+
   const resourceRows = await db.select().from(taskResources).where(eq(taskResources.taskId, id)).orderBy(desc(taskResources.createdAt));
   const resources = resourceRows.map((r) => ({
     id: r.id,
@@ -341,7 +362,7 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     created_at: r.createdAt.toISOString(),
   }));
 
-  return { task, categories, projects: projectResult.list, sessions: sessionsOut, resources };
+  return { task, categories, projects: projectResult.list, sessions: sessionsOut, resources, versions };
 }
 
 async function projectNameFor(projectId: string): Promise<string | null> {
