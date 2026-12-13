@@ -198,9 +198,23 @@ describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (da
     } })).body.session_id).toBe(wxHome);
 
     // Telegram owner (same OpenClaw key, next turn) sees the WeChat turn.
-    await grant(openclaw, { session_key: 'agent:main:direct:owner', principal: 'telegram:111', chat: 'direct' });
+    const tg = await grant(openclaw, { session_key: 'agent:main:direct:owner', principal: 'telegram:111', chat: 'direct' });
     const fromTg = await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:direct:owner', query: 'kestrel' } });
     expect(fromTg.body.results.map((r: { session_id: string }) => r.session_id)).toEqual([wxHome]);
+
+    // The shared OpenClaw routing key must not make the two receipts collide.
+    const tgHome = tg.body.session_id as string;
+    expect(tgHome).not.toBe(wxHome);
+    for (const duplicate of [false, true]) {
+      const synced = await call('sync', 'POST', { bearer: openclaw, body: {
+        session_key: 'agent:main:direct:owner', external_key: 'tg-owner-turn', messages: [{ role: 'user', content: 'telegram owner turn' }],
+      } });
+      expect(synced.status).toBe(200);
+      expect(synced.body).toMatchObject({ session_id: tgHome, duplicate });
+    }
+    const receipts = await lib.db.execute(lib.sql`SELECT session_id FROM sync_receipts
+      WHERE session_id IN (${wxHome}, ${tgHome}) AND state = 'synced'`);
+    expect(receipts).toHaveLength(2);
 
     // Any other openclaw-weixin principal is an ordinary unlinked sender.
     const stranger = await grant(openclaw, { session_key: 'agent:main:direct:bbb', principal: 'openclaw-weixin:bbb', chat: 'direct' });
