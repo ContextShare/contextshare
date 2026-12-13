@@ -999,3 +999,23 @@ This does not bypass task-context policies or their separate depth limit.
 
 `GET /api/v1/sessions` includes `parent_session_id`, the immediate PCP session
 ID or null when missing, pending or invisible. No native parent key is returned.
+
+### Delegated assignments
+
+A fresh worker start with `parent_native_id` reserves its own task. If the
+parent has not registered yet, the same task is attached when the edge resolves.
+Adding a parent hint to a pre-existing thread records lineage only.
+
+`POST /api/v1/plugin/delegations/complete` accepts the **parent's** `native_id`,
+optional `adapter`, active `run_id`, `action: "assignment_completed"`, the
+worker's `child_session_id` and `task_id` from lifecycle start, a stable UUID
+`completion_id`, and `completed_at` (original ISO timestamp with timezone).
+Only send this for a successful assignment. End, failure and disconnect are
+not completion. A successful response has `replayed: false` and `archived`
+(number of delegated task/session pairs). Retry with the original ID and time:
+`replayed: true` makes no changes, even after reopening. Wrong creator or
+assignment returns 403; stale work or a changed placement returns 409.
+
+An archived delegated worker can renew its lease and sync late messages.
+Only a newly appended user, assistant or tool message with `provider_timestamp`
+after archival restores its session and the applicable task path.

@@ -214,3 +214,9 @@ connection/account validity and the active run. Context tokens cannot write and
 are never returned in model-visible hook output. Group/foreign/unowned sources
 are excluded. SQL INSERT guards fence legacy transcript ingestion on managed
 sessions. Revocation cannot erase context already delivered to an agent.
+
+Delegation completion requires the creating session's active writer lease on
+the original account upload connection. The server checks recorded creator,
+owner, session-to-task pairs and current placement. Only verified delegation
+edges participate in recursive archival. Context readers, other workers and
+manual task membership confer no completion permission.

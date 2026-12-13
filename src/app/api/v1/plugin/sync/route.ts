@@ -6,10 +6,9 @@ import { db } from '@/lib/db';
 import { sessions, messageSyncKeys, messages, pluginInstances } from '@/lib/schema';
 import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
-import { mergeSessionMessages } from '@/lib/sync-store';
+import { mergeDelegatedRecording, recordingSession } from '@/lib/delegation-recording';
 import { lastImportOrdinal } from '@/lib/import-receipts';
 import { mergeMessagesSchema } from '@/lib/project-validations';
-import { resolveLifecycleSession } from '@/lib/session-lifecycle';
 import { verifySessionWriterLock, LifecycleError } from '@/lib/session-writer-lock';
 import { upsertSyncReceipt, syncReceiptJson } from '@/lib/sync-receipts';
 
@@ -33,7 +32,7 @@ export async function POST(request: NextRequest) {
   if (!instance.scopeSessionId && !b.native_id) return pluginError('NATIVE_ID_REQUIRED', 400);
   if (b.session_id && b.session_id !== instance.scopeSessionId) return pluginError('SESSION_OUTSIDE_CONNECTION_SCOPE', 403);
   try { return await db.transaction(async (tx) => {
-    const session = await resolveLifecycleSession(tx, instance, b, true);
+    const session = await recordingSession(tx, instance, b, true);
     await verifySessionWriterLock(tx, session.id, b.run_id, `plugin:${instance.id}`);
     const key = session.externalKey || session.id;
     const recorded = await tx.select().from(messages).where(eq(messages.sessionId, session.id));
@@ -54,7 +53,7 @@ export async function POST(request: NextRequest) {
         state:'conflict',lastError:'MESSAGE_ID_CONTENT_CONFLICT'},tx);
       return pluginError('MESSAGE_ID_CONTENT_CONFLICT',409);
     }
-    const merged = await mergeSessionMessages(session.id, b.messages, instance.deviceId, `plugin:${instance.id}`, new Date(), tx);
+    const merged = await mergeDelegatedRecording(tx,instance,session,b.messages);
     if (!merged.ok) return pluginError(merged.code, merged.status);
     let verified = false;
     if (b.expected_ids) {

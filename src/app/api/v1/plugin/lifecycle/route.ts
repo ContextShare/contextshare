@@ -4,7 +4,8 @@ import { db } from '@/lib/db';
 import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
 import { boundedText } from '@/lib/bounded-body';
-import { resolveLifecycleSession, updateLifecycleMetadata } from '@/lib/session-lifecycle';
+import { updateLifecycleMetadata } from '@/lib/session-lifecycle';
+import { recordingSession } from '@/lib/delegation-recording';
 import { acquireInTransaction, heartbeatSessionWriterLock, releaseSessionWriterLock, LifecycleError } from '@/lib/session-writer-lock';
 import { logError } from '@/lib/logging';
 export const dynamic = 'force-dynamic';
@@ -28,13 +29,13 @@ export async function POST(request: NextRequest) {
   if (b.action !== 'end' && !pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED',409);
   try {
     return await db.transaction(async tx=>{
-      const session=await resolveLifecycleSession(tx,instance,b,b.action==='start',b.action==='end');
+      const session=await recordingSession(tx,instance,b,b.action==='start',b.action==='end');
       if (b.action==='end') {
         await releaseSessionWriterLock(tx,session.id,b.run_id,owner);
         return NextResponse.json({session_id:session.id,released:true},{headers:{'Cache-Control':'no-store'}});
       }
       const lease=b.action==='start' ? await acquireInTransaction(tx,session.id,b.run_id,owner) : await heartbeatSessionWriterLock(tx,session.id,b.run_id,owner);
-      const updated=await updateLifecycleMetadata(tx,session.id,b,owner);
+      const updated=session.archived ? session : await updateLifecycleMetadata(tx,session.id,b,owner);
       return NextResponse.json({session_id:session.id,task_id:updated.taskId,external_key:session.externalKey,title:updated.title,summary:updated.contextSummary,lease}, {headers:{'Cache-Control':'no-store'}});
     });
   } catch(error) {

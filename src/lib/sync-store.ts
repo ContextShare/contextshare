@@ -1,5 +1,5 @@
 import { lastImportOrdinal, receiptIndex } from './import-receipts';
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db';
 import { importReceipts, events, mergeTasks, messages, messageSyncKeys, projects, sessions, syncConflicts } from './schema';
 import { createId } from './auth';
@@ -171,7 +171,16 @@ export async function mergeSessionMessages(sessionId: string, incoming: MergeMes
   const merge = async (tx: Tx) => {
     const [session] = await tx.select({ id: sessions.id, topicId: sessions.topicId, archived: sessions.archived }).from(sessions).where(eq(sessions.id, sessionId)).limit(1).for('update');
     if (!session) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to merge messages: session sync / session lookup - session not found' };
-    if (session.archived) return { ok: false as const, status: 409, code: 'SESSION_ARCHIVED', error: 'Unable to merge messages: session sync / session lookup - the session is archived' };
+    // Only the writer-fenced delegation transaction can ingest late events
+    // without first reopening the session and invalidating context grants.
+    if (session.archived) {
+      const [worker] = transaction ? await tx.execute(sql`
+        SELECT 1 FROM task_delegations d JOIN session_writer_locks w ON w.session_id=d.child_id
+        WHERE d.child_id=${session.id} AND d.archived_at IS NOT NULL AND w.expires_at>clock_timestamp()
+          AND w.run_id=current_setting('pcp.writer_run',true)
+          AND w.owner_key=current_setting('pcp.writer_owner',true) AND w.owner_key=${actor}`) : [];
+      if (!worker) return { ok: false as const, status: 409, code: 'SESSION_ARCHIVED', error: 'Unable to merge messages: session sync / session lookup - the session is archived' };
+    }
     const ids = incoming.map((m) => m.external_id);
     const existing = ids.length
       ? await tx.select({ id: messages.externalMessageId }).from(messages).where(and(eq(messages.sessionId, session.id), inArray(messages.externalMessageId, ids)))

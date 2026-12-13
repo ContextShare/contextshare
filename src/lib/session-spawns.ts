@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { Connection } from './plugin-auth';
 import { LifecycleError, type LifecycleTx } from './session-writer-lock';
+import { captureDelegation, resolveDelegations } from './task-delegations';
 
 // Called inside the owner-serialized registration transaction. A child can
 // arrive first (e.g. its parent is waiting for a title). Keep the native hint
@@ -14,13 +15,14 @@ export async function recordSpawn(tx: LifecycleTx, instance: Connection, id: str
     if (!existing) {
       await tx.execute(sql`INSERT INTO session_spawns(child_id,instance_id,parent_key)
         VALUES (${id},${instance.id},${parentKey})`);
+      await captureDelegation(tx, instance, id, key);
     }
   }
 
   // Resolve waiting children first. If this launch itself points back to a
   // descendant, the second ancestry check rolls back the entire start.
   for (const candidate of [key, ...(parentKey ? [parentKey] : [])]) {
-    const [result] = await tx.execute<{cycle:boolean}>(sql`
+    const [result] = await tx.execute<{cycle:boolean; children:string[]}>(sql`
       WITH RECURSIVE pending AS (
         SELECT e.child_id, p.id AS parent_id FROM session_spawns e
         JOIN connection_sessions pc ON pc.instance_id=e.instance_id AND pc.local_key=e.parent_key
@@ -38,7 +40,10 @@ export async function recordSpawn(tx: LifecycleTx, instance: Connection, id: str
       ), linked AS (
         UPDATE session_spawns s SET parent_id=p.parent_id FROM pending p
         WHERE s.child_id=p.child_id AND NOT EXISTS (SELECT FROM ancestors WHERE id=p.child_id)
-      ) SELECT EXISTS(SELECT FROM pending JOIN ancestors ON child_id=id) AS cycle`);
+        RETURNING s.child_id
+      ) SELECT EXISTS(SELECT FROM pending JOIN ancestors ON child_id=id) AS cycle,
+          ARRAY(SELECT child_id FROM linked) AS children`);
     if (result.cycle) throw new LifecycleError('SESSION_PARENT_CYCLE');
+    if (result.children.length) await resolveDelegations(tx, instance, result.children);
   }
 }
