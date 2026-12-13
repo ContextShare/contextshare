@@ -1,13 +1,13 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createId } from './auth';
 import { connectionSessions, sessions, tasks, events } from './schema';
 import { agentTaskTitle } from './agent-task-title';
 import { uniqueSessionTitle } from './session-store';
-import { authorizeConnectionSession, type Connection } from './plugin-auth';
+import { accountDevice, authorizeConnectionSession, type Connection } from './plugin-auth';
 import { LifecycleError, type LifecycleTx, lockSession } from './session-writer-lock';
 
 import { launchParent, type LaunchHints } from './launch-parent';
-import { accountDevice } from './plugin-auth';
+import { resolveBinding } from './session-binding';
 import { resumeParent, recordContinuation } from './session-continuation';
 import { recordSpawn } from './session-spawns';
 import { launchTarget } from './task-launch';
@@ -23,35 +23,37 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   if (body.session_id && body.session_id !== instance.scopeSessionId) throw new LifecycleError('SESSION_OUTSIDE_CONNECTION_SCOPE',403);
   const provider=body.adapter ?? 'codex';
   if (body.native_id && (provider==='opencode')!==body.native_id.startsWith('ses_')) throw new LifecycleError('INVALID_NATIVE_ID',400);
-  const key = `${instance.deviceId}:${provider}:${body.native_id}`;
   if (body.parent_native_id && !accountDevice(instance)) throw new LifecycleError('SESSION_OUTSIDE_CONNECTION_SCOPE',403);
   // Serialize graph changes before taking individual writer/session locks.
   const registering = create && accountDevice(instance) && ('action' in body || !!body.parent_native_id);
   if (registering) await tx.execute(sql`SELECT pg_advisory_xact_lock(40,hashtext(${instance.ownerUserId}))`);
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
-  const [binding] = await tx.select().from(connectionSessions).where(and(eq(connectionSessions.instanceId,instance.id),eq(connectionSessions.localKey,key),eq(connectionSessions.purpose,'upload'))).limit(1);
-  const target = instance.scopeSessionId || binding?.sessionId;
-  let [session] = await tx.select().from(sessions).where(target ? eq(sessions.id,target) : eq(sessions.externalKey,key)).for('update');
-  if (body.launch_ticket && (session || target)) throw new LifecycleError('FRESH_SESSION_REQUIRED');
+  const binding = await resolveBinding(tx,instance,provider,body.native_id,create);
+  const key = binding.key;
+  let session = binding.session;
+  if (body.launch_ticket && (session || !key)) throw new LifecycleError('FRESH_SESSION_REQUIRED');
   if (body.resume_from && session) {
-    const [same] = await tx.execute(sql`SELECT 1 FROM session_continuations c JOIN sessions s ON s.id=c.source_id
+    // Prior releases created child tasks. Keep those links retryable in place.
+    const [same] = await tx.execute<{parent_id:string}>(sql`SELECT c.parent_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
       JOIN tasks t ON t.id=${session.taskId} JOIN tasks p ON p.id=c.parent_id
       WHERE c.destination_id=${session.id} AND c.source_id=${body.resume_from} AND c.owner_user_id=${instance.ownerUserId}
       AND p.owner_user_id=c.owner_user_id AND t.owner_user_id=c.owner_user_id AND s.owner_user_id=c.owner_user_id
-      AND t.parent_id=c.parent_id AND s.task_id=c.parent_id AND NOT s.archived AND s.class<>'group'`);
+      AND (t.id=c.parent_id OR t.parent_id=c.parent_id) AND s.task_id=c.parent_id AND NOT s.archived AND s.class<>'group'
+      FOR SHARE OF s,t,p`);
     if (!accountDevice(instance) || !same || session.externalKey!==key) throw new LifecycleError('FRESH_SESSION_REQUIRED');
+    if (body.expected_parent && body.expected_parent!==same.parent_id) throw new LifecycleError('SOURCE_TASK_CHANGED');
   }
-  if (!session && !target && create) {
+  if (!session && key && create) {
     const source = body.resume_from ? await resumeParent(tx,instance,body.resume_from,body.expected_parent) : undefined;
     const launch = body.launch_ticket ? await launchTarget(tx,instance,body.launch_ticket,true) : undefined;
     const requested = launch?.task.title ?? agentTaskTitle(body.title, body.summary) ?? (source && `Continue ${source.title.slice(0,90)}`);
     if (!requested) throw new LifecycleError('TASK_TITLE_REQUIRED', 422);
-    const taskId = launch?.task.id ?? createId('tsk'), id = createId('ses');
+    const existingTask = launch?.task ?? source;
+    const taskId = existingTask?.id ?? createId('tsk'), id = createId('ses');
     const title = await uniqueSessionTitle(tx, requested, { pairedTaskId: taskId });
     const common = {title, generatedTitle:title, externalKey:key, ownerUserId:instance.ownerUserId};
-    const parentId=launch ? launch.task.parentId : source?.id ?? await launchParent(tx,instance,body);
-    if (!launch) await tx.insert(tasks).values({id:taskId,parentId,...common});
-    [session] = await tx.insert(sessions).values({id,taskId,...common,topicId:launch?.task.topicId,projectId:launch?.project?.id,
+    const parentId=existingTask ? existingTask.parentId : await launchParent(tx,instance,body);
+    if (!existingTask) await tx.insert(tasks).values({id:taskId,parentId,...common});
+    [session] = await tx.insert(sessions).values({id,taskId,...common,topicId:existingTask?.topicId,projectId:launch?.project?.id,
       contextTitle:title,sessionClass:'trusted',agentName:provider,deviceId:instance.deviceId}).returning();
     await tx.insert(connectionSessions).values({instanceId:instance.id,sessionId:id,purpose:'upload',localKey:key});
     if (source && body.resume_from) await recordContinuation(tx,instance,id,body.resume_from,source.id);
@@ -59,7 +61,12 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   }
   if (!session || !await authorizeConnectionSession(instance,session,'upload',tx)) throw new LifecycleError('SESSION_OUTSIDE_CONNECTION_SCOPE',403);
   if (!ending && session.mode === 'locked') throw new LifecycleError('SESSION_READ_ONLY');
-  if (registering && session.externalKey === key) {
+  if (registering && key && session.externalKey === key) {
+    if (body.parent_native_id) {
+      const [continued] = await tx.execute(sql`SELECT 1 FROM session_continuations WHERE destination_id=${session.id}`);
+      if (continued) throw new LifecycleError('SESSION_PARENT_CONFLICT');
+    }
+    // A continuation may itself have pending children, but is never a spawn.
     const parentKey = body.parent_native_id && `${instance.deviceId}:${provider}:${body.parent_native_id}`;
     await recordSpawn(tx,instance,session.id,key,parentKey);
   }

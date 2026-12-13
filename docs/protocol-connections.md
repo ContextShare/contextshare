@@ -9,6 +9,10 @@ On `POST /api/v1/plugin/lifecycle` use `action: start`, `native_id`, `run_id`,
 project or native parent hints. A changed parent or reused thread returns 409;
 inaccessible sources return 404. The authenticated device may read its owner's
 active non-group sessions. It gets upload authority only for the new destination.
+New continuations use a fresh native thread on the original task. A retry of
+a historical child-task continuation preserves that placement. Reusing a
+native thread on another device for the same account and agent returns 409.
+When sharing is restricted, only the selected source is available for resume.
 Request a new context grant each turn. `GET /api/v1/agent/context` includes
 `continuation` with source and parent IDs, revision, sync state and recent turns.
 

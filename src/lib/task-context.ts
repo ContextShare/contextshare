@@ -31,15 +31,17 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   const boundary = lineage.findIndex(t => byTask.has(t.id));
   const policy = boundary < 0 ? undefined : byTask.get(lineage[boundary].id);
   const shared = policy ? policy.enabled && policy.instance_ids.includes(instance.id) : accountDevice(instance);
-  const [link]=accountDevice(instance) && lineage[1] ? await db.execute<{source_id:string}>(sql`
-    SELECT c.source_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
-    WHERE c.destination_id=${homeId} AND c.owner_user_id=${instance.ownerUserId} AND c.parent_id=${lineage[1].id}
+  const [link]=accountDevice(instance) ? await db.execute<{source_id:string;parent_id:string}>(sql`
+    SELECT c.source_id,c.parent_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
+    WHERE c.destination_id=${homeId} AND c.owner_user_id=${instance.ownerUserId}
+      AND c.parent_id IN (${lineage[0].id},${lineage[1]?.id ?? null})
       AND s.task_id=c.parent_id AND s.owner_user_id=c.owner_user_id AND NOT s.archived AND s.class<>'group'`) : [];
   if(!shared && !link) return null;
   const task = lineage[0];
   const sharedPath = shared ? lineage.slice(0, boundary < 0 ? lineage.length : boundary + 1) : [];
-  // A continuation independently permits the parent brief and its selected source.
-  const ancestors = link && sharedPath.length < 2 ? lineage.slice(0,2) : sharedPath;
+  // Only historical child-task continuations need the parent brief.
+  const depth = link ? (link.parent_id === task.id ? 1 : 2) : 0;
+  const ancestors = sharedPath.length < depth ? lineage.slice(0,depth) : sharedPath;
   const siblings = sharedPath.length > 1
     ? owned.filter(t => t.parentId === task.parentId && t.id !== task.id && !byTask.has(t.id))
     : [];
@@ -50,7 +52,7 @@ export async function contextScope(instance: Connection, homeId: string, run: st
     .where(and(inArray(sessions.taskId,related.map(t=>t.id)),eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),ne(sessions.sessionClass,'group'))).orderBy(sessions.id);
   const sharedIds = new Set([...sharedPath,...siblings].map(t => t.id));
   const sources = candidates.filter(s => s.id === link?.source_id || (s.task_id && sharedIds.has(s.task_id)));
-  const resume=sources.find(s=>s.id===link?.source_id && s.task_id===lineage[1]?.id);
+  const resume=sources.find(s=>s.id===link?.source_id && s.task_id===link?.parent_id);
   if(!shared && !resume) return null;
   const scopeHash=contextHash(JSON.stringify([policy?.task_id,policy?.revision,resume?.id,home.taskId,related.map(t=>[t.id,t.parentId]).sort(),sources.map(s=>[s.id,s.task_id])]));
   return {home,policy,resume,ancestors,siblings,sources,scopeHash,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
