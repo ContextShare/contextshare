@@ -57,6 +57,10 @@ Run this checklist before declaring any modification round complete.
 
 Append what this round actually did below:
 
+- 2026-12-12 - Board-to-local Codex launch (v0.4.26): owner/device-bound
+  tickets, direct task registration, loopback detection, and launch controls.
+  Added PostgreSQL race, replay, CSRF, and adapter regression tests.
+
 - 2026-11-05 - Projects across machines, sync conflict policy, UI fixes (v0.2.2)
   - Root cause of the unusable token dialog: `ScopedTokenManager` rendered inside
     the sticky nav whose `backdrop-blur` made it the containing block for the
