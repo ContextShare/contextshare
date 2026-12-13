@@ -3,6 +3,30 @@
 For the next design, see [Task-centric agent collaboration](plans/task-centric-collaboration.md).
 The guide below describes the current implementation.
 
+## Start Codex from the sprint board
+
+On a Linux desktop with a paired PCP Codex plugin, sync enabled, Node 18.19+
+and `x-terminal-emulator`, run the companion from this checkout:
+
+```sh
+node adapters/codex/bin/pcp-launcher.mjs "$PWD"
+```
+
+Pass additional trusted Git checkout directories as arguments. The launcher
+matches the primary project to a local Git origin. Unmatched tasks open in a
+private task directory. Keep the command running in your desktop session.
+The Codex CLI must support app-server thread creation and item injection.
+Windows requires `codex.exe` and Windows Terminal (`wt.exe`); experimental.
+
+Open **Projects**, allow local network access if prompted and select the play
+icon on an unassigned task, or **Start local Codex** in its details. This opens
+a new interactive thread attached to the task. It sends no model prompt.
+If the terminal fails, reopen the named thread in Codex. The helper accepts
+requests only from the configured PCP origin on `127.0.0.1:17643`. Stop it
+to disable detection. No inbound LAN port or browser-stored plugin token is needed.
+
+## Overview
+
 PCP is a Vercel + Neon Postgres web app for scoped AI session recording.
 Humans create topics and sessions; AI agents record messages into assigned
 sessions using only a recording URL + access token.

@@ -35,7 +35,7 @@ export async function metadata(cfg,hook) {
 
 /** Persist the run before network I/O: retries keep their identity. A new actual
  * session after a completed end gets a new run; Stop and compaction keep it. */
-export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWriter=writerIsLive,git,recover}={}) {
+export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWriter=writerIsLive,git,recover,launchTicket}={}) {
   const id=hook.session_id;if(!validId(id))throw Error('INVALID_SESSION_ID');
   return locked(join(cfg.stateDir,'lifecycle',`${id}.lock`),async()=>{
     const file=lifecycleFile(cfg,id);
@@ -70,6 +70,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       state.recovered=true;
       await track(cfg,hook);
     }
+    // A failed or interrupted browser handoff must never retry as a normal
+    // create. Older companion watchers already skip blocked runs.
+    if(launchTicket)state.status='blocked';
     if(!checkChanges)await atomic(file,JSON.stringify(state));
     if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
     try {
@@ -92,11 +95,12 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
         const receipt=await json(join(cfg.stateDir,'receipts',`${id}.json`),null);
         if (receipt?.instance_id!==cfg.instanceId || receipt?.baseUrl!==cfg.baseUrl) return {...state,needsTitle:true};
       }
-      const launch=state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
+      const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
       await atomic(file,JSON.stringify(state));
+      if(launchTicket)await track(cfg,current);
       if(current.transcript_path) {
         const receipt=await syncTranscript(cfg,current,request,{...state,force:state.status==='closing'});
         if(!receipt)throw Error('FINAL_SYNC_NOT_CONFIRMED');

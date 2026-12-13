@@ -13,6 +13,7 @@ import { resumeDetails } from '@/components/session-resume';
 import { progressLabel } from '@/lib/task-types';
 import type { TaskDetail, TaskVersion } from '@/lib/task-types';
 import { SessionsTable } from './sessions-table';
+import { StartLocalSession, useLaunchRefresh } from '../start-local-session';
 import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
@@ -60,6 +61,8 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
       setError(diagnosticMessage({ consequence: 'Unable to load task', moduleProcess: 'task detail view / detail request', cause: errorCause(err) }));
     }
   }, [id]);
+
+  const launchNotice=useLaunchRefresh(load,id);
 
   useEffect(() => {
     let cancelled = false;
@@ -346,7 +349,11 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
           </section>
 
           <section>
-            <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions ({detail.sessions.length})</h2>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions ({detail.sessions.length})</h2>
+              <StartLocalSession task={task} key={task.id} />
+              {launchNotice && <span role="alert" className="text-xs text-amber-700 dark:text-amber-400">{launchNotice}</span>}
+            </div>
             <SessionsTable sessions={detail.sessions} onUnlink={unlinkSession} onGenerateLink={generateLink} onCopyResume={copyResume} busy={busy} />
             <div className="mt-3">
               <LinkSessionPanel onLink={linkSession} busy={busy} />

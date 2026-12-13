@@ -7,6 +7,7 @@ import type { DragEvent, MouseEvent } from 'react';
 import { CalendarDays, CheckCircle2, ChevronRight, Circle, Clock, MessageSquare, Pencil } from 'lucide-react';
 import { progressLabel } from '@/lib/task-types';
 import { LiveTime } from '@/components/live-time';
+import { StartLocalSession } from '../start-local-session';
 import { dueDateInput, toDueIso } from './time';
 import { boardGrid, CellMenu } from './board-columns';
 import { ProjectTagInput } from './project-tag-input';
@@ -127,6 +128,7 @@ export function TaskRow(props: TaskRowProps) {
             <button onClick={(e) => { stop(e); props.onOpen(task); }} className={`min-w-0 flex-1 truncate text-left text-sm font-medium hover:underline ${titleClass}`} type="button">
               <PresenceLight task state={lights.tasks[task.id]} />{task.title}
             </button>
+            <StartLocalSession task={task} compact />
             <button
               className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 hover:text-slate-600 group-hover:opacity-100 dark:hover:text-slate-300"
               onClick={(e) => {
