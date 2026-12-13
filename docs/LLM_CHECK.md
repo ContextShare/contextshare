@@ -792,3 +792,11 @@ Append what this round actually did below:
   tests with PostgreSQL and 37 Codex adapter tests passed. Windows also
   passed the launcher tests. Its filesystem cannot reproduce the operator
   CLI suite's POSIX mode assertion.
+
+### December 13, 2026 — Browser fallback (0.4.29)
+
+- Live verification showed that the browser can lack a device match even
+  when the local launcher responds. Prefer the desktop link over the web
+  viewer for an import with no copy option unless another host is detected.
+- All 36 targeted tests, typecheck, production build, and the disposable
+  task detail HTTP check passed.
