@@ -73,6 +73,8 @@ export interface TaskSession {
   health: 'healthy' | 'stale' | 'drift';
   run_count: number;
   hosted_machine: string | null;
+  codex_thread_id: string | null;
+  can_copy_resume: boolean;
   agent_name: string | null;
   last_updated: string | null;
   project_id: string | null;

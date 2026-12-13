@@ -270,6 +270,9 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
       title: sessions.title,
       context_title: sessions.contextTitle,
       external_key: sessions.externalKey,
+      owner: sessions.ownerUserId,
+      archived: sessions.archived,
+      sessionClass: sessions.sessionClass,
       last_message_at: sessions.lastMessageAt,
       project_id: sessions.projectId,
       agent_name: sessions.agentName,
@@ -297,6 +300,14 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     ]);
     const hostedMachine = s.device_id ?? asString(latest.metadata.device_id) ?? asString(latest.source.device_id) ?? asString(latest.metadata.merged_from_device) ?? asString(latest.metadata.machine);
     const agentName = s.agent_name ?? asString(latest.metadata.agent_name) ?? asString(latest.source.agent_name) ?? latest.provider;
+    const active = !s.archived && s.sessionClass !== 'group';
+    const owned = actor.kind === 'user' && s.owner === actor.userId;
+    // Older imports may have a native thread but no PCP owner. A desktop link
+    // grants no access to the server-side continuation API.
+    const legacy = actor.kind === 'user' && actor.isAdmin && !s.owner && s.sessionClass === 'unattributed';
+    const key = s.external_key?.match(/^([^:]+):codex:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i);
+    const native = active && (owned || legacy) && agentName === 'codex' && key && key[1] === hostedMachine
+      ? key[2].toLowerCase() : null;
     sessionsOut.push({
       id: s.id,
       title: s.title,
@@ -305,6 +316,8 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
       health: healthFor({ projectId: s.project_id, lastMessageAt: s.last_message_at }, primaryProjectId),
       run_count: Number(run[0]?.n ?? 0),
       hosted_machine: hostedMachine,
+      codex_thread_id: native,
+      can_copy_resume: active && owned && row.ownerUserId === actor.userId,
       agent_name: agentName,
       last_updated: s.last_message_at ? s.last_message_at.toISOString() : null,
       project_id: s.project_id,

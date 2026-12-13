@@ -75,7 +75,10 @@ export async function main(roots) {
       throw Object.assign(Error(),{code:'SYNC_DISABLED'});
     return {...cfg,instanceId:s.instance_id,deviceId:s.device_id};
   }
-  const server=launcherServer(base,async()=>({agent:'codex',instance_id:(await local()).instanceId}),async ticket=>{
+  const server=launcherServer(base,async()=>{
+    const {instanceId,deviceId}=await local();
+    return {agent:'codex',instance_id:instanceId,device_id:deviceId};
+  },async ticket=>{
     const cfg=await local();
     const task=await call(cfg,'task-launch',{ticket},fetch,8000);
     const dir=workspaces.get(task.project_key);
