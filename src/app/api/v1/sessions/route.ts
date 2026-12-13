@@ -2,6 +2,7 @@ import { authorizeTopic } from '@/lib/board-access';
 import { NextResponse, NextRequest } from 'next/server';
 import { authenticateUi } from '@/lib/ui-auth';
 import { visibleSessionsFilter } from '@/lib/session-access';
+import { codexNativeSessionId } from '@/lib/session-launch';
 import { db } from '@/lib/db';
 import { topics, sessions, events, sessionSpawns } from '@/lib/schema';
 import { createId } from '@/lib/auth';
@@ -33,6 +34,7 @@ export async function GET(request: NextRequest) {
         project_id: sessions.projectId,
         device_id: sessions.deviceId,
         agent_name: sessions.agentName,
+        external_key: sessions.externalKey,
         title: sessions.title,
         public: sessions.public,
         mode: sessions.mode,
@@ -50,10 +52,12 @@ export async function GET(request: NextRequest) {
       .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt));
 
     const visible = new Set(allSessions.map(s => s.id));
-    for (const session of allSessions) {
-      if (session.parent_session_id && !visible.has(session.parent_session_id)) session.parent_session_id = null;
-    }
-    return NextResponse.json({ sessions: allSessions });
+    const rows = allSessions.map(({ external_key, ...session }) => ({
+      ...session,
+      parent_session_id: session.parent_session_id && visible.has(session.parent_session_id) ? session.parent_session_id : null,
+      codex_thread_id: codexNativeSessionId(authResult.actor, { ...session, external_key }),
+    }));
+    return NextResponse.json({ sessions: rows });
   } catch (error) {
     logError({
       consequence: 'Unable to list sessions',

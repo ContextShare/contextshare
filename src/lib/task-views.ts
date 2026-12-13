@@ -7,6 +7,7 @@ import { db } from './db';
 import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { boardIdFor, ensureBoard } from './task-store';
 import { assignedAgent } from './task-launch';
+import { codexNativeSessionId } from './session-launch';
 import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
@@ -302,12 +303,8 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     const agentName = s.agent_name ?? asString(latest.metadata.agent_name) ?? asString(latest.source.agent_name) ?? latest.provider;
     const active = !s.archived && s.sessionClass !== 'group';
     const owned = actor.kind === 'user' && s.owner === actor.userId;
-    // Older imports may have a native thread but no PCP owner. A desktop link
-    // grants no access to the server-side continuation API.
-    const legacy = actor.kind === 'user' && actor.isAdmin && !s.owner && s.sessionClass === 'unattributed';
-    const key = s.external_key?.match(/^([^:]+):codex:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i);
-    const native = active && (owned || legacy) && agentName === 'codex' && key && key[1] === hostedMachine
-      ? key[2].toLowerCase() : null;
+    const native = codexNativeSessionId(actor, { external_key: s.external_key, owner_user_id: s.owner,
+      class: s.sessionClass, archived: s.archived, agent_name: agentName, device_id: hostedMachine });
     sessionsOut.push({
       id: s.id,
       title: s.title,
