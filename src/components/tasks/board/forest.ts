@@ -21,6 +21,20 @@ export function buildForest(tasks: TaskItem[]): Forest {
   return { roots, children };
 }
 
+/** A collapsed row represents its entire branch, regardless of nested expansion state. */
+export function visibleSessionCount(task: TaskItem, children: Forest['children'], collapsed: boolean): number {
+  if (!collapsed || !children.has(task.id)) return task.session_count;
+
+  let count = 0;
+  const stack = [task];
+  while (stack.length) {
+    const current = stack.pop()!;
+    count += current.session_count;
+    for (const child of children.get(current.id) ?? []) stack.push(child);
+  }
+  return count;
+}
+
 /** A branch stays on the active board while any descendant is open. */
 export function splitBranches(tasks:TaskItem[]) {
   const {roots,children}=buildForest(tasks);

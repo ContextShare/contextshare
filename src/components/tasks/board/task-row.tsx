@@ -28,7 +28,7 @@ function stop(e: MouseEvent) {
 /** One task row with inline edit controls, selection highlight and native drag & drop. */
 export function TaskRow(props: TaskRowProps) {
   const lights = useLights();
-  const { task, depth, hasChildren, collapsed, selected, projects, draggedId } = props;
+  const { task, depth, hasChildren, collapsed, sessionCount, selected, projects, draggedId } = props;
   const [editing, setEditing] = useState<'title' | 'due' | null>(null);
   const [editingPriority, setEditingPriority] = useState(false);
   const [draft, setDraft] = useState('');
@@ -219,9 +219,12 @@ export function TaskRow(props: TaskRowProps) {
         {progressLabel(task) || '—'}
       </span>
 
-      <span className="inline-flex items-center justify-center gap-1 text-xs text-slate-400 dark:text-slate-500" title={`${task.session_count} bound session${task.session_count === 1 ? '' : 's'}`}>
+      <span
+        className="inline-flex items-center justify-center gap-1 text-xs text-slate-400 dark:text-slate-500"
+        title={`${sessionCount} bound session${sessionCount === 1 ? '' : 's'}${hasChildren && collapsed ? ' including subtasks' : ''}`}
+      >
         <MessageSquare size={12} />
-        {task.session_count}
+        {sessionCount}
       </span>
 
       <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400" title="Last updated (session activity)">

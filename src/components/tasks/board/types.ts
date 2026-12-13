@@ -16,6 +16,7 @@ export interface TaskRowProps {
   depth: number;
   hasChildren: boolean;
   collapsed: boolean;
+  sessionCount: number;
   projects: TaskProjectRef[];
   draggedId: string | null;
   selected: boolean;
@@ -34,4 +35,4 @@ export interface TaskRowProps {
 }
 
 /** Context shared by every row in one render (task, depth, collapsed and selected vary per row). */
-export type RowContext = Omit<TaskRowProps, 'task' | 'depth' | 'hasChildren' | 'collapsed' | 'selected'>;
+export type RowContext = Omit<TaskRowProps, 'task' | 'depth' | 'hasChildren' | 'collapsed' | 'sessionCount' | 'selected'>;

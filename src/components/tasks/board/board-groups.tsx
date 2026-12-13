@@ -6,7 +6,7 @@ import { ChevronRight, Folder, GitBranch, Inbox, Pencil } from 'lucide-react';
 import type { TaskCategory, TaskItem } from '@/lib/task-types';
 import { activityGroups } from '@/lib/activity-groups';
 import { useLights } from '@/components/presence';
-import type { Forest } from './forest';
+import { visibleSessionCount, type Forest } from './forest';
 import { TaskRow } from './task-row';
 import type { RowContext, ViewMode } from './types';
 
@@ -25,7 +25,15 @@ export function TaskBranch(props: {
   const isCollapsed = collapsedMap[item.id] ?? true;
   return (
     <>
-      <TaskRow hasChildren={children.has(item.id)} task={item} depth={depth} collapsed={isCollapsed} selected={selectedId === item.id} {...ctx} />
+      <TaskRow
+        task={item}
+        depth={depth}
+        hasChildren={children.has(item.id)}
+        collapsed={isCollapsed}
+        sessionCount={visibleSessionCount(item, children, isCollapsed)}
+        selected={selectedId === item.id}
+        {...ctx}
+      />
       {!isCollapsed &&
         (children.get(item.id) ?? []).map((child) => (
           <TaskBranch key={child.id} item={child} depth={depth + 1} collapsedMap={collapsedMap} selectedId={selectedId} children={children} ctx={ctx} />
