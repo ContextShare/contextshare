@@ -234,6 +234,41 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     const nested=await lifecycle.POST(req({native_id:randomUUID(),run_id:randomUUID(),action:'start',title:'Verify inherited delivery',project_key,parent_native_id:identity.native_id}));
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${(await nested.json()).task_id}`)[0].parent_id).toBe(id);
   });
+  it('opens visible legacy Codex imports without granting continuation or guessing native IDs',async()=>{
+    const {taskDetail}=await import('../src/lib/task-views');
+    const {sessionActions}=await import('../src/lib/task-types');
+    const actor={kind:'user' as const,userId:'u1',isAdmin:true,displayName:'One'};
+    const thread=randomUUID(),key='win-test:codex:'+thread;
+    await raw`INSERT INTO tasks(id,title,completed) VALUES ('tsk_old','Imported',true)`;
+    await raw`INSERT INTO sessions(id,title,task_id,external_key,device_id,agent_name)
+      VALUES ('ses_old','Imported','tsk_old',${key},'win-test','codex')`;
+    const detail=async()=>(await taskDetail(actor,'tsk_old'))!.sessions[0];
+    const legacy=await detail();
+    expect(legacy).toMatchObject({codex_thread_id:thread,can_copy_resume:false});
+    expect(sessionActions(legacy,'win-test')).toEqual({primary:'open',href:'codex://threads/'+thread});
+    expect(sessionActions(legacy,'other')).toEqual({primary:'view',href:null});
+    expect(sessionActions(legacy,null)).toEqual({primary:'view',href:'codex://threads/'+thread});
+    expect(await taskDetail({...actor,isAdmin:false},'tsk_old')).toBeNull();
+    await raw`UPDATE tasks SET owner_user_id='u1' WHERE id='tsk_old'`;
+    await raw`UPDATE sessions SET owner_user_id='u1' WHERE id='ses_old'`;
+    const owned=await detail();
+    expect(owned.can_copy_resume).toBe(true);
+    expect(sessionActions(owned,'win-test').primary).toBe('open');
+    expect(sessionActions(owned,'other')).toEqual({primary:'copy',href:null});
+    expect(sessionActions(owned,null).primary).toBe('copy');
+    await raw`UPDATE sessions SET owner_user_id='u2' WHERE id='ses_old'`;
+    expect(await detail()).toMatchObject({codex_thread_id:null,can_copy_resume:false});
+    await raw`UPDATE sessions SET owner_user_id='u1',class='group' WHERE id='ses_old'`;
+    expect(await detail()).toMatchObject({codex_thread_id:null,can_copy_resume:false});
+    await raw`UPDATE sessions SET class='trusted',archived=true WHERE id='ses_old'`;
+    expect(await detail()).toMatchObject({codex_thread_id:null,can_copy_resume:false});
+    await raw`INSERT INTO sessions(id,title,task_id,external_key,device_id,agent_name) VALUES
+      ('ses_wrong','Other machine','tsk_old',${'other:codex:'+randomUUID()},'win-test','codex'),
+      ('ses_bad','Invalid UUID','tsk_old',${key+'?x'},'win-test','codex')`;
+    const rows=(await taskDetail(actor,'tsk_old'))!.sessions;
+    expect(rows).toHaveLength(3);
+    expect(rows.every(s=>s.codex_thread_id===null)).toBe(true);
+  });
   it('binds one fresh local thread to an owned, unassigned board task without rewriting it',async()=>{
     const issue=await import('../src/app/api/v1/tasks/[id]/launch/route');
     const preview=await import('../src/app/api/v1/plugin/task-launch/route');
