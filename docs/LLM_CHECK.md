@@ -800,3 +800,10 @@ Append what this round actually did below:
   viewer for an import with no copy option unless another host is detected.
 - All 36 targeted tests, typecheck, production build, and the disposable
   task detail HTTP check passed.
+
+### December 14, 2026 - PCP site and Bark icon (0.4.30)
+
+- Verified the clipped outline in desktop light and mobile dark navigation,
+  favicon metadata, and anonymous SVG and PNG responses in the local build.
+- All 570 tests with disposable PostgreSQL, typecheck and production build
+  passed. Checked passive app and CLI payloads with mock Bark delivery.
