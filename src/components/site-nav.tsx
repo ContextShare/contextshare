@@ -1,9 +1,10 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Code2, Database, FolderGit2, KeyRound, Menu, MessageSquare, X } from 'lucide-react';
+import { Code2, FolderGit2, KeyRound, Menu, MessageSquare, X } from 'lucide-react';
 import { SessionSearch } from './session-search';
 import { AccountMenu } from './account-menu';
 import { ThemeToggle } from './theme-toggle';
@@ -75,9 +76,7 @@ export function SiteNav() {
     <nav className="sticky top-0 z-20 border-b border-slate-200 bg-white/85 backdrop-blur dark:border-slate-800 dark:bg-slate-950/85">
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <Link href="/" aria-label="PCP home" className="inline-flex min-w-0 items-center gap-3 text-slate-950 dark:text-slate-50">
-          <span className="rounded-md bg-slate-950 p-2 text-white dark:bg-sky-400 dark:text-slate-950">
-            <Database size={18} />
-          </span>
+          <Image src="/icon.svg" alt="" width={34} height={34} className="shrink-0" unoptimized />
           <span className="hidden min-w-0 lg:block">
             <span className="block truncate text-sm font-semibold">Personal Context Protocol</span>
             <span className="block text-xs leading-4 text-slate-500 dark:text-slate-400">v {APP_VERSION}</span>
