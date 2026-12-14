@@ -1,4 +1,5 @@
 import { APP_VERSION } from './version';
+import { barkIconUrl } from './bark-icon';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 function deriveKey(purpose: string) {
@@ -34,7 +35,10 @@ export async function sendBark(key: string, title: string, body: string, request
     const response = await request('https://api.day.app/push', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device_key: key, title, body: `${body}\nPCP v${APP_VERSION}`, level: 'passive', group: 'PCP' }),
+      body: JSON.stringify({
+        device_key: key, title, body: `${body}\nPCP v${APP_VERSION}`, level: 'passive', group: 'PCP',
+        icon: barkIconUrl(process.env.PCP_APP_URL),
+      }),
     });
     if (response.status === 429 || response.status >= 500) return 'retry';
     if (!response.ok) return 'rejected';

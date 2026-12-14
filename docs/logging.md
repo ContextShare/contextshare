@@ -108,4 +108,6 @@ npm run notify:bark -- "message body"
 
 The notifier prefixes every message with the app name and version, for example
 `personal-context-protocol v0.1.15: message body`, and forces passive delivery.
+It keeps an explicit template icon; otherwise it uses the site PNG from
+`PCP_APP_URL` (defaults to `https://pcp.trance-0.com` for this CLI).
 Never echo config values in logs.

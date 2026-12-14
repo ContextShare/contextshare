@@ -266,7 +266,8 @@ Bark is the first AGENTS.md plugin capability moving into PCP. Under
 **Settings → Bark notifications**, add a Bark device key, select events, and
 send a test. PCP can send silent notifications for lost session connections,
 completed turns, task creation, renames, moves, and changes to task details
-such as deadline, importance, and stage.
+such as deadline, importance, and stage. Test and event pushes use the site's
+icon when `PCP_APP_URL` points to a public HTTPS deployment.
 
 Upgrade the PCP Codex plugin to 0.4.4 to report bound sessions. Codex reports
 turn completion where the Stop hook provides a turn identity. Continuous

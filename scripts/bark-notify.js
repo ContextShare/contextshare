@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readProjectVersion } = require('./project-version');
+const { barkIconUrl } = require('../src/lib/bark-icon');
 
 const root = process.cwd();
 const projectName = require(path.join(root, 'package.json')).name || 'personal-context-protocol';
@@ -25,9 +26,11 @@ function readTemplates(filePath) {
     .filter((line) => line && !line.startsWith('#'));
 }
 
-function withPassiveLevel(rawUrl) {
+function withBarkOptions(rawUrl) {
   const url = new URL(rawUrl);
   url.searchParams.set('level', 'passive');
+  const icon = barkIconUrl(process.env.PCP_APP_URL || 'https://pcp.trance-0.com');
+  if (icon && !url.searchParams.has('icon')) url.searchParams.set('icon', icon);
   return url;
 }
 
@@ -36,7 +39,7 @@ async function send(template, message) {
   const rawUrl = template.includes('$0')
     ? template.replaceAll('$0', encodedMessage)
     : `${template}${template.includes('?') ? '&' : '?'}body=${encodedMessage}`;
-  const url = withPassiveLevel(rawUrl);
+  const url = withBarkOptions(rawUrl);
 
   const response = await fetch(url, { method: 'GET' });
   if (!response.ok) {

@@ -78,7 +78,7 @@ See [Deployment: Vercel + Neon](deployment-vercel-neon.md) or
 |---|---|---|
 | `DATABASE_URL` | Yes | Neon/Postgres connection string |
 | `PCP_INSTANCE_SECRET` | Yes | Random secret, 32+ characters |
-| `PCP_APP_URL` | Yes | Your app's public URL (`https://<app>.vercel.app`) |
+| `PCP_APP_URL` | Yes | Your app's public URL (`https://<app>.vercel.app`). Bark loads the site icon from `/apple-icon.png` on this HTTPS origin. |
 | `PCP_ADMIN_TOKEN` | No | 32+ character admin/reset token. Leave unset for zero-config first login |
 
 See [Admin Token Recovery](deployment-vercel-neon.md#admin-token-recovery)
