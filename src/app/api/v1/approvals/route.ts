@@ -1,6 +1,8 @@
 import type { NextRequest } from 'next/server';
+import { sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { authenticateUi } from '@/lib/ui-auth';
+import { CSRF_HEADER, SESSION_COOKIE, csrfMatches, sha256Hex } from '@/lib/web-session';
 import { humanSchema } from '@/lib/approval/contract';
 import { approvalComponent, ApprovalError } from '@/lib/approval/component';
 import { inbox } from '@/lib/approval/store';
@@ -20,9 +22,23 @@ async function handle(request: NextRequest, write: boolean) {
       return reply({items,component});
     }
     if (!component.enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED',503);
+    const cookie = request.cookies.get(SESSION_COOKIE)?.value;
+    if (!cookie) throw new ApprovalError('SESSION_EXPIRED',401);
     const body = humanSchema.safeParse(await readBody(request));
     if (!body.success) throw new ApprovalError('INVALID_REVIEW',400);
-    return reply(await db.transaction(tx => review(tx, auth.actor, body.data)));
+    return reply(await db.transaction(async tx => {
+      // The browser can sign out while its request body is still arriving.
+      // Check expiry after the lock and keep logout serialized with the review.
+      const [session] = await tx.execute<{csrf_hash: string}>(sql`
+        WITH held AS MATERIALIZED (
+          SELECT csrf_hash,expires_at FROM web_sessions
+          WHERE id_hash=${sha256Hex(cookie)} AND user_id=${auth.actor.userId} FOR SHARE
+        )
+        SELECT csrf_hash FROM held WHERE expires_at > clock_timestamp()`);
+      if (!session) throw new ApprovalError('SESSION_EXPIRED',401);
+      if (!csrfMatches(request.headers.get(CSRF_HEADER), session.csrf_hash)) throw new ApprovalError('CSRF_REJECTED',403);
+      return review(tx, auth.actor, body.data);
+    }));
   } catch (error) { return failure(error); }
 }
 

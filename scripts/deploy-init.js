@@ -633,6 +633,8 @@ async function main() {
       if (!bindings) await tx.unsafe(await readFile(join(__dirname, '../drizzle/042_session_bindings.sql'), 'utf8'));
       const [approval] = await tx`SELECT 1 FROM schema_migrations WHERE version = '043_approval'`;
       if (!approval) await tx.unsafe(await readFile(join(__dirname, '../drizzle/043_approval.sql'), 'utf8'));
+      const [approvalAuthority] = await tx`SELECT 1 FROM schema_migrations WHERE version = '044_approval_authority'`;
+      if (!approvalAuthority) await tx.unsafe(await readFile(join(__dirname, '../drizzle/044_approval_authority.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });

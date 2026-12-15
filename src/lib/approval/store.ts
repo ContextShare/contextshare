@@ -27,9 +27,7 @@ export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActo
         AND i.desired_config->>'sync_enabled'='true'
         AND c.local_key=sessions.external_key AND c.created_at=q.grant_created_at AND c.expires_at IS NULL
         AND l.owner_key='plugin:' || q.instance_id AND l.run_id=q.run_id
-        AND r.run_id IS NOT NULL AND r.ended_at IS NULL
-        AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::jsonb)` : sql`true`}
-        ,false) AS authorized
+        AND r.run_id IS NOT NULL AND r.ended_at IS NULL, false) AS authorized
     FROM approval_questions q
     JOIN sessions ON sessions.id=q.session_id AND sessions.owner_user_id=q.owner_id
       AND sessions.task_id=q.task_id AND sessions.project_id IS NOT DISTINCT FROM q.project_id
@@ -37,14 +35,17 @@ export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActo
       AND sessions.external_key=q.device_id || ':' || q.agent || ':' || q.native_id
       AND NOT sessions.archived AND sessions.mode<>'locked' AND sessions.class<>'group'
     JOIN tasks t ON t.id=q.task_id AND t.owner_user_id=q.owner_id
+    -- Losing account access hides the whole record, including terminal history.
+    -- A revoked device alone should still leave the owner an audit trail.
     JOIN users u ON u.id=q.owner_id
+      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::jsonb)` : sql`true`}
     LEFT JOIN plugin_instances i ON i.id=q.instance_id
     LEFT JOIN connection_sessions c ON c.instance_id=i.id AND c.session_id=q.session_id AND c.purpose='upload'
     LEFT JOIN session_writer_locks l ON l.session_id=q.session_id
     LEFT JOIN session_writer_runs r ON r.session_id=q.session_id AND r.run_id=q.run_id
       AND r.owner_key='plugin:' || q.instance_id
     WHERE q.owner_id=${owner} AND (${predicate}) AND (${visibility ?? sql`true`})
-    ${lock ? sql`FOR UPDATE OF q` : sql``}`);
+    ${lock ? sql`FOR UPDATE OF q FOR SHARE OF u` : sql``}`);
 }
 
 // Lock in the same order as the writer. Then use a fresh statement snapshot:
@@ -58,7 +59,8 @@ export async function humanRow(tx: Tx, actor: UiActor, id: string) {
     AND session_id=${key.session_id} FOR SHARE`);
   await tx.execute(sql`SELECT id FROM sessions WHERE id=${key.session_id} FOR SHARE`);
   await tx.execute(sql`SELECT id FROM tasks WHERE id=${key.task_id} FOR SHARE`);
-  await tx.execute(sql`SELECT id FROM approval_questions WHERE id=${id} FOR UPDATE`);
+  await tx.execute(sql`SELECT q.id FROM approval_questions q JOIN users u ON u.id=q.owner_id
+    WHERE q.id=${id} AND q.owner_id=${actor.userId} FOR UPDATE OF q FOR SHARE OF u`);
   const [row] = await rows(tx, actor.userId, sql`q.id=${id}`, actor);
   return row;
 }

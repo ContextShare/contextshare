@@ -232,6 +232,10 @@ closed or expired records. Each item carries a question, binding, revision,
 timestamps, state, history, uncertainty, clarification and decision if present.
 
 `POST /api/v1/approvals` requires the session cookie and CSRF header.
+The server rechecks the authenticated session inside the write transaction.
+Losing required group membership hides open questions and history.
+Transferring a task, changing the bound thread or pausing device sync
+cancels pending questions. Reversing that change requires a new request.
 Supply one action per request.
 
 | Action | Additional fields | Result |
