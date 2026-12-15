@@ -1,7 +1,6 @@
 // Component repositories under ContextShare; contextshare itself already exists.
 const organization = 'ContextShare';
 const components = {
-  contextmessaging: 'Core component for two-way conversations, user replies and reactions',
   contextapproval: 'Remote decisions and clarification for waiting local agents',
   contextstats: 'Personal statistics and task forest visualization',
   contextrules: 'Versioned project instructions and decision history',

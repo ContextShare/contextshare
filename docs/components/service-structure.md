@@ -84,14 +84,26 @@ deliveries or silent loss.
 
 ## Messaging versus notifications
 
-**Messaging is core.** `contextmessaging` is maintained separately and ships
-with `contextshare` so users can reply and react inside ContextShare even
-without an external chat account. Check access to the conversation and
-attribute each reply or reaction to the signed-in user.
+**Build Messaging in `contextshare`.** It shares core's identity and access
+checks and needs no separate repository, service or Jenkins job. Attribute
+replies and reactions to authorized participants in the conversation.
 
 [External chat bridges](../broker.md) are optional. For example, someone asks
 a question in QQ, AstrBot forwards it through the broker to OpenClaw, and the
 answer returns to the same conversation. The bridge handles channel routing.
+
+**Planned group support:** keep the following in core. Approval does not
+depend on this work.
+
+- Model each group's tenant, owner, members and roles. Map external users,
+  agents and group chats through preconfigured channel adapters. Scope each
+  mapping to its tenant and adapter so matching channel IDs cannot link tenants.
+- Let an authorized group owner issue a short-lived, single-use code to bind
+  a verified account to a specific chat, group and role. Reject expired,
+  replayed or mismatched codes. Audit role changes and revocations.
+- Require an explicit, revocable grant for future cross-account context sharing.
+  Check access for each read. Joining a group never grants transcript access,
+  a session writer lease or authority to answer an Approval question.
 
 By contrast, when an agent needs a decision, [Approval](approval.md) owns the
 question and response, core Notifications alerts the developer, and the local

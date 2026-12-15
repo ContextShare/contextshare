@@ -23,18 +23,14 @@ worker, but it is maintained in the core repository.
 | Recording and sync | Ordered messages, corrections, compactions, deduplication, receipts and export | [Sync](../session-sync.md), [export](../export-format.md) |
 | Shared context | Published task briefs, ancestry, revisions, bounded sibling reads and source references | [Task context](../task-context.md) |
 | Agent adapters and plugins | Native hooks, transcript parsing, context delivery, local launch and offline retry | [Adapter ownership](../plans/agent-plugin-migration.md), [feature matrix](../plugin-feature-matrix.md) |
+| Messaging | Existing AstrBot/OpenClaw relay. Planned in core: preconfigured chat adapters, group ownership, role binding and authorized cross-account context sharing. | [Messaging and access](service-structure.md#messaging-versus-notifications), [current broker](../broker.md) |
 | Notifications | Bark works today. Planned: a dedicated web bell for event notifications, preferences in Settings and email via user-configured SMTP as the default external channel. | [Web inbox](service-structure.md#web-notification-bell), [SMTP settings](service-structure.md#user-configured-smtp), [current Bark API](../protocol-connections.md#bark-notifications) |
 | Administration and audit | Setup, access review, claims, diagnostics and audit events | [Security](../security.md), [logging](../logging.md) |
 
-## Core component: contextmessaging
-
-`ContextShare/contextmessaging` is a separate repository target that ships
-with core. It keeps conversations interactive through user replies and
-reactions. Individual [external chat bridges](../broker.md) such as the
-AstrBot relay remain optional. [Notifications](service-structure.md#messaging-versus-notifications)
-stay in `contextshare` and alert users about events.
-
 ## Optional components
+
+These five components are the only new repositories planned under `ContextShare`.
+Build Messaging in `contextshare` alongside agent adapters and notifications.
 
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
