@@ -341,3 +341,13 @@ It does not classify, move or archive historical sessions or tasks on upgrade.
 Both bootstraps install `042_session_bindings.sql` after 041. It indexes native
 IDs by account and agent and installs an identity guard. Historical copies
 stay separate. Neither this migration nor 041 retires credentials.
+
+## 043 — Approval inbox
+
+Both bootstrap paths apply `043_approval.sql` after migration 042. It creates
+two new tables and a session binding trigger. No historical messages or
+bindings are rewritten. Test a fresh schema and replay after restoring a
+pre-043 dump. Preserve a linked task and session across both passes.
+To roll back, stop new waits, reconcile pending claims by decision ID, set
+`PCP_APPROVAL_ENABLED=false` and restore the previous image. Retain the tables
+and receipt files for audit. No destructive down migration is required.

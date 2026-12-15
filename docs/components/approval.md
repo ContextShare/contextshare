@@ -1,13 +1,13 @@
 # Approval: remote decisions for waiting agents
 
-**Planned, first feature after the [service structure](service-structure.md).**
+**In-process pilot in core 0.4.31.** See the [service structure](service-structure.md)
+and [API contract](../protocol-connections.md#approval-decisions).
 An agent already running locally can ask a developer to resolve a blocker
 from PCP on another device. A decision answers that question only. It does
 not start jobs, grant shell access or bypass a local permission prompt.
 
-For a new blocker, request one [core notification](service-structure.md#core-notifications)
-with a link to the authenticated question. Email is the default; Bark is
-optional. A delivery failure leaves the question open in the inbox. Neither
+For a new blocker the server queues one [core notification](service-structure.md#core-notifications)
+for subscribed Bark devices. The link requires sign-in. Email is planned. A delivery failure leaves the question open in the inbox. Neither
 email replies nor external chat messages authorize a choice.
 
 ## What the developer sees
@@ -35,7 +35,7 @@ waiting for agent, answered, consumed and expired states distinctly.
 
 ## Inbox and entropy
 
-Sort the least determined questions first. Proposed measure: ask for an
+Sort the least determined questions first. Ask for an
 estimated probability of suitability per mutually exclusive option, not just
 the recommended option. Validate finite values in [0, 1] summing to one
 within rounding tolerance. For `n >= 2` use normalized Shannon entropy:

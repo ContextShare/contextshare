@@ -970,52 +970,11 @@ and session file import/export.
 
 ## Session lifecycle and context reads (0.4.19)
 
-See [the lifecycle contract](session-lifecycle.md) for bodies, permissions and errors.
+See the [lifecycle, hierarchy and delegated assignment endpoints](protocol-connections.md#session-lifecycle-and-context-reads-0419).
 
-- `GET /api/v1/tasks/:id/brief`, `PUT /api/v1/tasks/:id/brief`: owner-only structured publication with revision, goal, constraints, acceptance and source message IDs. Writes require CSRF.
-- `GET /api/v1/agent/context/search?q=...`: grant-only hybrid search over current authorized source IDs. No global fallback.
-- At lifecycle start `adapter` (codex, claude or opencode), `parent_native_id` and `project_key` select an approved parent before creation. Set `launch_key` in the owner policy. History `snapshot` is an opaque UUID bound to a grant and source.
+## Approval decisions
 
-- `POST /api/v1/plugin/lifecycle`: canonical registration, generated metadata, writer start/heartbeat/end.
-- `POST /api/v1/plugin/sync`: `run_id` is required after lifecycle management begins.
-- `GET /api/v1/tasks/:id/context-policy`, `PUT /api/v1/tasks/:id/context-policy`: optional owner-only subtree override. Inherited settings have revision 0 and default to all account devices when no ancestor override exists. Writes require the expected revision and CSRF.
-- `POST /api/v1/plugin/context-grants`: separate short-lived read grant for an authorized active run.
-- `GET /api/v1/agent/context`: paginated ancestor/sibling manifest, `offset`.
-- `GET /api/v1/agent/context/sources/:id/messages`: scoped history, `after`, `limit`, `snapshot`.
-
-Read credentials cannot upload, resume, edit tasks, or access topics. Lifecycle
-requests reject unknown fields, including all topic fields. Context reads are no-store.
-
-### Agent session hierarchy
-
-On `POST /api/v1/plugin/lifecycle`, account upload connections can report an
-immediate spawn with `action: "start"`, the child's `native_id` and the
-parent's `parent_native_id` in the same adapter namespace. Use a distinct run
-and session per worker. Do not send an ancestor list, depth, or `resume_from`.
-The server accepts child-first delivery and links only active upload bindings
-on this connection with matching owners and non-group, unarchived sessions.
-Self-links are invalid (400); cycles and conflicting parents return 409.
-This does not bypass task-context policies or their separate depth limit.
-
-`GET /api/v1/sessions` includes `parent_session_id`, the immediate PCP session
-ID or null when missing, pending or invisible. No native parent key is returned.
-
-### Delegated assignments
-
-A fresh worker start with `parent_native_id` reserves its own task. If the
-parent has not registered yet, the same task is attached when the edge resolves.
-Adding a parent hint to a pre-existing thread records lineage only.
-
-`POST /api/v1/plugin/delegations/complete` accepts the **parent's** `native_id`,
-optional `adapter`, active `run_id`, `action: "assignment_completed"`, the
-worker's `child_session_id` and `task_id` from lifecycle start, a stable UUID
-`completion_id`, and `completed_at` (original ISO timestamp with timezone).
-Only send this for a successful assignment. End, failure and disconnect are
-not completion. A successful response has `replayed: false` and `archived`
-(number of delegated task/session pairs). Retry with the original ID and time:
-`replayed: true` makes no changes, even after reopening. Wrong creator or
-assignment returns 403; stale work or a changed placement returns 409.
-
-An archived delegated worker can renew its lease and sync late messages.
-Only a newly appended user, assistant or tool message with `provider_timestamp`
-after archival restores its session and the applicable task path.
+See the [Approval contract](protocol-connections.md#approval-decisions) for
+the owner inbox at `/api/v1/approvals` and the bound writer endpoint at
+`/api/v1/plugin/approvals`. A browser login and the original active writer
+have distinct roles.

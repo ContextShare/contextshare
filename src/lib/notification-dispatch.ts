@@ -5,6 +5,8 @@ import { visibleTasksFilter } from './board-access';
 import { visibleSessionsFilter } from './session-access';
 import { sessions, tasks } from './schema';
 import { isPluginOutdated, releaseInfo } from './plugin-contract';
+import { approvalComponent } from './approval/component';
+import { rows, item } from './approval/store';
 import { LEASE_MS } from './presence';
 import { notificationEvents, type NotificationDeliveryStatus } from './notification-types';
 
@@ -45,6 +47,16 @@ export async function expireSessionConnections() {
 }
 
 async function deliveryBody(delivery: Delivery, isAdmin: boolean) {
+  if (delivery.kind === 'approval.requested') {
+    if (!approvalComponent().enabled) return null;
+    const [question] = await db.transaction(tx =>
+      rows(tx, delivery.user_id, sql`q.id::text=${delivery.object_id}`));
+    if (!question || item(question).state !== 'open') return null;
+    const message = 'Review a pending question in PCP.';
+    const origin = process.env.PCP_APP_URL;
+    if (!origin || !URL.canParse(origin) || new URL(origin).protocol !== 'https:') return message;
+    return message + '\n' + new URL('/approvals?id=' + question.id, new URL(origin).origin).href;
+  }
   if (delivery.kind === 'plugin.outdated') {
     const release = releaseInfo();
     if (delivery.fields[0] !== release.version) return null;

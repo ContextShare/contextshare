@@ -710,3 +710,15 @@ descendants. `delegation.created`, `delegation.completed` and
 Migration 042 protects established device, agent and native thread bindings
 on sessions. New claims are serialized by owner, agent and normalized native
 ID. Existing duplicates remain distinct; OpenCode IDs are case sensitive.
+
+## Approval storage
+
+`approval_questions` binds a request UUID to the account, task, optional
+project, session, plugin, device, native thread, run, grant time and expiry.
+The current JSON question and append-only revision history share one row lock.
+A decision has its own ID, option, reason and timestamp. Claim and acknowledgment
+are separate transitions. Expiry and offline status use the database clock.
+Moving or archiving a session cancels outstanding requests. Permanent session
+deletion removes its private questions. `approval_previews` stores the owner,
+a digest of the exact reviewed list and a short expiry. Confirmation deletes
+the matching preview atomically. A subsequent preview cleans expired entries.

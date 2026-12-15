@@ -220,3 +220,15 @@ the original account upload connection. The server checks recorded creator,
 owner, session-to-task pairs and current placement. Only verified delegation
 edges participate in recursive archival. Context readers, other workers and
 manual task membership confer no completion permission.
+
+## Approval boundary
+
+Only the signed-in owner of both the task and session can decide. A group,
+an administrator reading another account, a scoped recording token and the
+legacy UI token cannot act for the owner. Plugin calls require the original
+account upload grant, immutable native binding and active run. The service
+rechecks current scope, credential status and expiry. Use short redacted
+summaries. Pattern checks cannot identify every secret. Notifications carry
+a generic authenticated link and never accept choices. Treat every response
+as data, preserve native consent and stop for local reconciliation if delivery
+is uncertain. See [the protocol](protocol-connections.md#approval-decisions).

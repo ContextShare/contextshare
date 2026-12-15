@@ -4,7 +4,10 @@
 **Decision: hybrid components (option C).** A capability may run in the app
 or as a separate service. Use a separate process for isolation, resource or
 availability needs, not just because the code has its own repository.
-The contracts below are design targets, not released APIs.
+The [Approval pilot](approval.md) implements the first in-process contract.
+Core 0.4.31 advertises `decision.wait.v1` on the authenticated inbox endpoint.
+Set `PCP_APPROVAL_ENABLED=false` to use local decisions. Recording does
+not depend on an Approval service. Other component contracts remain planned.
 
 ## Core notifications
 

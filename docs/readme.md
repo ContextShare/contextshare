@@ -7,6 +7,10 @@ conditional rules. See [task-centric agent collaboration](plans/task-centric-col
 for the task and session model.
 The guide below describes the current implementation.
 
+Approval uses the existing PostgreSQL database and account sign-in.
+See [decision endpoints](protocol-connections.md#approval-decisions)
+and [rollback](migrations.md).
+
 ## Start Codex from the sprint board
 
 On a Linux desktop with a paired PCP Codex plugin, sync enabled, Node 18.19+

@@ -2,7 +2,7 @@
 
 [Roadmap and priorities](../plans/minimal-core-roadmap.md) | [Service structure and CI](service-structure.md)
 
-As of source 0.4.30, the implementation lives in
+As of source 0.4.31, the implementation lives in
 [ContextShare/contextshare](https://github.com/ContextShare/contextshare).
 The tables distinguish existing code from planned work. Repository names below
 are extraction targets, not a claim that a service has shipped or moved.
@@ -34,7 +34,7 @@ Build Messaging in `contextshare` alongside agent adapters and notifications.
 
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
-| [Approval](approval.md) | `contextapproval` | New. Collect blocking questions, compare options and return a human decision or clarification to the waiting agent. Separate from device enrollment. |
+| [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
 | [Stats](stats.md) | `contextstats` | Personal task and session totals exist in `src/app/api/v1/profile/route.ts`. Add a forest for completed, current and planned work and context relationships. |
 | [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `contextrules` | New. Resolve versioned shared and project instructions, explain matches and retain decision history. Task briefs already exist. |
 | [Search](../scoped-search.md) | `contextsearch` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |

@@ -159,3 +159,114 @@ Device binding uses `POST /api/v1/plugin/bind/request`, `POST /api/v1/plugin/bin
 Session continuation uses `POST /api/v1/connections/authorize`; credentials can be
 rotated through `POST /api/v1/plugin/rotate`. Standalone clients may use the OAuth
 device endpoints under `/oauth/device_authorization` and `/oauth/token`.
+
+## Session lifecycle and context reads (0.4.19)
+
+See [the lifecycle contract](session-lifecycle.md) for bodies, permissions and errors.
+
+- `GET /api/v1/tasks/:id/brief`, `PUT /api/v1/tasks/:id/brief`: owner-only structured publication with revision, goal, constraints, acceptance and source message IDs. Writes require CSRF.
+- `GET /api/v1/agent/context/search?q=...`: grant-only hybrid search over current authorized source IDs. No global fallback.
+- At lifecycle start `adapter` (codex, claude or opencode), `parent_native_id` and `project_key` select an approved parent before creation. Set `launch_key` in the owner policy. History `snapshot` is an opaque UUID bound to a grant and source.
+
+- `POST /api/v1/plugin/lifecycle`: canonical registration, generated metadata, writer start/heartbeat/end.
+- `POST /api/v1/plugin/sync`: `run_id` is required after lifecycle management begins.
+- `GET /api/v1/tasks/:id/context-policy`, `PUT /api/v1/tasks/:id/context-policy`: optional owner-only subtree override. Inherited settings have revision 0 and default to all account devices when no ancestor override exists. Writes require the expected revision and CSRF.
+- `POST /api/v1/plugin/context-grants`: separate short-lived read grant for an authorized active run.
+- `GET /api/v1/agent/context`: paginated ancestor/sibling manifest, `offset`.
+- `GET /api/v1/agent/context/sources/:id/messages`: scoped history, `after`, `limit`, `snapshot`.
+
+Read credentials cannot upload, resume, edit tasks, or access topics. Lifecycle
+requests reject unknown fields, including all topic fields. Context reads are no-store.
+
+### Agent session hierarchy
+
+On `POST /api/v1/plugin/lifecycle`, account upload connections can report an
+immediate spawn with `action: "start"`, the child's `native_id` and the
+parent's `parent_native_id` in the same adapter namespace. Use a distinct run
+and session per worker. Do not send an ancestor list, depth, or `resume_from`.
+The server accepts child-first delivery and links only active upload bindings
+on this connection with matching owners and non-group, unarchived sessions.
+Self-links are invalid (400); cycles and conflicting parents return 409.
+This does not bypass task-context policies or their separate depth limit.
+
+`GET /api/v1/sessions` includes `parent_session_id`, the immediate PCP session
+ID or null when missing, pending or invisible. No native parent key is returned.
+
+### Delegated assignments
+
+A fresh worker start with `parent_native_id` reserves its own task. If the
+parent has not registered yet, the same task is attached when the edge resolves.
+Adding a parent hint to a pre-existing thread records lineage only.
+
+`POST /api/v1/plugin/delegations/complete` accepts the **parent's** `native_id`,
+optional `adapter`, active `run_id`, `action: "assignment_completed"`, the
+worker's `child_session_id` and `task_id` from lifecycle start, a stable UUID
+`completion_id`, and `completed_at` (original ISO timestamp with timezone).
+Only send this for a successful assignment. End, failure and disconnect are
+not completion. A successful response has `replayed: false` and `archived`
+(number of delegated task/session pairs). Retry with the original ID and time:
+`replayed: true` makes no changes, even after reopening. Wrong creator or
+assignment returns 403; stale work or a changed placement returns 409.
+
+An archived delegated worker can renew its lease and sync late messages.
+Only a newly appended user, assistant or tool message with `provider_timestamp`
+after archival restores its session and the applicable task path.
+
+## Approval decisions
+
+The in-process pilot uses contract `decision.wait.v1`. Both APIs require
+authentication. POST bodies are JSON limited to 64 KiB. Unknown fields,
+duplicate option IDs, malformed expiry dates and recognized credentials are
+rejected. Send only reviewed summaries and opaque evidence references.
+All successful responses use HTTP 200. Errors include `code` and `error`.
+A conflict (409) requires refreshing the question or reconciling the
+original request. An unavailable component (503) requires local review.
+
+### Human review
+
+`GET /api/v1/approvals` returns `{component, items}` for the signed-in owner.
+The component descriptor includes contract, compatible core range, scopes,
+availability and fallback. Disabled installations return a reason and an
+empty list. The response contains active questions and up to 100 recent
+closed or expired records. Each item carries a question, binding, revision,
+timestamps, state, history, uncertainty, clarification and decision if present.
+
+`POST /api/v1/approvals` requires the session cookie and CSRF header.
+Supply one action per request.
+
+| Action | Additional fields | Result |
+| --- | --- | --- |
+| `answer` | `id`, `revision`, `choice_id`, optional `reason` | First winning choice and decision UUID in `item` |
+| `clarify` | `id`, `revision`, `text` | Follow-up awaiting the original adapter |
+| `local` | `id`, `revision` | Close remote review without choosing an option |
+| `preview` | `items`, 1–100 unique ID and revision pairs | `preview_id`, `expires_at`, `eligible` and `skipped` |
+| `confirm` | `preview_id` and `items` equal to the ordered eligible list including each `choice_id` | `accepted` IDs and `skipped` with reasons |
+
+A preview expires after five minutes. Confirmation consumes it once and
+locks each question for a fresh eligibility check. Never add another item or
+change the proposed order. Review a new preview if the list changes.
+
+### Waiting agent
+
+`POST /api/v1/plugin/approvals` requires the original enrolled upload device.
+Supply `action`, a stable question UUID `id`, `native_id`, `run_id`, `session_id`
+and `task_id`. The server resolves the existing Codex binding and writer
+lease. It never creates sessions here. Returns `{item}`.
+
+- `create` takes an ISO `expires_at` up to 24 hours ahead, a `question` and
+  `capabilities`. Declare `decision.wait.v1` and optionally `decision.clarify.v1`.
+  Unsupported waiters get local review. Retry creation with identical input.
+- `poll` and `cancel` take the current integer `revision`, starting at 1.
+  Cancellation cannot replace an accepted answer.
+- `revise` answers pending clarification with `revision`, `response` and
+  the entire new `question`. A successful revision increments the counter.
+  A question allows at most 32 versions.
+- `consume` and then `ack` require the winning `decision_id` and `revision`.
+  The adapter journals delivery before returning the choice to the caller.
+  Reconcile an uncertain outcome before acting again.
+
+A question has `title`, `where`, `why`, `how`, `context`, optional `evidence`,
+`impact` (normal, security or destructive), `urgency` (normal or urgent),
+2–12 `options` and optional `recommended_id`. Each option has an ID, label,
+advantage, drawback and optional numeric confidence. Invalid probability
+distributions remain unscored. See [the design](components/approval.md).
