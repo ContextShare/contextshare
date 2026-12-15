@@ -91,13 +91,18 @@ assert.equal(uploads, 1, 'Opting in on the active fixture should deliver one ide
 const { events, next } = await read(owner);
 assert.equal(next, null);
 assert.equal(events.length, 9);
-assert.equal(events.find(e => e.tool === 'exec_command').duration_ms, 750);
+const command = events.find(e => e.tool === 'exec_command');
+assert.equal(command.end_ms - command.start_ms, 750);
 assert.equal(events.find(e => e.tool === 'apply_patch').state, 'failed');
 assert.equal(events.filter(e => e.kind === 'round').length, 2);
 assert.equal(events.reduce((sum, e) => sum + (e.usage?.total ?? 0), 0), 76);
 await read(null, 401);
 await read(process.env.PCP_OTHER_SESSION, 403);
 cli('off');
+const end = await fetch(api('plugin/lifecycle'), { method: 'POST', redirect: 'error',
+  headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+  body: JSON.stringify({ native_id, run_id, action: 'end' }) });
+assert.equal(end.status, 200);
 console.log('Verified active-run opt-in, packaged sync, exact counters, privacy, isolation and repeat delivery.');
 
 const browser = await chromium.launch({ headless: true });
@@ -198,6 +203,18 @@ async function timeline(page, phone) {
 }
 
 async function preferences(page) {
+  await page.goto(host + '/profile');
+  const recent = role(page, 'region', 'Session timelines');
+  const open = recent.locator('a[href="/dashboard?session=' + sid + '&stats=1"]');
+  await open.waitFor();
+  assert.equal((await open.innerText()).trim(), 'View timeline');
+  assert.equal(await role(recent, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
+  await open.click();
+  await page.waitForURL(dashboard + '&stats=1');
+  await role(page, 'table', 'Session timeline').waitFor();
+  await button(page, 'Close session stats').click();
+  await role(page, 'region', 'Session stats panel').waitFor({state: 'hidden'});
+  console.log('Verified the personal Stats list opens the exact session with its timing panel already expanded.');
   await page.goto(host + '/settings#components');
   const settings = role(page, 'region', 'Components');
   const nav = role(page, 'navigation', 'Primary');

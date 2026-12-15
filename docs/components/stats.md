@@ -16,7 +16,10 @@ their respective totals. A usage report without an explicit message link
 appears as its own model request. The panel never divides that usage among
 messages or infers token costs from text length.
 
-**Components → Stats** opens profile totals. Enable or disable Stats in
+**Components → Stats** opens profile totals and links to recent personal
+sessions. Choose **View timeline** to open the selected session with the
+panel expanded. **View all sessions** opens the full session picker.
+Enable or disable Stats in
 **Settings → Components**. To share new timing and usage reports, see the
 [Codex device instructions](../releases/codex-0.4.13.md). Existing messages
 without measurements can still be located using their timestamps.

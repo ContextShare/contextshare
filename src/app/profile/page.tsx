@@ -1,16 +1,51 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { ExternalLink, ListChecks, MessagesSquare, RotateCw } from 'lucide-react';
+import { ArrowRight, ChartColumn, ExternalLink, ListChecks, MessagesSquare, RotateCw } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { SiteNav } from '@/components/site-nav';
 import { Avatar } from '@/components/account-menu';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 
+type RecentSession = { id: string; title: string; last_message_at: string | null; created_at: string };
 type ProfileData = {
   account_url: string | null;
   stats: { tasks: number; completed: number; sessions: number; archived: number } | null;
+  recent_sessions?: RecentSession[];
 };
+
+function SessionTimelines({ sessions }: { sessions: RecentSession[] }) {
+  const link = 'inline-flex min-h-10 shrink-0 items-center gap-1 rounded text-sm font-medium text-sky-700 hover:underline dark:text-sky-300';
+  return <section className="mt-7" aria-labelledby="session-timelines">
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3">
+      <h2 id="session-timelines" className="flex items-center gap-2 font-semibold">
+        <ChartColumn size={18} aria-hidden />Session timelines
+      </h2>
+      <Link href="/dashboard" prefetch={false} className={link}>View all sessions <ArrowRight size={15} aria-hidden /></Link>
+    </div>
+    <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Inspect messages, tool calls, timing and recorded token use in your recent sessions.</p>
+    {sessions.length ? <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white dark:divide-slate-700 dark:border-slate-700 dark:bg-slate-900">
+      {sessions.map((session, index) => {
+        const label = `timeline-title-${index}`;
+        const at = session.last_message_at ?? session.created_at;
+        return <li key={session.id} className="flex items-center justify-between gap-3 px-3 py-3 sm:px-5">
+          <div className="min-w-0">
+            <p id={label} title={session.title} className="line-clamp-2 text-sm font-medium [overflow-wrap:anywhere]">{session.title}</p>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+              {session.last_message_at ? 'Last message' : 'Created'}{' '}
+              <time dateTime={at}>{new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+            </p>
+          </div>
+          <Link aria-describedby={label} className={link} prefetch={false}
+            href={`/dashboard?session=${encodeURIComponent(session.id)}&stats=1`}>
+            View timeline <ArrowRight size={15} aria-hidden />
+          </Link>
+        </li>;
+      })}
+    </ul> : <p className="rounded-lg border border-dashed border-slate-300 p-4 text-sm dark:border-slate-700">No recent personal sessions.</p>}
+  </section>;
+}
 
 function Totals({ title, total, closed }: { title: 'Tasks' | 'Sessions'; total: number; closed: number }) {
   const tasks = title === 'Tasks';
@@ -57,12 +92,15 @@ export default function Profile() {
       if (!current) return router.replace('/login?next=/profile');
       setUser(current);
       if (current.method !== 'oidc') return;
-      const response = await fetch('/api/v1/profile', { headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal });
+      const response = await fetch(showStats ? '/api/v1/profile?recent=1' : '/api/v1/profile', {
+        headers: auth, cache: 'no-store', redirect: 'error', signal: controller.signal,
+      });
       if (controller.signal.aborted) return;
       if (response.status === 401) return router.replace('/login?next=/profile');
       if (!response.ok) throw new Error('Profile request failed');
       const data: ProfileData = await response.json();
-      if (!controller.signal.aborted) setProfile({ account_url: data.account_url, stats: showStats ? data.stats : null });
+      if (controller.signal.aborted || auth['X-PCP-CSRF'] !== uiAuthHeaders()['X-PCP-CSRF']) return;
+      setProfile(showStats ? data : { account_url: data.account_url, stats: null });
     }
     load().catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
@@ -92,6 +130,7 @@ export default function Profile() {
         <div className="grid gap-4 sm:grid-cols-2">
           <Totals title="Tasks" total={stats.tasks} closed={stats.completed} />
           <Totals title="Sessions" total={stats.sessions} closed={stats.archived} />
-        </div></>}
+        </div>
+        <SessionTimelines sessions={profile.recent_sessions ?? []} /></>}
   </div></main>;
 }

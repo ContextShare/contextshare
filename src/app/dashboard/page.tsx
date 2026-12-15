@@ -28,9 +28,12 @@ function DashboardContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlSessionId = searchParams.get('session') || '';
+  const linkedStatsId = searchParams.get('stats') === '1' ? urlSessionId : '';
   const [topics, setTopics] = useState<Topic[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [statsFor, setStatsFor] = useState('');
+  // Null follows the current link. An empty string is an explicit close,
+  // including while Next is replacing the URL after a timeline visit.
+  const [statsFor, setStatsFor] = useState<string | null>(null);
   const statsEnabled = useComponentEnabled('contextstats');
   const [identityChanged, setIdentityChanged] = useState(false);
   const catalog = useRef(0);
@@ -88,16 +91,28 @@ function DashboardContent() {
   // Sync URL param to state on mount and when URL changes
   useEffect(() => {
     setSelectedSessionId(urlSessionId);
-  }, [urlSessionId]);
+    setStatsFor(null);
+  }, [urlSessionId, linkedStatsId]);
 
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) || null;
   const selectedTopic = topics.find((topic) => topic.id === selectedSession?.topic_id) || null;
-  const statsOpen = statsEnabled && !!selectedSession && statsFor === selectedSession.id;
-
-  useEffect(() => { if (!statsEnabled) setStatsFor(''); }, [statsEnabled]);
+  const statsOpen = hasUiToken && statsEnabled && !!selectedSession && selectedSession.id === urlSessionId &&
+    (statsFor ?? linkedStatsId) === selectedSession.id;
 
   useEffect(() => {
-    setStatsFor('');
+    if (!statsEnabled) setStatsFor(value => value === null ? null : '');
+  }, [statsEnabled]);
+
+  function changeStats(open: boolean) {
+    setStatsFor(open ? selectedSessionId : '');
+    if (!open && linkedStatsId && selectedSessionId === linkedStatsId) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.delete('stats');
+      router.replace(`/dashboard?${params}`, { scroll: false });
+    }
+  }
+
+  useEffect(() => {
     setEditingSession(false);
   }, [selectedSessionId]);
 
@@ -478,7 +493,7 @@ function DashboardContent() {
         </div>
         <SessionWorkspace
           key={selectedSession?.id ?? ''}
-          statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={open => setStatsFor(open ? selectedSessionId : '')}
+          statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={changeStats}
           onDenied={denyReview}
           error={error} status={status} hasUiToken={hasUiToken} uiTokenInput={uiTokenInput}
           selectedTopic={selectedTopic} selectedSession={selectedSession}
