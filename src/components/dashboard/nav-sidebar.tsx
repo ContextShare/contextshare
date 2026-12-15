@@ -14,6 +14,7 @@ export const UNCATEGORIZED = '__none__';
 export const TRASH_GROUP = '__trash__';
 
 interface NavSidebarProps {
+  hideOnMobile?: boolean;
   topics: Topic[];
   sessions: Session[];
   loading: boolean;
@@ -42,7 +43,7 @@ interface NavSidebarProps {
 interface MenuState { x: number; y: number; items: ContextMenuItem[]; }
 
 export function NavSidebar({
-  topics, sessions, loading, selectedSessionId, expanded, query, showArchived,
+  topics, sessions, loading, selectedSessionId, expanded, query, showArchived, hideOnMobile,
   onToggleExpand, onQueryChange, onShowArchivedChange, onSelectSession,
   onCreateSession, onCreateTopic, onRefresh, onRenameTopic, onRemoveTopic,
   onRestoreTopic, onDeleteTopic, onRemoveSession, onRestoreSession, onDeleteSession,
@@ -267,7 +268,7 @@ export function NavSidebar({
   const hasTrash = archivedSessions.length > 0 || archivedTopics.length > 0;
 
   return (
-    <aside className="flex min-h-0 flex-col border-b border-slate-200 bg-white/90 p-3 dark:border-slate-800 dark:bg-slate-950/90 lg:border-b-0 lg:border-r">
+    <aside className={`${hideOnMobile ? 'hidden lg:flex' : 'flex'} min-h-0 min-w-0 flex-col border-b border-slate-200 bg-white/90 p-3 dark:border-slate-800 dark:bg-slate-950/90 lg:border-b-0 lg:border-r`}>
       <div className="mb-3 flex items-center gap-2">
         <button className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300" onClick={() => onCreateSession(null)} type="button"><Plus size={16} /> New session</button>
         <button className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={onCreateTopic} title="New topic" type="button"><FolderPlus size={17} /></button>

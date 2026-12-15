@@ -1,0 +1,51 @@
+.dock {
+  container-type: inline-size;
+  scrollbar-gutter: stable;
+}
+
+.table th, .table td {
+  padding: 0 0.375rem;
+  border-bottom: 1px solid rgb(148 163 184 / 22%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table thead th {
+  height: 2rem;
+  font-weight: 600;
+}
+
+.table tbody th {
+  font-weight: inherit;
+}
+
+.event { width: 12rem; }
+.clock { width: 6rem; }
+.duration { width: 5.25rem; text-align: right; }
+.tokens { width: 5.25rem; text-align: right; }
+
+.track {
+  background-image: linear-gradient(to right, currentColor 1px, transparent 1px);
+  background-size: 25% 100%;
+  box-shadow: inset -1px 0 currentColor;
+}
+
+@container (max-width: 49rem) {
+  .clock { display: none; }
+}
+
+@container (max-width: 36rem) {
+  .midpoint, .indent { display: none; }
+  .event { width: 34%; }
+  .tokens { width: 4rem; }
+  .duration { width: 4.5rem; }
+  .table th, .table td { padding-inline: 0.25rem; }
+}
+
+@container (max-width: 23rem) {
+  .table { font-size: 0.6875rem; }
+  .event { width: 35%; }
+  .tokens { width: 3.25rem; }
+  .duration { width: 3.875rem; }
+}

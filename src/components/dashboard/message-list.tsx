@@ -1,18 +1,25 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, BarChart3, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
 import { formatDate } from './format';
 import { Message } from './types';
 import { Attachment, MessageMedia } from './message-media';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { useComponentEnabled } from '@/lib/use-component-settings';
+import { StatsDetail } from './stats-detail';
+import type { Spotlight } from './stats-display';
 
 interface MessageListProps {
   sessionId: string;
   messages: Message[];
   onChanged: () => void;
   hasCompactions?: boolean;
+  busyReview: boolean;
+  spotlight: Spotlight | null;
+  locate?: (messageId: string) => void;
+  children?: React.ReactNode;
 }
 
 const modelOf = (m: Message) => m.base_model || m.BaseModel || 'unknown';
@@ -31,17 +38,35 @@ function isUserRole(role: string) {
  * Compaction/system messages span the full width. Scrolls independently within
  * its parent container. Multi-select, inline edit, and bulk delete remain.
  */
-export function MessageList({ sessionId, messages, onChanged, hasCompactions = false }: MessageListProps) {
+export function MessageList({ sessionId, messages, onChanged, hasCompactions = false, busyReview, spotlight, locate, children }: MessageListProps) {
+  const artifactsEnabled = useComponentEnabled('contextartifacts');
   const [media, setMedia] = useState<Record<string, Attachment[]>>({});
+  const [mediaError, setMediaError] = useState('');
+  // A stats refresh can return a fresh copy of the same transcript. Leave
+  // playing media alone while the set of message anchors is unchanged.
+  const anchors = useMemo(() => artifactsEnabled && messages.length
+    ? JSON.stringify(messages.map(message => message.id)) : '', [artifactsEnabled, messages]);
   useEffect(() => {
-    const controller = new AbortController();
     setMedia({});
-    fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/attachments`, { headers: uiAuthHeaders(), signal: controller.signal })
-      .then(async r => { if (!r.ok) throw new Error(`Images unavailable: media/session list - HTTP ${r.status}`); return r.json(); })
-      .then(data => { const grouped: Record<string, Attachment[]> = {}; for (const item of data.attachments) (grouped[item.messageId] ||= []).push(item); setMedia(grouped); })
-      .catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    setMediaError('');
+    if (!anchors) return;
+    const controller = new AbortController();
+    fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
+    })
+      .then(async response => {
+        if (!response.ok) throw new Error();
+        return response.json();
+      })
+      .then(data => {
+        if (controller.signal.aborted || data.disabled) return;
+        const grouped: Record<string, Attachment[]> = Object.create(null);
+        for (const item of data.attachments) (grouped[item.messageId] ||= []).push(item);
+        setMedia(grouped);
+      })
+      .catch(() => { if (!controller.signal.aborted) setMediaError('Session attachments are unavailable.'); });
     return () => controller.abort();
-  }, [sessionId, messages]);
+  }, [sessionId, anchors]);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lastIndex, setLastIndex] = useState<number | null>(null);
@@ -51,6 +76,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   const [error, setError] = useState('');
   const [atBottom, setAtBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const operation = useRef<HTMLDivElement>(null);
 
   const isNearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 
@@ -62,10 +88,24 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   // Auto-scroll to latest messages on first load / when messages change and the user IS already at the bottom.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && atBottom && messages.length > 0) {
+    if (el && !spotlight && atBottom && messages.length > 0) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages, atBottom]);
+  }, [messages, atBottom, spotlight]);
+
+  useEffect(() => {
+    if (!spotlight) return;
+    const frame = window.requestAnimationFrame(() => {
+      const pane = scrollRef.current;
+      const detail = operation.current;
+      if (!pane || !detail) return;
+      // Center short details, but keep the operation name visible when
+      // the whole detail is taller than the available transcript pane.
+      const offset = detail.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+      pane.scrollTop += offset - Math.max(0, (pane.clientHeight - detail.offsetHeight) / 2);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [spotlight]);
 
   // Scroll to bottom when switching sessions (sessionId changes).
   useEffect(() => {
@@ -182,9 +222,9 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   }
 
   return (
-    <div className="flex min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {/* Header bar — pinned top */}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
         <MessageSquare size={18} className="text-sky-600 dark:text-sky-300" />
         <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Messages</h3>
         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500 dark:bg-slate-800 dark:text-slate-400">{messages.length}</span>
@@ -225,8 +265,9 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
       {selectMode && <p className="mb-3 text-xs text-slate-400">Shift-click to select a range. Messages are folded to 5 lines while selecting.</p>}
 
       {/* Scrollable message list */}
-      <div className="relative min-h-0 flex-1 overflow-y-auto" ref={scrollRef} onScroll={handleScroll}>
-        {!atBottom && messages.length > 3 && (
+      <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-3" ref={scrollRef} onScroll={handleScroll}>
+        {artifactsEnabled && mediaError && <p role="status" className="py-1 text-xs text-amber-800 dark:text-amber-300">{mediaError}</p>}
+        {!atBottom && !spotlight && messages.length > 3 && (
           <button
             className="sticky bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-md hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             onClick={scrollToBottom}
@@ -236,7 +277,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
             Latest messages
           </button>
         )}
-        {messages.length === 0 ? (
+        {busyReview && messages.length === 0 ? <p role="status" className="p-3 text-sm">Loading messages…</p> : messages.length === 0 ? (
           <div className="rounded-md border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
             {hasCompactions ? 'No raw messages recorded. This session has compact summaries.' : 'No messages recorded yet.'}
           </div>
@@ -245,6 +286,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
             {messages.map((message, index) => {
               const isEditing = editingId === message.id;
               const isUser = isUserRole(message.role);
+              const focused = spotlight?.entry.row.messageId === message.id;
 
               return (
                 <div key={message.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -269,12 +311,18 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                   )}
 
                   <article
-                    className={`max-w-[85%] sm:max-w-[75%] ${bubbleTone(message.role, isUser)} ${bubblePadding(message.role)} ${selected.has(message.id) ? 'ring-2 ring-sky-400' : ''}`}
+                    aria-label={`Message #${message.ordinal}`} data-stats-selected={focused || undefined}
+                    className={`min-w-0 max-w-[92%] [overflow-wrap:anywhere] sm:max-w-[80%] ${bubbleTone(message.role, isUser)} ${bubblePadding(message.role)} ${focused ? 'ring-2 ring-sky-500 ring-offset-2 dark:ring-offset-slate-950' : selected.has(message.id) ? 'ring-2 ring-sky-400' : ''}`}
                   >
                     {/* Role badge + ordinal */}
-                    <div className={`mb-1.5 flex items-center gap-2 text-xs ${isUser ? 'text-sky-200' : 'text-slate-500 dark:text-slate-400'}`}>
+                    <div className={`mb-1.5 flex flex-wrap items-center gap-2 text-xs ${isUser ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`}>
                       <span className="font-semibold uppercase tracking-wide">{message.role}</span>
                       <span className="tabular-nums">#{message.ordinal}</span>
+                      {locate && !selectMode && !isEditing && <button type="button" onClick={() => locate(message.id)}
+                        title="Show in session stats" aria-label={`Show stats for message #${message.ordinal}`}
+                        className="inline-flex min-h-7 min-w-7 items-center justify-center rounded hover:bg-sky-200/30">
+                        <BarChart3 size={15} aria-hidden="true" />
+                      </button>}
                       {!selectMode && !isEditing && (
                         <button
                           className="rounded p-0.5 opacity-50 hover:opacity-100"
@@ -307,7 +355,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                       </div>
                     ) : (
                       <><p className={`break-words text-sm leading-6 ${isUser ? 'text-white' : 'text-slate-900 dark:text-slate-100'} ${selectMode ? 'line-clamp-5' : 'whitespace-pre-wrap'}`}>{message.content}</p>
-                      {media[message.id] && <MessageMedia items={media[message.id]} />}</>
+                      {artifactsEnabled && media[message.id] && <MessageMedia items={media[message.id]} />}</>
                     )}
 
                     {/* Meta footer — only for non-user messages (user/human has no LLM provider) */}
@@ -317,16 +365,20 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                       </p>
                     )}
                     {!isEditing && isUser && (
-                      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-2 text-xs text-sky-50">
                         {formatDate(observedOf(message))}
                       </p>
                     )}
+                    {focused && spotlight && <div ref={operation}>
+                      <StatsDetail entry={spotlight.entry} />
+                    </div>}
                   </article>
                 </div>
               );
             })}
           </div>
         )}
+        {children}
       </div>
     </div>
   );

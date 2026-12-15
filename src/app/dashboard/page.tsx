@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { SiteNav } from '@/components/site-nav';
@@ -9,19 +9,20 @@ import { SessionWorkspace } from '@/components/dashboard/session-workspace';
 import { TokenModal } from '@/components/dashboard/token-modal';
 import { CreateModal, TopicCreateValues, SessionCreateValues } from '@/components/dashboard/create-modal';
 import { Modal } from '@/components/modal';
-import { EventLog, Message, Session, Topic } from '@/components/dashboard/types';
+import { Session, Topic } from '@/components/dashboard/types';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { buildExportInstruction, buildImportInstruction, buildMinimalInstruction } from '@/lib/agent-protocol';
 import { buildMcpInstruction } from '@/lib/agent-schema';
 import { DEFAULT_SESSION_TITLE, DEFAULT_TOPIC_TITLE, generateUniqueTitle } from '@/lib/naming';
-import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, csrfCookie, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { useComponentEnabled } from '@/lib/use-component-settings';
 
 /**
  * Dashboard content. Wrapped in Suspense so useSearchParams works without
  * blocking SSR. Reads `?session=<id>` from the URL to select a session;
  * clicking a session in the nav pushes `/dashboard?session=<id>` so every
- * session has a shareable URL and the sidebar always stays visible.
+ * session has a shareable URL. On phones an open timeline uses the sidebar space.
  */
 function DashboardContent() {
   const router = useRouter();
@@ -29,8 +30,10 @@ function DashboardContent() {
   const urlSessionId = searchParams.get('session') || '';
   const [topics, setTopics] = useState<Topic[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [events, setEvents] = useState<EventLog[]>([]);
+  const [statsFor, setStatsFor] = useState('');
+  const statsEnabled = useComponentEnabled('contextstats');
+  const [identityChanged, setIdentityChanged] = useState(false);
+  const catalog = useRef(0);
   const [selectedSessionId, setSelectedSessionId] = useState(urlSessionId);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editingSession, setEditingSession] = useState(false);
@@ -89,24 +92,58 @@ function DashboardContent() {
 
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) || null;
   const selectedTopic = topics.find((topic) => topic.id === selectedSession?.topic_id) || null;
+  const statsOpen = statsEnabled && !!selectedSession && statsFor === selectedSession.id;
+
+  useEffect(() => { if (!statsEnabled) setStatsFor(''); }, [statsEnabled]);
 
   useEffect(() => {
-    loadAuthState();
+    setStatsFor('');
+    setEditingSession(false);
+  }, [selectedSessionId]);
+
+  const denyReview = useCallback((id: string, status: number) => {
+    catalog.current++;
+    setLoading(false);
+    setSessions(rows => rows.filter(session => session.id !== id));
+    setStatsFor('');
+    setError('This session is unavailable. Refresh the session list to check access.');
+    if (status === 401) {
+      setIdentityChanged(true);
+      window.location.replace('/login?next=' + encodeURIComponent(window.location.pathname + window.location.search));
+    }
   }, []);
 
   useEffect(() => {
-    if (selectedSessionId) {
-      loadSessionDetail(selectedSessionId);
-    } else {
-      setMessages([]);
-      setEvents([]);
+    const csrf = csrfCookie();
+    function reset() {
+      setIdentityChanged(true);
+      window.location.reload();
     }
-  }, [selectedSessionId]);
+    function checkIdentity() { if (csrf !== csrfCookie()) reset(); }
+    function onStorage(event: StorageEvent) {
+      if (!event.key || event.key === BREAK_GLASS_STORAGE_KEY) reset();
+    }
+    loadAuthState();
+    const timer = window.setInterval(checkIdentity, 2000);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', checkIdentity);
+    document.addEventListener('visibilitychange', checkIdentity);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', checkIdentity);
+      document.removeEventListener('visibilitychange', checkIdentity);
+    };
+  }, []);
 
   /** Anonymous visitors go to /login; signed-in users load the workspace. */
   async function loadAuthState() {
     const user = await fetchSignedInUser();
-    if (!user) { setHasUiToken(false); router.replace('/login?next=/dashboard'); return; }
+    if (!user) {
+      setHasUiToken(false);
+      router.replace('/login?next=' + encodeURIComponent(window.location.pathname + window.location.search));
+      return;
+    }
     setHasUiToken(true);
     loadAll();
     if (user.method !== 'break_glass') return;
@@ -146,6 +183,7 @@ function DashboardContent() {
   }
 
   async function loadAll() {
+    const request = ++catalog.current;
     setLoading(true);
     try {
       const [topicsRes, sessionsRes] = await Promise.all([
@@ -154,32 +192,17 @@ function DashboardContent() {
       ]);
       const topicsData = await readJsonResponse(topicsRes, { consequence: 'Unable to load topics', moduleProcess: 'topic administration / list topics request', fallbackCause: 'topics endpoint did not return JSON' });
       const sessionsData = await readJsonResponse(sessionsRes, { consequence: 'Unable to load sessions', moduleProcess: 'session administration / list sessions request', fallbackCause: 'sessions endpoint did not return JSON' });
+      if (catalog.current !== request) return;
+      if ([401, 403].includes(sessionsRes.status)) { denyReview(selectedSessionId, sessionsRes.status); setSessions([]); return; }
       if (!topicsRes.ok || topicsData.error) { setError(topicsData.error || 'Unable to load topics'); return; }
       if (!sessionsRes.ok || sessionsData.error) { setError(sessionsData.error || 'Unable to load sessions'); return; }
       setTopics(topicsData.topics || []);
       setSessions(sessionsData.sessions || []);
       setError('');
     } catch (err) {
+      if (catalog.current !== request) return;
       setError(diagnosticMessage({ consequence: 'Unable to load workspace', moduleProcess: 'dashboard / initial data load', cause: `browser could not reach the topics or sessions endpoint; ${errorCause(err)}` }));
-    } finally { setLoading(false); }
-  }
-
-  async function loadSessionDetail(sessionId: string) {
-    try {
-      const [reviewRes, eventsRes] = await Promise.all([
-        fetch(`/api/v1/sessions/${sessionId}/review`, { headers: authHeaders() }),
-        fetch(`/api/v1/sessions/${sessionId}/events`, { headers: authHeaders() }),
-      ]);
-      const reviewData = await readJsonResponse(reviewRes, { consequence: 'Unable to load messages', moduleProcess: 'session review / message list request', fallbackCause: 'session review endpoint did not return JSON' });
-      const eventsData = await readJsonResponse(eventsRes, { consequence: 'Unable to load events', moduleProcess: 'session review / event list request', fallbackCause: 'session events endpoint did not return JSON' });
-      if (!reviewRes.ok || reviewData.error) { setError(reviewData.error || 'Unable to load messages'); return; }
-      if (!eventsRes.ok || eventsData.error) { setError(eventsData.error || 'Unable to load events'); return; }
-      setMessages(reviewData.messages || []);
-      setEvents(eventsData.events || []);
-      setError('');
-    } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to load session data', moduleProcess: 'session review / load selected session', cause: `browser could not reach session review endpoints; ${errorCause(err)}` }));
-    }
+    } finally { if (catalog.current === request) setLoading(false); }
   }
 
   // Open the create dialog (prefilled). The actual POST happens on submit.
@@ -408,8 +431,9 @@ function DashboardContent() {
     } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create export token', moduleProcess: 'session token administration / create export token', cause: errorCause(err) })); }
   }
 
+  if (identityChanged) return <main role="status" className="p-5">Checking session access…</main>;
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
+    <main className="flex h-[100dvh] min-h-[24rem] flex-col bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       {uiTokenSource === 'deploy' && (
         <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
@@ -422,10 +446,13 @@ function DashboardContent() {
         </div>
       )}
       <div
-        className="grid h-[calc(100vh-57px)] grid-cols-1 overflow-hidden lg:grid-cols-[var(--pcp-sidebar-w)_6px_minmax(0,1fr)]"
+        className={`grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[var(--pcp-sidebar-w)_6px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] ${
+          statsOpen ? 'grid-rows-[minmax(0,1fr)]' : selectedSession
+            ? 'grid-rows-[clamp(9.5rem,26dvh,14rem)_minmax(0,1fr)]' : 'grid-rows-[minmax(0,1fr)_auto]'}`}
         style={{ ['--pcp-sidebar-w' as string]: `${sidebarWidth}px` } as React.CSSProperties}
       >
         <NavSidebar
+          hideOnMobile={statsOpen}
           topics={topics} sessions={sessions} loading={loading}
           selectedSessionId={selectedSessionId} expanded={expanded}
           query={query} showArchived={showArchived}
@@ -450,9 +477,12 @@ function DashboardContent() {
           <div className="h-8 w-0.5 rounded bg-slate-300 group-hover:bg-sky-500 dark:bg-slate-600" />
         </div>
         <SessionWorkspace
+          key={selectedSession?.id ?? ''}
+          statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={open => setStatsFor(open ? selectedSessionId : '')}
+          onDenied={denyReview}
           error={error} status={status} hasUiToken={hasUiToken} uiTokenInput={uiTokenInput}
           selectedTopic={selectedTopic} selectedSession={selectedSession}
-          topics={topics.filter(t => !t.archived)} sessions={sessions} messages={messages} events={events}
+          topics={topics.filter(t => !t.archived)} sessions={sessions}
           editingSession={editingSession} editTitle={editTitle} editTopicId={editTopicId}
           onUiTokenInputChange={setUiTokenInput} onSaveUiToken={saveUiToken}
           onStartEditSession={startEditSession} onEditTitleChange={setEditTitle}
@@ -460,7 +490,6 @@ function DashboardContent() {
           onCancelSessionEdits={() => setEditingSession(false)}
           onArchiveSelectedSession={archiveSelectedSession} onRestoreSelectedSession={restoreSelectedSession}
           onSetMode={setMode} onCopyMcpPrompt={copyMcpPrompt} onCreateAccessLink={createAccessLink}
-          onImported={() => selectedSession && loadSessionDetail(selectedSession.id)}
         />
       </div>
       {tokenModalSession && <TokenModal sessionId={tokenModalSession.id} sessionTitle={tokenModalSession.title} onClose={() => setTokenModalSession(null)} />}

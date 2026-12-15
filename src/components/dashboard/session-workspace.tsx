@@ -6,15 +6,16 @@ import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/
 import { SessionResume } from '@/components/session-resume';
 import { AgentTree } from './agent-tree';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { uiAuthHeaders } from '@/lib/client-auth';
 import { Archive, Check, ClipboardPaste, KeyRound, Lock, RotateCcw, Settings2, Shield, ShieldAlert } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import { ImportPanel } from './import-panel';
 import { FallbackTools } from './fallback-tools';
-import { MessageList } from './message-list';
-import { CompactionList } from './compaction-list';
+import { SessionTranscript } from './session-transcript';
+import { useSessionReview } from './use-session-review';
 import { ImportExportPanel } from './import-export-panel';
-import { EventLog, Message, Session, Topic } from './types';
+import { EventLog, Session, Topic } from './types';
 import { SessionLaunchButton } from '@/components/session-launch-button';
 
 function formatCountdown(seconds: number): string {
@@ -40,8 +41,10 @@ interface SessionWorkspaceProps {
   selectedSession: Session | null;
   topics: Topic[];
   sessions: Session[];
-  messages: Message[];
-  events: EventLog[];
+  statsEnabled: boolean;
+  statsOpen: boolean;
+  onStatsChange: (open: boolean) => void;
+  onDenied: (id: string, status: number) => void;
   editingSession: boolean;
   editTitle: string;
   editTopicId: string;
@@ -57,7 +60,6 @@ interface SessionWorkspaceProps {
   onSetMode: (session: Session, mode: 'wild' | 'exact' | 'locked') => void;
   onCopyMcpPrompt: (session: Session) => void;
   onCreateAccessLink: (session: Session) => Promise<{ url: string; expires_at: string } | null>;
-  onImported: () => void;
 }
 
 const ICON_BTN = 'inline-flex items-center justify-center rounded-md border border-slate-200 p-2 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800';
@@ -76,8 +78,10 @@ export function SessionWorkspace({
   selectedSession,
   topics,
   sessions,
-  messages,
-  events,
+  statsEnabled,
+  statsOpen,
+  onStatsChange,
+  onDenied,
   editingSession,
   editTitle,
   editTopicId,
@@ -93,11 +97,13 @@ export function SessionWorkspace({
   onSetMode,
   onCopyMcpPrompt,
   onCreateAccessLink,
-  onImported,
 }: SessionWorkspaceProps) {
   const lights = useLights();
   const [now, setNow] = useState(() => Date.now());
-  const [compactionCount, setCompactionCount] = useState(0);
+  const { messages, events, busy, notice, error: reviewError, refresh, disabled } =
+    useSessionReview(selectedSession?.id, statsEnabled, statsOpen, onDenied);
+  useEffect(() => { if (disabled && statsOpen) onStatsChange(false); }, [disabled, statsOpen, onStatsChange]);
+  const historyRequest = useRef<AbortController | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -109,11 +115,11 @@ export function SessionWorkspace({
   const [pasteOpen, setPasteOpen] = useState(false);
 
   useEffect(() => {
-    setCompactionCount(0);
     setPasteOpen(false);
     setSettingsOpen(false);
     const link = selectedSession ? loadLink(selectedSession.id) : null;
     setAccessLink(link);
+    return () => historyRequest.current?.abort();
   }, [selectedSession?.id]);
 
   function loadLink(sessionId: string): { url: string; expires_at: string } | null {
@@ -141,10 +147,10 @@ export function SessionWorkspace({
     return () => window.clearInterval(timer);
   }, []);
 
-  function handleChanged() {
-    onImported();
+  const handleChanged = useCallback(() => {
+    refresh();
     setRefreshKey((key) => key + 1);
-  }
+  }, [refresh]);
 
   async function generateLink() {
     if (!selectedSession) return;
@@ -160,14 +166,22 @@ export function SessionWorkspace({
   const siblings = selectedSession?.task_id ? sessions.filter((s) => s.task_id === selectedSession.task_id) : [];
 
   async function openHistory(sessionId: string) {
+    historyRequest.current?.abort();
+    const controller = new AbortController();
+    historyRequest.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), 15000);
     setHistorySessionId(sessionId);
     setHistoryEvents(null);
     try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/events`);
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/events`, {
+        headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
+      });
       const data = await res.json().catch(() => ({}));
-      setHistoryEvents(Array.isArray(data.events) ? data.events : []);
+      if (historyRequest.current === controller) setHistoryEvents(res.ok && Array.isArray(data.events) ? data.events : []);
     } catch {
-      setHistoryEvents([]);
+      if (historyRequest.current === controller) setHistoryEvents([]);
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
@@ -179,7 +193,8 @@ export function SessionWorkspace({
   return (
     <section className="min-h-0 min-w-0 bg-white dark:bg-slate-950">
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
-        <header data-presence={selectedSession && sessionActivityLight(lights, selectedSession.id) || undefined} className="border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+        <header data-presence={selectedSession && sessionActivityLight(lights, selectedSession.id) || undefined}
+          className={`${selectedSession ? 'max-h-[35%]' : ''} shrink-0 overflow-y-auto border-b border-slate-200 px-3 py-2 dark:border-slate-800 sm:px-5 sm:py-3`}>
           {error && <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>}
           {status && <div className="mb-3 flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"><Check size={16} /><span>{status}</span></div>}
 
@@ -203,7 +218,7 @@ export function SessionWorkspace({
                 </h2>
                 <button
                   className="shrink-0 text-sm text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-300"
-                  onClick={() => { setHistorySessionId(selectedSession.id); setHistoryOpen(true); }}
+                  onClick={() => { void openHistory(selectedSession.id); setHistoryOpen(true); }}
                   title="Session history"
                   type="button"
                 >
@@ -214,7 +229,7 @@ export function SessionWorkspace({
               <AgentTree sessions={sessions} selected={selectedSession} />
 
               {/* Row 2: mode toggle + sync status (left), key/clipboard/gear (right). */}
-              <div className="mt-2 flex items-center justify-between gap-4">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                 <div className="flex min-w-0 items-center gap-3">
                   <div className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 p-0.5 text-xs dark:border-slate-700">
                     <button className={`inline-flex items-center gap-1 rounded px-2 py-1 ${mode === 'wild' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => onSetMode(selectedSession, 'wild')} type="button" title="Wild: the agent may redact credentials/secrets">Wild</button>
@@ -274,16 +289,12 @@ export function SessionWorkspace({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 overflow-hidden px-5 pt-5">
-          {selectedSession && (
-            <div className="flex h-full min-h-0 flex-col">
-              <div className="min-h-0 flex-1 overflow-y-auto pb-3">
-                <MessageList sessionId={selectedSession.id} messages={messages} onChanged={handleChanged} hasCompactions={compactionCount > 0} />
-                <CompactionList key={`${selectedSession.id}:${refreshKey}`} sessionId={selectedSession.id} onLoaded={setCompactionCount} />
-              </div>
-            </div>
-          )}
-        </div>
+        {selectedSession && <SessionTranscript
+          sessionId={selectedSession.id} messages={messages} events={events} busy={busy}
+          error={reviewError} notice={notice} refresh={refresh} refreshKey={refreshKey}
+          onChanged={handleChanged} enabled={statsEnabled && !disabled}
+          open={statsOpen && !disabled} onOpenChange={onStatsChange}
+        />}
       </div>
 
       {pasteOpen && selectedSession && (

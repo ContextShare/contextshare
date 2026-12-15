@@ -35,6 +35,8 @@ export interface Message {
   base_model?: string | null;
   observedAt?: string;
   observed_at?: string;
+  providerTimestamp?: string | null;
+  provider_timestamp?: string | null;
 }
 
 export interface EventLog {

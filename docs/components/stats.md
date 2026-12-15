@@ -1,4 +1,27 @@
-# Stats: task forest
+# Stats
+
+## Session timeline
+
+Open **Sessions**, select a session and choose **Session stats** at the
+bottom. The panel shows the start and end time of each reported event,
+elapsed time, measured active time and token counts. Drag the divider or use
+its arrow keys. Filter by turn, event type or tool name. Select an operation
+to reveal its message and details. The chart button on a message finds its
+row in the timeline. Press Escape to close the panel.
+
+A diamond is a timestamp. A bar is a measured interval. Elapsed time includes
+idle gaps. Active time counts overlapping completed turns once. Missing data
+appears as a dash. Cached input and reasoning output are already included in
+their respective totals. A usage report without an explicit message link
+appears as its own model request. The panel never divides that usage among
+messages or infers token costs from text length.
+
+**Components → Stats** opens profile totals. Enable or disable Stats in
+**Settings → Components**. To share new timing and usage reports, see the
+[Codex device instructions](../releases/codex-0.4.13.md). Existing messages
+without measurements can still be located using their timestamps.
+
+## Task forest
 
 **Planned extension to personal statistics.** The profile already reports
 task and session totals. The forest should answer three questions for a
