@@ -185,6 +185,28 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     await raw`UPDATE plugin_instances SET credential_expires_at=now()-interval '1 second' WHERE id=${upload.id}`;
     expect((await checkin.POST(req({},upload.token))).status).toBe(401);
   });
+  it('protects the original upload binding from temporary grants for the same or a different UUID',async()=>{
+    const {POST:authorize}=await import('../src/app/api/v1/connections/authorize/route');
+    const source=await pair('permanent-source');
+    const native=crypto.randomUUID();
+    const body={native_id:native,title:'Protect the original recording',fingerprint,
+      messages:[{external_id:'protected-turn',role:'user',content:'original message'}]};
+    const first=await sync.POST(req(body,source.token));
+    expect(first.status).toBe(200);
+    const {session_id}=await first.json();
+    const binding=()=>raw`SELECT local_key,expires_at,created_at::text FROM connection_sessions
+      WHERE instance_id=${source.id} AND session_id=${session_id} AND purpose='upload'`;
+    const original=await binding();
+    expect(original).toMatchObject([{local_key:`permanent-source:codex:${native}`,expires_at:null}]);
+    for (const native_id of [native,crypto.randomUUID()]) {
+      const result=await authorize(req({instance_id:source.id,session_id,purpose:'upload',native_id},browser));
+      expect(result.status).toBe(409);
+      expect((await result.json()).code).toBe('PERMANENT_UPLOAD_BINDING_PROTECTED');
+    }
+    expect(await binding()).toEqual(original);
+    expect(await raw`SELECT id FROM events WHERE session_id=${session_id} AND action='connection.session_authorized'`).toHaveLength(0);
+    expect((await sync.POST(req(body,source.token))).status).toBe(200);
+  });
   it('destination authorization cannot transfer recording identity and disconnect revokes grants',async()=>{
     const native=crypto.randomUUID();
     const {POST:authorize}=await import('../src/app/api/v1/connections/authorize/route');
@@ -205,6 +227,10 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     expect((await raw`SELECT external_key FROM sessions WHERE id=${first.session_id}`)[0].external_key).toBe(`source:codex:${native}`);
     const {POST:presence}=await import('../src/app/api/v1/plugin/presence/route');
     expect((await presence(req({native_id:native,completions:['continued']},destination.token))).status).toBe(200);
+    await raw`UPDATE connection_sessions SET expires_at=now()-interval '1 second' WHERE instance_id=${destination.id} AND purpose='upload'`;
+    expect((await presence(req({native_id:native,completions:['expired']},destination.token))).status).toBe(404);
+    expect((await authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'upload',native_id:native},browser))).status).toBe(200);
+    expect((await presence(req({native_id:native,completions:['renewed']},destination.token))).status).toBe(200);
     await raw`UPDATE connection_sessions SET expires_at=now()-interval '1 second' WHERE instance_id IN (${destination.id},${source.id})`;
     expect((await sync.POST(req(body,source.token))).status).toBe(403);
     expect((await sync.POST(req(body,destination.token))).status).toBe(403);

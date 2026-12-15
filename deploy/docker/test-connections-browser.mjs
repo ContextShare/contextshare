@@ -167,17 +167,30 @@ async function main() {
       '--output', output], { env, timeout: 30000 });
     assert.match(await readFile(output, 'utf8'), /Browser migration fixture/);
 
-    step = 'explicit destination upload grant';
+    step = 'temporary destination activity reports';
     const panel = page.locator('#installed-plugins');
     const article = panel.locator(`#plugin-${destination.instance.id}`);
-    await article.getByRole('button', { name: 'Authorize same-session uploads' }).click();
-    const submit = panel.getByRole('button', { name: 'Authorize selected session' });
-    const form = panel.locator('form').filter({ has: page.getByRole('button', { name: 'Authorize selected session' }) });
-    await form.getByRole('combobox').selectOption(sid);
     const destinationNative = randomUUID();
-    await form.getByLabel('Destination native session UUID').fill(destinationNative);
+    const report = () => request(destination.token, '/api/v1/plugin/presence', {
+      native_id: destinationNative, completions: ['connection-fixture'],
+    });
+    assert.equal((await report()).status, 404);
+    const submit = page.getByRole('button', { name: 'Allow activity reports', exact: true });
+    const form = panel.locator('form').filter({ has: submit });
+    async function selectReport(connection, uuid) {
+      await connection.getByRole('button', { name: 'Allow Codex activity reports' }).click();
+      await form.getByRole('combobox').selectOption(sid);
+      await form.getByLabel('Reporting Codex session UUID').fill(uuid);
+    }
+    await selectReport(article, destinationNative);
+    // Keep both forms open. Editing a manual credential must not redirect the grant.
+    const advanced = panel.locator('details').filter({ has: page.getByLabel('Credential name') });
+    await advanced.locator('summary').click();
+    await advanced.getByLabel('Purpose').selectOption('resume');
+    await advanced.getByLabel('Access scope: one session').selectOption(otherSession);
     await submit.click();
-    await panel.getByText('Selected session authorized for this destination connection.', { exact: false }).waitFor();
+    await panel.getByRole('status').filter({ hasText: 'Codex activity reports allowed until' }).waitFor();
+    assert.equal((await report()).status, 200);
     const [grant] = await raw`SELECT local_key FROM connection_sessions
       WHERE instance_id=${destination.instance.id} AND session_id=${sid} AND purpose='upload'
       AND expires_at > now() AND expires_at <= now() + interval '24 hours'`;
@@ -191,13 +204,21 @@ async function main() {
     });
     assert.equal(remap.status, 403);
     assert.equal((await remap.json()).code, 'SESSION_OUTSIDE_CONNECTION_SCOPE');
+    await selectReport(panel.locator(`#plugin-${source.instance.id}`), native);
+    const [protectedBinding] = await Promise.all([
+      page.waitForResponse(r => r.url() === base + '/api/v1/connections/authorize' && r.request().method() === 'POST'),
+      submit.click(),
+    ]);
+    assert.equal(protectedBinding.status(), 409);
+    assert.equal((await protectedBinding.json()).code, 'PERMANENT_UPLOAD_BINDING_PROTECTED');
+    await panel.getByRole('alert').filter({ hasText: 'This connection already records that session.' }).waitFor();
+    await form.getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await upload(native), sid);
 
     step = 'one-session resume credential';
-    const advanced = panel.locator('details').filter({ has: page.getByLabel('Credential name') });
-    await advanced.locator('summary').click();
+    assert.equal(await advanced.getByLabel('Purpose').inputValue(), 'resume');
+    assert.equal(await advanced.getByLabel('Access scope: one session').inputValue(), otherSession);
     await advanced.getByLabel('Credential name').fill('Transcript only fixture');
-    await advanced.getByLabel('Purpose').selectOption('resume');
     await advanced.getByLabel('Access scope: one session').selectOption(sid);
     const [created] = await Promise.all([
       page.waitForResponse(r => r.url() === base + '/api/v1/plugin-instances' && r.request().method() === 'POST'),
@@ -227,7 +248,7 @@ async function main() {
 }
 
 main().then(() => {
-  console.log('PASS: helper login, verified uploads, owner resume, other-account denial, explicit grant, device binding, scoped credential, disconnect and layout.');
+  console.log('PASS: helper login, verified uploads, owner resume, other-account denial, temporary activity reports, protected device binding, scoped credential, disconnect and layout.');
 }).catch(() => {
   // Browser call logs, SQL exceptions and helper output can contain credentials.
   console.error(`Unable to verify connections: browser integration / ${step} - check failed`);

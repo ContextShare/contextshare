@@ -408,6 +408,31 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect(await db`SELECT state FROM approval_questions WHERE id = ${p.id}`).toMatchObject([{state: 'cancelled'}]);
   });
 
+  it('retires a deleted question ID so stale single and bulk reviews cannot authorize a new wait', async () => {
+    const original = await open(await bind());
+    const preview = await success<Preview>(submit({action: 'preview', items: [ref(original)]}));
+    expect(preview.eligible).toHaveLength(1);
+    const session = await import('../src/app/api/v1/sessions/[id]/route');
+    const source = request('sessions/' + original.session_id, owner);
+    const deletion = new NextRequest(source.url, {method: 'DELETE', headers: source.headers});
+    expect((await session.DELETE(deletion, {params: {id: original.session_id}})).status).toBe(200);
+    expect(await db`SELECT id FROM approval_questions WHERE id=${original.id}`).toHaveLength(0);
+    expect(await db`SELECT 1 FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${original.id}::uuid))`).toHaveLength(1);
+
+    const binding = await bind();
+    const replacement = {title: 'Apply a different default to a different task?'};
+    const collision = await agent(body({...binding, id: original.id.toUpperCase()}, replacement));
+    expect(collision.status).toBe(403);
+    expect((await collision.json()).code).toBe('NOT_BOUND_TO_WAITER');
+    const fresh = await open(binding, replacement);
+    expect((await submit(answer(original), secondTab)).status).toBe(404);
+    const result = await success<{accepted: string[]; skipped: Preview['skipped']}>(
+      submit({action: 'confirm', preview_id: preview.preview_id, items: preview.eligible}));
+    expect(result.accepted).toEqual([]);
+    expect(result.skipped.map(entry => entry.id)).toEqual([original.id]);
+    expect(await item(poll(fresh))).toMatchObject({state: 'open', decision: null});
+  });
+
   it('permits just one confirmation of a preview when two tabs race', async () => {
     const key = await bind();
     const a = await open(key), b = await open(key);
@@ -509,12 +534,15 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     const decision = await item(submit(answer(p)));
     const before = await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`;
     expect(before).toHaveLength(1);
-    for (const name of ['043_approval', '044_approval_authority']) {
+    // Simulate a pre-045 question so replay also exercises the ID backfill.
+    await db`DELETE FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`;
+    for (const name of ['043_approval', '044_approval_authority', '045_approval_request_ids']) {
       const migration = readFileSync('drizzle/' + name + '.sql', 'utf8');
       await db.unsafe(migration);
       await db.unsafe(migration);
       expect(await db`SELECT version FROM schema_migrations WHERE version = ${name}`).toHaveLength(1);
     }
+    expect(await db`SELECT 1 FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`).toHaveLength(1);
     expect(await item(poll(p))).toEqual(decision);
     expect(await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`).toEqual(before);
   });

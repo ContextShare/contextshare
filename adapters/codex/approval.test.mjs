@@ -184,9 +184,66 @@ test('a recovered journal cannot emit an existing sealed answer or a foreign rem
   await assert.rejects(f.run(f.wait, body => body.action === 'poll' ?
     response({ item: { ...f.item, state: 'claimed', decision: f.decision } }) : undefined), /RECONCILE_LOCALLY/);
   assert.ok(!f.actions().includes('ack'));
-  await save(f.receipt + '.sealed', { id: f.id, decision_id: f.decision.id });
+  const before = f.calls.length;
+  await save(f.receipt + '.sealed', { id: f.id, revision: 1, decision_id: f.decision.id });
   await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  assert.equal(f.calls.length, before);
   assert.equal((await read(f.receipt + '.sealed')).decision_id, f.decision.id);
+});
+
+test('a receipt written during acknowledgement prevents delivery and repairs a lagging journal on retry', async t => {
+  const f = await fixture(t);
+  const receipt = { id: f.id, revision: 1, decision_id: f.decision.id };
+  const file = f.receipt + '.sealed';
+  await assert.rejects(f.run(f.wait, async body => {
+    if (body.action === 'ack') await save(file, receipt);
+  }), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  const before = f.calls.length;
+  const journal = await read(f.receipt);
+  assert.equal(journal.phase, 'acking');
+  f.now += 150000;
+  assert.deepEqual(await f.run(f.retry), { event: 'reconcile', ...receipt });
+  assert.deepEqual(await read(f.receipt), { ...journal, phase: 'sealed' });
+  assert.deepEqual(await f.run(f.wait), { event: 'reconcile', ...receipt });
+  assert.deepEqual(await read(file), receipt);
+  assert.equal(f.calls.length, before);
+});
+
+test('partial or conflicting receipts and a missing final receipt stop recovery before a request', async t => {
+  const f = await fixture(t);
+  await f.run(f.wait);
+  const before = f.calls.length;
+  const file = f.receipt + '.sealed';
+  const receipt = await read(file);
+  const journal = await read(f.receipt);
+  const invalid = ['', '{"id":', 'null', JSON.stringify({ id: f.id, decision_id: f.decision.id }),
+    JSON.stringify({ ...receipt, id: randomUUID() }), JSON.stringify({ ...receipt, revision: 2 }),
+    JSON.stringify({ ...receipt, decision_id: randomUUID() }), JSON.stringify({ ...receipt, choice_id: 'idx' })];
+  for (const phase of ['acking', 'sealed']) {
+    await save(f.receipt, { ...journal, phase });
+    for (const raw of invalid) {
+      await writeFile(file, raw);
+      await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+      assert.equal(await readFile(file, 'utf8'), raw);
+      assert.deepEqual(await read(f.receipt), { ...journal, phase });
+    }
+  }
+  await rm(file);
+  await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  assert.equal(f.calls.length, before);
+});
+
+test('an orphaned receipt blocks both a fresh create and a retry', async t => {
+  const f = await fixture(t);
+  await f.run(f.wait);
+  const before = f.calls.length;
+  const file = f.receipt + '.sealed';
+  const receipt = await read(file);
+  await rm(f.receipt);
+  await assert.rejects(f.run(f.wait), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  assert.deepEqual(await read(file), receipt);
+  assert.equal(f.calls.length, before);
 });
 
 test('an identical UUID on a changed question fails before transmitting another create', async t => {
@@ -316,7 +373,12 @@ test('the CLI bridges an explicit local waiter to a mock HTTP peer without print
   assert.equal(JSON.parse(stdout).event, 'decision');
   assert.equal(JSON.parse(stderr.trim()).event, 'waiting');
   assert.ok(!(stdout + stderr).includes(secret));
+  await save(f.receipt, { ...await read(f.receipt), phase: 'acking' });
   await assert.rejects(promisify(execFile)(process.execPath, [cli, ...f.retry], options),
-    error => error.code === 2 && JSON.parse(error.stdout).event === 'reconcile');
+    error => {
+      assert.equal(error.code, 2);
+      assert.deepEqual(JSON.parse(error.stdout), { event: 'reconcile', id: f.id, revision: 1, decision_id: f.decision.id });
+      return true;
+    });
   assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll', 'consume', 'ack']);
 });
