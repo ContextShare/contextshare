@@ -21,8 +21,9 @@ type Props = {
 function Exclusions({ skipped, rows }: { skipped: Review['skipped']; rows: ApprovalItem[] }) {
   return <ul className="space-y-2 text-sm">
     {skipped.map(({ id, reason }) => <li key={id}>
-      <span className="font-medium">{rows.find(row => row.id === id)?.question.title ?? id}</span>
+      <span className="font-medium">{rows.find(row => row.id === id)?.question.title ?? 'Unavailable question'}</span>
       <span className={quiet}> · {reason}</span>
+      <span className={`block text-xs ${quiet}`}>{id}</span>
     </li>)}
   </ul>;
 }
@@ -38,7 +39,7 @@ export function ReviewDefaults({ preview, busy, close, confirm }: Props) {
     <Modal title="Review defaults" onClose={close} icon={<ListChecks size={18} />} widthClass="max-w-2xl">
       <div className="space-y-4 p-5 text-sm [overflow-wrap:anywhere]">
         <div>
-          <p className="font-semibold">{eligible.length} eligible · {skipped.length} excluded</p>
+          <p data-autofocus tabIndex={-1} className="font-semibold">{eligible.length} eligible · {skipped.length} excluded</p>
           <p className={`mt-1 ${quiet}`}>{scope} · {rows.length} in this review</p>
         </div>
         <p>Only the recommendations below will be submitted. Changed or expired questions will be skipped. New questions stay open.</p>
@@ -64,7 +65,7 @@ export function ReviewDefaults({ preview, busy, close, confirm }: Props) {
           ? <p role="alert" className="text-amber-800 dark:text-amber-300">Confirmation unavailable. This Approval preview expired. Review defaults again.</p>
           : <p className={`text-xs ${quiet}`}>Review expires {formatTime(expires_at)}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <button data-autofocus className={secondary} disabled={busy} onClick={close}>Cancel</button>
+          <button className={secondary} disabled={busy} onClick={close}>Cancel</button>
           <button className={primary} disabled={busy || !eligible.length || expired} onClick={confirm}>
             Confirm {eligible.length} {eligible.length === 1 ? 'default' : 'defaults'}
           </button>
@@ -79,9 +80,12 @@ export function ReviewResults({ result, rows, close }: { result: BatchResult; ro
     <Modal title="Review results" onClose={close} widthClass="max-w-xl">
       <div className="space-y-4 p-5 text-sm [overflow-wrap:anywhere]">
         <div>
-          <h3 className="mb-2 font-semibold text-emerald-800 dark:text-emerald-300">Accepted ({result.accepted.length})</h3>
+          <h3 data-autofocus tabIndex={-1} className="mb-2 font-semibold text-emerald-800 dark:text-emerald-300">Accepted ({result.accepted.length})</h3>
           <ul className="space-y-1">
-            {result.accepted.map(id => <li key={id}>{rows.find(row => row.id === id)?.question.title ?? id}</li>)}
+            {result.accepted.map(id => <li key={id}>
+              {rows.find(row => row.id === id)?.question.title}
+              <span className={`block text-xs ${quiet}`}>{id}</span>
+            </li>)}
           </ul>
         </div>
         <div>

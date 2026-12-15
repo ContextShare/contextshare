@@ -99,3 +99,5 @@ until you pick it. To review several recommendations, filter the queue to
 excluded questions, then confirm the listed choices. A newer question stays
 open. Each skipped item has a reason. If the preview expires, start a new
 review. No action grants approval for future questions.
+The preview opens at the summary. When titles repeat, use the question
+IDs in the preview and results to distinguish them.
