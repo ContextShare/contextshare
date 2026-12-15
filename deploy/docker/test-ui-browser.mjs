@@ -43,17 +43,131 @@ async function newContext(browser, who, viewport, theme) {
   return context;
 }
 
+const primary = page => role(page, 'navigation', 'Primary');
+const components = { Approvals: '/approvals', Stats: '/profile', Search: '/search', Artifacts: '/dashboard' };
+const core = {
+  Sessions: '/dashboard', Projects: '/projects', Connections: '/settings#installed-plugins',
+  Source: 'https://github.com/ContextShare/contextshare',
+};
+
 async function navEntry(page, name) {
-  const nav = page.getByRole('navigation');
-  const menu = button(nav, 'Menu');
-  if (page.viewportSize().width === VIEWPORTS.phone.width) {
-    await menu.waitFor();
-    if (await menu.getAttribute('aria-expanded') !== 'true') await menu.click();
-    await nav.locator('#pcp-nav-menu').waitFor();
+  const nav = primary(page);
+  const component = Object.hasOwn(components, name);
+  let scope = nav;
+  if (component || page.viewportSize().width < 768) {
+    const toggle = button(nav, component ? 'Components' : 'Menu');
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+    scope = nav.locator(component ? '#pcp-components-menu' : '#pcp-nav-menu');
+    await scope.waitFor();
   }
-  const link = role(nav, 'link', name);
+  const link = role(scope, 'link', name);
   await link.waitFor();
   return link;
+}
+
+// Check actual bounds and hit targets. A clipped disclosure can leave the
+// document's scrollWidth unchanged, and clicking a link may scroll it into view.
+async function reachable(root) {
+  return root.evaluate(panel => {
+    const controls = panel.querySelectorAll('a[href], button, [role="combobox"]');
+    return panel.scrollWidth <= panel.clientWidth + 1 && [panel, ...controls].every(el => {
+      if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') return true;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1) return false;
+      return el === panel || el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+  });
+}
+
+async function navigation({ page, admin, theme, phone, shot, stage, check }) {
+  const nav = primary(page);
+  const trigger = button(nav, 'Components');
+  const search = nav.getByRole('combobox');
+  const menu = button(nav, 'Menu');
+  const panel = nav.locator('#pcp-components-menu');
+  const mobilePanel = nav.locator('#pcp-nav-menu');
+  const original = page.viewportSize();
+  // Exercise both breakpoints once, then restore the original dashboard size.
+  const widths = !phone && !admin && theme === 'light' ? [320, 640, 768, 1024, original.width] : [original.width];
+  for (const width of widths) {
+    const small = width < 768;
+    const label = width + 'px header ';
+    stage(label + 'layout');
+    if (width !== page.viewportSize().width) await page.setViewportSize({ ...original, width });
+    await trigger.waitFor();
+    await search.waitFor();
+    const right = small ? [menu] : Object.keys(core).map(name => role(nav, 'link', name));
+    const row = await Promise.all([trigger, search, ...right].map(el => el.boundingBox()));
+    const logo = await role(nav, 'link', 'ContextShare home').locator('img').boundingBox();
+    check(label + 'keeps the full ContextShare icon and a usable search field',
+      logo?.width === 34 && logo.height === 34 && logo.x + logo.width <= row[0].x && row[1].width >= 96,
+      { searchWidth: row[1].width });
+    check(label + 'places Components immediately before search and core navigation on the right',
+      await nav.count() === 1 && await menu.isVisible() === small && await reachable(nav) &&
+      row.every((r, i) => r && (i === 0 || (r.x >= row[i - 1].x + row[i - 1].width - 1 &&
+        Math.abs(r.y + r.height / 2 - row[0].y - row[0].height / 2) <= 4))));
+    check(label + 'keeps component destinations out of the closed header',
+      await role(nav, 'link', 'Approvals').count() === 0 &&
+      (!small || await role(nav, 'link', 'Sessions').count() === 0));
+
+    stage(label + 'Components keyboard access');
+    await trigger.focus();
+    await page.keyboard.press('Tab');
+    await focused(search);
+    await trigger.press('Enter');
+    await panel.waitFor();
+    const planned = panel.locator('li').filter({ hasText: 'Conditional Rules' });
+    await planned.waitFor();
+    check(label + 'lists four reachable components and marks Conditional Rules as planned',
+      await trigger.getAttribute('aria-expanded') === 'true' && await trigger.getAttribute('aria-controls') === 'pcp-components-menu' &&
+      await reachable(panel) && await panel.getByRole('link').count() === 4 &&
+      await planned.getByText('Planned', { exact: true }).isVisible() && await planned.getByRole('link').count() === 0);
+    for (const [name, href] of Object.entries(components)) {
+      const link = role(panel, 'link', name);
+      stage(label + 'Tab to ' + name);
+      await page.keyboard.press('Tab');
+      await focused(link);
+      const described = await link.evaluate((el, artifacts) => {
+        const hint = document.getElementById(el.getAttribute('aria-describedby'))?.innerText.trim();
+        return !!hint && (!artifacts || (/session/i.test(hint) && /attachment|file/i.test(hint)));
+      }, name === 'Artifacts');
+      check(label + name + ' component destination and description', await link.getAttribute('href') === href && described);
+    }
+    if (width === original.width) await shot('components');
+    stage(label + 'Components Escape and focus restoration');
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    await focused(trigger);
+    check(label + 'Components restores focus', await trigger.getAttribute('aria-expanded') === 'false');
+
+    stage(label + 'core navigation');
+    if (small) {
+      await trigger.click();
+      await panel.waitFor();
+      await menu.click();
+      await mobilePanel.waitFor();
+      await panel.waitFor({ state: 'hidden' });
+      check(label + 'phone Menu replaces Components and fits the viewport',
+        await menu.getAttribute('aria-expanded') === 'true' && await menu.getAttribute('aria-controls') === 'pcp-nav-menu' &&
+        await reachable(mobilePanel) &&
+        await mobilePanel.getByRole('link').count() === 4);
+      if (width === original.width) await shot('menu');
+    }
+    for (const [name, href] of Object.entries(core)) {
+      const entry = await navEntry(page, name);
+      check(label + name + ' core destination', await entry.getAttribute('href') === href);
+    }
+    check(label + 'core links exclude Approvals', await role(nav, 'link', 'Approvals').count() === 0);
+    if (small) {
+      stage(label + 'phone Menu keyboard dismissal');
+      await page.keyboard.press('Tab');
+      await focused(role(mobilePanel, 'link', 'Sessions'));
+      await page.keyboard.press('Escape');
+      await mobilePanel.waitFor({ state: 'hidden' });
+      await focused(menu);
+      check(label + 'Menu restores focus', await menu.getAttribute('aria-expanded') === 'false');
+    }
+  }
 }
 
 // Wait for the labelled portal and its focus effect before interacting with it.
@@ -117,7 +231,7 @@ async function checkDialog({ page, check, stage }, heading, opener, exercise) {
   check(heading + ' close button restores opener focus', true);
 }
 
-async function dashboard({ page, admin, theme, phone, shot, check, stage }) {
+async function dashboard({ page, admin, theme, shot, check, stage }) {
   stage('signed-in dashboard and selected session');
   await page.goto(admin ? '/dashboard?session=ses_ui_admin' : '/dashboard?session=ses_ui_owned', { waitUntil: 'domcontentloaded' });
   const account = button(page, admin ? 'Account: UI Admin' : 'Account: UI Member');
@@ -139,20 +253,6 @@ async function dashboard({ page, admin, theme, phone, shot, check, stage }) {
   await page.keyboard.press('Escape');
   await popup.waitFor({ state: 'hidden' });
   await focused(account);
-
-  stage('signed-in navigation');
-  for (const [name, href] of Object.entries({
-    Sessions: '/dashboard', Projects: '/projects', Approvals: '/approvals', Connections: '/settings#installed-plugins',
-  })) {
-    const entry = await navEntry(page, name);
-    check('navigation to ' + name, await entry.getAttribute('href') === href);
-  }
-  if (phone) {
-    await shot('menu');
-    await page.keyboard.press('Escape');
-    await page.locator('#pcp-nav-menu').waitFor({ state: 'hidden' });
-    check('phone menu closes', await button(page, 'Menu').getAttribute('aria-expanded') === 'false');
-  }
 }
 
 async function visibility({ page, admin, check, stage }) {
@@ -211,11 +311,45 @@ async function connection(run) {
   });
 }
 
-async function approvals({ page, check, stage, shot }) {
-  stage('Approvals via top navigation');
-  await (await navEntry(page, 'Approvals')).click();
+async function approvals({ page, check, stage, shot, phone, admin, theme }) {
+  if (!admin && theme === 'light') {
+    stage('Stats and session attachments via Components');
+    await (await navEntry(page, 'Stats')).click();
+    await page.waitForURL('**/profile');
+    await role(page, 'heading', 'Your work').waitFor();
+    const attachments = await navEntry(page, 'Artifacts');
+    check('Stats opens personal totals and marks the current component',
+      await role(primary(page), 'link', 'Stats').getAttribute('aria-current') === 'page');
+    await attachments.click();
+    await page.waitForURL('**/dashboard');
+    await button(primary(page), 'Components').waitFor();
+    check('Artifacts opens the session picker with the disclosure closed',
+      await button(primary(page), 'Components').getAttribute('aria-expanded') === 'false');
+  }
+  stage('Search via Components');
+  await (await navEntry(page, 'Search')).click();
+  await page.waitForURL('**/search');
+  await role(page, 'heading', 'Search PCP').waitFor();
+  const nav = primary(page);
+  await button(nav, 'Components').waitFor();
+  check('Search keeps Components and the workspace search while hiding only the header search',
+    await nav.getByRole('combobox').count() === 0 && await role(page, 'combobox', 'Search PCP').isVisible() &&
+    await (phone ? button(nav, 'Menu') : role(nav, 'link', 'Sessions')).isVisible() &&
+    await reachable(nav));
+  stage('Approvals via Components on Search');
+  if (phone) {
+    await button(nav, 'Menu').click();
+    await nav.locator('#pcp-nav-menu').waitFor();
+  }
+  const approvalLink = await navEntry(page, 'Approvals');
+  await nav.locator('#pcp-nav-menu').waitFor({ state: 'hidden' });
+  check('Search is the current component', await role(nav, 'link', 'Search').getAttribute('aria-current') === 'page');
+  await approvalLink.click();
   await page.waitForURL('**/approvals');
   await role(page, 'heading', 'Approvals').waitFor();
+  await nav.getByRole('combobox').waitFor();
+  check('Approvals restores header search and closes Components',
+    await button(nav, 'Components').getAttribute('aria-expanded') === 'false');
   // docker-compose.test.yml sets APP_VERSION=test, which intentionally
   // disables Approval. Jenkins runs the versioned image and must load the board.
   const testVersion = await page.evaluate(async () => {
@@ -335,6 +469,7 @@ async function runChecks(browser, who, viewportName, theme) {
       }),
     };
     await dashboard(run);
+    await navigation(run);
     await visibility(run);
     await connection(run);
     await approvals(run);
