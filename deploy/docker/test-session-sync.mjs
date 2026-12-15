@@ -1,192 +1,137 @@
 #!/usr/bin/env node
 /**
- * End-to-end check for external-key session sync against a running PCP.
+ * Exercise the legacy session-manager sync contract over HTTP against the
+ * disposable test stack. Use PCP_BASE_URL and PCP_ADMIN_TOKEN in CI. The
+ * default credential belongs only to docker-compose.test.yml on loopback.
  *
- * This exercises the contract the OpenCode session-manager plugin depends on,
- * over real HTTP against a real Postgres, because unit tests cannot prove that
- * the migration applied, the unique index holds, or the routes are reachable.
- *
- * What it asserts:
- *   1. a scoped token can create a session carrying an external_key;
- *   2. pushing the same key again returns the SAME session (created:false) —
- *      the idempotency the whole sync design rests on;
- *   3. the by-key cursor reports what the server actually stored, so a worker
- *      can resume instead of re-uploading;
- *   4. appending advances that cursor;
- *   5. an invalid external_key is rejected rather than silently accepted;
- *   6. an unknown key reports found:false rather than erroring.
- *
- * Usage (stack must already be up):
- *   node deploy/docker/test-session-sync.mjs [baseURL] [adminToken]
+ *   node deploy/docker/test-session-sync.mjs [baseURL]
  */
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 
-const BASE = (process.argv[2] ?? process.env.PCP_BASE_URL ?? "http://localhost:3100").replace(/\/+$/, "")
-const ADMIN = process.argv[3] ?? process.env.PCP_ADMIN_TOKEN ?? "pcp-test-admin-token-at-least-32-characters"
-
+const BASE = (process.argv[2] ?? process.env.PCP_BASE_URL ?? 'http://localhost:3100').replace(/\/+$/, '')
+const ADMIN = process.argv[3] ?? process.env.PCP_ADMIN_TOKEN ?? 'pcp-test-admin-token-at-least-32-characters'
 let passed = 0
-let failed = 0
+let step = 'loopback test configuration'
+let status
 
-function check(name, condition, detail) {
-  if (condition) {
-    passed++
-    console.log(`  PASS  ${name}`)
-  } else {
-    failed++
-    console.log(`  FAIL  ${name}`)
-    if (detail !== undefined) console.log(`        ${typeof detail === "string" ? detail : JSON.stringify(detail)}`)
+function check(name, condition) {
+  if (!condition) {
+    step = name
+    throw Error('Unexpected response')
   }
+  passed++
+  console.log(`  PASS  ${name}`)
 }
 
-async function api(path, { method = "GET", token, body } = {}) {
+async function api(name, path, { token, body } = {}) {
+  step = name
+  status = undefined
   const response = await fetch(`${BASE}/api/v1${path}`, {
-    method,
+    method: body === undefined ? 'GET' : 'POST',
+    signal: AbortSignal.timeout(15000),
+    redirect: 'error',
     headers: {
-      accept: "application/json",
+      accept: 'application/json',
       ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  const text = await response.text()
-  let json
-  try {
-    json = JSON.parse(text)
-  } catch {
-    json = { raw: text }
-  }
-  return { status: response.status, body: json }
+  status = response.status
+  return { status, body: await response.json() }
 }
 
-/** Wait for the app to answer and for its schema bootstrap to finish. */
-async function waitForReady(timeoutMs = 180_000) {
-  const deadline = Date.now() + timeoutMs
-  let last = "no response"
+async function waitForReady() {
+  const deadline = Date.now() + 180000
   while (Date.now() < deadline) {
     try {
-      const health = await api("/health")
-      last = JSON.stringify(health.body)
+      const health = await api('health probe', '/health')
       if (health.status === 200) {
-        // `database: pending` means the schema bootstrap has not run yet;
-        // touching setup/status triggers and confirms it.
-        const setup = await api("/setup/status")
-        if (setup.status === 200 && setup.body?.initialized) return true
-        last = `health=${JSON.stringify(health.body)} setup=${JSON.stringify(setup.body)}`
+        // The setup probe triggers schema bootstrap on a fresh test stack.
+        const setup = await api('schema bootstrap', '/setup/status')
+        if (setup.status === 200 && setup.body?.initialized === true) return
       }
-    } catch (error) {
-      last = error.message
+    } catch {
+      // An app starting up can close the connection before sending JSON.
     }
-    await new Promise((resolve) => setTimeout(resolve, 3000))
+    await delay(3000)
   }
-  throw new Error(`PCP did not become ready within ${timeoutMs}ms — last: ${last}`)
+  throw Error('Application unavailable')
 }
 
 async function main() {
-  console.log(`PCP session-sync test against ${BASE}`)
+  const url = new URL(BASE)
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || BASE !== url.origin || !ADMIN) {
+    throw Error('Isolated test stack required')
+  }
   await waitForReady()
 
-  const health = await api("/health")
-  console.log(`version: ${health.body?.version}  database: ${health.body?.database}\n`)
-
-  // A scoped token is what a sync worker actually uses.
-  const minted = await api("/tokens", {
-    method: "POST",
+  const minted = await api('manager token request', '/tokens', {
     token: ADMIN,
     body: {
-      name: `session-sync-test-${Date.now()}`,
-      scope: "global",
+      name: `session-sync-test-${randomUUID()}`,
+      scope: 'global',
       permissions: { read_all: true, create_sessions: true, mint_tokens: true },
     },
   })
-  const scoped = minted.body?.token ?? minted.body?.access_token
-  check("mint a global scoped token", Boolean(scoped), minted)
-  if (!scoped) {
-    console.log("\ncannot continue without a scoped token")
-    process.exit(1)
-  }
+  const token = minted.body?.token
+  check('mint a global scoped token', minted.status === 200 && minted.body?.success && token && minted.body.scope === 'global')
 
-  const externalKey = `test-device:codex:${Date.now()}`
-
-  // 1. First push creates the session.
-  const first = await api("/manager/sessions", {
-    method: "POST",
-    token: scoped,
-    body: { external_key: externalKey, title: "session sync test", mode: "exact" },
-  })
-  check("create session with external_key", first.status === 200 && first.body?.success === true, first)
-  check("first push reports created:true", first.body?.created === true, first.body)
+  const externalKey = `test-device:codex:${randomUUID()}`
+  const body = { external_key: externalKey, title: 'Verify legacy transcript sync', mode: 'exact' }
+  const first = await api('first manager push', '/manager/sessions', { token, body })
   const sessionId = first.body?.session_id
   const accessToken = first.body?.access_token
-  check("mints a session access token", Boolean(accessToken), first.body)
+  check('create a session with an external key', first.status === 200 && first.body?.success && sessionId)
+  check('first push reports created:true', first.body.created === true)
+  check('mint a session access token', Boolean(accessToken))
 
-  // 2. The retry must resolve to the same session, not a duplicate.
-  const second = await api("/manager/sessions", {
-    method: "POST",
-    token: scoped,
-    body: { external_key: externalKey, title: "session sync test", mode: "exact" },
-  })
-  check("retry reports created:false", second.body?.created === false, second.body)
-  check("retry returns the SAME session id", second.body?.session_id === sessionId, {
-    first: sessionId,
-    second: second.body?.session_id,
-  })
+  const retry = await api('retry manager push', '/manager/sessions', { token, body })
+  check('retry reports created:false', retry.status === 200 && retry.body?.success && retry.body.created === false)
+  check('retry returns the original session', retry.body.session_id === sessionId)
 
-  // 3. The cursor starts empty.
-  const before = await api(`/manager/sessions/by-key/${encodeURIComponent(externalKey)}`, { token: scoped })
-  check("by-key finds the session", before.status === 200 && before.body?.found === true, before)
-  check("cursor starts at 0", before.body?.message_count === 0, before.body)
-  check("by-key does not leak a topic id", before.body?.folder_id === undefined, before.body)
+  const byKey = key => '/manager/sessions/by-key/' + encodeURIComponent(key)
+  const before = await api('initial cursor', byKey(externalKey), { token })
+  check('find the session by key', before.status === 200 && before.body?.found === true && before.body.session_id === sessionId)
+  check('cursor starts at zero', before.body.message_count === 0 && before.body.last_ordinal === 0)
+  check('lookup omits topic and folder IDs', before.body.topic_id === undefined && before.body.folder_id === undefined)
 
-  // 4. Appending advances the cursor.
-  const append = await api(`/agent/sessions/${sessionId}/messages`, {
-    method: "POST",
+  const append = await api('session token append', `/agent/sessions/${sessionId}/messages`, {
     token: accessToken,
     body: {
       messages: [
-        { role: "user", content: "first turn from the sync test" },
-        { role: "assistant", content: "second turn from the sync test" },
+        { role: 'user', content: 'first turn from the sync test' },
+        { role: 'assistant', content: 'second turn from the sync test' },
       ],
     },
   })
-  check("append two messages", append.status === 200, append)
+  check('append two messages', append.status === 200 && append.body?.ok && append.body.messages?.length === 2)
+  const after = await api('updated cursor', byKey(externalKey), { token })
+  check('cursor advances to two', after.status === 200 && after.body?.session_id === sessionId &&
+    after.body.message_count === 2 && after.body.visible_message_count === 2)
+  check('last ordinal matches the count', after.body.last_ordinal === 2)
 
-  const after = await api(`/manager/sessions/by-key/${encodeURIComponent(externalKey)}`, { token: scoped })
-  check("cursor advances to 2", after.body?.message_count === 2, after.body)
-  check("last_ordinal matches the count", after.body?.last_ordinal === 2, after.body)
+  for (const [name, key] of [['empty key', '   '], ['over-long key', 'x'.repeat(201)]]) {
+    const bad = await api(name, '/manager/sessions', {
+      token, body: { external_key: key, title: 'Reject invalid external key' },
+    })
+    check(`reject ${name}`, bad.status === 400 && bad.body?.code === 'VALIDATION_ERROR')
+  }
 
-  // 5. A malformed key must be rejected, not stored.
-  const bad = await api("/manager/sessions", {
-    method: "POST",
-    token: scoped,
-    body: { external_key: "   ", title: "should not be created" },
+  const missing = await api('unknown key', byKey(`test-device:codex:${randomUUID()}`), { token })
+  check('unknown key reports found:false', missing.status === 200 && missing.body?.found === false)
+  const plain = await api('keyless session', '/manager/sessions', {
+    token, body: { title: 'Verify keyless session creation' },
   })
-  check("empty external_key is rejected", bad.status === 400 && bad.body?.code === "VALIDATION_ERROR", bad)
-
-  const tooLong = await api("/manager/sessions", {
-    method: "POST",
-    token: scoped,
-    body: { external_key: "x".repeat(201), title: "should not be created" },
-  })
-  check("over-long external_key is rejected", tooLong.status === 400, tooLong)
-
-  // 6. An unknown key is a normal negative answer.
-  const missing = await api(`/manager/sessions/by-key/${encodeURIComponent("test-device:codex:does-not-exist")}`, {
-    token: scoped,
-  })
-  check("unknown key reports found:false", missing.status === 200 && missing.body?.found === false, missing)
-
-  // A session created without an external key must still work.
-  const plain = await api("/manager/sessions", {
-    method: "POST",
-    token: scoped,
-    body: { title: "no external key" },
-  })
-  check("session without external_key still creates", plain.status === 200 && plain.body?.success === true, plain)
-
-  console.log(`\n${passed} passed, ${failed} failed`)
-  process.exit(failed === 0 ? 0 : 1)
+  check('session without a key still creates', plain.status === 200 && plain.body?.success &&
+    plain.body.created === true && plain.body.session_id && plain.body.session_id !== sessionId)
+  console.log(`Session sync passed ${passed} checks.`)
 }
 
-main().catch((error) => {
-  console.error(`\nfatal: ${error.message}`)
-  process.exit(1)
+main().catch(() => {
+  // Manager responses contain bearer tokens. Only log fixed steps and HTTP statuses.
+  const cause = status ? `unexpected HTTP ${status} response` : 'request or configuration failed'
+  console.error(`Unable to verify session sync: session manager / ${step} - ${cause}`)
+  process.exitCode = 1
 })

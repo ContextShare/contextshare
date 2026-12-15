@@ -1,260 +1,363 @@
 /**
- * Browser checks for the PCP web UI (run by deploy/docker/test-ui-browser.sh).
- *
- * Covers, at desktop (1280x800) and phone (390x844) widths in light and dark
- * themes:
- *   - the top navigation for signed-in admins and members (Sessions and
- *     Projects and Connections entries, a working phone menu);
- *   - every modal dialog (token manager, per-session tokens, token display):
- *     fully inside the viewport, labelled role="dialog", focus moves in and
- *     stays trapped, every control is hit-testable, Esc and the close button
- *     both close it and focus returns to the opener;
- *   - the signed-in landing page and member session visibility;
- *   - the projects list and detail pages (when the server has them).
- *
- * Prints one JSON line per check and exits 1 if any check failed.
+ * Signed-in browser checks for the disposable database seeded by seed-ui.sh.
+ * Use the browser's actual cookies for UI and API checks. Never print response
+ * bodies, page text, DOM snapshots, tokens or Playwright's expanded errors.
  */
 import { createRequire } from 'node:module';
 
-const require = createRequire(`${process.env.NODE_PATH || '/pw/node_modules'}/`);
+const require = createRequire((process.env.NODE_PATH || '/pw/node_modules') + '/');
 const { chromium } = require('playwright-core');
 
-const BASE = process.env.PCP_UI_BASE || 'http://localhost:3000';
+const base = new URL(process.env.PCP_UI_BASE || 'http://localhost:3000');
+if (!['localhost', '127.0.0.1', '[::1]'].includes(base.hostname) || !['http:', 'https:'].includes(base.protocol)) {
+  throw new Error('Browser checks blocked: fixture setup requires the isolated loopback app.');
+}
 const OUT = '/out';
-const results = [];
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } };
+const results = [];
+const role = (root, kind, name) => root.getByRole(kind, { name, exact: true });
+const button = (root, name) => role(root, 'button', name);
+const focused = locator => locator.and(locator.page().locator(':focus')).waitFor();
+const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
 
-function record(name, ok, detail = {}) {
-  results.push({ name, ok, ...detail });
-  console.log(JSON.stringify({ check: name, ok, ...detail }));
+function record(check, ok, detail = {}) {
+  results.push({ check, ok });
+  console.log(JSON.stringify({ check, ok, ...detail }));
 }
 
 async function newContext(browser, who, viewport, theme) {
-  const context = await browser.newContext({ viewport, colorScheme: theme });
-  await context.addInitScript((t) => localStorage.setItem('pcp_theme', t), theme);
-  const session = process.env[`PCP_UI_${who.toUpperCase()}_SESSION`];
-  const csrf = process.env[`PCP_UI_${who.toUpperCase()}_CSRF`];
+  const session = process.env['PCP_UI_' + who.toUpperCase() + '_SESSION'];
+  const csrf = process.env['PCP_UI_' + who.toUpperCase() + '_CSRF'];
+  if (!session || !csrf) throw new Error('Missing fixture cookies');
+  const context = await browser.newContext({
+    baseURL: base.origin, viewport, colorScheme: theme, reducedMotion: 'reduce',
+  });
+  context.setDefaultTimeout(10000);
+  context.setDefaultNavigationTimeout(20000);
+  await context.addInitScript(t => localStorage.setItem('pcp_theme', t), theme);
+  const cookie = { url: 'https://' + base.host + '/', secure: true, sameSite: 'Lax' };
   await context.addCookies([
-    { name: '__Host-pcp_session', value: session, url: BASE.replace(/^http:/, 'https:'), secure: true, httpOnly: true, sameSite: 'Lax' },
-    { name: '__Host-pcp_csrf', value: csrf, url: BASE.replace(/^http:/, 'https:'), secure: true, sameSite: 'Lax' },
+    { ...cookie, name: '__Host-pcp_session', value: session, httpOnly: true },
+    { ...cookie, name: '__Host-pcp_csrf', value: csrf },
   ]);
   return context;
 }
 
-/** Find a top-nav entry; on a phone it may sit behind the menu button. */
-async function navEntry(page, name, kind = 'link') {
-  const direct = page.getByRole('navigation').getByRole(kind, { name, exact: true });
-  for (const candidate of await direct.all()) if (await candidate.isVisible()) return candidate;
-  const menu = page.getByRole('navigation').getByRole('button', { name: /menu/i }).first();
-  if (await menu.isVisible().catch(() => false)) {
-    if ((await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
-    for (const candidate of await page.getByRole(kind, { name, exact: true }).all()) if (await candidate.isVisible()) return candidate;
+async function navEntry(page, name) {
+  const nav = page.getByRole('navigation');
+  const menu = button(nav, 'Menu');
+  if (page.viewportSize().width === VIEWPORTS.phone.width) {
+    await menu.waitFor();
+    if (await menu.getAttribute('aria-expanded') !== 'true') await menu.click();
+    await nav.locator('#pcp-nav-menu').waitFor();
   }
-  return null;
+  const link = role(nav, 'link', name);
+  await link.waitFor();
+  return link;
 }
 
-async function closeMenu(page) {
-  const menu = page.getByRole('navigation').getByRole('button', { name: /menu/i }).first();
-  if ((await menu.isVisible().catch(() => false)) && (await menu.getAttribute('aria-expanded')) === 'true') await menu.click();
-}
-
-/** Locate the open dialog: role=dialog, else the overlay panel around `heading`. */
-async function findDialog(page, heading) {
-  const dialog = page.getByRole('dialog');
-  // Dialogs mount in a portal one tick after the click.
-  await dialog.first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
-  if (await dialog.first().isVisible().catch(() => false)) return { panel: dialog.first(), semantic: true };
-  const h = page.getByText(heading, { exact: false }).first();
-  if (!(await h.count())) return null;
-  return { panel: h.locator('xpath=ancestor::div[contains(@class,"shadow-xl")][1]'), semantic: false };
-}
-
-/** Geometry, hit-testing, focus trap and Esc for one open dialog. */
-async function checkDialog(page, label, heading, opener, prefix) {
-  const found = await findDialog(page, heading);
-  if (!found) return record(`${prefix} ${label}: opens`, false, { reason: 'dialog not found' });
-  const { panel, semantic } = found;
-  record(`${prefix} ${label}: role=dialog + aria-modal`, semantic && (await panel.getAttribute('aria-modal')) === 'true');
-  const vp = page.viewportSize();
-  const box = await panel.boundingBox();
-  const inside = Boolean(box) && box.y >= 0 && box.x >= 0 && box.y + box.height <= vp.height + 1 && box.x + box.width <= vp.width + 1;
-  record(`${prefix} ${label}: panel inside viewport`, inside, { box, viewport: vp });
-
-  // Every visible control must be the element actually under its own center.
-  const blocked = await panel.evaluate((root) => {
-    const out = [];
-    const name = (el) => `${el.tagName}:${el.getAttribute('aria-label') || el.getAttribute('placeholder') || (el.textContent || '').trim().slice(0, 20)}`;
+// Wait for the labelled portal and its focus effect before interacting with it.
+// Each check re-resolves locators after React updates and internal scrolling.
+async function checkDialog({ page, check, stage }, heading, opener, exercise) {
+  const panel = role(page, 'dialog', heading);
+  const close = button(panel, 'Close');
+  stage(heading + ' opens and receives focus');
+  await opener.click();
+  await panel.waitFor();
+  await panel.locator(':focus').waitFor();
+  check(heading + ' is a labelled modal', await panel.getAttribute('aria-modal') === 'true');
+  await exercise(panel);
+  stage(heading + ' geometry and focus trap');
+  const controls = await panel.evaluate(root => {
+    const r = root.getBoundingClientRect();
+    const inside = r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight + 1 && r.right <= innerWidth + 1;
+    let total = 0;
+    let blocked = 0;
     for (const el of root.querySelectorAll('button, input, select, textarea, a[href]')) {
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) { out.push(`${name(el)} offscreen`); continue; }
-      const hit = document.elementFromPoint(cx, cy);
-      if (!hit || !(hit === el || el.contains(hit) || hit.contains(el))) out.push(name(el));
+      if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') continue;
+      // Tall dialogs and the nested folder tree can each scroll on phones.
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      const rect = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      if (!hit || !el.contains(hit)) blocked++;
+      total++;
     }
-    return out;
+    return { inside, total, blocked };
   });
-  record(`${prefix} ${label}: all controls hit-testable`, blocked.length === 0, { blocked: blocked.slice(0, 8) });
+  check(heading + ' fits viewport', controls.inside);
+  check(heading + ' controls are reachable', controls.total > 1 && !controls.blocked, controls);
 
-  const focusInside = () => panel.evaluate((root) => root.contains(document.activeElement));
-  record(`${prefix} ${label}: focus moved into dialog`, await focusInside());
-  let escaped = false;
-  for (let i = 0; i < 25; i += 1) {
-    await page.keyboard.press(i % 7 === 6 ? 'Shift+Tab' : 'Tab');
-    if (!(await focusInside())) { escaped = true; break; }
-  }
-  record(`${prefix} ${label}: Tab focus trapped`, !escaped);
-
-  await page.keyboard.press('Escape');
-  const closedByEsc = await panel.isHidden({ timeout: 2000 }).catch(() => false);
-  record(`${prefix} ${label}: Esc closes`, closedByEsc);
-  if (closedByEsc && opener) {
-    const restored = await opener.evaluate((el) => el === document.activeElement || el.contains(document.activeElement)).catch(() => false);
-    record(`${prefix} ${label}: focus returns to opener`, restored);
-  }
-  return { panel };
-}
-
-async function closeWithButton(page, label, heading, open, prefix) {
-  await open();
-  const found = await findDialog(page, heading);
-  if (!found) return record(`${prefix} ${label}: close button works`, false, { reason: 'dialog not found' });
-  const close = found.panel.getByRole('button', { name: 'Close', exact: true }).first();
-  const clicked = await close.click({ timeout: 3000 }).then(() => true).catch(() => false);
-  record(`${prefix} ${label}: close button works`, clicked && (await found.panel.isHidden({ timeout: 2000 }).catch(() => false)));
-}
-
-async function adminRun(browser, viewportName, theme) {
-  const prefix = `[admin ${viewportName} ${theme}]`;
-  const context = await newContext(browser, 'admin', VIEWPORTS[viewportName], theme);
-  const page = await context.newPage();
-  await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(500);
-  await page.screenshot({ path: `${OUT}/admin-dashboard-${viewportName}-${theme}.png` });
-
-  record(`${prefix} nav: Sessions entry`, Boolean(await navEntry(page, 'Sessions')));
-  if (viewportName === 'phone') await page.screenshot({ path: `${OUT}/admin-menu-${viewportName}-${theme}.png` });
-  await closeMenu(page);
-  record(`${prefix} nav: Projects entry`, Boolean(await navEntry(page, 'Projects')));
-  await closeMenu(page);
-
-  // Integration credentials remain separate under Connections / Advanced.
-  const tokens = await navEntry(page, 'Connections');
-  record(`${prefix} nav: Connections entry (admin)`, Boolean(tokens));
-  if (tokens) {
-    await tokens.click();
-    await page.locator('#installed-plugins summary').click();
-    const opener = page.getByRole('button', {name:'Manage integration credentials'});
-    await opener.click();
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: `${OUT}/admin-token-manager-${viewportName}-${theme}.png` });
-    const found = await findDialog(page, 'Token manager');
-    if (found) {
-      const name = found.panel.getByPlaceholder(/Token name/);
-      const typed = await name.fill('ui-check', { timeout: 2000 }).then(() => name.inputValue()).catch(() => '');
-      record(`${prefix} token manager: name input accepts text`, typed === 'ui-check');
-      await found.panel.locator('select').first().selectOption('global');
-      const box = found.panel.getByRole('checkbox').first();
-      const before = await box.isChecked().catch(() => null);
-      await box.click({ timeout: 2000 }).catch(() => undefined);
-      record(`${prefix} token manager: checkbox toggles`, before !== null && (await box.isChecked().catch(() => before)) !== before);
-      await name.focus().catch(() => undefined);
+  // Close is the first tab stop. Exercise wrapping both ways and the full form.
+  await close.focus();
+  await page.keyboard.press('Shift+Tab');
+  await panel.locator(':focus').waitFor();
+  const wrapped = await close.evaluate(el => document.activeElement !== el);
+  await page.keyboard.press('Tab');
+  await focused(close);
+  let trapped = wrapped;
+  for (let i = 0; i <= controls.total; i++) {
+    await page.keyboard.press('Tab');
+    if (!await panel.evaluate(root => root.contains(document.activeElement))) {
+      trapped = false;
+      break;
     }
-    await checkDialog(page, 'token manager', 'Token manager', opener, prefix);
-    const reopen = page.getByRole('button', {name:'Manage integration credentials'});
-    if (reopen) await closeWithButton(page, 'token manager', 'Token manager', () => reopen.click(), prefix);
   }
-
-  // Per-session dialogs from the workspace.
-  await page.goto(`${BASE}/dashboard?session=ses_ui_admin`, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(300);
-  const manage = page.getByTitle('Manage issued tokens: rename, delete');
-  if (await manage.isVisible().catch(() => false)) {
-    await manage.click();
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: `${OUT}/admin-session-tokens-${viewportName}-${theme}.png` });
-    await checkDialog(page, 'session tokens', 'Tokens —', manage, prefix);
-    await closeWithButton(page, 'session tokens', 'Tokens —', () => manage.click(), prefix);
-  } else record(`${prefix} session tokens: opener visible`, false);
-
-  const generate = page.getByTitle('Create a default recording token for an agent');
-  if (await generate.isVisible().catch(() => false)) {
-    await generate.click();
-    await page.getByText('Copy this token block now').first().waitFor({ timeout: 5000 }).catch(() => undefined);
-    await page.screenshot({ path: `${OUT}/admin-token-display-${viewportName}-${theme}.png` });
-    await checkDialog(page, 'token display', 'Copy this token block now', generate, prefix);
-  } else record(`${prefix} token display: opener visible`, false);
-
-  // Signed-in landing page.
-  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(500);
-  const loginCta = await page.locator('main section').getByRole('link', { name: /login|log in/i }).count();
-  const dashCta = await page.locator('main section').getByRole('link', { name: /dashboard|sessions/i }).count();
-  record(`${prefix} landing: signed-in home offers sessions, not a login prompt`, loginCta === 0 && dashCta > 0, { loginCta, dashCta });
-  await page.screenshot({ path: `${OUT}/admin-home-${viewportName}-${theme}.png` });
-
-  // Projects pages.
-  const api = await page.request.get(`${BASE}/api/v1/projects`);
-  if (api.status() !== 404) {
-    await page.goto(`${BASE}/projects`, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(300);
-    const listed = await page.getByRole('link', { name: /circtime/ }).first().isVisible().catch(() => false);
-    record(`${prefix} projects: list shows seeded project`, listed);
-    await page.screenshot({ path: `${OUT}/admin-projects-${viewportName}-${theme}.png`, fullPage: true });
-    await page.goto(`${BASE}/projects/prj_ui`, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(300);
-    const text = await page.locator('main').innerText().catch(() => '');
-    record(`${prefix} project detail: workspaces, remotes, snippets, sessions`,
-      text.includes('D:/Documents/Github/circtime') && text.includes('github.com/example/circtime') &&
-      text.includes('/home/node/.openclaw/workspace/git/circtime') && text.includes('git clone') && text.includes('Deploy page via GitHub Actions'));
-    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
-    record(`${prefix} project detail: no horizontal overflow`, fits);
-    await page.screenshot({ path: `${OUT}/admin-project-detail-${viewportName}-${theme}.png`, fullPage: true });
-  }
-  await context.close();
+  check(heading + ' traps forward and reverse Tab', trapped);
+  stage(heading + ' Escape and focus restoration');
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
+  await focused(opener);
+  check(heading + ' Escape restores opener focus', true);
+  stage(heading + ' close button and focus restoration');
+  await opener.click();
+  await panel.locator(':focus').waitFor();
+  await close.click();
+  await panel.waitFor({ state: 'hidden' });
+  await focused(opener);
+  check(heading + ' close button restores opener focus', true);
 }
 
-async function memberRun(browser, viewportName, theme) {
-  const prefix = `[member ${viewportName} ${theme}]`;
-  const context = await newContext(browser, 'member', VIEWPORTS[viewportName], theme);
-  const page = await context.newPage();
-  await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(500);
-  record(`${prefix} nav: Sessions entry`, Boolean(await navEntry(page, 'Sessions')));
-  await closeMenu(page);
-  record(`${prefix} nav: Connections entry (member)`, Boolean(await navEntry(page, 'Connections')));
-  await closeMenu(page);
-  await page.getByRole('button', { name: /^Account:/ }).click();
-  record(`${prefix} account options`, (await page.locator('#account-options').innerText()).trim().split(/\s+/).join(',') === 'Profile,Settings,Logout');
+async function dashboard({ page, admin, theme, phone, shot, check, stage }) {
+  stage('signed-in dashboard and selected session');
+  await page.goto(admin ? '/dashboard?session=ses_ui_admin' : '/dashboard?session=ses_ui_owned', { waitUntil: 'domcontentloaded' });
+  const account = button(page, admin ? 'Account: UI Admin' : 'Account: UI Member');
+  await account.waitFor();
+  await page.locator('header h2').filter({ hasText: admin ? 'Unowned admin-only session' : 'Member owned session' }).waitFor();
+  const sidebar = page.locator('aside');
+  await sidebar.getByText('UI topic', { exact: true }).waitFor();
+  check('signed-in dashboard renders selected theme', await page.evaluate(() => document.documentElement.classList.contains('dark')) === (theme === 'dark'));
+  if (!admin) check('unowned session absent from dashboard', await page.getByText('Unowned admin-only session', { exact: true }).count() === 0);
+  await shot('dashboard');
+
+  stage('account menu and keyboard dismissal');
+  await account.click();
+  const popup = page.locator('#account-options');
+  await role(popup, 'link', 'Profile').waitFor();
+  await role(popup, 'link', 'Settings').waitFor();
+  await button(popup, 'Logout').waitFor();
+  check('account options', await popup.locator('a, button').count() === 3);
   await page.keyboard.press('Escape');
-  await closeMenu(page);
-  const listed = await page.request.get(`${BASE}/api/v1/sessions`);
-  const ids = ((await listed.json().catch(() => ({}))).sessions || []).map((x) => x.id);
-  const body = await page.locator('body').innerText();
-  record(`${prefix} sessions: sees owned, not admin-only`, ids.includes('ses_ui_owned') && !ids.includes('ses_ui_admin') && body.includes('UI topic') && !body.includes('Unowned admin-only session'), { ids });
-  await page.screenshot({ path: `${OUT}/member-dashboard-${viewportName}-${theme}.png` });
-  const api = await page.request.get(`${BASE}/api/v1/projects`);
-  if (api.status() !== 404) {
-    const data = await api.json().catch(() => ({}));
-    record(`${prefix} projects API: unowned project hidden from member`, api.status() === 200 && !(data.projects || []).some((p) => p.id === 'prj_ui'));
-    const detail = await page.request.get(`${BASE}/api/v1/projects/prj_ui`);
-    record(`${prefix} projects API: member gets 403 on unowned project`, detail.status() === 403);
+  await popup.waitFor({ state: 'hidden' });
+  await focused(account);
+
+  stage('signed-in navigation');
+  for (const [name, href] of Object.entries({
+    Sessions: '/dashboard', Projects: '/projects', Approvals: '/approvals', Connections: '/settings#installed-plugins',
+  })) {
+    const entry = await navEntry(page, name);
+    check('navigation to ' + name, await entry.getAttribute('href') === href);
   }
-  await context.close();
+  if (phone) {
+    await shot('menu');
+    await page.keyboard.press('Escape');
+    await page.locator('#pcp-nav-menu').waitFor({ state: 'hidden' });
+    check('phone menu closes', await button(page, 'Menu').getAttribute('aria-expanded') === 'false');
+  }
+}
+
+async function visibility({ page, admin, check, stage }) {
+  stage('session and project visibility');
+  const visible = await page.evaluate(async () => {
+    const get = path => fetch('/api/v1/' + path, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const [sessions, session, projects, detail] = await Promise.all([
+      get('sessions'), get('sessions/ses_ui_admin'), get('projects'), get('projects/prj_ui'),
+    ]);
+    const rows = (await sessions.json()).sessions;
+    const listed = (await projects.json()).projects;
+    return {
+      sessions: sessions.ok && Array.isArray(rows),
+      owned: Array.isArray(rows) && rows.some(s => s.id === 'ses_ui_owned' && s.topic_id === 'top_ui'),
+      unowned: Array.isArray(rows) && rows.some(s => s.id === 'ses_ui_admin'),
+      linked: Array.isArray(rows) && rows.some(s => s.id === 'ses_ui_project'),
+      session: session.status,
+      projects: projects.ok && Array.isArray(listed),
+      fixture: Array.isArray(listed) && listed.some(p => p.id === 'prj_ui'),
+      detail: detail.status,
+    };
+  });
+  check('owned and unowned session visibility', visible.sessions && visible.owned && visible.unowned === admin && visible.linked === admin);
+  check('session detail authorization', visible.session === (admin ? 200 : 403), { status: visible.session });
+  check('project list visibility', visible.projects && visible.fixture === admin);
+  check('project detail authorization', visible.detail === (admin ? 200 : 403), { status: visible.detail });
+}
+
+async function connection(run) {
+  const { page, admin, check, stage, shot } = run;
+  const id = admin ? 'ses_ui_admin' : 'ses_ui_owned';
+  const opener = button(page, 'Resume or connect');
+  await checkDialog(run, 'Connection', opener, async panel => {
+    stage('workspace recording URL');
+    await panel.getByText('Loading parent task…').waitFor({ state: 'hidden' });
+    await panel.getByText('No temporary link yet.', { exact: true }).waitFor();
+    check('workspace recording URL belongs to selected session',
+      await panel.locator('code').evaluate((el, id) => el.textContent === location.origin + '/r/' + id, id));
+    await shot('connection');
+    stage('temporary link generation');
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.request().method() === 'POST' &&
+        new URL(res.url()).pathname === '/api/v1/sessions/' + id + '/access-code'),
+      button(panel, 'Generate temporary link').click(),
+    ]);
+    check('temporary link creation', response.status() === 201, { status: response.status() });
+    if (response.status() !== 201) return;
+    await panel.getByText(/^Expires in .+ \(max 24h\)\.$/).waitFor();
+    const link = panel.locator('code').nth(1);
+    check('temporary link has a code and expiry', await link.evaluate(el => {
+      const url = new URL(el.textContent);
+      return /^\/l\/[^/]+$/.test(url.pathname) && ['http:', 'https:'].includes(url.protocol);
+    }));
+    // The code grants access. Keep it out of screenshots as well as logs.
+    await shot('access-link', { mask: [panel.locator('code')] });
+  });
+}
+
+async function approvals({ page, check, stage, shot }) {
+  stage('Approvals via top navigation');
+  await (await navEntry(page, 'Approvals')).click();
+  await page.waitForURL('**/approvals');
+  await role(page, 'heading', 'Approvals').waitFor();
+  // docker-compose.test.yml sets APP_VERSION=test, which intentionally
+  // disables Approval. Jenkins runs the versioned image and must load the board.
+  const testVersion = await page.evaluate(async () => {
+    const health = await fetch('/api/v1/health', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    return health.ok && (await health.json()).version === 'test';
+  });
+  if (testVersion) {
+    await page.getByRole('alert').filter({ hasText: 'Unsupported core version. Decide locally.' }).waitFor();
+    check('unversioned test image advises local decisions', await button(page, 'Review defaults').count() === 0);
+    await shot('approvals');
+    return;
+  }
+  // Neither fixture owns the questions seeded for the separate Approval run.
+  const inbox = button(page, 'Inbox 0');
+  const history = button(page, 'History 0');
+  await button(page, 'Review defaults').waitFor();
+  await inbox.and(page.locator('[aria-pressed="true"]')).waitFor();
+  check('inbox excludes other owners’ questions', await button(page, 'Review defaults').isDisabled());
+  check('signed-in Approval board fits the viewport', await fits(page));
+  await shot('approvals');
+  await history.click();
+  await history.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await button(page, 'Review defaults').waitFor({ state: 'hidden' });
+  await inbox.click();
+  await button(page, 'Review defaults').waitFor();
+  check('Approval history and inbox switch', await inbox.getAttribute('aria-pressed') === 'true');
+}
+
+async function credentials(run) {
+  const { page, admin, check, stage, shot } = run;
+  stage('Connections advanced credentials');
+  await (await navEntry(page, 'Connections')).click();
+  const plugins = page.locator('#installed-plugins');
+  await plugins.locator('summary').filter({ hasText: 'Advanced' }).click();
+  const opener = button(plugins, 'Manage integration credentials');
+  await checkDialog(run, 'Token manager', opener, async panel => {
+    stage('scoped manager folder tree and initial focus');
+    const name = role(panel, 'textbox', 'Token name');
+    await focused(name);
+    const topic = button(panel, 'UI topic');
+    await topic.waitFor();
+    const global = button(panel, 'Global (full access)');
+    if (admin) await global.waitFor();
+    check('only admins have the global scope', await global.count() === (admin ? 1 : 0));
+    await shot('token-manager');
+    stage('choose a scope and configure permissions');
+    await name.fill('ui-check');
+    const create = button(panel, 'Create token');
+    check('name alone cannot create a token', await name.inputValue() === 'ui-check' && await create.isDisabled());
+    if (admin) {
+      await global.click();
+    } else {
+      await topic.click();
+      await button(panel, 'Member owned session').click();
+    }
+    await create.and(panel.locator('button:enabled')).waitFor();
+    const permission = role(panel, 'checkbox', 'Read all');
+    await permission.check();
+    const expiry = panel.getByRole('combobox');
+    await expiry.selectOption('1h');
+    check('scope, permission and expiration are editable', await permission.isChecked() && await expiry.inputValue() === '1h');
+    // Exercise the form without issuing a long-lived integration credential.
+  });
+}
+
+async function home({ page, check, stage, shot }) {
+  stage('signed-in landing page');
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const main = page.locator('main section');
+  const entry = role(main, 'link', 'Open sessions').first();
+  await entry.waitFor();
+  check('home links to sessions without a login prompt',
+    await entry.getAttribute('href') === '/dashboard' && await role(main, 'link', 'Open login portal').count() === 0);
+  await shot('home');
+}
+
+async function projects({ page, admin, check, stage, shot }) {
+  stage('Projects task board');
+  await (await navEntry(page, 'Projects')).click();
+  await page.waitForURL('**/projects');
+  // The board only groups projects with tasks. The fixture has a session and
+  // two workspaces, so check its visibility via the project list API and detail.
+  await button(page, 'Project').click();
+  await button(page, 'Add task').waitFor();
+  check('project board loads', await role(page, 'combobox', 'Sort by').isVisible());
+  await shot('projects', { fullPage: true });
+  if (!admin) return;
+
+  stage('project detail, workspaces and session');
+  await page.goto('/projects/prj_ui', { waitUntil: 'domcontentloaded' });
+  await role(page, 'heading', 'circtime').waitFor();
+  const session = role(page, 'link', 'Deploy page via GitHub Actions');
+  await session.waitFor();
+  const detail = await page.locator('main').evaluate(root => {
+    const text = root.innerText;
+    return text.includes('D:/Documents/Github/circtime') && text.includes('github.com/example/circtime') &&
+      text.includes('/home/node/.openclaw/workspace/git/circtime') && text.includes('git clone');
+  });
+  check('project workspaces, remote, snippets and session', detail && await session.getAttribute('href') === '/dashboard?session=ses_ui_project');
+  check('project detail fits the viewport', await fits(page));
+  await shot('project-detail', { fullPage: true });
+}
+
+async function runChecks(browser, who, viewportName, theme) {
+  const prefix = '[' + who + ' ' + viewportName + ' ' + theme + '] ';
+  const check = (name, ok, detail) => record(prefix + name, ok, detail);
+  let context;
+  let current = 'fixture setup';
+  try {
+    context = await newContext(browser, who, VIEWPORTS[viewportName], theme);
+    const page = await context.newPage();
+    const run = {
+      page, theme, admin: who === 'admin', phone: viewportName === 'phone', check,
+      stage: name => { current = name; },
+      shot: (name, options = {}) => page.screenshot({
+        path: OUT + '/' + [who, name, viewportName, theme].join('-') + '.png', animations: 'disabled', ...options,
+      }),
+    };
+    await dashboard(run);
+    await visibility(run);
+    await connection(run);
+    await approvals(run);
+    await credentials(run);
+    await home(run);
+    await projects(run);
+  } catch (error) {
+    check(current, false, { cause: error?.name === 'TimeoutError' ? 'browser wait timed out' : 'browser operation failed' });
+  } finally {
+    await context?.close();
+  }
 }
 
 const browser = await chromium.launch();
 try {
   for (const viewportName of Object.keys(VIEWPORTS)) {
     for (const theme of ['light', 'dark']) {
-      await adminRun(browser, viewportName, theme);
-      await memberRun(browser, viewportName, theme);
+      for (const who of ['admin', 'member']) await runChecks(browser, who, viewportName, theme);
     }
   }
 } finally {
   await browser.close();
 }
-const failed = results.filter((r) => !r.ok);
-console.log(JSON.stringify({ summary: { checks: results.length, failed: failed.length } }));
-process.exit(failed.length ? 1 : 0);
+const failed = results.filter(r => !r.ok).length;
+console.log(JSON.stringify({ summary: { checks: results.length, failed } }));
+process.exitCode = failed ? 1 : 0;

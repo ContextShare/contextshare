@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,27 +22,27 @@ const question = {
   ], recommended_id:'sql',
 };
 async function plugin(path, body) {
-  const result = await fetch(api('plugin/' + path), {method:'POST',redirect:'error',
+  const result = await fetch(api('plugin/' + path), {method:'POST',redirect:'error',signal:AbortSignal.timeout(7500),
     headers:{authorization:'Bearer ' + token,'content-type':'application/json'},body:JSON.stringify(body)});
   assert.equal(result.status, 200, path + ' failed with HTTP ' + result.status);
   return result.json();
 }
 
-async function attempt(fn, ms = 25000) {
+async function attempt(step, fn, ms = 25000) {
   const end = Date.now()+ms;
   while (Date.now() < end) {
     const result = await fn();
     if (result) return result;
     await delay(250);
   }
-  throw Error('Unable to verify Approval: browser CI / expected transition timed out');
+  throw Error('Unable to verify Approval: browser CI / timed out waiting for ' + step);
 }
 
 const running = new Set();
 function waiter(...args) {
-  const child = spawn(process.execPath, ['/adapter/bin/pcp-approval.mjs',...args], {
+  const child = spawn(process.execPath, ['adapters/codex/bin/pcp-approval.mjs',...args], {
     env: {PATH:process.env.PATH,HOME:'/tmp',PCP_INSTANCE_CONFIG:stateDir+'/instance.json',CODEX_THREAD_ID:native_id},
-    stdio:['ignore','pipe','inherit'],
+    stdio:['ignore','pipe','inherit'],timeout:65000,
   });
   running.add(child);
   let output='';
@@ -53,15 +53,15 @@ function waiter(...args) {
   }));
 }
 
-const health = await attempt(async () => {
-  const response = await fetch(api('health')).catch(() => null);
+const health = await attempt('the runtime health check',async () => {
+  const response = await fetch(api('health'),{signal:AbortSignal.timeout(4000)}).catch(() => null);
   return response?.ok && response.json();
-});
+},45000);
 assert.equal(health.build.commit, process.env.GIT_COMMIT);
-const unauthenticated = execFileSync('curl', [
-  '--silent','--show-error','--max-time','5','--output','/dev/null','--write-out','%{http_code}',api('approvals'),
-], {encoding:'utf8'});
-assert.equal(unauthenticated,'401');
+assert.equal(health.build.target,'jenkins-ci');
+console.log('Verified runtime health, version ' + health.version + ', commit ' + health.build.commit);
+const unauthenticated = await fetch(api('approvals'),{redirect:'error',signal:AbortSignal.timeout(5000)});
+assert.equal(unauthenticated.status,401);
 const binding = await plugin('lifecycle',{native_id,run_id,action:'start',title:'Check search defaults'});
 const {session_id,task_id,external_key} = binding;
 await mkdir(stateDir+'/lifecycle',{recursive:true,mode:0o700});
@@ -85,9 +85,16 @@ try {
   page.on('pageerror', error => errors.push(error.name));
   const button = name => page.getByRole('button',{name,exact:true});
   const click = name => button(name).click();
+  async function submit(name) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && r.url() === api('approvals')),
+      click(name),
+    ]);
+    assert.equal(response.status(),200,name + ' failed with HTTP ' + response.status());
+  }
   async function list() {
     const result = await context.request.get(api('approvals'), {
-      headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION}, maxRedirects:0,
+      headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION}, maxRedirects:0, timeout:5000,
     });
     assert.equal(result.status(),200);
     return (await result.json()).items;
@@ -95,24 +102,24 @@ try {
   const find = async (id, state, revision) =>
     (await list()).find(row => row.id === id && row.state === state && row.revision === revision);
   const first = waiter('wait','--file',stateDir+'/request.json');
-  await attempt(() => find(id,'open',1));
+  await attempt('initial question',() => find(id,'open',1));
   await page.goto(baseUrl+'/approvals?id='+id);
   await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
   assert.equal(await button('Submit choice').isDisabled(),true);
   await click('Ask for clarification');
   await page.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Which columns are covered?');
-  await click('Send clarification request');
+  await submit('Send clarification request');
   const followUp = await first;
   assert.equal(followUp.code,0,followUp.output);
   assert.equal(JSON.parse(followUp.output).text,'Which columns are covered?');
   const revised = {...question,title:'Choose the fallback for title search'};
   await write('revision.json',{id,revision:1,question:revised,response:'Only the visible title is searched.'});
   const second = waiter('revise','--file',stateDir+'/revision.json');
-  await attempt(() => find(id,'open',2));
+  await attempt('revised question',() => find(id,'open',2));
   await page.reload();
   await page.getByRole('heading',{name:revised.title,exact:true}).waitFor();
   await page.getByRole('radio',{name:'Full text'}).check();
-  await click('Submit choice');
+  await submit('Submit choice');
   const result = await second;
   assert.equal(result.code,0,result.output);
   const event = JSON.parse(result.output);
@@ -133,10 +140,10 @@ try {
   const normal = await create('Select the scope');
   const sensitive = await create('Review access','security');
   await page.goto(baseUrl+'/approvals');
-  await click('Review defaults');
+  await submit('Review defaults');
   await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();
   const late = await create('Later request');
-  await click('Confirm 1 default');
+  await submit('Confirm 1 default');
   await page.getByText('Accepted (1)',{exact:true}).waitFor();
   await click('Done');
   assert.equal((await find(normal,'answered',1)).decision.choice_id,'sql');
@@ -147,8 +154,8 @@ try {
   await button('Decide locally').waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await click('Decide locally');
-  await click('Confirm local decision');
-  await attempt(() => find(sensitive,'local',1));
+  await submit('Confirm local decision');
+  await attempt('local decision',() => find(sensitive,'local',1));
   assert.deepEqual(errors,[]);
   console.log('Desktop bulk preview, later arrivals, security exclusion and mobile fallback passed.');
 } finally {
