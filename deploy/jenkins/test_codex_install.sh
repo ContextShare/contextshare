@@ -32,12 +32,13 @@ PREPARE
 
 echo 'Checking fresh install and marketplace upgrade with networking disabled'
 timeout -k 10s 100s "${RUN[@]}" --network none -e GIT_COMMIT \
+  --tmpfs /profiles:rw,nosuid,nodev,mode=1777,size=128m \
   --mount "type=bind,source=$SCRATCH/tools,target=/tools,readonly" \
   --mount "type=bind,source=$ROOT/reports/codex,target=/verified,readonly" \
   -w /tmp node:22-bookworm bash -seu <<'OFFLINE'
 set -o pipefail
 umask 077
-export HOME=/tmp/home CODEX_HOME=/tmp/upgrade PATH="/tools/node_modules/.bin:$PATH"
+export HOME=/profiles/home CODEX_HOME=/profiles/upgrade PATH="/tools/node_modules/.bin:$PATH"
 export PCP_AUTO_BIND=0 PCP_URL=http://127.0.0.1:1 PCP_INSTANCE_CONFIG=/tmp/missing-instance.json
 mkdir "$HOME" "$CODEX_HOME"
 codex --version </dev/null | grep -E '(^|[[:space:]])0\.178\.0-alpha\.5([[:space:]]|$)'
@@ -50,8 +51,8 @@ archive=${archives[0]##*/}
 prior=/tmp/pcp-codex-v0.4.11
 candidate=/tmp/${archive%.tar.gz}
 [[ $candidate != "$prior" ]]
-tar -xzf /tools/prior.tar.gz
-tar -xzf "/verified/$archive"
+tar --no-same-owner -xzf /tools/prior.tar.gz
+tar --no-same-owner -xzf "/verified/$archive"
 node -e 'if (require(process.argv[1]).source_sha !== process.env.GIT_COMMIT) process.exit(1)' "$candidate/release.json"
 test -s "$candidate/adapters/codex/skills/pcp-approval/SKILL.md"
 test -s "$candidate/adapters/codex/bin/pcp-approval.mjs"
@@ -82,7 +83,7 @@ CHECK
 }
 install_and_check "$prior"
 install_and_check "$candidate"
-export CODEX_HOME=/tmp/fresh
+export CODEX_HOME=/profiles/fresh
 mkdir "$CODEX_HOME"
 install_and_check "$candidate"
 echo 'Codex CLI verified enabled PCP from the candidate after upgrade and fresh install.'
