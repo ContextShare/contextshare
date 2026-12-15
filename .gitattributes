@@ -1,0 +1,4 @@
+# Pinned source files are verified against upstream SHA-256 on Jenkins.
+src/lib/stats/*.mjs text eol=lf
+src/lib/stats/*.d.mts text eol=lf
+src/lib/rules/*.mjs text eol=lf

@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/ContextShare/contextrules",
+  "version": "0.1.0",
+  "commit": "6938c16aed075278140ad8c3d97db789842ea218",
+  "directory": "src",
+  "sha256": {
+    "index.mjs": "45f4e47fcdab6e5250b7acb11c4ebf7cf5bbc277d3330a6f73fadec2f803994a",
+    "inputs.mjs": "7a4878826bef8bdd798809b0b760bd26851d134a5deffb5cd77f421edfa9ad30",
+    "selection.mjs": "63192c8f9fd4e466021ce0e43dad16c6073274ad7c0e5e4e62f51ec2cb8af355"
+  }
+}

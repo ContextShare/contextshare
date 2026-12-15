@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/ContextShare/contextstats",
+  "version": "0.2.0",
+  "commit": "c58ab89c66aa0ecf08c40033c07338fc65de520d",
+  "directory": "src",
+  "sha256": {
+    "timeline.d.mts": "7910f39cfbe49989ffb6829c42f49e4bd6428ee0343d66da47414e41ae827fa9",
+    "timeline.mjs": "af82842bcb0b13746fa19f3fc913103c28d0206e4bc30fa82b419b4fba2d7ee1"
+  }
+}
