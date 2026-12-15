@@ -18,10 +18,10 @@ export function PluginInstances() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [release, setRelease] = useState<{version:string;url:string} | null>(null);
   const [selected, setSelected] = useState<Instance | null>(null);
-  const [grant, setGrant] = useState<Instance | null>(null);
+  const [grant, setGrant] = useState<{instance: Instance; sessionId: string; nativeId: string} | null>(null);
   const [config, setConfig] = useState(initial);
   const [purpose, setPurpose] = useState<'upload'|'resume'>('upload');
-  const [sessionId, setSessionId] = useState(''); const [nativeId, setNativeId] = useState('');
+  const [sessionId, setSessionId] = useState('');
   const [label, setLabel] = useState(''); const [expiry, setExpiry] = useState('24h');
   const [token, setToken] = useState(''); const [tokenSession, setTokenSession] = useState('');
   const [error, setError] = useState(''); const [status, setStatus] = useState(''); const [busy, setBusy] = useState(false);
@@ -44,7 +44,11 @@ export function PluginInstances() {
   useEffect(()=>{if(!highlight)return;const timer=setTimeout(()=>setHighlight(null),8000);return()=>clearTimeout(timer);},[highlight]);
   async function send(path:string,body:unknown,method='POST') {
     const response=await fetch(path,{method,headers:{...uiAuthHeaders(),'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const data=await response.json();if(!response.ok)throw Error(data.error || 'Unable to update connection: connections / request - server rejected the change');return data;
+    const data=await response.json();
+    if (data.code === 'PERMANENT_UPLOAD_BINDING_PROTECTED') {
+      throw Error('This connection already records that session. Its upload permissions are unchanged.');
+    }
+    if(!response.ok)throw Error(data.error || 'Unable to update connection: connections / request - server rejected the change');return data;
   }
   async function action(run:()=>Promise<void>) {setBusy(true);setError('');setStatus('');try{await run();await refresh();}catch(e){setError(e instanceof Error?e.message:'Unable to update connection: connections / request - network failed');}finally{setBusy(false);}}
   async function save(row:Instance,revoke=false) {
@@ -58,7 +62,13 @@ export function PluginInstances() {
   }
   async function authorize() {
     if(!grant)return;
-    await action(async()=>{await send('/api/v1/connections/authorize',{instance_id:grant.id,session_id:sessionId,purpose,...(purpose==='upload'?{native_id:nativeId}:{})});setGrant(null);setStatus('Selected session authorized for this destination connection. Canonical session and message IDs are preserved.');});
+    await action(async()=>{
+      const data = await send('/api/v1/connections/authorize', {
+        instance_id: grant.instance.id, session_id: grant.sessionId, purpose: 'upload', native_id: grant.nativeId,
+      });
+      setGrant(null);
+      setStatus(`Codex activity reports allowed until ${when(data.expires_at)}. Upload permissions are unchanged.`);
+    });
   }
   return <section id="installed-plugins" className="scroll-mt-20 space-y-4 rounded-md border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
     <h1 className="text-xl font-semibold">Connections</h1>
@@ -82,11 +92,15 @@ export function PluginInstances() {
           <span className="rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">Outdated</span>
           <a className="underline" href={release.url}>Download {release.version}</a>
         </div>}
-        <p className="text-sm">Access: {row.purpose==='resume'?'Read selected transcript':'Upload transcripts'} · {row.session_id ? sessions.find(s=>s.id===row.session_id)?.title || row.session_id : 'Resume your sessions as child tasks · Upload only to registered or authorized sessions'}</p>
+        <p className="text-sm">Access: {row.purpose==='resume'?'Read selected transcript':'Upload transcripts'} · {row.session_id ? sessions.find(s=>s.id===row.session_id)?.title || row.session_id : 'Resume your sessions · Upload to sessions registered on this device'}</p>
         <p className="text-sm">Last contact: {when(row.last_seen_at)} · Last confirmed sync: {when(row.last_confirmed_sync_at)}</p>
         <p className="text-sm">Expires: {when(row.expires_at)} · Pending sync failures: {row.report.sync_pending ?? 0}</p>
         {!row.revoked&&<div className="flex flex-wrap gap-3 text-sm">
-          {!expired&&row.client_type!=='manual'&&<><button className="underline" onClick={()=>{setSelected(row);setConfig(row.desired_config);}}>Edit sync settings</button><button className="underline" onClick={()=>{setGrant(row);setSessionId('');setPurpose('upload');}}>Authorize same-session uploads</button></>}
+          {!expired&&row.client_type!=='manual'&&<>
+            <button className="underline" onClick={()=>{setSelected(row);setConfig(row.desired_config);}}>Edit sync settings</button>
+            {!row.session_id && row.purpose==='upload' && <button className="underline" disabled={busy}
+              onClick={()=>{setGrant({instance:row,sessionId:'',nativeId:''});setError('');setStatus('');}}>Allow Codex activity reports</button>}
+          </>}
           <button className="text-red-600 underline" disabled={busy} onClick={()=>void save(row,true)}>Disconnect</button>
         </div>}
       </article>;
@@ -97,11 +111,12 @@ export function PluginInstances() {
       <button disabled={busy}>Save settings</button><button className="ml-4" type="button" onClick={()=>setSelected(null)}>Cancel</button>
     </form>}
     {grant&&<form className="space-y-3 rounded border p-3" onSubmit={e=>{e.preventDefault();void authorize();}}>
-      <h2>Authorize {grant.label} for one existing session</h2>
-      <label className="block">Session<select required className={input} value={sessionId} onChange={e=>setSessionId(e.target.value)}><option value="">Select session</option>{sessions.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>
-      <p>Continue uploads to the original session for 24 hours.</p>
-      {purpose==='upload'&&<label className="block">Destination native session UUID<input required className={input} value={nativeId} onChange={e=>setNativeId(e.target.value)}/></label>}
-      <button disabled={busy}>Authorize selected session</button><button className="ml-4" type="button" onClick={()=>setGrant(null)}>Cancel</button>
+      <h2>Codex activity reports from {grant.instance.label}</h2>
+      <p>This connection can report activity and completed turns for up to 24 hours. The original device keeps control of uploads and Approval. To continue work on another device, resume in a new session.</p>
+      <label className="block">Session<select required className={input} value={grant.sessionId} onChange={e=>setGrant({...grant,sessionId:e.target.value})}><option value="">Select session</option>{sessions.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>
+      <label className="block">Reporting Codex session UUID<input required className={input} value={grant.nativeId} onChange={e=>setGrant({...grant,nativeId:e.target.value})}/></label>
+      <p className="text-sm">Use a UUID reserved for reporting. You will need a different UUID to register a new recording session.</p>
+      <button disabled={busy}>Allow activity reports</button><button className="ml-4" type="button" disabled={busy} onClick={()=>setGrant(null)}>Cancel</button>
     </form>}
     <details className="space-y-3 rounded border p-3"><summary className="cursor-pointer font-semibold">Advanced</summary>
       <p className="text-sm">Create an expiring credential for a client that accepts only a bearer token. A credential alone does not run synchronization.</p>
