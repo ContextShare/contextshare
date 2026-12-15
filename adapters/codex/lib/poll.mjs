@@ -29,7 +29,7 @@ export async function cycle(cfg, request = fetch) {
       await call(cfg, 'check-in', { ...report, config_state: 'failed', ...await observations(cfg) }, request);
       throw e;
     }
-    if (desired.release?.version && desired.release.version !== VERSION) {
+    if (desired.release?.update_available === true) {
       const logs = await json(join(cfg.stateDir, 'diagnostics.json'), []);
       if (logs.at(-1)?.code !== 'UPDATE_AVAILABLE') await diagnostic(cfg, 'UPDATE_AVAILABLE');
     }

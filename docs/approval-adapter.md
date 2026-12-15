@@ -2,7 +2,7 @@
 
 When you want PCP to receive decisions first, tell the agent to use
 `$pcp-approval` for blocking choices. This skill ships with the Codex 0.4.12
-candidate. The command below also works directly from a checkout.
+plugin. The command below also works directly from a checkout.
 Use the original coding thread. A signed-in owner can choose **Approvals**
 next to the logo on a second device to open the
 [Approval board](components/approval.md). The adapter returns a single JSON

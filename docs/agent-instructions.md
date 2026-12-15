@@ -144,7 +144,7 @@ release. See [setup and failure handling](session-lifecycle.md).
 ## Approval questions
 
 When the user prefers PCP decisions, use the `pcp-approval` skill in the
-Codex 0.4.12 candidate for blocking work choices. The reviewer opens
+Codex 0.4.12 plugin for blocking work choices. The reviewer opens
 **Approvals** next to the logo. Share the board link after the waiter confirms
 an open question. Keep native permission prompts on the local device.
 

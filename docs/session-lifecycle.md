@@ -101,7 +101,7 @@ explicitly if the shell does not have `CODEX_THREAD_ID`:
 
 ```powershell
 $root = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-$pcp = Join-Path $root 'plugins/cache/personal-context-protocol/pcp/0.4.11/bin/pcp-instance.mjs'
+$pcp = Join-Path $root 'plugins/cache/personal-context-protocol/pcp/0.4.12/bin/pcp-instance.mjs'
 node $pcp doctor $env:CODEX_THREAD_ID
 ```
 
@@ -201,6 +201,14 @@ descendants, unrelated roots, foreign owners, unowned and group sessions are not
 included. Moving tasks/sessions retires prior grants. Policy changes, source
 membership changes, account restrictions and connection revocation are rechecked.
 Already-delivered text cannot be erased from an agent by revocation.
+
+Starting with Codex 0.4.12, a saved resume marker alone does not trigger a
+warning when sharing is off. Losing existing access warns once. A failed
+refresh clears cached credentials and distinguishes a temporary service
+failure from an access restriction. On every affected turn the agent must
+ignore stale inherited goals and avoid history reads. The next prompt checks
+again. Only a fresh grant and verified session, task and continuation can
+restore access. Opening an Approval link does not change these permissions.
 
 The startup/turn hook injects at most about 8,000 characters and marks incomplete
 briefs/indexes. The supplied `pcp-context.mjs` command reads the full manifest or

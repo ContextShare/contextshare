@@ -8,6 +8,19 @@ import { track } from '../lib/transcript.mjs';
 import { cycle } from '../lib/poll.mjs';
 import { trackActivity, refreshAllActivity } from '../lib/bound-presence.mjs';
 
+async function emitContext(config, payload, disabled = false) {
+  const { hook_event_name: event, session_id: id } = payload;
+  let output;
+  try {
+    output = hookContext(event, id, await refreshContext(config, id, fetch, { disabled }));
+  } catch {
+    // A local read or write error must still withhold inherited instructions.
+    output = hookContext(event, id, { enabled: false, reason: 'invalid' });
+  }
+  if (disabled && resumeMarker(payload.prompt)) output.systemMessage = 'PCP resume unavailable: enable sync on this device.';
+  if (output) process.stdout.write(JSON.stringify(output) + '\n');
+}
+
 export async function instanceHook(payload) {
   let config;
   try { config = await load(); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -37,13 +50,17 @@ export async function instanceHook(payload) {
       const additionalContext=`<pcp_context>Before starting the work, name this PCP task yourself. Run node ${quote(cli)} ${quote(payload.session_id)} 'Short action and target'. Replace the example with a concise description of the actual work, e.g. 'Fix model labels on synced Codex replies'. Never copy the prompt, include secrets, or delegate naming.</pcp_context>`;
       process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:payload.hook_event_name,additionalContext}})+'\n');
     }
-    if(state?.status==='active' && ['SessionStart','UserPromptSubmit'].includes(payload.hook_event_name)) {
-      try {
-        const output=hookContext(payload.hook_event_name,payload.session_id,await refreshContext(config,payload.session_id));
-        if(output)process.stdout.write(JSON.stringify(output)+'\n');
-      }catch { process.stdout.write(JSON.stringify({systemMessage:'PCP shared context is unavailable; do not assume previous inherited goals are current.'})+'\n'); }
+    if (['SessionStart', 'UserPromptSubmit'].includes(payload.hook_event_name)) {
+      if (state?.status === 'active') await emitContext(config, payload);
+      else if (!state) {
+        // A concurrent local writer can hold the lock before refresh starts.
+        const output = hookContext(payload.hook_event_name, payload.session_id, {enabled:false, reason:'busy'});
+        process.stdout.write(JSON.stringify(output)+'\n');
+      }
     }
-  } else if(resumeMarker(payload.prompt))process.stdout.write(JSON.stringify({systemMessage:'PCP resume unavailable: enable sync on this device.'})+'\n');
+  } else if (['SessionStart', 'UserPromptSubmit'].includes(payload.hook_event_name)) {
+    await emitContext(config, payload, true);
+  }
   await refreshAllActivity(config);
   if (payload.hook_event_name==='Stop') await cycle(config);
   return true;

@@ -19,7 +19,7 @@ try {
   if (!state?.taskId || state.needsTitle) throw Error();
   console.log(`Registered PCP task ${state.taskId}`);
   try {
-    const context=hookContext('UserPromptSubmit',id,await refreshContext(cfg,id));
+    const context=hookContext('UserPromptSubmit',id,await refreshContext(cfg,id,fetch,{notify:false}));
     if(context)console.log(context.hookSpecificOutput.additionalContext);
   }catch{console.error('Unable to refresh shared goals: PCP context / grant unavailable. Retry on the next prompt.');}
 } catch {

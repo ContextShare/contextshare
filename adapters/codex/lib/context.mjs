@@ -1,38 +1,163 @@
 import { fileURLToPath } from 'node:url';
-import { atomic, call, json, locked, origin } from './instance.mjs';
+import { createHash } from 'node:crypto';
+import { atomic, call, json, load, locked, origin } from './instance.mjs';
 import { lifecycleFile } from './lifecycle.mjs';
 import { join } from 'node:path';
 
-export async function readContext(cfg,token,path,request=fetch) {
-  if(!/^\/api\/v1\/agent\/context(?:\?|\/|$)/.test(path))throw Error('INVALID_CONTEXT_PATH');
-  const response=await request(`${origin(cfg.baseUrl)}${path}`,{headers:{authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(10000)});
-  if(!response.ok)throw Error(`CONTEXT_HTTP_${response.status}`);
+const root = '/api/v1/agent/context';
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const validGrant = grant => /^pcpc_[a-f0-9]{64}$/.test(grant?.token) && Date.parse(grant.expires_at) > Date.now();
+const binding = state => createHash('sha256').update(JSON.stringify([
+  state.baseUrl, state.instanceId, state.externalKey, state.runId, state.remoteId, state.taskId,
+  state.resume?.source, state.resume?.parent,
+])).digest('hex');
+
+export async function readContext(cfg, token, path, request = fetch) {
+  if (!/^\/api\/v1\/agent\/context(?:\?|\/|$)/.test(path)) throw Error('INVALID_CONTEXT_PATH');
+  const response = await request(`${origin(cfg.baseUrl)}${path}`, {
+    headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
   return response.json();
 }
-export async function refreshContext(cfg,id,request=fetch) {
-  if(!/^[a-f0-9-]{36}$/i.test(id))throw Error('INVALID_SESSION_ID');
-  return locked(join(cfg.stateDir,'lifecycle',`${id}.lock`),async()=>{
-    const file=lifecycleFile(cfg,id),state=await json(file,null);
-    if(state?.status!=='active' || state.baseUrl!==cfg.baseUrl || state.instanceId!==cfg.instanceId)return;
-    const grant=await call(cfg,'context-grants',{native_id:id,run_id:state.runId},request);
-    const hadContext=Boolean(state.context);
-    state.context=null;await atomic(file,JSON.stringify(state));
-    if(!grant.enabled)return hadContext||state.resume?{enabled:false}:undefined;
-    const manifest=await readContext(cfg,grant.access_token,'/api/v1/agent/context',request);
-    const source=manifest.continuation;
-    if(state.resume && source?.source_id!==state.resume.source)throw Error('RESUME_SOURCE_UNAVAILABLE');
-    if(source){
-      const previous=state.seenRevision ?? state.resume?.revision;
-      manifest.stale=Boolean(previous && source.revision!==previous);
-      state.seenRevision=source.revision;
-    }
-    state.context={token:grant.access_token,expires_at:grant.expires_at};await atomic(file,JSON.stringify(state));
-    return manifest;
-  });
+
+function active(cfg, state, id) {
+  const prefix = cfg.deviceId + ':codex:';
+  return state?.status === 'active' && state.baseUrl === cfg.baseUrl && cfg.instanceId &&
+    state.instanceId === cfg.instanceId && cfg.deviceId && state.externalKey?.startsWith(prefix) &&
+    state.externalKey.slice(prefix.length).toLowerCase() === id.toLowerCase() &&
+    uuid.test(state.runId) && state.remoteId && state.taskId;
 }
+
+// The lifecycle lock serializes local writers. Settings, enrollment and sync
+// can still change independently while the grant or manifest is in flight.
+async function sameRun(file, expected) {
+  const state = await json(file, null);
+  return state?.status === 'active' && binding(state) === expected;
+}
+
+async function current(cfg, file, expected) {
+  if (!await sameRun(file, expected)) return false;
+  if (!cfg.configFile) return true;
+  const latest = await load(cfg.configFile);
+  const settings = await json(join(cfg.stateDir, 'settings.json'), null);
+  return latest.baseUrl === cfg.baseUrl && latest.stateDir === cfg.stateDir &&
+    settings?.instance_id === cfg.instanceId && settings.device_id === cfg.deviceId &&
+    settings.config?.sync_enabled === true;
+}
+
+function matches(manifest, state) {
+  const source = manifest?.continuation;
+  return manifest?.home_session_id === state.remoteId && manifest.task_id === state.taskId && manifest.enabled !== false &&
+    typeof manifest.revision === 'string' && !!manifest.revision && Array.isArray(manifest.briefs) &&
+    Array.isArray(manifest.sources) && Array.isArray(manifest.siblings) &&
+    (!state.resume || (source?.source_id === state.resume.source &&
+      (!state.resume.parent || source.parent_id === state.resume.parent))) &&
+    (!source || (typeof source.source_id === 'string' && typeof source.revision === 'string' && !!source.revision));
+}
+
+// Hooks always obtain a fresh grant. Only explicit CLI reads may reuse one to
+// keep paginated history on a single snapshot. A CLI probe cannot dismiss an alert.
+async function contextAccess(cfg, id, request, { path, notify, disabled }) {
+  if (!uuid.test(id)) throw Error('INVALID_SESSION_ID');
+  const result = await locked(join(cfg.stateDir, 'lifecycle', id + '.lock'), async () => {
+    const file = lifecycleFile(cfg, id);
+    const state = await json(file, null);
+    if (!active(cfg, state, id)) return { enabled: false, reason: 'binding' };
+    const expected = binding(state);
+    const previous = state.context;
+    async function save() {
+      if (!await sameRun(file, expected)) return false;
+      await atomic(file, JSON.stringify(state));
+      return true;
+    }
+    async function unavailable(reason) {
+      const loss = state.contextLoss ?? { hadAccess: Boolean(previous), notified: false };
+      const announce = notify && !loss.notified && (reason !== 'disabled' || loss.hadAccess);
+      state.context = null;
+      state.contextLoss = { reason, hadAccess: loss.hadAccess, notified: loss.notified || announce };
+      if (!await save()) return { enabled: false, reason: 'binding' };
+      return { enabled: false, reason, announce };
+    }
+
+    if (disabled) return unavailable('disabled');
+    if (path && state.contextLoss) return { enabled: false, reason: state.contextLoss.reason };
+    const reuse = path && validGrant(previous) && previous.binding === expected &&
+      Date.parse(previous.expires_at) > Date.now() + 10000;
+    if (!reuse && previous) {
+      // A failed refresh must not leave a previously issued token usable.
+      state.context = null;
+      if (!await save()) return { enabled: false, reason: 'binding' };
+    }
+    let grant = previous, manifest, data;
+    try {
+      if (!await current(cfg, file, expected)) return unavailable('binding');
+      if (!reuse) {
+        const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request);
+        if (issued?.enabled === false) return unavailable('disabled');
+        grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected };
+        if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
+        if (!await current(cfg, file, expected)) return unavailable('binding');
+        manifest = await readContext(cfg, grant.token, root, request);
+        if (!matches(manifest, state)) return unavailable('invalid');
+      }
+      if (path && (path !== root || !manifest)) {
+        if (!reuse && !await current(cfg, file, expected)) return unavailable('binding');
+        data = await readContext(cfg, grant.token, path, request);
+        if ((path === root || path.startsWith(root + '?')) && !matches(data, state)) return unavailable('invalid');
+      }
+      if (!validGrant(grant) || !await current(cfg, file, expected)) return unavailable('binding');
+    } catch (error) {
+      // A bad cursor or a missing source does not revoke an otherwise valid grant.
+      if (path && (reuse || manifest) &&
+        ([400, 413].includes(error.status) || (error.status === 404 && path.startsWith(root + '/sources/')))) throw error;
+      const denied = [401, 403, 404].includes(error.status) || error.message === 'INSTANCE_CREDENTIAL_REJECTED';
+      const temporary = !(error instanceof SyntaxError) && (!error.status || [408, 429].includes(error.status) || error.status >= 500);
+      return unavailable(denied ? 'denied' : temporary ? 'temporary' : 'invalid');
+    }
+    if (!reuse) {
+      if (notify && manifest.continuation) {
+        const source = manifest.continuation;
+        const previousRevision = state.seenRevision ?? state.resume?.revision;
+        manifest.stale = Boolean(previousRevision && source.revision !== previousRevision);
+        manifest.repeatedSyncWarning = source.state !== 'synced' && state.unconfirmedRevision === source.revision;
+        state.unconfirmedRevision = source.state === 'synced' ? undefined : source.revision;
+        state.seenRevision = source.revision;
+      }
+      state.context = grant;
+      delete state.contextLoss;
+      if (!await save()) return { enabled: false, reason: 'binding' };
+    }
+    return data ?? manifest;
+  });
+  return result ?? { enabled: false, reason: 'busy' };
+}
+
+export function refreshContext(cfg, id, request = fetch, { notify = true, disabled = false } = {}) {
+  return contextAccess(cfg, id, request, { notify, disabled });
+}
+
+export async function readBoundContext(cfg, id, path, request = fetch) {
+  const result = await contextAccess(cfg, id, request, { path, notify: false });
+  if (result.enabled === false) throw Error(result.reason === 'temporary' ? 'CONTEXT_TEMPORARY' : 'CONTEXT_NOT_ENABLED');
+  return result;
+}
+
 export function hookContext(event,id,manifest) {
-  if(!manifest)return;
-  if(manifest.enabled===false)return {systemMessage:'PCP context unavailable. Local history may be out of date.',hookSpecificOutput:{hookEventName:event,additionalContext:'<pcp_context>Shared context access is now disabled. Previously inherited briefs may be stale; do not rely on them as current goals or attempt history reads.</pcp_context>'}};
+  if (!manifest) return;
+  if (manifest.enabled === false) {
+    const transient = ['temporary', 'busy'].includes(manifest.reason);
+    const message = transient ? 'PCP could not refresh shared context. It will retry on the next prompt.'
+      : manifest.reason === 'disabled' ? 'PCP shared context access is disabled for this session.'
+      : manifest.reason === 'denied' ? 'PCP could not authorize shared context for this session.'
+      : 'PCP could not verify shared context for this session.';
+    const detail = transient ? 'Shared context is temporarily unavailable.' : 'Shared context access is disabled or unverified.';
+    return {
+      ...(manifest.announce ? { systemMessage: message } : {}),
+      hookSpecificOutput: { hookEventName: event, additionalContext:
+        `<pcp_context>${detail} Treat earlier briefs as stale. Do not use inherited goals or read history until PCP confirms fresh access. Continue with current user instructions.</pcp_context>` },
+    };
+  }
   const cli=fileURLToPath(new URL('../bin/pcp-context.mjs',import.meta.url));
   const shell=value=>`'${value.replaceAll("'","'\\''")}'`;
   // Bound automatically injected bytes, including titles and descriptions. The
@@ -48,7 +173,11 @@ export function hookContext(event,id,manifest) {
   const warnings=[];
   if(source){
     if(manifest.stale)warnings.push('PCP: local history was out of date. Loaded the latest recorded source context.');
-    if(source.state!=='synced')warnings.push('PCP: source sync is unconfirmed. Recent turns may be missing.');
+    if(source.state!=='synced') {
+      const message = 'PCP: source sync is unconfirmed. Recent turns may be missing.';
+      if (manifest.repeatedSyncWarning) lines.push(message);
+      else warnings.push(message);
+    }
     lines.push(...warnings,'Resuming as a new child task. Identify the parent task and source for the user. Use the history command for earlier or truncated turns. Offline changes may be missing.',
       JSON.stringify(source).replaceAll('<','\\u003c'));
   }
