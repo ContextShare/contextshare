@@ -1,5 +1,31 @@
 # API Reference
 
+## Components and session timing
+
+`GET /api/v1/components` returns `{editable, components}` for a signed-in
+browser. Each row carries `id`, `available`, `preferred` and `enabled`. The
+effective switch requires both availability and preference. A personal
+session can `PATCH /api/v1/components` with its CSRF header and a single
+`{id, enabled}` change. Turning off Approvals sends open questions back for
+local review. Previously submitted decisions still need acknowledgment.
+
+`GET /api/v1/sessions/:id/stats` requires a browser identity with access to
+the session. It returns `{events, next}` in stable event-key order with up to
+200 entries. Repeat using `?after=<next>` until `next` is null. A disabled
+view returns `{events: [], next: null, disabled: true}`. Fetch the ordinary
+session review to join by `message_id`. Read [Stats](components/stats.md) for
+timing and token semantics.
+
+`POST /api/v1/plugin/session-stats` requires the enrolled upload instance,
+a live writer and a verified sync receipt for that same snapshot and run.
+See the [optional upload contract](plugin-protocol.md#session-measurements).
+
+`POST /api/v1/rules/preview` checks browser authorization, CSRF and the
+Conditional Rules switch. It accepts `paths` (null or a subset of the four
+example paths displayed on `/rules`) and `maxBytes` (integer 0–512). The
+response explains matches, skips, conflicts and required instructions. A
+blocked preview returns no combined text. No user rules or files are read.
+
 Base path: `/api/v1`
 
 `GET /profile` requires web UI authentication. It returns `account_url` for
