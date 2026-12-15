@@ -33,6 +33,12 @@ workers, matching the container CPU limit. Setup and teardown hooks have
 30 seconds for the restored schemas. The normal test timeout and the
 report check requiring every suite and zero skips still apply.
 
+For the two-device Approval check, delay just the original desktop answer
+in Chromium while the phone asks for clarification and the waiter sends a
+new revision. Let all inbox reads through. Require the server to reject the
+old choice, the automatic read to return revision two and the board to show
+the new options with none selected.
+
 - Controller: http://127.0.0.1:8081/; job: `personal-context-protocol`.
 - Repository: `https://github.com/ContextShare/contextshare.git`.
 - Branch: `*/main`; script path: `Jenkinsfile`; lightweight checkout disabled.

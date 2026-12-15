@@ -237,15 +237,28 @@ try {
   noTranscript(await phone.locator('main').textContent());
   console.log('Verified private, uncached mobile context, empty state and latest message by ordinal.');
   assert.equal(await button('Submit choice').isDisabled(),true);
-  // Keep a real revision-one form on the desktop while the phone clarifies.
-  // Delay only background reads. Every write and response uses the real server.
-  let resumeReads;
-  const waiting = new Promise(resolve => { resumeReads = resolve; });
-  await page.route(api('approvals'),async route => {
-    if (route.request().method() === 'GET') await waiting;
+  // Simulate a slow connection for exactly the original desktop answer.
+  // Keep GETs live, especially the fresh read that follows STALE_REVISION.
+  // Intercepting polls instead can strand that read while removing a route.
+  let releaseAnswer, markHeld;
+  const hold = new Promise(resolve => { releaseAnswer = resolve; });
+  const held = new Promise(resolve => { markHeld = resolve; });
+  const delayAnswer = async route => {
+    const req = route.request();
+    if (req.method() === 'POST' && req.postDataJSON().action === 'answer') {
+      markHeld(req.postDataJSON());
+      await hold;
+    }
     await route.continue();
-  });
+  };
+  await page.route(api('approvals'), delayAnswer);
   await page.getByRole('radio',{name:'Bounded SQL'}).check();
+  const staleResponse = submit('Submit choice',page,409);
+  const original = await Promise.race([held, staleResponse.then(() => { throw Error('Desktop write was not held'); })]);
+  assert.equal(original.id,id);
+  assert.equal(original.revision,1);
+  assert.equal(original.choice_id,'sql');
+  assert.equal(await button('Submit choice').isDisabled(),true);
   await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
   await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Which columns are covered?');
   await submit('Send clarification request',phone);
@@ -256,13 +269,22 @@ try {
   await write('revision.json',{id,revision:1,question:revised,response:'Only the visible title is searched.'});
   const second = waiter('revise','--file',stateDir+'/revision.json');
   await attempt('revised question',() => find(id,'open',2));
-  const stale = await submit('Submit choice',page,409);
-  resumeReads();
-  await page.unroute(api('approvals'));
+  const refreshed = page.waitForResponse(r => r.request().method() === 'GET' && r.url() === api('approvals'));
+  releaseAnswer();
+  const stale = await staleResponse;
   assert.equal((await stale.json()).code,'STALE_REVISION');
+  const recheck = await refreshed;
+  assert.equal(recheck.status(),200);
+  const current = (await recheck.json()).items.find(row => row.id === id);
+  assert.equal(current?.revision,2,'Automatic stale-answer refresh must load the new revision');
+  assert.equal(current.question.title,revised.title);
+  assert.equal(current.decision,null);
   await page.getByRole('alert').filter({hasText:'The agent revised this question'}).waitFor();
   await page.getByRole('heading',{name:revised.title,exact:true}).waitFor();
   assert.equal(await button('Submit choice').isDisabled(),true);
+  assert.equal(await page.getByRole('radio',{checked:true}).count(),0);
+  await page.unroute(api('approvals'), delayAnswer);
+  console.log('Verified a delayed original answer was rejected and the automatic read showed the unselected replacement revision.');
   assert.equal((await find(id,'open',2)).decision,null);
   await phone.getByRole('button',{name:'Refresh approvals'}).click();
   await phone.getByRole('heading',{name:revised.title,exact:true}).waitFor();
