@@ -74,26 +74,34 @@ const id = randomUUID();
 await write('request.json',{id,expires_at,question});
 const browser = await chromium.launch({headless:true});
 try {
-  const context = await browser.newContext({viewport:{width:1280,height:850}});
-  await context.addCookies([
-    {url:'https://127.0.0.1:3000/',name:'__Host-pcp_session',value:process.env.PCP_UI_SESSION,secure:true,httpOnly:true,sameSite:'Lax'},
-    {url:'https://127.0.0.1:3000/',name:'__Host-pcp_csrf',value:process.env.PCP_UI_CSRF,secure:true,sameSite:'Lax'},
-  ]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(15000);
   const errors = [];
-  page.on('pageerror', error => errors.push(error.name));
+  async function reviewer(session, csrf, options) {
+    const context = await browser.newContext(options);
+    const cookie = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
+    await context.addCookies([
+      {...cookie,name:'__Host-pcp_session',value:session,httpOnly:true},
+      {...cookie,name:'__Host-pcp_csrf',value:csrf},
+    ]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', error => errors.push(error.name));
+    return page;
+  }
+  const page = await reviewer(process.env.PCP_UI_SESSION,process.env.PCP_UI_CSRF,{viewport:{width:1280,height:850}});
+  const phone = await reviewer(process.env.PCP_PHONE_SESSION,process.env.PCP_PHONE_CSRF,
+    {viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const button = name => page.getByRole('button',{name,exact:true});
   const click = name => button(name).click();
-  async function submit(name) {
+  async function submit(name, client = page, status = 200) {
     const [response] = await Promise.all([
-      page.waitForResponse(r => r.request().method() === 'POST' && r.url() === api('approvals')),
-      click(name),
+      client.waitForResponse(r => r.request().method() === 'POST' && r.url() === api('approvals')),
+      client.getByRole('button',{name,exact:true}).click(),
     ]);
-    assert.equal(response.status(),200,name + ' failed with HTTP ' + response.status());
+    assert.equal(response.status(),status,name + ' returned HTTP ' + response.status());
+    return response;
   }
   async function list() {
-    const result = await context.request.get(api('approvals'), {
+    const result = await page.context().request.get(api('approvals'), {
       headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION}, maxRedirects:0, timeout:5000,
     });
     assert.equal(result.status(),200);
@@ -103,12 +111,23 @@ try {
     (await list()).find(row => row.id === id && row.state === state && row.revision === revision);
   const first = waiter('wait','--file',stateDir+'/request.json');
   await attempt('initial question',() => find(id,'open',1));
-  await page.goto(baseUrl+'/approvals?id='+id);
-  await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  for (const client of [page,phone]) {
+    await client.goto(baseUrl+'/approvals?id='+id);
+    await client.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  }
   assert.equal(await button('Submit choice').isDisabled(),true);
-  await click('Ask for clarification');
-  await page.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Which columns are covered?');
-  await submit('Send clarification request');
+  // Keep a real revision-one form on the desktop while the phone clarifies.
+  // Delay only background reads. Every write and response uses the real server.
+  let resumeReads;
+  const waiting = new Promise(resolve => { resumeReads = resolve; });
+  await page.route(api('approvals'),async route => {
+    if (route.request().method() === 'GET') await waiting;
+    await route.continue();
+  });
+  await page.getByRole('radio',{name:'Bounded SQL'}).check();
+  await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
+  await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Which columns are covered?');
+  await submit('Send clarification request',phone);
   const followUp = await first;
   assert.equal(followUp.code,0,followUp.output);
   assert.equal(JSON.parse(followUp.output).text,'Which columns are covered?');
@@ -116,10 +135,18 @@ try {
   await write('revision.json',{id,revision:1,question:revised,response:'Only the visible title is searched.'});
   const second = waiter('revise','--file',stateDir+'/revision.json');
   await attempt('revised question',() => find(id,'open',2));
-  await page.reload();
+  const stale = await submit('Submit choice',page,409);
+  resumeReads();
+  await page.unroute(api('approvals'));
+  assert.equal((await stale.json()).code,'STALE_REVISION');
+  await page.getByRole('alert').filter({hasText:'The agent revised this question'}).waitFor();
   await page.getByRole('heading',{name:revised.title,exact:true}).waitFor();
-  await page.getByRole('radio',{name:'Full text'}).check();
-  await submit('Submit choice');
+  assert.equal(await button('Submit choice').isDisabled(),true);
+  assert.equal((await find(id,'open',2)).decision,null);
+  await phone.getByRole('button',{name:'Refresh approvals'}).click();
+  await phone.getByRole('heading',{name:revised.title,exact:true}).waitFor();
+  await phone.getByRole('radio',{name:'Full text'}).check();
+  await submit('Submit choice',phone);
   const result = await second;
   assert.equal(result.code,0,result.output);
   const event = JSON.parse(result.output);
@@ -132,10 +159,12 @@ try {
   const replay = await waiter('wait','--id',id);
   assert.equal(replay.code,2);
   assert.equal(JSON.parse(replay.output).event,'reconcile');
-  console.log('Clarification, revised choice, claim, acknowledgment and replay passed.');
-  const create = async (title,impact='normal') => (await plugin('approvals',{
+  await page.getByRole('button',{name:'Refresh approvals'}).click();
+  await page.getByText('Decision · Full text',{exact:true}).waitFor();
+  console.log('Independent phone and desktop sessions passed clarification, stale rejection, revised choice, claim, acknowledgment and replay.');
+  const create = async (title,impact='normal',capabilities=['decision.wait.v1']) => (await plugin('approvals',{
     native_id,run_id,session_id,task_id,action:'create',id:randomUUID(),expires_at,
-    capabilities:['decision.wait.v1'],question:{...question,title,impact},
+    capabilities,question:{...question,title,impact},
   })).item.id;
   const normal = await create('Select the scope');
   const sensitive = await create('Review access','security');
@@ -149,15 +178,56 @@ try {
   assert.equal((await find(normal,'answered',1)).decision.choice_id,'sql');
   assert.ok(await find(sensitive,'open',1));
   assert.ok(await find(late,'open',1));
-  await page.setViewportSize({width:390,height:844});
-  await page.goto(baseUrl+'/approvals?id='+sensitive);
-  await button('Decide locally').waitFor();
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await click('Decide locally');
-  await submit('Confirm local decision');
+  await phone.goto(baseUrl+'/approvals?id='+sensitive);
+  await phone.getByRole('button',{name:'Decide locally',exact:true}).tap();
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await submit('Confirm local decision',phone);
   await attempt('local decision',() => find(sensitive,'local',1));
+  const unsupported = await create('Client has no waiter','normal',[]);
+  await phone.goto(baseUrl+'/approvals?id='+unsupported);
+  await phone.getByText(/cannot wait for remote decisions/).waitFor();
+  assert.equal(await phone.getByRole('button',{name:'Submit choice'}).count(),0);
+  assert.equal((await find(unsupported,'local',1)).decision,null);
+  console.log('Bulk preview, later arrivals, security exclusion, mobile fallback and unsupported-client checks passed.');
+
+  // At the exact confirmation boundary withdraw the session from the
+  // second signed-in client. Do not mock the archive or decision response.
+  await page.goto(baseUrl+'/approvals');
+  await submit('Review defaults');
+  await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();
+  let archived = false;
+  const sessionRequest = {
+    headers:{cookie:'__Host-pcp_session='+process.env.PCP_PHONE_SESSION,'x-pcp-csrf':process.env.PCP_PHONE_CSRF},
+    maxRedirects:0,timeout:5000,
+  };
+  await page.route(api('approvals'),async route => {
+    if (route.request().method() === 'POST' && route.request().postDataJSON()?.action === 'confirm') {
+      const response = await phone.context().request.post(api('sessions/'+session_id+'/archive'),sessionRequest);
+      archived = response.status() === 200;
+    }
+    await route.continue();
+  });
+  try {
+    const confirmation = await submit('Confirm 1 default');
+    assert.ok(archived);
+    const batch = await confirmation.json();
+    assert.deepEqual(batch.accepted,[]);
+    assert.deepEqual(batch.skipped.map(item => item.id),[late]);
+    await page.getByText('Accepted (0)',{exact:true}).waitFor();
+    await page.getByText('Skipped (1)',{exact:true}).waitFor();
+    assert.equal(await page.getByText(late,{exact:false}).count(),0);
+    assert.equal(await page.getByText('Later request',{exact:false}).count(),0);
+    assert.equal((await list()).length,0);
+  } finally {
+    if (archived) {
+      const restored = await phone.context().request.patch(api('sessions/'+session_id),
+        {...sessionRequest,data:{archived:false}});
+      assert.equal(restored.status(),200);
+    }
+  }
+  assert.equal((await find(late,'cancelled',1)).decision,null);
   assert.deepEqual(errors,[]);
-  console.log('Desktop bulk preview, later arrivals, security exclusion and mobile fallback passed.');
+  console.log('Revoked visibility before bulk confirmation hid withdrawn titles and IDs and applied no decisions.');
 } finally {
   for (const child of running) child.kill();
   await browser.close();

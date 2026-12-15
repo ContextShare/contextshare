@@ -91,7 +91,12 @@ pipeline {
       }
       junit testResults: 'reports/*.xml', allowEmptyResults: true
     }
-    success { script { echo(env.TEST_ONLY == 'true' ? 'CI verified; backup, deployment and plugin sync skipped.' : 'Deployment verified: remote source tests and deployment checks passed.') } }
+    success {
+      archiveArtifacts artifacts: 'reports/codex/pcp-codex-v*.tar.gz,reports/codex/SHA256SUMS', fingerprint: true
+      script {
+        echo(env.TEST_ONLY == 'true' ? 'CI verified; backup, deployment and plugin sync skipped.' : 'Deployment verified: remote source tests and deployment checks passed.')
+      }
+    }
     failure { echo 'Deployment incomplete: PCP.Jenkins/pipeline — required stage failed; inspect the retained build log before retrying.' }
   }
 }

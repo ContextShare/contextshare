@@ -10,7 +10,7 @@ read-only migration source, not the deployed runtime database.
 - Controller: http://127.0.0.1:8081/; job: `personal-context-protocol`.
 - Repository: `https://github.com/ContextShare/contextshare.git`.
 - Branch: `*/main`; script path: `Jenkinsfile`; lightweight checkout disabled.
-- The `local-docker` label selects the Linux worker on `spark-e004`.
+- The `local-docker` label selects the remote Linux worker.
   The worker and host share the same absolute paths below
   `/home/motuariki/Documents/DockerVolumes`. Use the remote job from
   Windows. It requires no local Docker, package installation or image build.
@@ -84,6 +84,12 @@ Every Vitest suite must run exactly once without skips. The worker also
 runs the Python protocol and adapter tests, packages the Codex plugin,
 validates its archive, revision and installer in verification mode, and
 tests the storage guard. This does not install or publish the plugin.
+The browser tests unpack that verified archive into a fresh client directory.
+Successful builds retain the candidate `pcp-codex-v*.tar.gz` and `SHA256SUMS`
+as Jenkins artifacts. Download both into one directory and run
+`sha256sum --check SHA256SUMS` before extracting the candidate. Compare the
+`source_sha` in `release.json` with the Jenkins checkout. A build artifact
+does not change the published release or the installed plugin.
 
 ## Release backups and restore checks
 
@@ -240,12 +246,16 @@ The Approval stage uses private test networking, randomly generated fixture
 identities and no published ports. It restores the pre-043 database from
 a synthetic dump, checks the original session and task after two migration
 passes, checks the runtime image label and health revision against Git,
-then drives the waiter and Chromium. The same isolated app runs the legacy
+then drives the waiter and two separately signed-in Chromium contexts.
+The phone session requests clarification and submits the revised choice.
+The desktop session submits a stale choice and must see a conflict. A
+second test withdraws a session during bulk confirmation. No choice may be
+applied and the results must hide the withdrawn ID and title.
+The same isolated app runs the legacy
 session sync, connection enrollment, account isolation, mobile and desktop
 checks. It also exercises the backup scripts using synthetic data and
 temporary bind directories. No production database or backup is used.
-The worker
-needs the Git history through `629dc22`, the Playwright 1.58.2 image, npm
+The worker needs Git history through `629dc22`, the Playwright 1.58.2 image, npm
 and access to the Python package index for the separate documentation stage.
 Temporary containers, the private network and the test image tag are removed
 on exit. The CI interaction uses a test device. Complete a live second-device

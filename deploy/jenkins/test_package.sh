@@ -3,7 +3,9 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/../.."
 [[ "$(git rev-parse HEAD)" == "${GIT_COMMIT:?}" ]]
+mkdir -m 700 reports/codex
 docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD/reports/codex,dst=/verified" \
   -v "$PWD/.git:/code/.git:ro" -v "$PWD/.agents/plugins:/code/.agents/plugins:ro" \
   -v "$PWD/scripts/plugins:/code/scripts/plugins:ro" -v "$PWD/adapters/codex:/code/adapters/codex:ro" \
   -w /code -e GIT_COMMIT node:22-bookworm sh -ec '
@@ -16,4 +18,5 @@ docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
     test -f adapters/codex/bin/pcp-approval.mjs
     node -e "if (require(\"./release.json\").source_sha !== process.env.GIT_COMMIT) process.exit(1)"
     node install.mjs --verify-only
+    cp /tmp/plugins/pcp-codex-v*.tar.gz /tmp/plugins/SHA256SUMS /verified/
   '

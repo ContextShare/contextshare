@@ -51,6 +51,8 @@ export PCP_ADMIN_TOKEN=$(random)
 export PCP_INSTANCE_SECRET=$(random)
 export PCP_UI_SESSION=$(random)
 export PCP_UI_CSRF=$(random)
+export PCP_PHONE_SESSION=$(random)
+export PCP_PHONE_CSRF=$(random)
 export PCP_TEST_PLUGIN="pcpi_$(random)"
 docker run -d --name "$DB" --network "$ID" --memory=512m --tmpfs /var/lib/postgresql/data \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=db \
@@ -91,7 +93,8 @@ DO \$\$ BEGIN
   THEN RAISE EXCEPTION 'Approval migration did not preserve the fixture'; END IF;
 END \$\$;
 INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at) VALUES
-  ('$(sha "$PCP_UI_SESSION")','reviewer','$(sha "$PCP_UI_CSRF")',now()+interval '1 hour');
+  ('$(sha "$PCP_UI_SESSION")','reviewer','$(sha "$PCP_UI_CSRF")',now()+interval '1 hour'),
+  ('$(sha "$PCP_PHONE_SESSION")','reviewer','$(sha "$PCP_PHONE_CSRF")',now()+interval '1 hour');
 INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
   VALUES ('fixture','reviewer','ci-desktop','Fixture','$(sha "$PCP_TEST_PLUGIN")',
     '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour');
@@ -106,10 +109,18 @@ run_check() {
   echo "Running $script"
   docker run --rm --name "$PW" --network "container:$APP" --shm-size=512m --memory=2g --cpus=2 \
     -e PCP_UI_BASE -e PCP_PLAYWRIGHT_MODULES=/checks/node_modules -e NODE_PATH=/checks/node_modules \
-    -v "$PWD/adapters/codex:/checks/adapters/codex:ro" -v "$PWD/$script:/checks/run.mjs:ro" \
-    "$@" "$ID:browser" node /checks/run.mjs
+    --mount "type=bind,src=$PWD/reports/codex,dst=/verified,readonly" -v "$PWD/$script:/checks/run.mjs:ro" \
+    "$@" "$ID:browser" sh -ec '
+      cd /verified
+      sha256sum --check SHA256SUMS
+      mkdir /tmp/client
+      tar -xzf pcp-codex-v*.tar.gz -C /tmp/client --strip-components=1
+      cd /tmp/client
+      exec node /checks/run.mjs
+    '
 }
-run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_PLUGIN -e GIT_COMMIT
+run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
+  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium and real CLI)"
 
 # The legacy manager test needs a throwaway admin token. Only give it to that check.
