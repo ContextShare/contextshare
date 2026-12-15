@@ -90,19 +90,24 @@ days of expiry via `POST /api/v1/plugin/rotate` with `{credential_hash}`. Client
 persist the new secret privately before rotation and recover a lost response by
 checking in with it. The old secret stops authenticating immediately.
 
-For [child-task resume](session-lifecycle.md#resume-on-another-device) an enrolled
-plugin or helper needs no per-session grant. Only the new session is writable.
+To [resume on another device](session-lifecycle.md#resume-on-another-device),
+an enrolled plugin or helper on the same account can read the verified transcript
+without a per-session grant. Continue recording in a new session.
+
 The legacy `POST /api/v1/connections/authorize` requires an OIDC owner and CSRF, with
-`{instance_id, session_id, purpose, native_id?}`. Resume grants last one hour;
-upload continuations require the destination native UUID and last 24 hours.
-Authorization is also bounded by credential expiry. Destination uploads retain
-the existing canonical session key and message IDs. Reauthorize after a grant
-expires. Disconnect revokes the connection and all its session grants.
+`{instance_id, session_id, purpose, native_id?}`. Resume grants last one hour.
+The legacy `upload` purpose lets a destination report Codex activity and completed
+turns via `POST /api/v1/plugin/presence` for up to 24 hours. Use a reporting UUID
+for `native_id` and a separate UUID for new recordings. The original device
+retains its transcript and Approval binding. Attempts to replace that permanent
+binding return `409 PERMANENT_UPLOAD_BINDING_PROTECTED`, even for the same UUID.
+Temporary grants can be renewed and end no later than credential expiry.
+Disconnect revokes the connection and all its session grants.
 
 New uploads register sessions and grants atomically. Existing sessions without an
 upload grant reject writes. Migration 031 adopts only unambiguous device/owner pairs and
-gives existing credentials a 30-day upgrade window. Upgrade to plugin 0.4.4 for
-rotation, then authorize any existing sessions that were not adopted. Legacy
+gives existing credentials a 30-day upgrade window. For a session that was
+not adopted, start a new recording on the enrolled device. Legacy
 manager integrations remain separate; revoke their credentials only after their
 replacement connection has verified the same transcript.
 

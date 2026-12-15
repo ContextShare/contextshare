@@ -156,8 +156,11 @@ See [plugin protocol](plugin-protocol.md) for authenticated settings and sync co
 receipt alias `POST /api/v1/manager/sessions/by-key/:key/sync-receipt`.
 Device binding uses `POST /api/v1/plugin/bind/request`, `POST /api/v1/plugin/bind/status`,
 `POST /api/v1/plugin/bind/approve`, and `POST /api/v1/plugin/bind/poll`.
-Session continuation uses `POST /api/v1/connections/authorize`; credentials can be
-rotated through `POST /api/v1/plugin/rotate`. Standalone clients may use the OAuth
+For [cross-device continuation](session-lifecycle.md#resume-on-another-device),
+resume in a new session. The legacy `POST /api/v1/connections/authorize` can
+grant temporary Codex activity reporting while the source connection retains
+its upload and Approval binding. Credentials can be rotated through
+`POST /api/v1/plugin/rotate`. Standalone clients may use the OAuth
 device endpoints under `/oauth/device_authorization` and `/oauth/token`.
 
 ## Session lifecycle and context reads (0.4.19)

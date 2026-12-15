@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, eq, gt, isNotNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { connectionSessions, pluginInstances, sessions, events } from '@/lib/schema';
@@ -28,8 +28,16 @@ export async function POST(request: NextRequest) {
       if ((existing && existing.id !== session.id) || (binding && binding.sessionId !== session.id)) return pluginError('LOCAL_SESSION_ALREADY_BOUND', 409);
     }
     const expiresAt = new Date(Math.min(connection.credentialExpiresAt!.getTime(), Date.now() + (b.purpose === 'resume' ? 3600000 : 86400000)));
-    await tx.insert(connectionSessions).values({ instanceId: connection.id, sessionId: session.id, purpose: b.purpose, localKey, expiresAt })
-      .onConflictDoUpdate({ target: [connectionSessions.instanceId, connectionSessions.sessionId, connectionSessions.purpose], set: { localKey, expiresAt } });
+    // Sync and Approval both depend on the original, non-expiring upload binding.
+    // A temporary grant must never replace it, even for the same native UUID.
+    const [written] = await tx.insert(connectionSessions)
+      .values({ instanceId: connection.id, sessionId: session.id, purpose: b.purpose, localKey, expiresAt })
+      .onConflictDoUpdate({
+        target: [connectionSessions.instanceId, connectionSessions.sessionId, connectionSessions.purpose],
+        set: { localKey, expiresAt },
+        where: b.purpose === 'upload' ? isNotNull(connectionSessions.expiresAt) : undefined,
+      }).returning({ instanceId: connectionSessions.instanceId });
+    if (!written) return pluginError('PERMANENT_UPLOAD_BINDING_PROTECTED', 409);
     await tx.insert(events).values({ id: createId('evt'), sessionId: session.id, action: 'connection.session_authorized', actor: `human:${auth.userId}`, detailsJson: { instance_id: connection.id, purpose: b.purpose, expires_at: expiresAt } });
     return NextResponse.json({ session_id: session.id, instance_id: connection.id, purpose: b.purpose, expires_at: expiresAt });
   });

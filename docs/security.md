@@ -186,8 +186,10 @@ Browser enrollment/revision edits/revocation are owner-scoped and CSRF protected
 Connection credentials carry an explicit purpose. Upload access is limited to the
 owner's device-bound sessions. Enrolled plugins and helpers can resume owned
 sessions without a per-session grant. Manual resume tokens remain transcript-only,
-one-session and short-lived. Uploading into an existing source from a different
-device still requires an owner-approved `connection_sessions` grant.
+one-session and short-lived. A temporary Codex activity grant lets a second
+device report progress. The original device retains the permanent upload
+and Approval binding. To record new work on a second device, resume in a
+new session.
 Credentials expire, installed clients rotate them
 with a compare-and-swap update, and manual credentials cannot extend themselves.
 The standalone OAuth device flow encrypts its pending credential, throttles
