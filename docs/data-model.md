@@ -719,6 +719,8 @@ The current JSON question and append-only revision history share one row lock.
 A decision has its own ID, option, reason and timestamp. Claim and acknowledgment
 are separate transitions. Expiry and offline status use the database clock.
 Moving or archiving a session cancels outstanding requests. Permanent session
-deletion removes its private questions. `approval_previews` stores the owner,
+deletion removes its private questions. `approval_request_ids` retains only
+the SHA-256 digest of each request UUID so an old review cannot apply to
+another question. `approval_previews` stores the owner,
 a digest of the exact reviewed list and a short expiry. Confirmation deletes
 the matching preview atomically. A subsequent preview cleans expired entries.

@@ -351,3 +351,16 @@ pre-043 dump. Preserve a linked task and session across both passes.
 To roll back, stop new waits, reconcile pending claims by decision ID, set
 `PCP_APPROVAL_ENABLED=false` and restore the previous image. Retain the tables
 and receipt files for audit. No destructive down migration is required.
+
+## 044 and 045 — Approval authority and request IDs
+
+Migration 044 cancels pending questions on task transfers, device revocation,
+sync suspension and thread replacement. Restoring access leaves those
+questions cancelled.
+
+Migration 045 reserves the SHA-256 digest of every existing request UUID.
+A trigger reserves new IDs in the same transaction as question creation.
+Permanent session deletion still removes questions and decisions. The
+digest stays reserved so an old form or preview can never approve a new
+question using a retired ID. Preserve `approval_request_ids` when backing
+up or restoring the database.
