@@ -1,6 +1,6 @@
 # Task context inheritance and read-only history
 
-Status: server 0.4.25 and Codex plugin 0.4.11. See [Session lifecycle](session-lifecycle.md)
+Updated for server 0.4.34 and Codex plugin 0.4.12. See [Session lifecycle](session-lifecycle.md)
 for setup, implemented APIs, failure handling and adapter boundaries.
 
 ## Intended experience

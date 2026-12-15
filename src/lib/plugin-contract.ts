@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PLUGIN_VERSION = '0.4.11';
+export const PLUGIN_VERSION = '0.4.12';
 export const PLUGIN_PROTOCOL = 1;
 export const PLUGIN_CAPABILITIES = ['settings.pull.v1', 'session.merge.v1', 'sync.receipt.v1', 'diagnostics.codes.v1'];
 export const pluginConfigSchema = z.object({
@@ -47,5 +47,5 @@ export const pluginReportSchema = z.object({
 export function releaseInfo() {
   return { version: PLUGIN_VERSION, protocol: PLUGIN_PROTOCOL, capabilities: PLUGIN_CAPABILITIES,
     tag: `pcp-codex-v${PLUGIN_VERSION}`,
-    url: `https://github.com/Nesbitt-bot/personal-context-protocol/releases/tag/pcp-codex-v${PLUGIN_VERSION}` };
+    url: `https://github.com/ContextShare/contextshare/releases/tag/pcp-codex-v${PLUGIN_VERSION}` };
 }

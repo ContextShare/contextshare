@@ -1,13 +1,13 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.25** and the bound Codex plugin **0.4.11**.
+Updated for server **0.4.34** and the bound Codex plugin **0.4.12**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
 ## Resume on another device
 
 1. Connect the destination to the **same PCP account** and enable sync. For
-   Codex, install [0.4.11](releases/codex-0.4.11.md) or newer and restart it.
+   Codex, install [0.4.12](releases/codex-0.4.12.md) or newer and restart it.
 2. Open the source session's key icon (**Resume or connect**). Check **Parent
    task**, sync status and last resume platform. Choose **Copy resume prompt**.
    In task details, use the copy icon for the same prompt. A matching
@@ -95,7 +95,7 @@ whether the transcript is synchronized.
 
 ## Check a Windows thread
 
-After installing plugin 0.4.11, restart Codex to load the hooks. Run this
+After installing plugin 0.4.12, restart Codex to load the hooks. Run this
 in PowerShell from the affected Codex thread, or give `doctor` the thread UUID
 explicitly if the shell does not have `CODEX_THREAD_ID`:
 
