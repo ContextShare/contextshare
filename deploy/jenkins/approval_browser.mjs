@@ -207,15 +207,21 @@ try {
   await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
   // A phone reviewer should be able to discover the real wait without a link.
   await phone.goto(baseUrl+'/profile');
-  const shortcut = phone.getByRole('navigation',{name:'Primary'}).getByRole('link',{name:'Approvals',exact:true});
-  await shortcut.tap();
+  const primary = phone.getByRole('navigation', { name: 'Primary' });
+  await primary.getByRole('button', { name: 'Components', exact: true }).tap();
+  const menu = primary.getByRole('group', { name: 'Components' });
+  const approvals = menu.getByRole('link', { name: 'Approvals', exact: true });
+  await approvals.waitFor();
+  assert.equal(await menu.getByRole('link').count(), 5);
+  assert.equal(await menu.getByRole('link').first().getAttribute('href'), '/approvals');
+  await approvals.tap();
   await phone.waitForURL('**/approvals');
   const phoneRow = title => phone.locator('aside[aria-label="Questions"] li').filter({hasText:title});
   await contextLink(phoneRow(question.title),id);
   await phone.getByRole('button').filter({hasText:question.title}).tap();
   await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
   assert.equal(new URL(phone.url()).searchParams.get('id'),id);
-  console.log('Verified the first phone navbar link opens the pending question from the packaged waiter.');
+  console.log('Verified the first phone Components link opens the pending question from the packaged waiter.');
   await readContext(null,401);
   assert.deepEqual(await readContext(process.env.PCP_PHONE_SESSION),{id,title:question.title,session_id,message:null});
   const selected = await contextLink(phone.getByRole('article',{name:question.title,exact:true}),id);

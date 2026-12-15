@@ -7,6 +7,27 @@ read-only migration source, not the deployed runtime database.
 
 ## Controller, source and private env
 
+The five component jobs `contextapproval`, `contextartifacts`, `contextrules`,
+`contextsearch` and `contextstats` build the corresponding GitHub `main`
+branches independently on spark-e004. Each webhook runs the repository's
+Jenkinsfile, checks its exports and tests in an isolated Node container and
+archives a package, source revision and SHA-256 manifest. Component jobs do
+not deploy the application or require production credentials.
+
+To integrate a version of Stats or Rules, copy only the files listed in
+`src/lib/stats/source.json` or `src/lib/rules/source.json` from the reviewed
+Git commit. Record its version, revision and file hashes in the same change.
+The main pipeline verifies those hashes and exercises the integrated app
+before a release. Messaging stays in `contextshare`.
+
+The Compose switches `PCP_APPROVAL_ENABLED`, `PCP_ARTIFACTS_ENABLED`,
+`PCP_RULES_ENABLED`, `PCP_SEARCH_ENABLED` and `PCP_STATS_ENABLED` default
+to `true`. Set a switch to `false` to override account preferences across
+the deployment. [Component settings](components/index.md) describes each
+control. Existing bind-mount paths and backup procedures are unchanged.
+
+### Main job
+
 - Controller: http://127.0.0.1:8081/; job: `personal-context-protocol`.
 - Repository: `https://github.com/ContextShare/contextshare.git`.
 - Branch: `*/main`; script path: `Jenkinsfile`; lightweight checkout disabled.
