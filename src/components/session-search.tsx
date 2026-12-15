@@ -16,8 +16,8 @@ export function searchUrl(q: string, scope: SearchScope, mode: SearchMode) {
 type Suggestion = { text: string; count: number } | { text: string; filter: FilterKey; value: string };
 const icons = { project: Folder, task: ListChecks, device: Monitor };
 
-export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Search PCP', onQueryChange, showFilters }: {
-  query?: string; scope?: SearchScope; mode?: SearchMode; label?: string; onQueryChange?: (q: string) => void; showFilters?: boolean;
+export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Search PCP', onQueryChange, showFilters, compact }: {
+  query?: string; scope?: SearchScope; mode?: SearchMode; label?: string; onQueryChange?: (q: string) => void; showFilters?: boolean; compact?: boolean;
 }) {
   const router = useRouter();
   const listId = useId();
@@ -120,15 +120,17 @@ export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', lab
     {mode !== 'keyword' && <input type="hidden" name="mode" value={mode} />}
     <div className="relative flex items-center">
     <input ref={input} name="q" type="search" role="combobox" value={value} autoComplete="off" required maxLength={500}
-      aria-label={label} placeholder={onQueryChange ? label : 'Search PCP or filter by project:, task:, device:'} aria-autocomplete="list" aria-expanded={open}
+      aria-label={label} placeholder={compact ? 'Search' : onQueryChange ? label : 'Search PCP or filter by project:, task:, device:'} aria-autocomplete="list" aria-expanded={open}
       aria-controls={open ? listId : undefined} aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
       aria-describedby={`${listId}-help`} onFocus={() => setEnabled(true)} onBlur={dismiss} onKeyDown={handleKey}
       onChange={event => edit(event.target.value)}
-      className="w-full rounded-md border border-slate-300 bg-white py-2 pl-3 pr-9 text-sm dark:border-slate-700 dark:bg-slate-900" />
+      className={`w-full rounded-md border border-slate-300 bg-white py-2 dark:border-slate-700 dark:bg-slate-900 ${
+        compact ? 'h-10 pl-1.5 pr-7 text-xs min-[375px]:pl-3 min-[375px]:pr-9 min-[375px]:text-sm' : 'pl-3 pr-9 text-sm'
+      }`} />
     <span id={`${listId}-help`} className="sr-only">Use the arrow keys or Tab and Shift+Tab to browse suggestions. Enter searches; Escape closes suggestions.</span>
-    <button type="submit" aria-label="Submit search" className="absolute inset-y-0 right-0 px-3"><Search size={16} /></button>
+    <button type="submit" aria-label="Submit search" className={`absolute inset-y-0 right-0 ${compact ? 'px-1.5 min-[375px]:px-3' : 'px-3'}`}><Search size={16} /></button>
     {open && <ul ref={listRef} id={listId} role="listbox" aria-label="Search suggestions"
-      className="absolute inset-x-0 top-full z-10 mt-1 max-h-64 overflow-y-auto rounded-md border border-slate-300 bg-white py-1 text-sm shadow-lg dark:border-slate-700 dark:bg-slate-900">
+      className={`absolute right-0 top-full z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-md border border-slate-300 bg-white py-1 text-sm shadow-lg dark:border-slate-700 dark:bg-slate-900 ${compact ? 'min-w-[min(15rem,60vw)]' : ''}`}>
       {suggestions.map((item, i) => <li key={item.text} id={`${listId}-${i}`} role="option" aria-selected={active === i}
         onMouseDown={event => event.preventDefault()} onClick={() => choose(item)}
         className={`flex cursor-pointer items-center justify-between gap-2 px-3 py-2 ${active === i ? 'bg-sky-100 dark:bg-sky-950' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>

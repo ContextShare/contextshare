@@ -12,9 +12,9 @@ type ComponentEntry = {
 
 // Keep the catalog in docs/components/index.md in sync with this registration.
 // Only register real destinations. Attachments live in the session viewer.
+const approval = { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
+  description: 'Review questions from waiting agents' };
 const components: readonly ComponentEntry[] = [
-  { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
-    description: 'Review questions from waiting agents' },
   { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/profile', personal: true,
     description: 'See your task and session totals' },
   { id: 'contextsearch', label: 'Search', icon: Search, href: '/search',
@@ -34,10 +34,27 @@ export function componentIsActive(pathname: string, personal: boolean) {
   return components.some(entry => (!entry.personal || personal) && isCurrent(entry, pathname));
 }
 
+// A waiting agent's questions should be one click away even on a phone.
+export function ApprovalShortcut({ pathname }: { pathname: string }) {
+  const current = isCurrent(approval, pathname);
+  const Icon = approval.icon;
+  return (
+    <Link href={approval.href} title={approval.description} aria-current={current ? 'page' : undefined}
+      className={`inline-flex h-10 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-md border text-[10px] font-semibold leading-3 focus-visible:ring-2 focus-visible:ring-sky-500 sm:w-auto sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-sm ${
+        current ? 'border-sky-700 bg-sky-700 text-white' :
+          'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-200 dark:hover:bg-sky-900'
+      }`}>
+      <Icon size={17} aria-hidden />
+      <span>{approval.label}</span>
+    </Link>
+  );
+}
+
 export function ComponentNavigation({ pathname, personal }: { pathname: string; personal: boolean }) {
+  const entries = personal ? components : [approval, ...components];
   return (
     <ul className="space-y-0.5">
-      {components.map(entry => {
+      {entries.map(entry => {
         const { id, label, icon: Icon, description, href } = entry;
         const current = isCurrent(entry, pathname);
         const status = !href ? 'Planned' : entry.personal && !personal ? 'Sign in with Casdoor' : null;
