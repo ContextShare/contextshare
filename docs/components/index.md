@@ -32,6 +32,18 @@ worker, but it is maintained in the core repository.
 These five components are the only new repositories planned under `ContextShare`.
 Build Messaging in `contextshare` alongside agent adapters and notifications.
 
+When signed in, open **Components** to the left of search. On phones, use the
+grid icon. **Approvals** opens waiting decisions, **Stats** opens personal
+totals on your profile, and **Search** opens the full search workspace.
+**Artifacts** opens Sessions so you can select a session and view its
+attachments. **Conditional Rules** is marked as planned. Personal totals and
+decisions require a Casdoor account.
+
+**Sessions**, **Projects**, **Connections** and **Source** stay on the right,
+inside **Menu** on phones. Register component destinations in
+`src/components/component-navigation.tsx`. Each destination enforces its own
+access checks.
+
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
 | [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
