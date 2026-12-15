@@ -44,7 +44,7 @@ async function newContext(browser, who, viewport, theme) {
 }
 
 const primary = page => role(page, 'navigation', 'Primary');
-const components = { Approvals: '/approvals', Stats: '/profile', Search: '/search', Artifacts: '/dashboard' };
+const components = { Stats: '/profile', Search: '/search', Artifacts: '/dashboard' };
 const core = {
   Sessions: '/dashboard', Projects: '/projects', Connections: '/settings#installed-plugins',
   Source: 'https://github.com/ContextShare/contextshare',
@@ -54,7 +54,7 @@ async function navEntry(page, name) {
   const nav = primary(page);
   const component = Object.hasOwn(components, name);
   let scope = nav;
-  if (component || page.viewportSize().width < 768) {
+  if (component || (Object.hasOwn(core, name) && page.viewportSize().width < 768)) {
     const toggle = button(nav, component ? 'Components' : 'Menu');
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
     scope = nav.locator(component ? '#pcp-components-menu' : '#pcp-nav-menu');
@@ -63,6 +63,18 @@ async function navEntry(page, name) {
   const link = role(scope, 'link', name);
   await link.waitFor();
   return link;
+}
+
+async function directApprovals(nav, active = false) {
+  const link = role(nav, 'link', 'Approvals');
+  // Include hidden copies in the duplicate check. A one-pixel sr-only span
+  // would supply an accessible name without a visible label on small screens.
+  if (await nav.locator('a[href="/approvals"]').count() !== 1 || await link.count() !== 1) return false;
+  const label = await nav.getByText('Approvals', { exact: true }).boundingBox();
+  return !!label && label.width > 1 && label.height > 1 &&
+    await link.getAttribute('href') === '/approvals' &&
+    (await link.getAttribute('aria-current') === 'page') === active &&
+    await link.evaluate(el => !el.closest('#pcp-components-menu, #pcp-nav-menu'));
 }
 
 // Check actual bounds and hit targets. A clipped disclosure can leave the
@@ -74,13 +86,17 @@ async function reachable(root) {
       if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') return true;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height || r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1) return false;
-      return el === panel || el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      // The submit button covers the right end of a narrow search input.
+      const x = r.left + r.width / (el.getAttribute('role') === 'combobox' ? 3 : 2);
+      return el === panel || el.contains(document.elementFromPoint(x, r.top + r.height / 2));
     });
   });
 }
 
 async function navigation({ page, admin, theme, phone, shot, stage, check }) {
   const nav = primary(page);
+  const home = role(nav, 'link', 'ContextShare home');
+  const approvalLink = role(nav, 'link', 'Approvals');
   const trigger = button(nav, 'Components');
   const search = nav.getByRole('combobox');
   const menu = button(nav, 'Menu');
@@ -97,30 +113,36 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
     await trigger.waitFor();
     await search.waitFor();
     const right = small ? [menu] : Object.keys(core).map(name => role(nav, 'link', name));
-    const row = await Promise.all([trigger, search, ...right].map(el => el.boundingBox()));
-    const logo = await role(nav, 'link', 'ContextShare home').locator('img').boundingBox();
+    const row = await Promise.all([home, approvalLink, trigger, search, ...right].map(el => el.boundingBox()));
+    const logo = await home.locator('img').boundingBox();
+    const searchWidth = row[3]?.width ?? 0;
     check(label + 'keeps the full ContextShare icon and a usable search field',
-      logo?.width === 34 && logo.height === 34 && logo.x + logo.width <= row[0].x && row[1].width >= 96,
-      { searchWidth: row[1].width });
-    check(label + 'places Components immediately before search and core navigation on the right',
+      logo?.width === 34 && logo.height === 34 && logo.x + logo.width <= row[1]?.x && searchWidth >= (width === 320 ? 76 : 96),
+      { searchWidth });
+    check(label + 'orders home, Approvals, Components, search and right-side navigation',
       await nav.count() === 1 && await menu.isVisible() === small && await reachable(nav) &&
       row.every((r, i) => r && (i === 0 || (r.x >= row[i - 1].x + row[i - 1].width - 1 &&
         Math.abs(r.y + r.height / 2 - row[0].y - row[0].height / 2) <= 4))));
-    check(label + 'keeps component destinations out of the closed header',
-      await role(nav, 'link', 'Approvals').count() === 0 &&
+    check(label + 'shows one labelled Approvals link with menus closed',
+      await directApprovals(nav) && await trigger.getAttribute('aria-expanded') === 'false' &&
       (!small || await role(nav, 'link', 'Sessions').count() === 0));
 
+    stage(label + 'Tab from home to Approvals and Components');
+    await home.focus();
+    await page.keyboard.press('Tab');
+    await focused(approvalLink);
+    await page.keyboard.press('Tab');
+    await focused(trigger);
     stage(label + 'Components keyboard access');
-    await trigger.focus();
     await page.keyboard.press('Tab');
     await focused(search);
     await trigger.press('Enter');
     await panel.waitFor();
     const planned = panel.locator('li').filter({ hasText: 'Conditional Rules' });
     await planned.waitFor();
-    check(label + 'lists four reachable components and marks Conditional Rules as planned',
+    check(label + 'lists three reachable components and marks Conditional Rules as planned',
       await trigger.getAttribute('aria-expanded') === 'true' && await trigger.getAttribute('aria-controls') === 'pcp-components-menu' &&
-      await reachable(panel) && await panel.getByRole('link').count() === 4 &&
+      await reachable(panel) && await panel.getByRole('link').count() === 3 && await directApprovals(nav) &&
       await planned.getByText('Planned', { exact: true }).isVisible() && await planned.getByRole('link').count() === 0);
     for (const [name, href] of Object.entries(components)) {
       const link = role(panel, 'link', name);
@@ -157,7 +179,7 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
       const entry = await navEntry(page, name);
       check(label + name + ' core destination', await entry.getAttribute('href') === href);
     }
-    check(label + 'core links exclude Approvals', await role(nav, 'link', 'Approvals').count() === 0);
+    check(label + 'core links do not duplicate Approvals', await directApprovals(nav));
     if (small) {
       stage(label + 'phone Menu keyboard dismissal');
       await page.keyboard.press('Tab');
@@ -332,24 +354,39 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
   await role(page, 'heading', 'Search PCP').waitFor();
   const nav = primary(page);
   await button(nav, 'Components').waitFor();
-  check('Search keeps Components and the workspace search while hiding only the header search',
-    await nav.getByRole('combobox').count() === 0 && await role(page, 'combobox', 'Search PCP').isVisible() &&
+  check('Search keeps direct Approvals, Components and workspace search while hiding only the header search',
+    await directApprovals(nav) && await nav.getByRole('combobox').count() === 0 &&
+    await role(page, 'combobox', 'Search PCP').isVisible() &&
     await (phone ? button(nav, 'Menu') : role(nav, 'link', 'Sessions')).isVisible() &&
     await reachable(nav));
-  stage('Approvals via Components on Search');
-  if (phone) {
-    await button(nav, 'Menu').click();
-    await nav.locator('#pcp-nav-menu').waitFor();
+  // Exercise the reverse disclosure switch separately. The other runs reach
+  // Approvals without opening either disclosure on the Search page.
+  if (!admin && theme === 'light') {
+    stage('Current Search component and disclosure switch');
+    if (phone) {
+      await button(nav, 'Menu').click();
+      await nav.locator('#pcp-nav-menu').waitFor();
+    }
+    const current = await navEntry(page, 'Search');
+    await nav.locator('#pcp-nav-menu').waitFor({ state: 'hidden' });
+    check('Search is the current component', await current.getAttribute('aria-current') === 'page');
+    await page.keyboard.press('Escape');
+    await nav.locator('#pcp-components-menu').waitFor({ state: 'hidden' });
+    await focused(button(nav, 'Components'));
   }
-  const approvalLink = await navEntry(page, 'Approvals');
-  await nav.locator('#pcp-nav-menu').waitFor({ state: 'hidden' });
-  check('Search is the current component', await role(nav, 'link', 'Search').getAttribute('aria-current') === 'page');
-  await approvalLink.click();
+  stage('Direct keyboard navigation from Search to Approvals');
+  await role(nav, 'link', 'ContextShare home').focus();
+  await page.keyboard.press('Tab');
+  await focused(role(nav, 'link', 'Approvals'));
+  check('Approvals is the first destination after home with both menus closed',
+    await button(nav, 'Components').getAttribute('aria-expanded') === 'false' &&
+    (!phone || await button(nav, 'Menu').getAttribute('aria-expanded') === 'false'));
+  await page.keyboard.press('Enter');
   await page.waitForURL('**/approvals');
   await role(page, 'heading', 'Approvals').waitFor();
   await nav.getByRole('combobox').waitFor();
-  check('Approvals restores header search and closes Components',
-    await button(nav, 'Components').getAttribute('aria-expanded') === 'false');
+  check('Approvals is current and restores header search with Components closed',
+    await directApprovals(nav, true) && await button(nav, 'Components').getAttribute('aria-expanded') === 'false');
   // docker-compose.test.yml sets APP_VERSION=test, which intentionally
   // disables Approval. Jenkins runs the versioned image and must load the board.
   const testVersion = await page.evaluate(async () => {

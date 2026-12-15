@@ -120,10 +120,17 @@ try {
   assert.equal((await override.json()).code,'PERMANENT_UPLOAD_BINDING_PROTECTED');
   assert.ok(await find(id,'open',1));
   console.log('Verified a temporary grant cannot overwrite the active Approval writer.');
-  for (const client of [page,phone]) {
-    await client.goto(baseUrl+'/approvals?id='+id);
-    await client.getByRole('heading',{name:question.title,exact:true}).waitFor();
-  }
+  await page.goto(baseUrl+'/approvals?id='+id);
+  await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  // A phone reviewer should be able to discover the real wait without a link.
+  await phone.goto(baseUrl+'/profile');
+  const shortcut = phone.getByRole('navigation',{name:'Primary'}).getByRole('link',{name:'Approvals',exact:true});
+  await shortcut.tap();
+  await phone.waitForURL('**/approvals');
+  await phone.getByRole('button').filter({hasText:question.title}).tap();
+  await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  assert.equal(new URL(phone.url()).searchParams.get('id'),id);
+  console.log('Verified the first phone navbar link opens the pending question from the packaged waiter.');
   assert.equal(await button('Submit choice').isDisabled(),true);
   // Keep a real revision-one form on the desktop while the phone clarifies.
   // Delay only background reads. Every write and response uses the real server.

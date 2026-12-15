@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { waitForApproval } from './lib/approval.mjs';
+import { question as parseQuestion } from './lib/approval-input.mjs';
+
+test('the bundled PCP decision skill provides a question accepted by the waiter', () => {
+  const skill = readFileSync(new URL('./skills/pcp-approval/SKILL.md', import.meta.url), 'utf8');
+  const example = skill.split('```json')[1].split('```')[0];
+  const parsed = parseQuestion(JSON.parse(example));
+  assert.ok(parsed.options.some(option => option.id === parsed.recommended_id));
+});
 
 const secret = 'pcpi_' + 'a'.repeat(64);
 const save = (path, data) => writeFile(path, JSON.stringify(data), { mode: 0o600 });
@@ -68,7 +77,8 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
     return { item };
   };
   f.run = (args, handle, sleep = async ms => { f.now += ms; }) => waitForApproval(args, {
-    native, configFile, sleep, now: () => f.now, progress: event => progress.push(event),
+    native, configFile, sleep, now: () => f.now,
+    progress: event => { progress.push(event); f.onProgress?.(event); },
     request: async (url, init) => {
       const body = JSON.parse(init.body);
       calls.push({ url, init, body });
@@ -113,6 +123,54 @@ test('explicit waiter heartbeats the active run without starting one, then emits
   for (const value of [secret, f.ask.question.title, f.decision.reason]) assert.equal(persisted.includes(value), false);
 });
 
+test('waiting links follow verification and the journal write for each open revision', async t => {
+  const f = await fixture(t);
+  const announced = [];
+  f.onProgress = event => {
+    // Inspect the on-disk record at the exact instant the CLI could print the link.
+    const journal = JSON.parse(readFileSync(f.receipt, 'utf8'));
+    assert.equal(event.event, 'waiting');
+    assert.equal(event.id, f.id);
+    assert.equal(event.board, 'https://pcp.example/approvals?id=' + f.id);
+    assert.equal(journal.phase, 'waiting');
+    announced.push([f.actions().at(-1), journal.revision]);
+  };
+  await assert.rejects(f.run(f.wait, body => body.action === 'create' ?
+    response({ item: { ...f.item, task_id: 'wrong' } }) : undefined), /STALE_OR_MISBOUND_REPLY/);
+  assert.deepEqual(f.progress, []);
+  const first = await f.run(f.wait, body => body.action === 'poll' ?
+    response({ item: { ...f.item, state: 'clarification', clarification: 'Why?' } }) : undefined);
+  assert.equal(first.event, 'clarification');
+  await assert.rejects(f.run(f.update, body => body.action === 'revise' ?
+    response({ item: { ...f.item, revision: 2 } }) : undefined), /QUESTION_CHANGED/);
+  assert.deepEqual(announced, [['create', 1]]);
+  assert.equal((await f.run(f.update)).event, 'decision');
+  assert.deepEqual(announced, [['create', 1], ['revise', 2]]);
+});
+
+test('a resumed wait announces only after a verified open poll', async t => {
+  const f = await fixture(t);
+  await f.run(f.wait, body => body.action === 'poll' ?
+    response({ item: { ...f.item, state: 'offline' } }) : undefined);
+  f.progress.length = 0;
+  const offline = await f.run(f.retry, body => body.action === 'poll' ?
+    response({ item: { ...f.item, state: 'offline' } }) : undefined);
+  assert.equal(offline.event, 'local_action_required');
+  assert.deepEqual(f.progress, []);
+  let open = true;
+  f.onProgress = () => assert.equal(f.actions().at(-1), 'poll');
+  const result = await f.run(f.retry, body => {
+    if (body.action === 'poll' && open) {
+      open = false;
+      return response({ item: f.item });
+    }
+  });
+  assert.equal(result.event, 'decision');
+  assert.equal(f.progress.length, 1);
+  assert.equal((await f.run(f.retry)).event, 'reconcile');
+  assert.equal(f.progress.length, 1);
+});
+
 test('clarification is data only and a revised answer uses the same request at the next revision', async t => {
   const f = await fixture(t);
   const result = await f.run(f.wait, body => {
@@ -142,7 +200,10 @@ test('after losing responses retries use identical request IDs, question digests
     const attempts = f.calls.filter(c => c.body.action === phase);
     assert.equal(attempts.length, 3);
     assert.ok(attempts.every(c => c.init.body === attempts[0].init.body));
-    if (phase === 'create') await assert.rejects(f.run(f.retry), /RETRY_ORIGINAL_FILE/);
+    if (phase === 'create') {
+      await assert.rejects(f.run(f.retry), /RETRY_ORIGINAL_FILE/);
+      assert.deepEqual(f.progress, []);
+    }
     const resumed = await f.run(phase === 'create' ? f.wait : f.retry);
     assert.equal(resumed.event, 'decision');
     assert.equal(resumed.decision_id, f.decision.id);
@@ -171,6 +232,7 @@ test('reposting an interrupted clarification response preserves its revision and
       return response({}, 503);
     }
   }), /REVISE_HTTP_503/);
+  assert.equal(f.progress.length, 1);
   assert.equal((await read(f.receipt)).revision, 1);
   const result = await f.run(f.update);
   assert.equal(result.revision, 2);
@@ -250,6 +312,7 @@ test('an identical UUID on a changed question fails before transmitting another 
   const f = await fixture(t);
   await assert.rejects(f.run(f.wait, body => body.action === 'create' ?
     response({ code: 'LOCAL_ACTION_REQUIRED' }, 503) : undefined), /LOCAL_ACTION_REQUIRED/);
+  assert.deepEqual(f.progress, []);
   await save(f.path, { ...f.ask, question: f.revise.question });
   await assert.rejects(f.run(f.wait), /REQUEST_CONTENT_CHANGED/);
   assert.deepEqual(f.actions(), ['heartbeat', 'create']);
