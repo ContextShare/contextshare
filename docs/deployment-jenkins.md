@@ -1,6 +1,6 @@
 # Local Jenkins deployment
 
-Jenkins deploys GitHub `Nesbitt-bot/personal-context-protocol` **main**, using
+Jenkins deploys GitHub `ContextShare/contextshare` **main**, using
 **Pipeline script from SCM**, script path `Jenkinsfile`, and the GitHub push
 webhook. Runtime is the local Next.js app plus local PostgreSQL; Neon is the
 read-only migration source, not the deployed runtime database.
@@ -8,14 +8,14 @@ read-only migration source, not the deployed runtime database.
 ## Controller, source and private env
 
 - Controller: http://127.0.0.1:8081/; job: `personal-context-protocol`.
-- Repository: `https://github.com/Nesbitt-bot/personal-context-protocol.git`.
+- Repository: `https://github.com/ContextShare/contextshare.git`.
 - Branch: `*/main`; script path: `Jenkinsfile`; lightweight checkout disabled.
 - Agent: `local-docker`; its workspace path is also mounted on the host.
 - Webhook receiver: `https://jenkins.trance-0.com/github-webhook/`.
 - Private agent env: `/var/lib/jenkins/secrets/pcp-deploy.env` inside
   `jenkins-local-docker`.
 
-Push directly to `Nesbitt-bot/personal-context-protocol` on `main`. Its GitHub
+Push directly to `ContextShare/contextshare` on `main`. Its GitHub
 webhook triggers the local Jenkins deployment; no fork sync or Vercel build is
 required. Jenkins checks out the remote revision, not a local workspace.
 
@@ -23,8 +23,13 @@ When changing the repository on an existing job, run **Build Now** once after
 saving the new SCM URL. The GitHub webhook can reach Jenkins while Git polling
 still consults the previous build's checkout. Check that the bootstrap build
 reads `Jenkinsfile` from the new URL. On the next push, verify the build cause
-is **GitHub push**, its checked-out SHA matches the pushed `main` commit, and
-`/api/v1/health` reports that SHA with build target `jenkins`.
+is **GitHub push** and its checked-out SHA matches the pushed `main` commit.
+For a release, verify `/api/v1/health` reports that SHA with target `jenkins`.
+For a test-only commit, verify the deployment stages were skipped and the
+running SHA did not change. Keep the job name, Compose project, image prefix,
+private environment and volume identities stable across repository transfers.
+Each [optional component](components/index.md) gets its own build when it
+ships code. A component push must never implicitly deploy core.
 
 Keep runtime settings in the existing private, mode-0600 agent env file.
 Changing the SCM remote does not require replacing this file or migrating the
@@ -139,7 +144,7 @@ unset JENKINS_PASSWORD
 ```
 
 The helper keeps the job's enabled/disabled state and backs up its previous
-XML under ignored `logs/`. Push authorized commits to `Nesbitt-bot/personal-context-protocol` main. Verify
+XML under ignored `logs/`. Push authorized commits to `ContextShare/contextshare` main. Verify
 that Jenkins reports **Started by GitHub push**, checks out that SHA, and
 returns the same commit and software version at
 http://localhost:3000/api/v1/health. The separate database check requires the

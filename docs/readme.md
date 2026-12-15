@@ -1,6 +1,7 @@
 # Personal Context Protocol — Documentation
 
-See the [minimal core roadmap](plans/minimal-core-roadmap.md) for the current
+Start with the [component catalog](components/index.md) for ownership, current
+features and proposed repositories. See the [minimal core roadmap](plans/minimal-core-roadmap.md) for the current
 product boundary and the proposed migration from repository instructions to
 conditional rules. See [task-centric agent collaboration](plans/task-centric-collaboration.md)
 for the task and session model.
@@ -222,7 +223,7 @@ bind mount (`PCP_POSTGRES_DATA_DIR`).
 
 Verified administrator DMs can recall all active PCP sessions. Group replies
 remain restricted to their own conversation. Existing OpenClaw transcripts can
-be replayed through the [PCP plugin backfill tool](https://github.com/Nesbitt-bot/personal-context-protocol/blob/main/adapters/openclaw/README.md#historical-backfill)
+be replayed through the [PCP plugin backfill tool](https://github.com/ContextShare/contextshare/blob/main/adapters/openclaw/README.md#historical-backfill)
 with stable turn IDs and the same redaction and retry path as live sync.
 
 ## AstrBot execution and image history (0.4.0)

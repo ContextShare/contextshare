@@ -3,6 +3,16 @@
 
 .. toctree::
    :maxdepth: 2
+   :caption: Components and roadmap
+
+   components/index
+   plans/minimal-core-roadmap
+   components/service-structure
+   components/approval
+   components/stats
+
+.. toctree::
+   :maxdepth: 2
    :caption: User Guide
 
    readme
@@ -10,7 +20,6 @@
    deployment-jenkins
    adapter-install
    plugin-feature-matrix
-   plans/minimal-core-roadmap
    plans/agent-plugin-migration
    plans/task-centric-collaboration
    agent-instructions

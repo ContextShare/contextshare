@@ -1,4 +1,6 @@
-# PCP minimal core roadmap
+# ContextShare roadmap: minimal PCP core and components
+
+[Component catalog](../components/index.md) | [Service structure](../components/service-structure.md) | [Approval](../components/approval.md) | [Stats forest](../components/stats.md) | [Conditional Rules](#migrating-repository-instructions)
 
 **Decision, December 14, 2026: task-centered context management (option B).**
 PCP owns objectives, task relationships, shared knowledge and execution
@@ -38,18 +40,28 @@ revocation. Restart and verify the same IDs, message order and task links.
 
 ## Delivery order
 
-Baseline: source 0.4.30. Start with modules in the existing repository. Split
-a process only when it needs independent resources, privileges or availability.
-Keep optional components off the recording path. A new service must replace
-an existing responsibility, not add a second implementation to maintain.
+Baseline: source 0.4.30. The core repository is now
+[ContextShare/contextshare](https://github.com/ContextShare/contextshare).
+Give each optional component a separate repository. A repository can ship a
+library, UI, adapter or worker without requiring another always-on service.
+Keep optional components off the recording path. Use the following priority
+order for implementation, not the order in which repositories are created.
 
 | Milestone | Change | Evidence required before moving on |
 | --- | --- | --- |
-| 1. Establish the baseline | Inventory clients, mounts, credentials and stored relationships. Add the release test above. Review due dates and expected-turn estimates for removal from the default UI; retain stored values. | Record failing dependencies and compare restored data. Confirm UI simplifications with users before removing controls. |
-| 2. Make core independently deployable | Make search, notifications and the broker opt-in in Compose and Jenkins. Move blob and execution-policy mounts out of the minimal profile. Preserve enabled integrations on existing installs. | Pass the release test and a separate full-install test. A missing optional service must not block startup or sync. |
-| 3. Pilot conditional rules | Use the existing context hooks and PCP's own repository for the [migration below](#migrating-repository-instructions). Ship as an optional module, with no new daemon. | Compare effective instructions, test isolation and demonstrate offline use and rollback before changing authority. |
-| 4. Separate integrations | Extract delivery, messaging and media one at a time. Move speech and execution to their host runtimes. | Stop and restore each integration independently. Verify no lost or duplicated deliveries, inaccessible historical files or new privileges. |
-| 5. Consolidate clients | Keep provider hooks in [adapter packages](agent-plugin-migration.md). Move analytics into optional views and one-off imports into tools. Review obsolete recording and merge paths. | Verify adapter parity, replay and recovery before retiring any path. No automatic credential retirement. |
+| 1. Component service structure | Establish the [contracts, ownership and CI gates](../components/service-structure.md). Inventory clients, mounts, credentials and relationships. Make search, notifications, broker, blob and execution mounts optional on new installs. Preserve existing enabled integrations. | Pass the core release test and a full-install test. Disconnect each component without stopping sync. Demonstrate rollback. |
+| 2. Approval first | Pilot [remote decisions](../components/approval.md) with one local adapter that can wait for answers. Add trade-offs, entropy order, clarification and reviewed bulk defaults. | Answer from another device. Only the original waiting session consumes the answer; prove acknowledgement, retries, expiry and unsupported-client behavior. |
+| 3. Fix bugs | Reproduce and rank open defects by user impact. Check registration, sync and resume, permissions, adapter parity, approval races and board regressions with core only and components enabled. | Record reproduction, regression test, fix SHA and verification per issue. Resolve data-loss, authorization and blocking regressions before proceeding. Track remaining issues with an owner. |
+| 4. Conditional Rules | Build the optional rule tree, publication history and preview using existing context hooks. No live replacement yet. | Explain every match, conflict and omission. Test isolation, budget limits and deterministic reconstruction. |
+| 5. Agent rules migration | Follow the [PCP pilot](#migrating-repository-instructions), then migrate one project at a time. | Compare native and resolved instructions, prove offline fallback and rollback, and obtain owner approval per group. |
+
+**Later, not on the critical path:** add the [Stats task forest](../components/stats.md).
+Extract existing integrations individually, with parity checks below. Keep
+provider hooks in [adapter packages](agent-plugin-migration.md), move one-off
+imports to tools and review manual recording and merge paths before retirement.
+Review due dates and expected-turn estimates with users before simplifying the
+UI; retain stored values. Urgent security or data-integrity fixes need not wait
+for the scheduled bug phase.
 
 ### What each extension owns
 
@@ -81,6 +93,14 @@ before removing manual uploads, standalone tokens or manager paths. Zero rows
 in a snapshot do not establish that a client is unused.
 
 ## Migrating repository instructions
+
+**Component: Conditional Rules.** Git remains authoritative until each cutover.
+Treat this roadmap, the [catalog](../components/index.md) and component specs
+as future project context. Import their decisions, rationale, scope, status and
+source revision into the development log. For example, store the delivery
+order as project context and the docs build check as a path rule. A proposed
+forest renderer is neither a requirement nor an instruction to install it.
+Never inject whole design documents as standing instructions.
 
 **Goal:** define a shared rule once, select it only where relevant, and explain
 which revision applied to a particular session. Core keeps the authorized task

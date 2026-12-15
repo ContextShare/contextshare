@@ -22,9 +22,9 @@ Global sync tokens need **Manage projects** for project/task registration.
 Version 0.4.4 fixes the token form permission being discarded by API validation;
 create a replacement token after upgrading.
 
-[![Deploy to Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FNesbitt-bot%2Fpersonal-context-protocol&envDescription=Add%20Neon%20database%20and%20environment%20variables%20after%20deployment)
+[![Deploy to Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FContextShare%2Fcontextshare&envDescription=Add%20Neon%20database%20and%20environment%20variables%20after%20deployment)
 
-[Documentation](https://nesbitt-bot.github.io/personal-context-protocol/) | [API Spec](docs/protocol.md) | [Vercel Deploy](docs/deployment-vercel-neon.md) | [Docker Compose](docs/deployment-docker-compose.md)
+[Documentation](https://contextshare.github.io/contextshare/) | [Components](docs/components/index.md) | [Roadmap](docs/plans/minimal-core-roadmap.md) | [API Spec](docs/protocol.md) | [Vercel Deploy](docs/deployment-vercel-neon.md) | [Docker Compose](docs/deployment-docker-compose.md)
 
 [Resume on another device](docs/session-lifecycle.md#resume-on-another-device) with a new child task and read-only source history on the same account.
 
@@ -143,7 +143,7 @@ The admin credential has one of three sources, with precedence **environment > u
 - **env** — set `PCP_ADMIN_TOKEN` (32+ chars) and redeploy. The env var owns the credential, overrides any generated token, stops per-deploy rotation, and is never printed in logs.
 - **user** — after login, use **Settings** to set a custom token. That marks the credential user-managed so deploys stop rotating it. Settings rotation is disabled while `PCP_ADMIN_TOKEN` is configured because the env var owns the credential.
 
-If you entered the wrong password: find the current token in your **most recent** deploy logs (banner containing `Admin token:`), or set `PCP_ADMIN_TOKEN` and redeploy. The login page links to the [admin token recovery guide](https://nesbitt-bot.github.io/personal-context-protocol/deployment-vercel-neon.html#admin-token-recovery).
+If you entered the wrong password: find the current token in your **most recent** deploy logs (banner containing `Admin token:`), or set `PCP_ADMIN_TOKEN` and redeploy. The login page links to the [admin token recovery guide](https://contextshare.github.io/contextshare/deployment-vercel-neon.html#admin-token-recovery).
 
 ## Local Development
 
@@ -191,7 +191,7 @@ npm run build
 
 ## Documentation
 
-Published docs: https://nesbitt-bot.github.io/personal-context-protocol/
+Published docs: https://contextshare.github.io/contextshare/
 
 Key local docs:
 
