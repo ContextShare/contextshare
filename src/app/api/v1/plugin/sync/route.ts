@@ -3,14 +3,15 @@ import { createHash } from 'crypto';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
-import { sessions, messageSyncKeys, messages, pluginInstances } from '@/lib/schema';
-import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
+import { messageSyncKeys, messages, pluginInstances } from '@/lib/schema';
+import { accountDevice, authenticatePlugin, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
 import { mergeDelegatedRecording, recordingSession } from '@/lib/delegation-recording';
 import { lastImportOrdinal } from '@/lib/import-receipts';
 import { mergeMessagesSchema } from '@/lib/project-validations';
 import { verifySessionWriterLock, LifecycleError } from '@/lib/session-writer-lock';
-import { upsertSyncReceipt, syncReceiptJson } from '@/lib/sync-receipts';
+import { syncSnapshotHash, upsertSyncReceipt, syncReceiptJson } from '@/lib/sync-receipts';
+import { statsEnabled } from '@/lib/session-stats/enabled';
 
 export const dynamic = 'force-dynamic';
 import { adapter, nativeId } from '@/lib/launch-parent';
@@ -31,12 +32,18 @@ export async function POST(request: NextRequest) {
   const b = parsed.data;
   if (!instance.scopeSessionId && !b.native_id) return pluginError('NATIVE_ID_REQUIRED', 400);
   if (b.session_id && b.session_id !== instance.scopeSessionId) return pluginError('SESSION_OUTSIDE_CONNECTION_SCOPE', 403);
+  const allowStats = !!b.expected_ids && !!b.run_id && accountDevice(instance) &&
+    (b.adapter ?? 'codex') === 'codex' && await statsEnabled(instance.ownerUserId);
   try { return await db.transaction(async (tx) => {
     const session = await recordingSession(tx, instance, b, true);
     await verifySessionWriterLock(tx, session.id, b.run_id, `plugin:${instance.id}`);
     const key = session.externalKey || session.id;
-    const recorded = await tx.select().from(messages).where(eq(messages.sessionId, session.id));
-    const aliases = await tx.select().from(messageSyncKeys).where(eq(messageSyncKeys.sessionId, session.id));
+    // Verification batches contain no appends. Bind the digest to exactly the
+    // same rows checked below, even if the reviewer edits or deletes a message.
+    const rows = tx.select().from(messages).where(eq(messages.sessionId, session.id));
+    const recorded = b.expected_ids ? await rows.orderBy(asc(messages.ordinal)).for('share') : await rows;
+    const keys = tx.select().from(messageSyncKeys).where(eq(messageSyncKeys.sessionId, session.id));
+    const aliases = b.expected_ids ? await keys.for('share') : await keys;
     const byId = new Map(recorded.map(row => [row.id, row]));
     const byExternal = new Map(recorded.filter(row => row.externalMessageId).map(row => [row.externalMessageId!, row]));
     for (const alias of aliases) { const row = byId.get(alias.messageId); if (row) byExternal.set(alias.externalId, row); }
@@ -57,21 +64,20 @@ export async function POST(request: NextRequest) {
     if (!merged.ok) return pluginError(merged.code, merged.status);
     let verified = false;
     if (b.expected_ids) {
-      const aliases = await tx.select({ id: messageSyncKeys.externalId }).from(messageSyncKeys).where(eq(messageSyncKeys.sessionId, session.id));
-      const originals = await tx.select({ id: messages.externalMessageId }).from(messages).where(eq(messages.sessionId, session.id));
-      const present = new Set([...aliases, ...originals].map(x => x.id));
       const expected = b.expected_ids.map(id => { const row = byExternal.get(id); return row ? [id, row.role, row.content] : null; });
-      verified = b.expected_ids.every(id => present.has(id)) && createHash('sha256').update(JSON.stringify(expected)).digest('hex') === b.expected_hash;
+      verified = expected.every(row => row !== null) && createHash('sha256').update(JSON.stringify(expected)).digest('hex') === b.expected_hash;
     }
-    const snapshot = verified ? await tx.select({ role: messages.role, content: messages.content, ordinal: messages.ordinal }).from(messages).where(eq(messages.sessionId, session.id)).orderBy(asc(messages.ordinal)) : null;
-    const snapshotHash = snapshot ? createHash('sha256').update(JSON.stringify(snapshot)).digest('hex') : null;
+    const snapshotHash = verified ? syncSnapshotHash(recorded) : null;
     const mismatch = Boolean(b.expected_ids && !verified);
+    const statsWriter = allowStats && verified && b.run_id && !session.archived && session.agentName === 'codex'
+      ? {instanceId: instance.id, runId: b.run_id} : undefined;
     const receipt = await upsertSyncReceipt({ sessionId: session.id, sourceKey: key, provider:b.adapter ?? 'codex', deviceId: instance.deviceId,
-      sourceFingerprint: b.fingerprint, snapshotHash, cursor: await lastImportOrdinal(tx, session.id),
+      sourceFingerprint: b.fingerprint, snapshotHash, statsWriter, cursor: await lastImportOrdinal(tx, session.id),
       state: mismatch ? 'failed' : verified ? 'synced' : 'queued', lastError: mismatch ? 'REMOTE_TRANSCRIPT_MISMATCH' : null }, tx);
     if (mismatch) return pluginError('REMOTE_TRANSCRIPT_MISMATCH', 409);
     if (verified) await tx.update(pluginInstances).set({ lastConfirmedSyncAt: new Date() }).where(eq(pluginInstances.id, instance.id));
-    return NextResponse.json({ session_id: session.id, external_key: key, verified, appended: merged.appended, sync: syncReceiptJson(receipt) });
+    return NextResponse.json({ session_id: session.id, external_key: key, verified, appended: merged.appended, sync: syncReceiptJson(receipt),
+      ...(statsWriter ? {stats_version: 1} : {}) }, {headers: {'Cache-Control': 'private, no-store'}});
   }); } catch (error) {
     if (error instanceof LifecycleError) return pluginError(error.code,error.status);
     throw error;

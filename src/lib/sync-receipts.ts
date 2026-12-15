@@ -1,11 +1,34 @@
+import { createHash } from 'node:crypto';
+import { asc, eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
-import { syncReceipts } from '@/lib/schema';
+import { messages, syncReceipts } from '@/lib/schema';
+import type { LifecycleTx } from './session-writer-lock';
 
 export const SYNC_STATES = ['synced', 'queued', 'failed', 'conflict', 'never'] as const;
 export type SyncState = typeof SYNC_STATES[number];
 
+/** Preserve the handoff digest format and property order. Input rows are in
+ * ascending message ordinal order, including when imported aliases are used. */
+export function syncSnapshotHash(rows: {role: string; content: string; ordinal: number}[]) {
+  const digest = createHash('sha256').update('[');
+  for (const [i, {role, content, ordinal}] of rows.entries()) {
+    if (i) digest.update(',');
+    digest.update(JSON.stringify({role, content, ordinal}));
+  }
+  return digest.update(']').digest('hex');
+}
+
+/** Called under the session lock. A human edit or deletion can leave the
+ * original fingerprint in the receipt. Never pass transcript text to a caller. */
+export async function currentSnapshotHash(tx: LifecycleTx, sessionId: string) {
+  const snapshot = await tx.select({role: messages.role, content: messages.content, ordinal: messages.ordinal})
+    .from(messages).where(eq(messages.sessionId, sessionId)).orderBy(asc(messages.ordinal)).for('share');
+  return syncSnapshotHash(snapshot);
+}
+
 export async function upsertSyncReceipt(input: {
   snapshotHash?: string | null;
+  statsWriter?: {instanceId: string; runId: string};
   sessionId: string;
   sourceKey: string;
   provider: string;
@@ -20,7 +43,12 @@ export async function upsertSyncReceipt(input: {
 }, executor: Pick<typeof db, 'insert'> = db) {
   const now = input.now ?? new Date();
   const confirmedAt = input.state === 'synced' ? now : null;
+  const writer = {
+    statsInstanceId: input.statsWriter?.instanceId ?? null,
+    statsRunId: input.statsWriter?.runId ?? null,
+  };
   const [row] = await executor.insert(syncReceipts).values({
+    ...writer,
     sessionId: input.sessionId,
     snapshotHash: input.snapshotHash ?? null,
     sourceKey: input.sourceKey,
@@ -38,6 +66,7 @@ export async function upsertSyncReceipt(input: {
   }).onConflictDoUpdate({
     target: syncReceipts.sessionId,
     set: {
+      ...writer,
       snapshotHash: input.snapshotHash ?? null,
       sourceKey: input.sourceKey,
       provider: input.provider,

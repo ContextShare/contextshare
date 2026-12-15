@@ -1,5 +1,26 @@
 # Connections (protocol 1)
 
+## Session measurements
+
+The optional Codex extension is independent of protocol 1 recording.
+After verifying the ordered message identities and snapshot for the active
+run, `POST /api/v1/plugin/sync` may advertise `stats_version: 1`. With device
+consent the same writer can then `POST /api/v1/plugin/session-stats` with
+`{native_id, run_id, fingerprint, events}`. Use the exact fingerprint from
+the receipt. Each batch has at most 200 events and 256 KiB. A session can
+hold up to 50,000 events. The reply gives the accepted count. Replaying a
+key is safe. A running tool may finish in a later batch.
+
+Event keys and turn references are opaque hashes. A message key must
+resolve within the same verified session. Send the kind, state, sequence
+and only available timestamps, durations, controlled tool categories and
+token counters. The server rejects extra properties. Losing a lease,
+changing the transcript or disabling Stats stops further writes. A metrics
+failure never changes the recording receipt. Other adapters may omit this
+extension completely.
+
+## Device connections
+
 
 `GET /api/v1/plugin-instances` lists only the signed-in user's instances and the
 recommended Codex release. Instances are ordered by last check-in (newest first),
