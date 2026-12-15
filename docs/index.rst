@@ -19,6 +19,7 @@
    deployment-vercel-neon
    deployment-jenkins
    adapter-install
+   approval-adapter
    plugin-feature-matrix
    plans/agent-plugin-migration
    plans/task-centric-collaboration

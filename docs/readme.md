@@ -316,4 +316,5 @@ when the server recommends 0.4.5.
 
 Open **Approvals** after signing in. Search by question, task or device,
 review one decision, or preview eligible defaults. Check **History** for
-acknowledgments. See the [board guide](components/approval.md#open-the-pilot).
+acknowledgments. See the [board guide](components/approval.md#open-the-pilot)
+and [Codex command](approval-adapter.md).

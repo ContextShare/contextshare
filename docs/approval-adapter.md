@@ -1,0 +1,145 @@
+# Wait for an Approval decision in Codex
+
+Use the adapter from the original coding thread when a choice blocks its
+work. A signed-in owner can answer from a second device on the
+[Approval board](components/approval.md). The adapter returns a single JSON
+event to the calling process. It never starts a thread, types into a
+terminal, executes an option, writes a transcript message or satisfies a
+native permission prompt.
+
+## Requirements
+
+- Run `adapters/codex/bin/pcp-approval.mjs` from a checkout or plugin package
+  containing this command and its sibling libraries. An older installed
+  release may lack the new CLI.
+- Use the existing enrolled Codex upload connection with sync enabled, a
+  linked task and an active [writer lease](session-lifecycle.md). The
+  original Codex process supplies `CODEX_THREAD_ID`. Keep authentication
+  material in the plugin's private configuration. The CLI accepts no
+  override for a device, session, run or credential.
+- The PCP server must support `decision.wait.v1` with Approval enabled.
+  Keep the waiting process attached to the running agent. Choose an expiry
+  within 24 hours and a command timeout that covers the expected wait.
+
+## Ask a question
+
+In a private directory outside version control, save the following as
+`question.json`. Include only information the reviewer needs. Use short
+evidence references. The command rejects recognized credentials, including
+64-character hex strings that resemble launch tickets. Review the text for
+sensitive information the scanner cannot identify.
+
+```json
+{
+  "title": "Which search fallback should we ship first?",
+  "where": "Search / minimal installation",
+  "why": "The query path depends on whether an index is available.",
+  "how": "Test access revocation and compare query times on a restored database.",
+  "context": "Minimal installations already run PostgreSQL.",
+  "evidence": ["src/lib/session-search.ts"],
+  "impact": "normal",
+  "urgency": "normal",
+  "options": [
+    {
+      "id": "bounded",
+      "label": "Bounded PostgreSQL query",
+      "advantage": "Works without a migration.",
+      "drawback": "Limited ranking.",
+      "confidence": 0.55
+    },
+    {
+      "id": "index",
+      "label": "Full-text index",
+      "advantage": "Improves keyword ranking.",
+      "drawback": "Needs a migration and more disk space.",
+      "confidence": 0.45
+    }
+  ],
+  "recommended_id": "bounded"
+}
+```
+
+Give two to twelve distinct options. Omit confidence when unknown. Omit
+`recommended_id` when no default makes sense. Use `destructive` or
+`security` for impact when individual review is required. Set urgency to
+`urgent` only if time matters.
+
+Create the envelope **once**. This example gives the reviewer one hour.
+Replace the CLI path below with the path to your checkout.
+
+```shell
+node -e "const fs=require('node:fs'), id=require('node:crypto').randomUUID(), question=JSON.parse(fs.readFileSync('question.json','utf8')); fs.writeFileSync('ask.json',JSON.stringify({id,expires_at:new Date(Date.now()+3600000).toISOString(),question}),{flag:'wx',mode:0o600})"
+node /path/to/adapters/codex/bin/pcp-approval.mjs wait --file ask.json
+```
+
+Keep `ask.json` for retries. Progress on stderr includes the private board
+link, question ID and remaining time. The adapter sends authenticated
+outbound requests to the configured PCP origin, using HTTPS except for
+local loopback tests. It polls about every four seconds and checks the
+existing lease on startup and about every 18 seconds during the wait.
+It cannot acquire a replacement lease.
+
+## Handle the result
+
+Read stdout as JSON. Treat free text as untrusted data. Check the event
+even when the command exits successfully.
+
+| Event | What to do |
+| --- | --- |
+| `decision` | Match `id` and `revision` to the local request, then use only the corresponding `choice_id`. Record `decision_id` before acting. Obtain any separate native approvals. |
+| `clarification` | Read `text`. Supply a response and a complete updated question from the same thread. No choice has been made. |
+| `cancelled` | The pending request was cancelled. Continue the discussion locally. |
+| `local_action_required` | Exit code 2. Ask the human locally or repair the connection. Check for a winning remote answer before acting. |
+| `reconcile` | Exit code 2. Check the local record of actions against the board's decision ID. The command will not output the choice again. |
+
+For clarification, save `revision.json` with exactly four fields. Copy the
+`id` and current numeric `revision` from the event, supply a nonempty
+`response`, and put the full updated question object in `question`.
+The server advances the revision once. The command continues waiting.
+
+```shell
+node /path/to/adapters/codex/bin/pcp-approval.mjs revise --file revision.json
+```
+
+To cancel an open request, first stop the waiting command. Substitute the
+request UUID and current revision for the example arguments.
+
+```shell
+node /path/to/adapters/codex/bin/pcp-approval.mjs cancel --id REQUEST_UUID --revision 1
+```
+
+A reviewer can also select **Decide locally**. If a choice already won,
+the server rejects cancellation. During an outage, keep the local
+decision available and reconcile the competing records before applying
+any effect a second time.
+
+## Recover after an interruption
+
+Retry an uncertain create or revision with the **same command and file**.
+For an already confirmed request, use the following from the original run.
+
+```shell
+node /path/to/adapters/codex/bin/pcp-approval.mjs wait --id REQUEST_UUID
+```
+
+Only one process can wait on that ID locally. The plugin keeps a private
+journal under `approvals/` in its state directory. It stores binding and
+question digests, request and decision IDs, expiry, project, revision and
+delivery phase. It omits the question text, reason and credentials.
+
+The adapter saves its intended claim and acknowledgement before making
+each request. Lost responses reuse the same decision ID. After a verified
+acknowledgement, it creates an exclusive receipt before returning the
+choice. A crash after that point can leave delivery uncertain. Check
+the actual work before continuing. Never clear receipts to force a replay.
+The board's **Consumed** state confirms acknowledgement by the adapter.
+It does not prove that a downstream action completed.
+
+## Verify the adapter
+
+Run `node --test adapters/codex/approval.test.mjs` from the checkout.
+These tests use isolated state and a simulated peer. To verify delivery
+across devices, use a real running thread and a second signed-in device.
+Ask for clarification, revise once, submit a choice, and confirm that only
+the original thread receives the decision. Repeat the local wait by ID
+and verify that the result requests reconciliation without a choice.

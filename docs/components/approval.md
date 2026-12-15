@@ -87,6 +87,7 @@ and a client without remote support. Local decisions remain available on outage.
 
 ## Open the pilot
 
+[Start a wait in Codex](../approval-adapter.md) from the existing thread.
 Sign in and choose **Approvals** in the navigation. Use `/approvals?id=<UUID>`
 for a direct link. **Inbox** groups current questions and delivery status.
 **History** includes acknowledgments, local decisions, cancellations and
