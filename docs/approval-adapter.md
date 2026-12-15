@@ -127,11 +127,21 @@ journal under `approvals/` in its state directory. It stores binding and
 question digests, request and decision IDs, expiry, project, revision and
 delivery phase. It omits the question text, reason and credentials.
 
-The adapter saves its intended claim and acknowledgement before making
-each request. Lost responses reuse the same decision ID. After a verified
-acknowledgement, it creates an exclusive receipt before returning the
-choice. A crash after that point can leave delivery uncertain. Check
-the actual work before continuing. Never clear receipts to force a replay.
+The adapter records its intended claim and acknowledgement before each
+request. After a verified acknowledgement, it creates an exclusive
+`.sealed` receipt before returning the choice.
+
+- If the acknowledgement response was lost and no receipt exists, the
+  adapter can retry with the same decision ID while the request is valid.
+- If the receipt matches the journal's request ID, revision and decision
+  ID, a retry returns `reconcile` without contacting the server or repeating
+  the choice. This also covers a crash before the final journal update.
+- A partial, conflicting or orphaned receipt stops the retry. So does a
+  missing receipt if the journal already records delivery as sealed. The
+  command returns `local_action_required` with cause
+  `DELIVERY_UNCERTAIN_RECONCILE_LOCALLY` and exit code 2.
+
+Check the actual work before continuing. Never clear receipts to force a replay.
 The board's **Consumed** state confirms acknowledgement by the adapter.
 It does not prove that a downstream action completed.
 

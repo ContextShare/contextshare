@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { open } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, defaultConfig, json, load, locked, origin } from './instance.mjs';
 import { lifecycleFile } from './lifecycle.mjs';
@@ -7,6 +7,7 @@ import { writerIsLive } from './local-activity.mjs';
 import { ApprovalError, command, hash, maxBytes, question, redactApproval, requireValue, uuid } from './approval-input.mjs';
 
 const retryable = status => !status || status === 429 || status >= 500;
+const uncertainDelivery = 'DELIVERY_UNCERTAIN_RECONCILE_LOCALLY';
 const knownErrors = new Set(['SESSION_LOCK_REQUIRED', 'SESSION_RUN_ENDED', 'WAIT_EXPIRED', 'STALE_REVISION',
   'INSTANCE_CREDENTIAL_REJECTED', 'LOCAL_ACTION_REQUIRED', 'NOT_BOUND_TO_WAITER', 'REQUEST_ID_REUSED',
   'CANNOT_CLARIFY', 'INVALID_EXPIRY', 'ALREADY_HANDLED', 'REVISION_NOT_REQUESTED', 'DECISION_MISMATCH']);
@@ -103,10 +104,34 @@ async function seal(path, ref, decisionId) {
     await handle.writeFile(JSON.stringify({ ...ref, decision_id: decisionId }));
     await handle.sync();
   } catch {
-    throw new ApprovalError('DELIVERY_UNCERTAIN_RECONCILE_LOCALLY');
+    throw new ApprovalError(uncertainDelivery);
   } finally {
     await handle?.close();
   }
+}
+
+// A crash can leave the exclusive receipt ahead of the journal. Recover
+// only the reference, without retrying the acknowledgement or the choice.
+async function recoverDelivery(path, previous) {
+  const file = path + '.sealed';
+  let info;
+  try {
+    info = await lstat(file);
+  } catch (error) {
+    if (error.code === 'ENOENT' && previous?.phase !== 'sealed') return null;
+    throw new ApprovalError(uncertainDelivery);
+  }
+  requireValue(info.isFile() && info.size > 0 && info.size <= maxBytes, uncertainDelivery);
+  let receipt;
+  try { receipt = await json(file); } catch { throw new ApprovalError(uncertainDelivery); }
+  requireValue(['acking', 'sealed'].includes(previous?.phase) && uuid(previous.decision_id) &&
+    Number.isSafeInteger(previous.revision) && previous.revision > 0 &&
+    receipt?.id === previous.id && receipt.revision === previous.revision &&
+    receipt.decision_id === previous.decision_id && Object.keys(receipt).length === 3, uncertainDelivery);
+  if (previous.phase === 'acking') {
+    await atomic(path, JSON.stringify({ ...previous, phase: 'sealed' }));
+  }
+  return { event: 'reconcile', id: previous.id, revision: previous.revision, decision_id: previous.decision_id };
 }
 
 async function transact(path, cfg, bound, input, runtime) {
@@ -115,12 +140,10 @@ async function transact(path, cfg, bound, input, runtime) {
   const previous = await json(path, null);
   if (previous) {
     requireValue(previous.id === id && previous.binding_hash === hash(bound), 'REQUEST_BELONGS_TO_DIFFERENT_RUN');
-    if (previous.phase === 'sealed') {
-      return { event: 'reconcile', id, revision: previous.revision, decision_id: previous.decision_id };
-    }
-  } else {
-    requireValue(input.action === 'create', 'NO_LOCAL_REQUEST');
   }
+  const recovered = await recoverDelivery(path, previous);
+  if (recovered) return recovered;
+  if (!previous) requireValue(input.action === 'create', 'NO_LOCAL_REQUEST');
   const deadline = Date.parse(previous?.expires_at ?? input.expires_at);
   requireValue(deadline > now() && deadline - now() <= 86400000, 'EXPIRY_OUTSIDE_24_HOURS');
   const { send, recheck } = connection(cfg, native, bound, deadline, runtime);
