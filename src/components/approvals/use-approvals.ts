@@ -3,14 +3,14 @@ import type { ApprovalItem, HumanRequest } from '@/lib/approval/contract';
 import { BREAK_GLASS_STORAGE_KEY, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { checkReview, type BatchResult, type ResponseAction, type Review } from './inbox';
+import { checkReview, reviewVisible, type BatchResult, type ResponseAction, type Review } from './inbox';
 import type { Preview } from './review';
 
 type Inbox = {
   component: { enabled: boolean; reason: string | null };
   items: ApprovalItem[];
 };
-type Request = { controller: AbortController; write: boolean };
+type Request = { controller: AbortController; exclusive: boolean };
 const success = {
   answer: 'Approval saved your choice for this revision.',
   clarify: 'Approval sent your question to the agent for clarification.',
@@ -37,20 +37,21 @@ export function useApprovals() {
   const pending = useRef<Request | null>(null);
   const csrf = useRef('');
 
-  // A writer supersedes any in-flight GET. Never let a stale response restore a form.
-  const request = useCallback(async <T,>(action?: HumanRequest, manual = false): Promise<T | null> => {
-    if (pending.current?.write || (!action && !manual && pending.current)) return null;
+  // A write can supersede a poll, but its follow-up authorization check
+  // must finish before another action or refresh can replace it.
+  const request = useCallback(async <T,>(action?: HumanRequest, manual = false, revalidate = false): Promise<T | null> => {
+    if (pending.current?.exclusive || (!action && !manual && pending.current)) return null;
     pending.current?.controller.abort();
     const controller = new AbortController();
-    pending.current = { controller, write: !!action };
+    pending.current = { controller, exclusive: !!action || revalidate };
     const current = () => pending.current?.controller === controller;
     const timer = window.setTimeout(() => controller.abort(), 15000);
     const consequence = !action ? 'Unable to refresh questions'
       : action.action === 'preview' ? 'Unable to preview defaults' : 'Unable to verify the response';
     const moduleProcess = `Approval / ${action?.action ?? 'inbox'}`;
     const reject = action ? setError : setReadError;
+    if (action || revalidate) setBusy(true);
     if (action) {
-      setBusy(true);
       setNotice('');
       setRefreshing(false);
     } else if (manual) setRefreshing(true);
@@ -72,7 +73,10 @@ export function useApprovals() {
         const hint = guidance.get(data?.code);
         reject(hint ? diagnosticMessage({ consequence, moduleProcess, cause: hint })
           : data?.error || diagnosticMessage({ consequence, moduleProcess, cause: `HTTP ${response.status}` }));
-        if (!action || response.status === 401 || response.status === 403) setInbox(null);
+        if (!action || response.status === 401 || response.status === 403 || response.status === 404) setInbox(null);
+        else if ('id' in action && response.status === 409) {
+          setInbox(value => value && { ...value, items: value.items.filter(row => row.id !== action.id) });
+        }
         setPreview(null);
         setResult(null);
         return null;
@@ -98,19 +102,20 @@ export function useApprovals() {
     }
   }, []);
 
-  const refresh = useCallback(async (manual = false) => {
-    const board = await request<Inbox>(undefined, manual);
-    if (!board) return;
+  const refresh = useCallback(async (manual = false, revalidate = false) => {
+    const board = await request<Inbox>(undefined, manual, revalidate);
+    if (!board) return null;
     if (!board.component?.enabled || !Array.isArray(board.items)) {
       setPreview(null);
       setResult(null);
       setInbox(null);
       setReadError(board.component?.reason || 'Unable to load approvals. The Approval inbox returned an unsupported response.');
-      return;
+      return null;
     }
     setInbox(board);
     // Do not keep withdrawn questions on screen if access changes during review.
-    setPreview(value => value && value.rows.every(row => board.items.some(item => item.id === row.id)) ? value : null);
+    setPreview(value => value && reviewVisible(value.rows, board.items) ? value : null);
+    return board;
   }, [request]);
 
   useEffect(() => {
@@ -146,14 +151,18 @@ export function useApprovals() {
       setNotice(success[action.action]);
       setInbox(value => value && { ...value, items: value.items.map(item => item.id === action.id ? saved.item : item) });
     }
-    await refresh();
+    await refresh(false, true);
   }
 
   async function reviewDefaults(rows: ApprovalItem[], scope: string) {
     const review = await request<Review>({ action: 'preview', items: rows.map(({ id, revision }) => ({ id, revision })) });
-    if (!review || !checkReview(rows, review)) {
-      if (review) setError('Unable to confirm defaults. The Approval preview no longer matches the inbox. Review defaults again.');
-      await refresh();
+    // A skip may indicate lost access. Hide cached details while the inbox
+    // is rechecked, without inferring authority from the human-readable reason.
+    if (review?.skipped?.length) setInbox(null);
+    const current = await refresh(false, true);
+    if (!review || !current) return;
+    if (!reviewVisible(rows, current.items) || !checkReview(rows, review)) {
+      setError('Unable to confirm defaults. The Approval preview no longer matches the inbox. Review defaults again.');
       return;
     }
     setPreview({ rows, review, scope });
@@ -164,8 +173,11 @@ export function useApprovals() {
     const { preview_id, eligible } = preview.review;
     const batch = await request<BatchResult>({ action: 'confirm', preview_id, items: eligible });
     setPreview(null);
-    setResult(batch);
-    await refresh();
+    // A successful confirmation can include rows whose owner just changed.
+    // Never render results against the inbox that preceded the confirmation.
+    if (batch?.skipped.length) setInbox(null);
+    const current = await refresh(false, true);
+    if (current) setResult(batch);
   }
 
   return {

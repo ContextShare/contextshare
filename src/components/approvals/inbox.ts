@@ -47,6 +47,13 @@ export type Review = {
 export type BatchResult = { accepted: string[]; skipped: Skipped[] };
 export type ResponseAction = Extract<HumanRequest, {action: 'answer' | 'clarify' | 'local'}>;
 
+// A frozen preview can contain exclusions too. Losing visibility of any
+// original row invalidates that dialog, while later arrivals stay outside it.
+export function reviewVisible(rows: ApprovalItem[], current: ApprovalItem[]) {
+  const visible = new Set(current.map(item => item.id));
+  return rows.every(row => visible.has(row.id));
+}
+
 // A preview must describe the exact questions on screen before the user can confirm it.
 export function checkReview(items: ApprovalItem[], review: Review) {
   const rows = new Map(items.map(item => [item.id, item]));

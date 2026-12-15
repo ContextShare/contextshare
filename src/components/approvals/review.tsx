@@ -18,13 +18,19 @@ type Props = {
   confirm: () => void;
 };
 
+// Preserve one entry per outcome, but only show details from a visible row.
+function Outcome({ row, reason }: { row?: ApprovalItem; reason?: string }) {
+  if (!row) return <li className={quiet}>Question no longer available</li>;
+  return <li>
+    <span className="font-medium">{row.question.title}</span>
+    {reason && <span className={quiet}> · {reason}</span>}
+    <span className={`block text-xs ${quiet}`}>{row.id}</span>
+  </li>;
+}
+
 function Exclusions({ skipped, rows }: { skipped: Review['skipped']; rows: ApprovalItem[] }) {
   return <ul className="space-y-2 text-sm">
-    {skipped.map(({ id, reason }) => <li key={id}>
-      <span className="font-medium">{rows.find(row => row.id === id)?.question.title ?? 'Unavailable question'}</span>
-      <span className={quiet}> · {reason}</span>
-      <span className={`block text-xs ${quiet}`}>{id}</span>
-    </li>)}
+    {skipped.map(({ id, reason }) => <Outcome key={id} row={rows.find(row => row.id === id)} reason={reason} />)}
   </ul>;
 }
 
@@ -82,10 +88,7 @@ export function ReviewResults({ result, rows, close }: { result: BatchResult; ro
         <div>
           <h3 data-autofocus tabIndex={-1} className="mb-2 font-semibold text-emerald-800 dark:text-emerald-300">Accepted ({result.accepted.length})</h3>
           <ul className="space-y-1">
-            {result.accepted.map(id => <li key={id}>
-              {rows.find(row => row.id === id)?.question.title}
-              <span className={`block text-xs ${quiet}`}>{id}</span>
-            </li>)}
+            {result.accepted.map(id => <Outcome key={id} row={rows.find(row => row.id === id)} />)}
           </ul>
         </div>
         <div>

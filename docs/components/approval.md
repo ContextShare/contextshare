@@ -101,3 +101,6 @@ open. Each skipped item has a reason. If the preview expires, start a new
 review. No action grants approval for future questions.
 The preview opens at the summary. When titles repeat, use the question
 IDs in the preview and results to distinguish them.
+If access is withdrawn, refresh the inbox before reviewing again. The
+results retain the counts and hide the withdrawn question's title and ID.
+Restoring an archived session does not reactivate its pending questions.
