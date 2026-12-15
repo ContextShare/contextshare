@@ -1,13 +1,30 @@
 #!/usr/bin/env bash
 # Run only on the Jenkins Docker worker. Use no production mounts, env or ports.
 set -Eeuo pipefail
+umask 077
 cd "$(dirname "$0")/../.."
 : "${BUILD_NUMBER:?Approval checks require Jenkins}"
 : "${GIT_COMMIT:?Missing SCM revision}"
 [[ "$(git rev-parse HEAD)" == "$GIT_COMMIT" ]]
 VERSION=$(tr -d '\r\n' < VERSION)
-IMAGE="pcp-ci:v$VERSION-jenkins.$BUILD_NUMBER"
+REPO=personal-context-protocol
+if [[ $TEST_ONLY == true ]]; then REPO=pcp-test-runner; fi
+IMAGE="$REPO:v$VERSION-jenkins.$BUILD_NUMBER"
+sha_label=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")
+if [[ "$sha_label" != "$GIT_COMMIT" ]]; then
+  echo 'Application check blocked: Jenkins / runtime image revision differs from checkout' >&2
+  exit 1
+fi
+echo "Testing runtime image $IMAGE at $sha_label"
 ID="pcp-approval-$BUILD_NUMBER-$$"
+PROJECT="pcp-backup-test-$BUILD_NUMBER-$$"
+ROOT="$PWD/.tmp-backup-test/$PROJECT"
+[[ "$BUILD_NUMBER" =~ ^[0-9]+$ && ! -L "$PWD/.tmp-backup-test" ]]
+mkdir -p "$PWD/.tmp-backup-test"
+mkdir -m 700 "$ROOT"
+mkdir -m 700 "$ROOT/blobs" "$ROOT/adapters" "$ROOT/backups"
+echo "Blob fixture" > "$ROOT/blobs/sample.txt"
+echo '{"groups":[]}' > "$ROOT/adapters/execution-policy.json"
 DB="$ID-db"
 APP="$ID-app"
 PW="$ID-browser"
@@ -15,14 +32,16 @@ cleanup() {
   docker rm -fv "$APP" "$DB" "$PW" >/dev/null 2>&1 || true
   docker network rm "$ID" >/dev/null 2>&1 || true
   docker image rm "$ID:browser" >/dev/null 2>&1 || true
+  rm -rf -- "$ROOT"
+  rmdir "$PWD/.tmp-backup-test" 2>/dev/null || true
 }
 trap cleanup EXIT
 echo "Approval CI: $GIT_COMMIT, isolated PostgreSQL restore and browser workflow"
 # Install the browser driver separately. The actual test has no external network.
-docker build --load --progress=plain -t "$ID:browser" - <<'DOCKERFILE'
+docker buildx build --builder pcp-jenkins --load --progress=plain -t "$ID:browser" - <<'DOCKERFILE'
 FROM mcr.microsoft.com/playwright:v1.58.2-noble
 WORKDIR /checks
-RUN command -v curl && npm install --ignore-scripts --no-audit --no-fund playwright-core@1.58.2
+RUN npm install --ignore-scripts --no-audit --no-fund playwright-core@1.58.2 postgres@3.4.9
 DOCKERFILE
 docker network create --internal "$ID" >/dev/null
 random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
@@ -34,15 +53,21 @@ export PCP_UI_SESSION=$(random)
 export PCP_UI_CSRF=$(random)
 export PCP_TEST_PLUGIN="pcpi_$(random)"
 docker run -d --name "$DB" --network "$ID" --memory=512m --tmpfs /var/lib/postgresql/data \
-  -e POSTGRES_PASSWORD -e POSTGRES_DB=before_approval postgres:16-alpine >/dev/null
+  --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=db \
+  -e POSTGRES_PASSWORD -e POSTGRES_USER=postgres -e POSTGRES_DB=pcp_test postgres:16-alpine >/dev/null
 for _ in {1..45}; do
-  if docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d before_approval >/dev/null; then break; fi
+  if docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test >/dev/null; then break; fi
   sleep 1
 done
+docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test
+docker exec "$DB" createdb -U postgres before_approval
 export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/pcp_test"
 docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
+  --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
+  --mount "type=bind,src=$ROOT/blobs,dst=/app/blobs" \
+  --mount "type=bind,src=$ROOT/adapters,dst=/run/pcp-adapters,readonly" \
   -e DATABASE_URL -e PCP_ADMIN_TOKEN -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
-  -e PCP_BUILD_COMMIT="$GIT_COMMIT" -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 900 >/dev/null
+  -e PCP_BREAK_GLASS_ADMIN_LOGIN=1 -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 1000 >/dev/null
 # Restore the schema that actually preceded the pilot, including a linked row.
 export BASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/before_approval"
 git archive 629dc22139e36aee13cf3329e8c2490f69eed946 VERSION scripts/deploy-init.js scripts/project-version.js drizzle |
@@ -54,7 +79,6 @@ INSERT INTO tasks(id,title,owner_user_id) VALUES ('tsk_prior','Before migration'
 INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('ses_prior','Kept on restore','tsk_prior','reviewer');
 SQL
 docker exec "$DB" pg_dump -U postgres -Fc -f /tmp/prior.dump before_approval
-docker exec "$DB" createdb -U postgres pcp_test
 docker exec "$DB" pg_restore -U postgres -d pcp_test --exit-on-error /tmp/prior.dump
 for run in 1 2; do
   echo "Migrating restored fixture (pass $run)"
@@ -72,10 +96,49 @@ INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired
   VALUES ('fixture','reviewer','ci-desktop','Fixture','$(sha "$PCP_TEST_PLUGIN")',
     '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour');
 SQL
-docker exec -d "$APP" node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
-docker run --name "$PW" --network "container:$APP" --shm-size=512m --memory=2g --cpus=2 \
-  -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_PLUGIN -e GIT_COMMIT \
-  -v "$PWD/adapters/codex:/adapter:ro" \
-  -v "$PWD/deploy/jenkins/approval_browser.mjs:/checks/approval_browser.mjs:ro" \
-  "$ID:browser" node /checks/approval_browser.mjs
+# Start the exact shipped runtime without a PCP_BUILD_COMMIT override.
+docker exec -d "$APP" npm run start -- -H 127.0.0.1 -p 3000
+export PCP_UI_BASE=http://127.0.0.1:3000
+export PCP_TEST_DATABASE_URL="$DATABASE_URL"
+run_check() {
+  local script=$1
+  shift
+  echo "Running $script"
+  docker run --rm --name "$PW" --network "container:$APP" --shm-size=512m --memory=2g --cpus=2 \
+    -e PCP_UI_BASE -e PCP_PLAYWRIGHT_MODULES=/checks/node_modules -e NODE_PATH=/checks/node_modules \
+    -v "$PWD/adapters/codex:/checks/adapters/codex:ro" -v "$PWD/$script:/checks/run.mjs:ro" \
+    "$@" "$ID:browser" node /checks/run.mjs
+}
+run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium and real CLI)"
+
+# The legacy manager test needs a throwaway admin token. Only give it to that check.
+run_check deploy/docker/test-session-sync.mjs -e PCP_BASE_URL="$PCP_UI_BASE" -e PCP_ADMIN_TOKEN
+run_check deploy/docker/test-connections-browser.mjs -e PCP_TEST_DATABASE_URL
+
+psql_test() { docker exec -i "$DB" psql -v ON_ERROR_STOP=1 -q -U postgres -d pcp_test "$@"; }
+ADMIN_SESSION=$(random); ADMIN_CSRF=$(random); MEMBER_SESSION=$(random); MEMBER_CSRF=$(random)
+source deploy/docker/seed-ui.sh
+# Test screenshots may contain fixture credentials. Keep them only in memory.
+run_check deploy/docker/test-ui-browser.mjs --tmpfs /out:rw,size=128m \
+  -e PCP_UI_ADMIN_SESSION="$ADMIN_SESSION" -e PCP_UI_ADMIN_CSRF="$ADMIN_CSRF" \
+  -e PCP_UI_MEMBER_SESSION="$MEMBER_SESSION" -e PCP_UI_MEMBER_CSRF="$MEMBER_CSRF"
+echo "Session sync, Connections and desktop/phone browser checks passed for $GIT_COMMIT"
+
+echo 'Testing database and file backups on the isolated application'
+TEST_ONLY=true PCP_BACKUP_TEST_PROJECT="$PROJECT" bash deploy/jenkins/backup_database.sh "$ROOT/backups"
+bundle=("$ROOT"/backups/pcp-*)
+[[ "${#bundle[@]}" == 1 && -d "${bundle[0]}" ]]
+tar -tf "${bundle[0]}/blobs.tar" | grep -Eq '(^|/)sample.txt$'
+tar -tf "${bundle[0]}/adapters.tar" | grep -Eq '(^|/)execution-policy.json$'
+echo 'Verified the isolated backup includes both application bind directories.'
+# Check corruption detection against a private copy of the synthetic archive.
+copy="$ROOT/backups/tampered"
+cp -a -- "${bundle[0]}" "$copy"
+printf 'corruption' >> "$copy/database.dump"
+if TEST_ONLY=true PCP_BACKUP_TEST_PROJECT="$PROJECT" bash deploy/jenkins/verify_backup.sh "$copy" >"$ROOT/check.log" 2>&1; then
+  echo 'Restore check failed: Jenkins / damaged fixture unexpectedly accepted' >&2
+  exit 1
+fi
+grep -Fq 'SHA256 checksum mismatch' "$ROOT/check.log"
+echo 'Verified corrupted backup rejection before restore.'

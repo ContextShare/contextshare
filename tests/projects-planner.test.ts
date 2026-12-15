@@ -18,8 +18,8 @@ type PlannerModule = {
   deviceKind: (id: string, host?: string) => string;
 };
 
-// adapters/ is excluded from the Docker build context (.dockerignore), so in
-// the CI image this check is skipped; it runs from a repository checkout.
+// adapters/ is excluded from the image. Jenkins mounts the planner read-only
+// from the matching checkout and checks the report for skipped tests.
 const PLANNER = path.join(__dirname, '../adapters/session-import/projects-lib.mjs');
 
 describe.skipIf(!fs.existsSync(PLANNER))('planner and app agree on project identity', () => {

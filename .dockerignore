@@ -29,3 +29,4 @@ thirdparty/
 
 # Storage guard integration test scratch
 .tmp-storage-test/
+.tmp-backup-test/

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Exercise the release tools without installing or publishing the generated plugin.
+set -Eeuo pipefail
+cd "$(dirname "$0")/../.."
+[[ "$(git rev-parse HEAD)" == "${GIT_COMMIT:?}" ]]
+docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
+  -v "$PWD/.git:/code/.git:ro" -v "$PWD/.agents/plugins:/code/.agents/plugins:ro" \
+  -v "$PWD/scripts/plugins:/code/scripts/plugins:ro" -v "$PWD/adapters/codex:/code/adapters/codex:ro" \
+  -w /code -e GIT_COMMIT node:22-bookworm sh -ec '
+    node scripts/plugins/package-codex.mjs /tmp/plugins
+    cd /tmp/plugins
+    sha256sum --check SHA256SUMS
+    mkdir check
+    tar -xzf pcp-codex-v*.tar.gz -C check
+    cd check/pcp-codex-v*
+    test -f adapters/codex/bin/pcp-approval.mjs
+    node -e "if (require(\"./release.json\").source_sha !== process.env.GIT_COMMIT) process.exit(1)"
+    node install.mjs --verify-only
+  '

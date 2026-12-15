@@ -9,6 +9,9 @@ NODE_IMAGE=${THIRDPARTY_NODE_IMAGE:-node:22-alpine}
 PY_IMAGE=${THIRDPARTY_PYTHON_IMAGE:-python:3.12-alpine}
 LIMITS=(--rm --network none --memory=1g --cpus=2)
 FAILED=0
+echo "--- core protocol (python unittest)"
+docker run "${LIMITS[@]}" -v "$PWD/src/pcp:/work/src/pcp:ro" -v "$PWD/tests:/work/tests:ro" \
+  -w /work "$PY_IMAGE" python -B -m unittest discover -s tests -v || FAILED=1
 [[ -f adapters/core/pcp-client.test.mjs && -f adapters/opencode/project-sync.test.mjs ]] || { echo "PCP adapter test paths are missing" >&2; exit 1; }
 for dir in adapters/*/; do
   name=$(basename "$dir")

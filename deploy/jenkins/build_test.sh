@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 export BUILDX_BUILDER=pcp-jenkins
-ENV_FILE=${1:?Private prepared env path required}
+ENV_FILE=${1:?Environment file path required}
 AVAILABLE_KB=$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)
 if (( AVAILABLE_KB < 12000000 )); then
   echo 'Build blocked: PCP.Jenkins/resources — less than 12 GB RAM is available for the capped worker.' >&2
@@ -18,12 +18,20 @@ TAG="v${VERSION}-jenkins.${BUILD_NUMBER:-local}"
 CI_IMAGE="pcp-ci:$TAG"
 # The build context excludes private env files. Runtime secrets never enter builds.
 timeout 30m docker buildx build --builder pcp-jenkins --load --progress=plain \
-  --target builder --build-arg APP_VERSION="$VERSION" --build-arg GIT_COMMIT="${GIT_COMMIT:-}" -t "$CI_IMAGE" .
+  --target builder --label "org.opencontainers.image.revision=${GIT_COMMIT:-}" --build-arg APP_VERSION="$VERSION" --build-arg GIT_COMMIT="${GIT_COMMIT:-}" -t "$CI_IMAGE" .
 timeout 5m docker run --rm --memory=2g --cpus=2 \
   -e NODE_OPTIONS=--max-old-space-size=1280 "$CI_IMAGE" npm run typecheck
 mkdir -p reports
+test -f adapters/session-import/projects-lib.mjs
 timeout 10m docker run --rm --memory=2g --cpus=2 \
+  -v "$PWD/adapters/session-import/projects-lib.mjs:/app/adapters/session-import/projects-lib.mjs:ro" \
   -v "$PWD/reports:/reports" "$CI_IMAGE" npm run test:run -- \
-  --maxWorkers=2 --minWorkers=1 --reporter=default --reporter=junit --outputFile=/reports/pcp-junit.xml
+  --exclude 'tests/*-db.test.ts' --maxWorkers=2 --minWorkers=1 \
+  --reporter=default --reporter=junit --outputFile=/reports/pcp-junit.xml
+# A test-only build never copies the private deployment file into the workspace.
+if [[ ${TEST_ONLY:-} == true ]]; then
+  : > "$ENV_FILE"
+  export PCP_VERSION="$VERSION" PCP_IMAGE="pcp-test-runner:$TAG" PCP_BUILD_COMMIT="${GIT_COMMIT:?}"
+fi
 timeout 20m docker compose --env-file "$ENV_FILE" -f docker-compose.yml \
   -f deploy/jenkins/compose.override.yml build app

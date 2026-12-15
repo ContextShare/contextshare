@@ -11,7 +11,7 @@ pipeline {
   environment {
     DEPLOY_ENV_SOURCE = '/var/lib/jenkins/secrets/pcp-deploy.env'
     DEPLOY_ENV = '.env.deploy'
-    BACKUP_DIR = '/var/lib/jenkins/backups/personal-context-protocol'
+    BACKUP_DIR = '/home/motuariki/Documents/DockerVolumes/backups/personal-context-protocol'
     COMPOSE_PROJECT_NAME = 'personal-context-protocol'
     COMPOSE_PARALLEL_LIMIT = '1'
     BUILDX_BUILDER = 'pcp-jenkins'
@@ -23,6 +23,7 @@ pipeline {
       steps {
         deleteDir()
         script {
+          if (!isUnix()) { error('ContextShare builds require the Linux Jenkins worker.') }
           def revision = checkout scm
           env.GIT_COMMIT = revision.GIT_COMMIT
           echo "SCM revision ${env.GIT_COMMIT}, GitHub push causes: ${currentBuild.getBuildCauses('com.cloudbees.jenkins.GitHubPushCause').size()}"
@@ -32,6 +33,7 @@ pipeline {
       }
     }
     stage('Prepare private environment') {
+      when { expression { env.TEST_ONLY == 'false' } }
       steps { sh 'python3 deploy/jenkins/prepare_env.py "$DEPLOY_ENV_SOURCE" "$WORKSPACE/$DEPLOY_ENV"' }
     }
     stage('Build, typecheck and test') {
@@ -44,20 +46,26 @@ pipeline {
       }
     }
     stage('Database tests') {
-      steps { sh 'timeout 15m bash deploy/jenkins/db_test.sh' }
+      steps {
+        sh 'timeout 15m bash deploy/jenkins/db_test.sh'
+        sh 'python3 deploy/jenkins/verify_reports.py'
+      }
     }
-    stage('Plugin tests') {
-      steps { sh 'timeout 10m bash deploy/jenkins/adapters_test.sh' }
+    stage('Protocol, plugin tests and package verification') {
+      steps {
+        sh 'timeout 10m bash deploy/jenkins/adapters_test.sh'
+        sh 'timeout 5m bash deploy/jenkins/test_package.sh'
+      }
     }
-    stage('Approval restore and browser workflow') {
-      steps { sh 'timeout 12m bash deploy/jenkins/approval_test.sh' }
+    stage('Restore, Approval and full app workflows') {
+      steps { sh 'timeout 15m bash deploy/jenkins/approval_test.sh' }
     }
     stage('Deploy guard tests') {
       steps { sh 'timeout 5m bash deploy/jenkins/test_check_storage.sh' }
     }
     stage('Database backup') {
       when { expression { env.TEST_ONLY == 'false' } }
-      steps { sh 'timeout 5m bash deploy/jenkins/backup_database.sh "$BACKUP_DIR"' }
+      steps { sh 'timeout 10m bash deploy/jenkins/backup_database.sh "$BACKUP_DIR"' }
     }
     stage('Deploy full stack') {
       when { expression { env.TEST_ONLY == 'false' } }
@@ -75,8 +83,13 @@ pipeline {
   }
   post {
     always {
-      junit testResults: 'reports/*.xml', allowEmptyResults: true
       sh 'rm -f "$WORKSPACE/$DEPLOY_ENV"'
+      script {
+        if (env.TEST_ONLY == 'true' && fileExists('VERSION')) {
+          sh 'bash deploy/jenkins/clean_test_images.sh'
+        }
+      }
+      junit testResults: 'reports/*.xml', allowEmptyResults: true
     }
     success { script { echo(env.TEST_ONLY == 'true' ? 'CI verified; backup, deployment and plugin sync skipped.' : 'Deployment verified: remote source tests and deployment checks passed.') } }
     failure { echo 'Deployment incomplete: PCP.Jenkins/pipeline — required stage failed; inspect the retained build log before retrying.' }

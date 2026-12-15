@@ -10,7 +10,10 @@ read-only migration source, not the deployed runtime database.
 - Controller: http://127.0.0.1:8081/; job: `personal-context-protocol`.
 - Repository: `https://github.com/ContextShare/contextshare.git`.
 - Branch: `*/main`; script path: `Jenkinsfile`; lightweight checkout disabled.
-- Agent: `local-docker`; its workspace path is also mounted on the host.
+- The `local-docker` label selects the Linux worker on `spark-e004`.
+  The worker and host share the same absolute paths below
+  `/home/motuariki/Documents/DockerVolumes`. Use the remote job from
+  Windows. It requires no local Docker, package installation or image build.
 - Webhook receiver: `https://jenkins.trance-0.com/github-webhook/`.
 - Private agent env: `/var/lib/jenkins/secrets/pcp-deploy.env` inside
   `jenkins-local-docker`.
@@ -48,8 +51,10 @@ metadata. Jenkins deletes the workspace env in final cleanup.
 ## Build and deployment gates
 
 For a build-only webhook run, add the Git trailer `PCP-Test-Only: true` to the
-tip commit. Jenkins builds the images and runs the test gates, but skips backup,
-deployment and channel-plugin sync for that revision (including rebuilds).
+tip commit. Jenkins builds the images and runs the test gates. It skips the
+production environment file, live backup, deployment and channel-plugin sync
+for that revision (including rebuilds). It removes only its own temporary
+image tags after checking their revision labels. It leaves release images intact.
 
 1. Fetch GitHub main and record its commit.
 2. Build the builder target with `npm run build`, then run TypeScript checks
@@ -57,9 +62,8 @@ deployment and channel-plugin sync for that revision (including rebuilds).
 3. Build the production image without runtime credentials in its context.
    The runtime stage copies `drizzle/*.sql` and checks that the migration
    files referenced by `scripts/deploy-init.js` are present before deployment.
-4. Dump the existing local database and validate its archive before any
-   container recreation. Backups remain under
-   `/var/lib/jenkins/backups/personal-context-protocol/` inside the agent.
+4. On releases, back up the live database, media and adapter configuration
+   and verify a complete isolated restore before any container recreation.
 5. Check storage (`deploy/jenkins/check_storage.sh`), then deploy PostgreSQL
    and the app with the existing Compose project and the bind-mounted data
    directory. Require health and database checks before success.
@@ -73,10 +77,35 @@ identity.
 
 ## Tests, broker and plugin sync (v0.3.0)
 
-After build and unit tests, Jenkins runs `deploy/jenkins/db_test.sh` (all
-`tests/*-db.test.ts` against a throwaway tmpfs PostgreSQL on an internal
-network), `deploy/jenkins/adapters_test.sh` (every `adapters/` suite in
-network-less containers) and `deploy/jenkins/test_check_storage.sh`.
+The unit container receives the session-import planner read-only from the
+checked-out commit. Jenkins runs `tests/*-db.test.ts` separately on a
+throwaway PostgreSQL database and checks the two JUnit reports together.
+Every Vitest suite must run exactly once without skips. The worker also
+runs the Python protocol and adapter tests, packages the Codex plugin,
+validates its archive, revision and installer in verification mode, and
+tests the storage guard. This does not install or publish the plugin.
+
+## Release backups and restore checks
+
+Keep `/home/motuariki/Documents/DockerVolumes/backups/personal-context-protocol`
+on the host, owned by the Jenkins writer with mode 0700. The worker checks
+the parent host bind before writing. Existing backups in the older agent
+directory remain available. The live app and database do not mount the
+backup directory.
+
+Each release bundle contains `database.dump`, `postgres.image`, `blobs.tar`,
+`adapters.tar` and `SHA256SUMS`. Backups contain private information. Keep
+them outside Git and job artifacts. The worker publishes a unique directory
+after validating the checksums, reading the file archives and restoring the
+database in a network-disabled PostgreSQL 16 container with temporary memory
+storage. It checks application metadata and discards the temporary cluster.
+No existing data directory, database or Docker volume is used as a restore target.
+
+To repeat the drill on a trusted release bundle from the worker checkout,
+run `bash deploy/jenkins/verify_backup.sh /absolute/path/to/bundle`. The
+original PostgreSQL image must be present on the worker. A failed check
+blocks the release. Investigate the archive, image availability and database
+size before retrying. Keep existing bundles until an operator approves removal.
 
 `deploy.sh` starts the loopback broker (`--profile broker`) when
 `PCP_BROKER_SECRETS_DIR` exists (see [broker.md](broker.md)). Then
@@ -107,8 +136,10 @@ deploy when:
 - the project's running database uses a different mount (copying while it
   runs would produce a stale copy).
 
-`deploy/jenkins/test_check_storage.sh` exercises every case against real
-Docker with throwaway volumes and directories; Jenkins runs it before deploy.
+The guard resolves the project and bind paths from the same Compose config
+as the release, including private file overrides. The test uses real bind
+mounts in an isolated workspace and simulates only the legacy volume metadata.
+It creates no Docker volumes and leaves the rollback copy untouched.
 
 ### Migrating from the named volume (done 2026-11-05)
 
@@ -208,7 +239,12 @@ second deployment job for the same writer.
 The Approval stage uses private test networking, randomly generated fixture
 identities and no published ports. It restores the pre-043 database from
 a synthetic dump, checks the original session and task after two migration
-passes, starts the built app and drives the waiter and Chromium. The worker
+passes, checks the runtime image label and health revision against Git,
+then drives the waiter and Chromium. The same isolated app runs the legacy
+session sync, connection enrollment, account isolation, mobile and desktop
+checks. It also exercises the backup scripts using synthetic data and
+temporary bind directories. No production database or backup is used.
+The worker
 needs the Git history through `629dc22`, the Playwright 1.58.2 image, npm
 and access to the Python package index for the separate documentation stage.
 Temporary containers, the private network and the test image tag are removed
