@@ -1,0 +1,491 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import postgres from 'postgres';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import type { ApprovalItem, Question } from '../src/lib/approval/contract';
+
+const base = process.env.PCP_TEST_DATABASE_URL;
+const url = base ? new URL(base) : undefined;
+const enabled = url && /test/i.test(url.pathname) && (
+  ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
+);
+type Browser = {sessionValue: string; csrfValue: string};
+type Auth = Browser | string;
+type Binding = {native_id: string; run_id: string; session_id: string; task_id: string};
+type Prompt = Binding & {id: string};
+type Revision = {id: string; revision: number};
+type Default = Revision & {choice_id: string};
+type Preview = {preview_id: string; eligible: Default[]; skipped: {id: string; reason: string}[]};
+const question: Question = {
+  title: 'How should the fallback query run?', where: 'Search, fallback query',
+  why: 'Index is optional', how: 'Test a restored database', context: 'Evaluate query cost and recall.',
+  impact: 'normal', urgency: 'normal', recommended_id: 'bounded',
+  options: [
+    {id: 'bounded', label: 'Limit SQL rows', advantage: 'Small change', drawback: 'Lower recall', confidence: 0.55},
+    {id: 'index', label: 'Full text', advantage: 'Better recall', drawback: 'Index cost', confidence: 0.45},
+  ],
+};
+const caps = ['decision.wait.v1', 'decision.clarify.v1'];
+const credential = () => 'pcpi_' + randomBytes(32).toString('hex');
+const ref = ({id}: Prompt, revision = 1) => ({id, revision});
+const answer = (p: Prompt, choice_id = 'bounded', revision = 1) => ({
+  ...ref(p, revision), action: 'answer', choice_id, reason: 'Reviewed cost and recall',
+});
+
+function request(path: string, auth?: Auth, body?: object) {
+  const headers: Record<string, string> = {'content-type': 'application/json'};
+  if (typeof auth === 'string') headers.authorization = `Bearer ${auth}`;
+  else if (auth) {
+    headers.cookie = `__Host-pcp_session=${auth.sessionValue}`;
+    headers['x-pcp-csrf'] = auth.csrfValue;
+  }
+  return new NextRequest('https://pcp.test/api/v1/' + path, {
+    method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
+  });
+}
+
+async function success<T>(result: Promise<Response>): Promise<T> {
+  const res = await result;
+  const body = await res.json();
+  expect(res.status, body.code).toBe(200);
+  return body;
+}
+
+describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', () => {
+  let db: ReturnType<typeof postgres>;
+  let lifecycle: typeof import('../src/app/api/v1/plugin/lifecycle/route');
+  let plugin: typeof import('../src/app/api/v1/plugin/approvals/route');
+  let approvals: typeof import('../src/app/api/v1/approvals/route');
+  let owner: Browser, secondTab: Browser, stranger: Browser;
+  const token = credential(), otherDevice = credential(), foreign = credential();
+  const database = 'pcp_test_approval_' + randomUUID().replaceAll('-', '');
+  let created = false;
+
+  async function device(id: string, secret: string, user = 'owner') {
+    const hash = createHash('sha256').update(secret).digest('hex');
+    await db`INSERT INTO plugin_instances (id, owner_user_id, device_id, label, token_hash, desired_config, credential_expires_at)
+      VALUES (${id}, ${user}, ${id}, ${id}, ${hash}, '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}', now() + interval '1 day')`;
+  }
+
+  beforeAll(async () => {
+    if (!url || !enabled) throw new Error('Cannot test Approval: database setup / safety check - expected disposable PostgreSQL');
+    const admin = postgres(url.toString(), {max: 1});
+    try {
+      await admin.unsafe(`CREATE DATABASE "${database}"`);
+      created = true;
+    } finally { await admin.end(); }
+    url.pathname = '/' + database;
+    vi.stubEnv('DATABASE_URL', url.toString());
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
+    vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+    vi.stubEnv('PCP_APP_URL', 'https://pcp.test');
+    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
+    db = postgres(url.toString(), {onnotice: () => {}});
+    const env = {...process.env, PCP_ADMIN_TOKEN: randomBytes(32).toString('hex')};
+    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
+    expect(await db`SELECT to_regclass('approval_questions') AS relation`).toMatchObject([{relation: 'approval_questions'}]);
+    const {ensureDatabaseSchema} = await import('../src/lib/setup-schema');
+    await ensureDatabaseSchema();
+    await db`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name) VALUES
+      ('owner', 'https://id.test', 'one', 'Owner'), ('other', 'https://id.test', 'two', 'Other')`;
+    const {createWebSession} = await import('../src/lib/web-session');
+    owner = await createWebSession('owner');
+    secondTab = await createWebSession('owner');
+    stranger = await createWebSession('other');
+    await device('desktop', token);
+    await device('tablet', otherDevice);
+    await device('foreign', foreign, 'other');
+    lifecycle = await import('../src/app/api/v1/plugin/lifecycle/route');
+    approvals = await import('../src/app/api/v1/approvals/route');
+    plugin = await import('../src/app/api/v1/plugin/approvals/route');
+  }, 30000);
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await db?.end();
+    if (!created || !base) return;
+    const admin = postgres(base, {max: 1});
+    try { await admin.unsafe(`DROP DATABASE "${database}" WITH (FORCE)`); }
+    finally { await admin.end(); }
+  });
+
+  const submit = (body: object, auth: Auth = owner) => approvals.POST(request('approvals', auth, body));
+  const inbox = (auth: Auth = owner) => approvals.GET(request('approvals', auth));
+  const agent = (body: object, auth: Auth = token) => plugin.POST(request('plugin/approvals', auth, body));
+  const item = async (res: Promise<Response>) => (await success<{item: ApprovalItem}>(res)).item;
+  const items = async (auth?: Auth) => (await success<{items: ApprovalItem[]}>(inbox(auth))).items;
+  const poll = (p: Prompt, revision = 1, auth: Auth = token) => agent({...p, action: 'poll', revision}, auth);
+  const body = (p: Prompt, patch: Partial<Question> = {}) => ({
+    ...p, action: 'create', capabilities: caps, expires_at: new Date(Date.now() + 3600000).toISOString(),
+    question: {...question, ...patch},
+  });
+  const open = async (binding: Binding, patch: Partial<Question> = {}, auth = token) => {
+    const p = {...binding, id: randomUUID()};
+    expect(await item(agent(body(p, patch), auth))).toMatchObject({...p, state: 'open', revision: 1});
+    return p;
+  };
+  async function bind(auth = token): Promise<Binding> {
+    const key = {native_id: randomUUID(), run_id: randomUUID()};
+    const init = request('plugin/lifecycle', auth, {...key, action: 'start', title: 'Evaluate search fallback'});
+    const {session_id, task_id} = await success<Binding>(lifecycle.POST(init));
+    return {...key, session_id, task_id};
+  }
+
+  it('requires the right auth surface, CSRF and ordinary account ownership at every action', async () => {
+    const p = await open(await bind());
+    expect((await approvals.GET(request('approvals'))).status).toBe(401);
+    expect((await inbox(token)).status).toBe(401);
+    expect((await submit(answer(p), token)).status).toBe(401);
+    expect((await submit(answer(p), {...owner, csrfValue: 'wrong'})).status).toBe(403);
+    expect((await poll(p, 1, owner)).status).toBe(401);
+    expect((await poll(p, 1, credential())).status).toBe(401);
+    expect(await items(stranger)).toHaveLength(0);
+    expect([403, 404]).toContain((await submit(answer(p), stranger)).status);
+    const owned = await items();
+    expect(owned.find(q => q.id === p.id)).toMatchObject({state: 'open', decision: null, device_id: 'desktop', agent: 'codex'});
+    expect(JSON.stringify(owned)).not.toContain(token);
+    expect(JSON.stringify(owned)).not.toContain(owner.sessionValue);
+    expect((await inbox()).headers.get('cache-control')).toContain('no-store');
+    expect((await poll(p)).headers.get('cache-control')).toContain('no-store');
+    await db`UPDATE users SET is_admin = true WHERE id = 'other'`;
+    try {
+      expect(await items(stranger)).toHaveLength(0);
+      expect((await submit(answer(p), stranger)).status).toBe(404);
+    } finally { await db`UPDATE users SET is_admin = false WHERE id = 'other'`; }
+    expect((await submit(answer(p, 'missing'))).status).toBe(400);
+    expect((await item(poll(p))).decision).toBeNull();
+  });
+
+  it('cannot publish a malformed question or attach it to a different thread, run, device or task', async () => {
+    const key = await bind(), another = await bind();
+    const p = {...key, id: randomUUID()};
+    const create = body(p, {title: 'Can we use the index for \u{20000}?'});
+    const options = [question.options[0], question.options[0]];
+    const invalid = [
+      {...create, topic_id: 'ignored'},
+      {...create, question: {...question, recommended_id: 'missing'}},
+      {...create, question: {...question, options}},
+      {...create, question: {...question, context: 'Unusable\0text'}},
+      {...create, question: {...question, context: 'Unpaired\ud800'}},
+      {...create, expires_at: '2030-04-01T03:00:00+25:90'},
+      {...create, expires_at: new Date(Date.now() - 60000).toISOString()},
+      {...create, expires_at: new Date(Date.now() + 25 * 3600000).toISOString()},
+    ];
+    for (const [index, payload] of invalid.entries()) {
+      expect((await agent(payload)).status, `Invalid fixture accepted: approvals / validation case ${index}`).toBe(400);
+    }
+    for (const patch of [{native_id: another.native_id}, {run_id: another.run_id},
+      {session_id: another.session_id}, {task_id: another.task_id}]) {
+      expect([403, 404, 409]).toContain((await agent({...create, ...patch})).status);
+    }
+    for (const auth of [otherDevice, foreign]) expect([403, 404, 409]).toContain((await agent(create, auth)).status);
+    expect((await items()).some(q => q.id === p.id)).toBe(false);
+    const before = await db`SELECT count(*)::int AS total FROM sessions`;
+    const created = await item(agent(create));
+    expect(created).toMatchObject({...p, revision: 1, state: 'open', decision: null});
+    expect(created.question.title).toBe(create.question.title);
+    expect((await submit({...answer(p), reason: 'Unusable\0reason'})).status).toBe(400);
+    expect((await submit({...ref(p), action: 'clarify', text: 'Unusable\0clarification'})).status).toBe(400);
+    for (const auth of [otherDevice, foreign]) expect([403, 404, 409]).toContain((await poll(p, 1, auth)).status);
+    expect([403, 404, 409]).toContain((await poll({...another, id: p.id})).status);
+    expect(await db`SELECT count(*)::int AS total FROM sessions`).toEqual(before);
+  });
+
+  it('rejects credential-shaped data before it reaches a question, response, or history log', async () => {
+    const p = {...await bind(), id: randomUUID()};
+    const secret = credential(), header = 'Bearer ' + randomBytes(20).toString('hex');
+    for (const create of [body(p, {context: secret}), body(p, {evidence: [header]})]) {
+      const response = await agent(create);
+      expect(response.status).toBe(400);
+      const error = await response.text();
+      expect(error).not.toContain(secret);
+      expect(error).not.toContain(header);
+    }
+    expect(await db`SELECT id FROM approval_questions WHERE id = ${p.id}`).toHaveLength(0);
+    await item(agent(body(p)));
+    expect((await submit({...answer(p), reason: header})).status).toBe(400);
+    expect((await submit({...ref(p), action: 'clarify', text: secret})).status).toBe(400);
+    const pending = await item(submit({...ref(p), action: 'clarify', text: 'What is the query budget?'}));
+    expect((await agent({...p, revision: 1, action: 'revise', question, response: secret})).status).toBe(400);
+    expect(await item(poll(p))).toEqual(pending);
+  });
+
+  it('deduplicates concurrent creates, rejects changed retries and ranks incomplete estimates last', async () => {
+    const key = await bind(), p = {...key, id: randomUUID()};
+    const create = body(p);
+    const responses = await Promise.all([item(agent(create)), item(agent(create))]);
+    expect(responses[0]).toEqual(responses[1]);
+    expect((await agent({...create, question: {...question, title: 'Different question'}})).status).toBe(409);
+    const unknown = await open(key, {options: question.options.map(o => ({...o, confidence: null}))});
+    const split = await open(key, {options: question.options.map(o => ({...o, confidence: 0.5}))});
+    const rows = (await items()).filter(q => q.session_id === key.session_id);
+    expect(rows.map(q => q.id)).toEqual([split.id, p.id, unknown.id]);
+    expect(rows[0].uncertainty).toBe(1);
+    expect(rows[1].uncertainty).toBeCloseTo(0.992774, 5);
+    expect(rows[2].uncertainty).toBeNull();
+    expect(rows.every(q => q.decision === null)).toBe(true);
+  });
+
+  it('round-trips clarification, requires a fresh revision and keeps original evidence for review', async () => {
+    const p = await open(await bind());
+    const text = 'Which limit is safe?', response = 'Limit the fallback to 100 rows.';
+    const pending = await item(submit({...ref(p), action: 'clarify', text}));
+    expect(pending).toMatchObject({state: 'clarification', clarification: text, decision: null});
+    expect(await item(poll(p))).toMatchObject({state: 'clarification', clarification: text, decision: null});
+    expect((await submit(answer(p))).status).toBe(409);
+    const revised = {...question, how: response, recommended_id: 'index'};
+    const update = {...p, revision: 1, action: 'revise', question: revised, response};
+    const next = await item(agent(update));
+    expect(next).toMatchObject({state: 'open', revision: 2, question: revised, decision: null});
+    expect(await item(agent(update))).toEqual(next);
+    expect(next.history).toEqual(expect.arrayContaining([
+      expect.objectContaining({revision: 1, question: expect.objectContaining({how: question.how})}),
+      expect.objectContaining({text}), expect.objectContaining({text: response}),
+    ]));
+    expect((await submit(answer(p))).status).toBe(409);
+    expect((await agent({...update, response: 'Stale correction'})).status).toBe(409);
+    expect((await poll(p)).status).toBe(409);
+    expect(await item(submit(answer(p, 'index', 2)))).toMatchObject({revision: 2, decision: {choice_id: 'index'}});
+  });
+
+  it('elects one reviewer, delivers only to the original run and acknowledges idempotently', async () => {
+    const p = await open(await bind());
+    const results = await Promise.all([submit(answer(p)), submit(answer(p, 'index'), secondTab)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const winner = results[0].ok ? 'bounded' : 'index';
+    const answered = await item(poll(p));
+    expect(answered).toMatchObject({state: 'answered', decision: {choice_id: winner, reason: answer(p).reason}});
+    const consume = {...p, revision: 1, action: 'consume', decision_id: answered.decision!.id};
+    const ack = {...consume, action: 'ack'};
+    expect((await agent(ack)).status).toBe(409);
+    expect((await agent({...consume, decision_id: randomUUID()})).status).toBe(409);
+    expect([403, 404, 409]).toContain((await agent(consume, otherDevice)).status);
+    expect([403, 404, 409]).toContain((await agent({...consume, run_id: randomUUID()})).status);
+    const claim = await item(agent(consume));
+    expect(claim).toMatchObject({state: 'claimed', decision: answered.decision});
+    expect(await item(agent(consume))).toEqual(claim);
+    expect((await agent({...ack, decision_id: randomUUID()})).status).toBe(409);
+    const receipt = await item(agent(ack));
+    expect(receipt).toMatchObject({state: 'consumed', decision: answered.decision});
+    expect(await item(agent(ack))).toEqual(receipt);
+    expect((await agent(consume)).status).toBe(409);
+    expect((await submit(answer(p))).status).toBe(409);
+    expect((await items()).find(q => q.id === p.id)).toEqual(receipt);
+    expect(await db`SELECT id FROM messages WHERE session_id = ${p.session_id}`).toHaveLength(0);
+  });
+
+  it('allows a local handoff or remote choice to win just once, including agents without wait support', async () => {
+    const key = await bind(), p = await open(key);
+    const [local, remote] = await Promise.all([submit({...ref(p), action: 'local'}), submit(answer(p), secondTab)]);
+    expect([local.status, remote.status].sort()).toEqual([200, 409]);
+    const final = await item(poll(p));
+    expect(final.state).toBe(local.ok ? 'local' : 'answered');
+    expect(final.decision?.choice_id ?? null).toBe(local.ok ? null : 'bounded');
+    const unsupported = {...key, id: randomUUID()};
+    expect(await item(agent({...body(unsupported), capabilities: []}))).toMatchObject({state: 'local', decision: null});
+    expect((await submit(answer(unsupported))).status).toBe(409);
+    const basic = {...key, id: randomUUID()};
+    expect(await item(agent({...body(basic), capabilities: ['decision.wait.v1']}))).toMatchObject({can_clarify: false});
+    expect((await submit({...ref(basic), action: 'clarify', text: 'Can you explain?'})).status).toBe(409);
+  });
+
+  it('previews only reviewed defaults and reports races per item, excluding late arrivals and restricted choices', async () => {
+    const key = await bind();
+    const normal = await open(key), changed = await open(key), expired = await open(key);
+    const restricted = await open(key, {impact: 'destructive'}), security = await open(key, {impact: 'security'});
+    const none = await open(key, {recommended_id: null}), pending = await open(key), answered = await open(key);
+    await item(submit({...ref(pending), action: 'clarify', text: 'What about retention?'}));
+    await item(submit(answer(answered, 'index')));
+    const selected = [normal, changed, expired, restricted, security, none, pending, answered];
+    const selection = selected.map(p => ref(p));
+    const preview = await success<Preview>(submit({action: 'preview', items: selection}));
+    expect(preview.eligible).toHaveLength(3);
+    expect(preview.eligible).toEqual(expect.arrayContaining(
+      [normal, changed, expired].map(p => ({...ref(p), choice_id: 'bounded'}))
+    ));
+    expect(preview.skipped.map(s => s.id).sort()).toEqual([restricted, security, none, pending, answered].map(p => p.id).sort());
+    expect((await item(poll(normal))).decision).toBeNull();
+
+    const late = await open(key);
+    const confirm = {action: 'confirm', preview_id: preview.preview_id, items: preview.eligible};
+    expect((await submit({...confirm, items: [...confirm.items, {...ref(late), choice_id: 'bounded'}]})).status).toBe(409);
+    expect((await submit({...confirm, items: confirm.items.map(row => ({...row, choice_id: 'index'}))})).status).toBe(409);
+    expect([403, 404, 409]).toContain((await submit(confirm, stranger)).status);
+    expect((await item(poll(normal))).decision).toBeNull();
+
+    await item(submit({...ref(changed), action: 'clarify', text: 'Please check the latest migration.'}, secondTab));
+    await item(agent({...changed, revision: 1, action: 'revise', question, response: 'Checked the new migration.'}));
+    await db`UPDATE approval_questions SET expires_at = now() - interval '1 minute' WHERE id = ${expired.id}`;
+    const result = await success<{accepted: string[]; skipped: Preview['skipped']}>(submit(confirm));
+    expect(result.accepted).toEqual([normal.id]);
+    expect(result.skipped.map(s => s.id).sort()).toEqual([changed.id, expired.id].sort());
+    expect((await submit(confirm)).status).toBe(409);
+    const rows = await items();
+    const lookup = (p: Prompt) => rows.find(q => q.id === p.id);
+    expect(lookup(normal)).toMatchObject({state: 'answered', decision: {choice_id: 'bounded'}});
+    expect(lookup(answered)?.decision?.choice_id).toBe('index');
+    expect(lookup(expired)?.state).toBe('expired');
+    expect(lookup(changed)?.revision).toBe(2);
+    for (const p of [late, changed, restricted, security, none, pending, expired]) expect(lookup(p)?.decision).toBeNull();
+    expect((await submit(answer(expired))).status).toBe(409);
+  });
+
+  it('rejects expired previews and duplicate item lists, and rechecks session authority at confirmation', async () => {
+    const a = await open(await bind()), b = await open(await bind());
+    const review = {action: 'preview', items: [ref(a), ref(b)]};
+    expect((await submit({action: 'preview', items: [ref(a), ref(a)]})).status).toBe(400);
+    const preview = await success<Preview>(submit(review));
+    await db`UPDATE approval_previews SET expires_at = now() - interval '1 minute' WHERE id = ${preview.preview_id}`;
+    expect((await submit({action: 'confirm', preview_id: preview.preview_id, items: preview.eligible})).status).toBe(409);
+    const next = await success<Preview>(submit(review));
+    await db`UPDATE sessions SET archived = true WHERE id = ${b.session_id}`;
+    const confirmed = await success<{accepted: string[]; skipped: Preview['skipped']}>(
+      submit({action: 'confirm', preview_id: next.preview_id, items: next.eligible})
+    );
+    expect(confirmed.accepted).toEqual([a.id]);
+    expect(confirmed.skipped.map(row => row.id)).toEqual([b.id]);
+    expect(await db`SELECT decision FROM approval_questions WHERE id = ${b.id}`).toMatchObject([{decision: null}]);
+  });
+
+  it('fences an answered question when the session moves away and back, even with the old lease', async () => {
+    const p = await open(await bind()), destination = await bind();
+    const decision = (await item(submit(answer(p)))).decision!;
+    await db`UPDATE sessions SET task_id = ${destination.task_id} WHERE id = ${p.session_id}`;
+    await db`UPDATE sessions SET task_id = ${p.task_id} WHERE id = ${p.session_id}`;
+    const result = await agent({...p, action: 'consume', revision: 1, decision_id: decision.id});
+    expect([403, 404, 409]).toContain(result.status);
+    expect(await db`SELECT state FROM approval_questions WHERE id = ${p.id}`).toMatchObject([{state: 'cancelled'}]);
+  });
+
+  it('permits just one confirmation of a preview when two tabs race', async () => {
+    const key = await bind();
+    const a = await open(key), b = await open(key);
+    const selected = [ref(a), ref(b)];
+    const preview = await success<Preview>(submit({action: 'preview', items: selected}));
+    const confirm = {action: 'confirm', preview_id: preview.preview_id, items: preview.eligible};
+    const attempts = await Promise.all([submit(confirm), submit(confirm, secondTab)]);
+    expect(attempts.map(r => r.status).sort()).toEqual([200, 409]);
+    for (const p of [a, b]) {
+      const row = await item(poll(p));
+      expect(row.decision?.choice_id).toBe(question.recommended_id);
+      expect(row.history.filter(h => h.action === 'bulk_answer')).toHaveLength(1);
+    }
+  });
+
+  it('does not let a new grant for the same session revive an earlier decision', async () => {
+    const p = await open(await bind());
+    const decision = (await item(submit(answer(p)))).decision!;
+    await db`DELETE FROM connection_sessions WHERE instance_id = 'desktop' AND session_id = ${p.session_id}`;
+    await db`INSERT INTO connection_sessions (instance_id, session_id, purpose, local_key)
+      SELECT 'desktop', id, 'upload', external_key FROM sessions WHERE id = ${p.session_id}`;
+    const consume = {...p, revision: 1, action: 'consume', decision_id: decision.id};
+    expect((await agent(consume)).status).toBe(403);
+    expect((await items()).find(row => row.id === p.id)?.state).toBe('cancelled');
+  });
+
+  it('blocks old and replacement runs from inheriting an answer after the original lease expires', async () => {
+    const p = await open(await bind());
+    const q = await open(p);
+    const decision = (await item(submit(answer(p)))).decision!;
+    await db`UPDATE session_writer_locks SET expires_at = clock_timestamp() - interval '1 minute' WHERE session_id = ${p.session_id}`;
+    expect((await items()).find(row => row.id === q.id)?.state).toBe('offline');
+    expect((await poll(p)).status).toBe(409);
+    expect((await submit(answer(q))).status).toBe(409);
+    const successor = {native_id: p.native_id, run_id: randomUUID()};
+    expect((await lifecycle.POST(request('plugin/lifecycle', token, {...successor, action: 'start'}))).status).toBe(200);
+    for (const run_id of [p.run_id, successor.run_id]) {
+      const result = await agent({...p, run_id, action: 'consume', revision: 1, decision_id: decision.id});
+      expect([403, 404, 409]).toContain(result.status);
+    }
+  });
+
+  it('rechecks revocation and the specific upload grant even after the owner has answered', async () => {
+    for (const id of ['revoked', 'unlinked', 'paused']) {
+      const secret = credential();
+      await device(id, secret);
+      const key = await bind(secret);
+      const p = await open(key, {}, secret), q = await open(key, {}, secret);
+      const decision = (await item(submit(answer(p)))).decision!;
+      if (id === 'revoked') await db`UPDATE plugin_instances SET revoked = true WHERE id = ${id}`;
+      if (id === 'unlinked') await db`DELETE FROM connection_sessions WHERE instance_id = ${id} AND session_id = ${p.session_id}`;
+      if (id === 'paused') await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":false}' WHERE id = ${id}`;
+      const denied = await agent({...p, action: 'consume', revision: 1, decision_id: decision.id}, secret);
+      expect(id === 'revoked' ? [401] : [403, 404, 409]).toContain(denied.status);
+      expect([403, 404, 409]).toContain((await submit(answer(q))).status);
+      expect(await db`SELECT decision FROM approval_questions WHERE id = ${q.id}`).toMatchObject([{decision: null}]);
+    }
+  });
+
+  it('keeps the writer independent when Approval is disabled and enables explicit cancellation', async () => {
+    const p = await open(await bind());
+    vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
+    try {
+      expect(await success(inbox())).toMatchObject({items: [], component: {enabled: false, fallback: 'local'}});
+      expect((await poll(p)).status).toBe(503);
+      expect((await submit(answer(p))).status).toBe(503);
+      const heartbeat = {native_id: p.native_id, run_id: p.run_id, action: 'heartbeat'};
+      expect((await lifecycle.POST(request('plugin/lifecycle', token, heartbeat))).status).toBe(200);
+    } finally { vi.stubEnv('PCP_APPROVAL_ENABLED', 'true'); }
+    expect((await item(poll(p))).decision).toBeNull();
+    expect(await item(agent({...p, action: 'cancel', revision: 1}))).toMatchObject({state: 'cancelled', decision: null});
+    expect((await submit(answer(p))).status).toBe(409);
+  });
+
+  it('replays the migration without changing a live decision, binding, or recorded message', async () => {
+    const key = await bind();
+    const sync = await import('../src/app/api/v1/plugin/sync/route');
+    const message = {external_id: 'fixture', role: 'assistant', content: 'Checking query limits.'};
+    const batch = {native_id: key.native_id, run_id: key.run_id, fingerprint: 'a'.repeat(64), messages: [message]};
+    expect((await sync.POST(request('plugin/sync', token, batch))).status).toBe(200);
+    const p = await open(key);
+    const decision = await item(submit(answer(p)));
+    const before = await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`;
+    expect(before).toHaveLength(1);
+    const migration = readFileSync('drizzle/043_approval.sql', 'utf8');
+    await db.unsafe(migration);
+    await db.unsafe(migration);
+    expect(await item(poll(p))).toEqual(decision);
+    expect(await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`).toEqual(before);
+    expect(await db`SELECT version FROM schema_migrations WHERE version = '043_approval'`).toHaveLength(1);
+  });
+
+  it('queues one private alert per subscribed device, skips revoked access and preserves open questions on delivery failure', async () => {
+    const {encryptBarkKey} = await import('../src/lib/bark');
+    const {dispatchNotifications} = await import('../src/lib/notification-dispatch');
+    const key = await bind();
+    for (const [id, user] of [['phone', 'owner'], ['tablet', 'owner'], ['other', 'other']]) {
+      const encrypted = encryptBarkKey(id, user);
+      await db`INSERT INTO notification_settings (id, user_id, bark_key, subscriptions)
+        VALUES (${id}, ${user}, ${encrypted}, ARRAY['approval.requested'])`;
+    }
+    const p = {...key, id: randomUUID()};
+    const create = body(p);
+    await Promise.all([item(agent(create)), item(agent(create))]);
+    const pending = await db`SELECT user_id, device_id, event_id, fields FROM notification_deliveries
+      WHERE kind = 'approval.requested' AND object_id = ${p.id} ORDER BY device_id`;
+    expect(pending.map(row => row.device_id)).toEqual(['phone', 'tablet']);
+    expect(pending.every(row => row.user_id === 'owner' && row.fields.length === 0)).toBe(true);
+    expect(new Set(pending.map(row => row.event_id)).size).toBe(1);
+    const sent: string[] = [];
+    await dispatchNotifications(async (device, title, message) => {
+      sent.push(title + ' ' + message);
+      return device === 'phone' ? 'sent' : 'retry';
+    });
+    expect(sent).toHaveLength(2);
+    for (const notification of sent) {
+      expect(notification).toContain('https://pcp.test/approvals?id=' + p.id);
+      for (const privateField of [question.title, question.why, question.context, p.session_id, p.native_id]) {
+        expect(notification).not.toContain(privateField);
+      }
+    }
+    expect(await item(poll(p))).toMatchObject({state: 'open', decision: null});
+    await db`UPDATE notification_deliveries SET available_at = now() WHERE object_id = ${p.id}`;
+    await db`UPDATE sessions SET archived = true WHERE id = ${p.session_id}`;
+    await dispatchNotifications(async (_device, _title, message) => { sent.push(message); return 'sent'; });
+    expect(sent).toHaveLength(2);
+    expect(await db`SELECT id FROM notification_deliveries WHERE object_id = ${p.id}`).toHaveLength(0);
+  });
+});

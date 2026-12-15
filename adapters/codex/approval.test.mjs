@@ -1,0 +1,322 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { waitForApproval } from './lib/approval.mjs';
+
+const secret = 'pcpi_' + 'a'.repeat(64);
+const save = (path, data) => writeFile(path, JSON.stringify(data), { mode: 0o600 });
+const read = async path => JSON.parse(await readFile(path, 'utf8'));
+const response = (data, status = 200) => Response.json(data, { status });
+
+async function fixture(t, baseUrl = 'https://pcp.example') {
+  const root = await mkdtemp(join(tmpdir(), 'pcp-approval-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const now = Date.now();
+  const native = randomUUID();
+  const id = randomUUID();
+  const run_id = randomUUID();
+  const device_id = 'test-device';
+  const settings = { instance_id: 'fixture', device_id, config: { sync_enabled: true } };
+  const configFile = join(root, 'instance.json');
+  const statePath = join(root, 'lifecycle', native + '.json');
+  const state = { instanceId: settings.instance_id, baseUrl, status: 'active',
+    taskId: 'tsk_one', remoteId: 'ses_one', runId: run_id, externalKey: device_id + ':codex:' + native };
+  await mkdir(join(root, 'lifecycle'));
+  await save(configFile, { baseUrl, stateDir: root, token: secret });
+  await save(join(root, 'settings.json'), settings);
+  await save(statePath, state);
+  const ask = { id, expires_at: new Date(now + 120000).toISOString(), question: {
+    title: 'Which implementation?', where: 'Results panel', why: 'Ordering determines pagination.',
+    how: 'Compare query plans.', context: 'Keyword search.', impact: 'normal', urgency: 'normal',
+    options: [{ id: 'pg', label: 'Postgres', advantage: 'Built in', drawback: 'Less ranking' },
+      { id: 'idx', label: 'Index', advantage: 'Fast', drawback: 'Cost' }], recommended_id: 'pg',
+  } };
+  const path = join(root, 'ask.json');
+  const revisePath = join(root, 'revise.json');
+  await save(path, ask);
+  const revise = { id, revision: 1, response: 'We can build it incrementally.',
+    question: { ...ask.question, title: 'How should we implement pagination first?' } };
+  await save(revisePath, revise);
+  const item = { ...ask, revision: 1, native_id: native, device_id, agent: 'codex', project_id: null,
+    run_id, session_id: state.remoteId, task_id: state.taskId, state: 'open', decision: null, clarification: null };
+  const decision = { id: randomUUID(), choice_id: 'idx', reason: 'Ranking matters.', at: new Date(now).toISOString() };
+  const calls = [];
+  const progress = [];
+  const f = { root, state, statePath, configFile, settings, now, native, id, item, decision, ask, path, revise, revisePath, calls, progress,
+    wait: ['wait', '--file', path], retry: ['wait', '--id', id], update: ['revise', '--file', revisePath],
+    receipt: join(root, 'approvals', id + '.json') };
+  f.reply = body => {
+    switch (body.action) {
+      case 'heartbeat': return { session_id: state.remoteId, task_id: state.taskId, external_key: state.externalKey,
+        lease: { run_id, expires_at: new Date(f.now + 65000).toISOString() } };
+      case 'create': item.question = body.question; break;
+      case 'revise': Object.assign(item, { revision: body.revision + 1, question: body.question, state: 'open', clarification: null }); break;
+      case 'poll': Object.assign(item, { state: 'answered', decision }); break;
+      case 'consume': item.state = 'claimed'; break;
+      case 'ack': item.state = 'consumed'; break;
+      case 'cancel': item.state = 'cancelled'; break;
+      default: throw new Error('Fixture cannot reply: PCP Approval / route - unknown action');
+    }
+    return { item };
+  };
+  f.run = (args, handle, sleep = async ms => { f.now += ms; }) => waitForApproval(args, {
+    native, configFile, sleep, now: () => f.now, progress: event => progress.push(event),
+    request: async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, init, body });
+      const override = await handle?.(body);
+      return override ?? response(f.reply(body));
+    },
+  });
+  f.actions = () => calls.map(c => c.body.action);
+  return f;
+}
+
+test('explicit waiter heartbeats the active run without starting one, then emits the chosen option once', async t => {
+  const f = await fixture(t);
+  let polls = 0;
+  const result = await f.run(f.wait, body => {
+    if (body.action === 'poll' && ++polls <= 6) return response({ item: f.item });
+  });
+  assert.deepEqual(result, { id: f.id, revision: 1, event: 'decision', decision_id: f.decision.id,
+    choice_id: 'idx', reason: f.decision.reason });
+  assert.deepEqual(f.actions().filter(action => action !== 'poll'), ['heartbeat', 'create', 'heartbeat', 'consume', 'ack']);
+  assert.equal(f.progress.length, 2);
+  assert.deepEqual(f.calls[1].body.capabilities, ['decision.wait.v1', 'decision.clarify.v1']);
+  for (const { url, init, body } of f.calls) {
+    assert.equal(url, 'https://pcp.example/api/v1/plugin/' + (body.action === 'heartbeat' ? 'lifecycle' : 'approvals'));
+    assert.equal(init.method, 'POST');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.authorization, 'Bearer ' + secret);
+    assert.equal(body.native_id, f.native);
+    assert.equal(body.run_id, f.state.runId);
+    if (body.action !== 'heartbeat') {
+      assert.equal(body.task_id, f.state.taskId);
+      assert.equal(body.session_id, f.state.remoteId);
+      assert.equal(body.id, f.id);
+    }
+    if (['consume', 'ack'].includes(body.action)) assert.equal(body.decision_id, f.decision.id);
+  }
+  const previous = f.calls.length;
+  const retry = await f.run(f.retry);
+  assert.deepEqual(retry, { event: 'reconcile', id: f.id, revision: 1, decision_id: f.decision.id });
+  assert.equal(f.calls.length, previous);
+  const persisted = JSON.stringify([await read(f.receipt), await read(f.receipt + '.sealed'), f.progress]);
+  for (const value of [secret, f.ask.question.title, f.decision.reason]) assert.equal(persisted.includes(value), false);
+});
+
+test('clarification is data only and a revised answer uses the same request at the next revision', async t => {
+  const f = await fixture(t);
+  const result = await f.run(f.wait, body => {
+    if (body.action === 'poll') {
+      return response({ item: { ...f.item, state: 'clarification', clarification: 'What about ' + secret + '?' } });
+    }
+  });
+  assert.equal(result.event, 'clarification');
+  assert.ok(!result.text.includes(secret));
+  assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll']);
+  const updated = await f.run(f.update);
+  assert.equal(updated.revision, 2);
+  assert.equal(updated.event, 'decision');
+  assert.equal(f.calls.find(c => c.body.action === 'revise').body.response, f.revise.response);
+  assert.deepEqual(f.calls.slice(-3).map(c => c.body.revision), [2, 2, 2]);
+});
+
+test('after losing responses retries use identical request IDs, question digests and decision IDs', async t => {
+  for (const phase of ['create', 'consume', 'ack']) {
+    const f = await fixture(t);
+    await assert.rejects(f.run(f.wait, body => {
+      if (body.action === phase) {
+        f.reply(body);
+        throw new TypeError('Lost network response');
+      }
+    }), /NETWORK_OR_RESPONSE_FAILURE/);
+    const attempts = f.calls.filter(c => c.body.action === phase);
+    assert.equal(attempts.length, 3);
+    assert.ok(attempts.every(c => c.init.body === attempts[0].init.body));
+    if (phase === 'create') await assert.rejects(f.run(f.retry), /RETRY_ORIGINAL_FILE/);
+    const resumed = await f.run(phase === 'create' ? f.wait : f.retry);
+    assert.equal(resumed.event, 'decision');
+    assert.equal(resumed.decision_id, f.decision.id);
+    assert.equal(f.calls.filter(c => c.body.action === phase).at(-1).init.body, attempts[0].init.body);
+    assert.equal((await f.run(f.retry)).event, 'reconcile');
+  }
+});
+
+test('a concurrent winner on a rejected revision remains available on the original revision', async t => {
+  const f = await fixture(t);
+  await f.run(f.wait, body => body.action === 'poll' ?
+    response({ item: { ...f.item, state: 'clarification', clarification: 'Why?' } }) : undefined);
+  await assert.rejects(f.run(f.update, body => body.action === 'revise' ? response({}, 409) : undefined), /REVISE_HTTP_409/);
+  const result = await f.run(f.retry);
+  assert.equal(result.revision, 1);
+  assert.equal(result.event, 'decision');
+});
+
+test('reposting an interrupted clarification response preserves its revision and content', async t => {
+  const f = await fixture(t);
+  await f.run(f.wait, body => body.action === 'poll' ?
+    response({ item: { ...f.item, state: 'clarification', clarification: 'Why?' } }) : undefined);
+  await assert.rejects(f.run(f.update, body => {
+    if (body.action === 'revise') {
+      f.reply(body);
+      return response({}, 503);
+    }
+  }), /REVISE_HTTP_503/);
+  assert.equal((await read(f.receipt)).revision, 1);
+  const result = await f.run(f.update);
+  assert.equal(result.revision, 2);
+  const replies = f.calls.filter(c => c.body.action === 'revise');
+  assert.equal(replies.length, 4);
+  assert.ok(replies.every(reply => reply.init.body === replies[0].init.body));
+});
+
+test('a recovered journal cannot emit an existing sealed answer or a foreign remote claim', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.run(f.wait, body => body.action === 'poll' ?
+    response({ item: { ...f.item, state: 'claimed', decision: f.decision } }) : undefined), /RECONCILE_LOCALLY/);
+  assert.ok(!f.actions().includes('ack'));
+  await save(f.receipt + '.sealed', { id: f.id, decision_id: f.decision.id });
+  await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  assert.equal((await read(f.receipt + '.sealed')).decision_id, f.decision.id);
+});
+
+test('an identical UUID on a changed question fails before transmitting another create', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.run(f.wait, body => body.action === 'create' ?
+    response({ code: 'LOCAL_ACTION_REQUIRED' }, 503) : undefined), /LOCAL_ACTION_REQUIRED/);
+  await save(f.path, { ...f.ask, question: f.revise.question });
+  await assert.rejects(f.run(f.wait), /REQUEST_CONTENT_CHANGED/);
+  assert.deepEqual(f.actions(), ['heartbeat', 'create']);
+});
+
+test('credential rotation and historical mixed-case native identity survive the same run', async t => {
+  const f = await fixture(t);
+  f.item.native_id = f.native.toUpperCase();
+  f.state.externalKey = f.item.device_id + ':codex:' + f.item.native_id;
+  await save(f.statePath, f.state);
+  const rotated = 'pcpi_' + 'b'.repeat(64);
+  const result = await f.run(f.wait, async body => {
+    if (body.action === 'create') await save(f.configFile, { ...await read(f.configFile), token: rotated });
+  });
+  assert.equal(result.event, 'decision');
+  assert.equal(f.calls[2].init.headers.authorization, 'Bearer ' + rotated);
+});
+
+test('replies for a different binding, question, option, revision or expiry never release a choice', async t => {
+  const f = await fixture(t);
+  for (const patch of [{ native_id: randomUUID() }, { task_id: 'tsk_else' }, { session_id: 'ses_else' },
+    { run_id: randomUUID() }, { project_id: 'prj_new' }, { device_id: 'other' }, { agent: 'other' },
+    { revision: 3 }, { expires_at: new Date(f.now + 1000).toISOString() }, { id: randomUUID() },
+    { question: f.revise.question }, { decision: { ...f.decision, choice_id: 'invalid' } }]) {
+    await assert.rejects(f.run(f.wait, body => body.action === 'poll' ?
+      response({ item: { ...f.item, state: 'answered', decision: f.decision, ...patch } }) : undefined),
+    /STALE_OR_MISBOUND_REPLY|QUESTION_CHANGED|INCONSISTENT_DECISION/);
+  }
+  assert.ok(!f.actions().includes('consume'));
+  await assert.rejects(f.run(f.retry, body => body.action === 'consume' ?
+    response({ item: { ...f.item, state: 'claimed', decision: { ...f.decision, id: randomUUID() } } }) : undefined),
+  /DECISION_CHANGED/);
+  assert.ok(!f.actions().includes('ack'));
+});
+
+test('revoked, expired or changed writer authority cannot be reacquired by waiting', async t => {
+  for (const status of [401, 403, 409]) {
+    const f = await fixture(t);
+    await assert.rejects(f.run(f.wait, () => response({ code: secret }, status)), new RegExp('HEARTBEAT_HTTP_' + status));
+    assert.deepEqual(f.actions(), ['heartbeat']);
+  }
+  const f = await fixture(t);
+  await assert.rejects(f.run(f.wait, async body => {
+    if (body.action === 'poll') await save(f.statePath, { ...f.state, runId: randomUUID() });
+  }), /BINDING_CHANGED/);
+  await assert.rejects(f.run(f.retry), /DIFFERENT_RUN/);
+  assert.ok(!f.actions().includes('consume'));
+  const expiring = await fixture(t);
+  await assert.rejects(expiring.run(expiring.wait, body => {
+    if (body.action === 'ack') expiring.now += 150000;
+  }), /QUESTION_EXPIRED/);
+});
+
+test('local fallback, offline expiry and cancellation do not select a default', async t => {
+  const f = await fixture(t);
+  for (const state of ['local', 'offline', 'cancelled', 'expired']) {
+    const result = await f.run(f.wait, body => body.action === 'poll' ? response({ item: { ...f.item, state } }) : undefined);
+    assert.equal(result.event, 'local_action_required');
+    assert.equal(result.cause, state);
+    assert.equal(result.choice_id, undefined);
+  }
+  const cancel = ['cancel', '--id', f.id, '--revision'];
+  await assert.rejects(f.run([...cancel, '2']), /STALE_CANCELLATION/);
+  assert.equal((await f.run([...cancel, '1'])).event, 'cancelled');
+  assert.ok(!f.actions().includes('consume'));
+  await assert.rejects(f.run(f.retry), /REQUEST_CLOSED/);
+});
+
+test('only the existing local request can resume and concurrent waiters cannot claim it', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.run(f.retry), /NO_LOCAL_REQUEST/);
+  let release;
+  let notify;
+  const started = new Promise(resolve => { notify = resolve; });
+  const pending = f.run(f.wait, async body => {
+    if (body.action === 'create') await new Promise(resolve => { release = resolve; notify(); });
+  });
+  await started;
+  try {
+    await assert.rejects(f.run(f.wait), /ALREADY_WAITING/);
+  } finally {
+    release();
+  }
+  assert.equal((await pending).event, 'decision');
+  assert.equal(f.actions().filter(a => a === 'ack').length, 1);
+});
+
+test('reject secrets, input fields outside the question, and arbitrary lifecycle IDs before connecting', async t => {
+  const f = await fixture(t);
+  for (const patch of [{ title: secret }, { evidence: ['Authorization: Bearer ' + secret] },
+    { title: 'pcpb_' + 'b'.repeat(64) }, { title: 'c'.repeat(64) },
+    { topic_id: 'hidden' }, { options: f.ask.question.options.slice(0, 1) }, { recommended_id: 'none' }]) {
+    await save(f.path, { ...f.ask, question: { ...f.ask.question, ...patch } });
+    await assert.rejects(f.run(f.wait), /REDACT|UNEXPECTED_FIELDS|INVALID_OPTION_COUNT|UNKNOWN_RECOMMENDATION/);
+  }
+  await assert.rejects(f.run(['wait', '--id', '../other']), /EXPECTED_REQUEST_UUID/);
+  await assert.rejects(f.run(['wait', '--file', f.path, '--native', randomUUID()]), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
+  await save(f.path, f.ask);
+  await save(join(f.root, 'settings.json'), { ...f.settings, config: { sync_enabled: false } });
+  await assert.rejects(f.run(f.wait), /SYNC_DISABLED/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('the CLI bridges an explicit local waiter to a mock HTTP peer without printing credentials', async t => {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const f = await fixture(t, 'http://127.0.0.1:' + server.address().port);
+  server.on('request', async (req, res) => {
+    let data = '';
+    for await (const part of req) data += part;
+    const body = JSON.parse(data);
+    f.calls.push({ body });
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(f.reply(body)));
+  });
+  const cli = fileURLToPath(new URL('./bin/pcp-approval.mjs', import.meta.url));
+  const options = { env: { ...process.env, CODEX_THREAD_ID: f.native, PCP_INSTANCE_CONFIG: f.configFile }, timeout: 15000 };
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli, ...f.wait], options);
+  assert.equal(JSON.parse(stdout).event, 'decision');
+  assert.equal(JSON.parse(stderr.trim()).event, 'waiting');
+  assert.ok(!(stdout + stderr).includes(secret));
+  await assert.rejects(promisify(execFile)(process.execPath, [cli, ...f.retry], options),
+    error => error.code === 2 && JSON.parse(error.stdout).event === 'reconcile');
+  assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll', 'consume', 'ack']);
+});

@@ -1,0 +1,133 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { QuestionDetail } from '../src/components/approvals/question';
+import type { ApprovalItem } from '../src/lib/approval/contract';
+import { checkReview, filterQuestions, type Review } from '../src/components/approvals/inbox';
+
+const created = '2030-01-01T00:00:00Z';
+const later = '2030-01-01T01:00:00Z';
+
+function item(id: string, changes: Partial<ApprovalItem> = {}): ApprovalItem {
+  return {
+    id, revision: 2, task_id: 'task', project_id: null, session_id: 'session', agent: 'codex',
+    native_id: 'native', run_id: 'run', device_id: 'laptop', state: 'open', expires_at: later,
+    created_at: created, updated_at: created, clarification: null, decision: null,
+    history: [], uncertainty: 1, can_clarify: true, can_local: true,
+    question: {
+      title: 'Which search strategy?', where: 'Search', how: 'Compare queries', why: 'Time budget',
+      context: 'Search a small database', impact: 'normal', urgency: 'normal', recommended_id: 'query',
+      options: [
+        { id: 'query', label: 'SQL', advantage: 'Fast rollout', drawback: 'Limited recall', confidence: 0.5 },
+        { id: 'index', label: 'Index', advantage: 'Ranked results', drawback: 'Migration', confidence: 0.5 },
+      ],
+    },
+    ...changes,
+  };
+}
+
+describe('Approval inbox', () => {
+  it('orders uncertainty first, then age and ID, with unscored after a scored zero', () => {
+    const questions = [item('z', { uncertainty: null }), item('x', { uncertainty: 0 }),
+      item('b'), item('a'), item('latest', { created_at: later })];
+    const sorted = filterQuestions(questions, 'inbox', 'all', '');
+    expect(sorted.map(q => q.id)).toEqual(['a', 'b', 'latest', 'x', 'z']);
+    expect(questions[0].id).toBe('z');
+    expect(filterQuestions(questions, 'inbox', 'unscored', '')).toEqual([questions[0]]);
+  });
+
+  it('keeps unanswered and unacknowledged questions active, and recent closed decisions in history', () => {
+    const rows = [item('open'), item('pending', { state: 'clarification' }), item('paused', { state: 'offline' }),
+      item('saved', { state: 'answered' }), item('claimed', { state: 'claimed' }), item('done', { state: 'consumed' }),
+      item('local', { state: 'local', updated_at: later }), item('expired', { state: 'expired' }), item('cancel', { state: 'cancelled' })];
+    expect(filterQuestions(rows, 'inbox', 'all', '').map(q => q.id)).toEqual(['claimed', 'open', 'paused', 'pending', 'saved']);
+    expect(filterQuestions(rows, 'inbox', 'open', '')).toEqual([rows[0]]);
+    expect(filterQuestions(rows, 'history', 'all', '').map(q => q.id)).toEqual(['local', 'cancel', 'done', 'expired']);
+  });
+
+  it('intersects search, device, task, impact and urgency with the review scope', () => {
+    const restricted = item('restricted');
+    restricted.question.impact = 'security';
+    const urgent = item('urgent', { device_id: 'workstation', task_id: 'tsk_other' });
+    urgent.question.urgency = 'urgent';
+    const rows = [restricted, urgent];
+    expect(filterQuestions(rows, 'inbox', 'urgent', '  WORKStaTION ')).toEqual([urgent]);
+    expect(filterQuestions(rows, 'inbox', 'restricted', 'search')).toEqual([restricted]);
+    expect(filterQuestions(rows, 'inbox', 'restricted', 'tsk_other')).toEqual([]);
+    expect(filterQuestions(rows, 'inbox', 'all', 'tsk_other')).toEqual([urgent]);
+  });
+});
+
+describe('Approval default preview', () => {
+  const eligible = { id: 'a', revision: 2, choice_id: 'query' };
+  const preview: Review = { preview_id: 'preview', expires_at: later, eligible: [eligible],
+    skipped: [{ id: 'b', reason: 'No recommendation' }] };
+  const rows = [item('a'), item('b')];
+
+  it('requires a complete, disjoint partition of the filtered list', () => {
+    expect(checkReview(rows, preview)).toBe(true);
+    expect(checkReview(rows, { ...preview, skipped: [] })).toBe(false);
+    expect(checkReview(rows, { ...preview, eligible: [eligible, eligible] })).toBe(false);
+    expect(checkReview(rows, { ...preview, skipped: [...preview.skipped, { id: 'a', reason: 'Repeated' }] })).toBe(false);
+    expect(checkReview(rows, { ...preview, eligible: [eligible, { ...eligible, id: 'new' }] })).toBe(false);
+  });
+
+  it('rejects stale revisions, changed choices and restricted questions', () => {
+    expect(checkReview(rows, { ...preview, eligible: [{ ...eligible, revision: 3 }] })).toBe(false);
+    expect(checkReview(rows, { ...preview, eligible: [{ ...eligible, choice_id: 'index' }] })).toBe(false);
+    for (const impact of ['security', 'destructive'] as const) {
+      expect(checkReview([item('a', { question: { ...rows[0].question, impact } }), rows[1]], preview)).toBe(false);
+    }
+    expect(checkReview([item('a', { state: 'clarification' }), rows[1]], preview)).toBe(false);
+    expect(checkReview([item('a', { state: 'expired' }), rows[1]], preview)).toBe(false);
+  });
+});
+
+describe('Approval review form', () => {
+  // Vitest uses the classic JSX transform while Next supplies the automatic runtime.
+  beforeAll(() => { vi.stubGlobal('React', React); });
+  afterAll(() => { vi.unstubAllGlobals(); });
+  const render = (question: ApprovalItem) => renderToStaticMarkup(React.createElement(QuestionDetail, {
+    item: question, busy: false, respond: vi.fn(),
+  }));
+
+  it('does not preselect a recommendation and shows trade-offs with estimates', () => {
+    const html = render(item('a'));
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html).not.toContain('checked=');
+    expect(html).toMatch(/<button [^>]*disabled=""[^>]*>[^]*?Submit choice/);
+    for (const text of ['Agent estimate 50%', 'Recommended', 'Limited recall', 'Ranked results',
+      'Ask for clarification', 'Decide locally', 'href="/tasks/task"', 'href="/dashboard?session=session"']) {
+      expect(html).toContain(text);
+    }
+  });
+
+  it('renders untrusted evidence as text and respects adapter capabilities', () => {
+    const q = item('a', { can_clarify: false, uncertainty: null });
+    q.question.evidence = ['<script>unsafe()</script>'];
+    const html = render(q);
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('Ask for clarification');
+    expect(html).toContain('Unscored');
+  });
+
+  it('renders a prior decision without an enabled action or an editable answer', () => {
+    const html = render(item('a', { state: 'consumed', can_local: false,
+      decision: { id: 'answer', choice_id: 'index', at: later, reason: 'Ranking matters' } }));
+    expect(html).toContain('Decision · Index');
+    expect(html).toContain('Ranking matters');
+    expect(html).not.toMatch(/type="radio"|Submit choice|Ask for clarification|Decide locally/);
+  });
+
+  it('distinguishes a client without a waiter from an explicit local fallback', () => {
+    const local = item('a', { state: 'local', can_local: false, can_clarify: false });
+    const html = render(local);
+    expect(html).toContain('Local action required');
+    expect(html).toContain('cannot wait for remote decisions');
+    expect(html).not.toMatch(/type="radio"|Submit choice|Ask for clarification|Decide locally/);
+    const chosen = render({ ...local, history: [{ revision: 2, action: 'local', actor: 'owner', at: later, text: null }] });
+    expect(chosen).toContain('Continue on the original device');
+    expect(chosen).not.toContain('cannot wait for remote decisions');
+  });
+});
