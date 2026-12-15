@@ -1,13 +1,13 @@
 services:
   app:
-    container_name: personal-context-protocol-app-v${PCP_VERSION:-0.4.32}
+    container_name: personal-context-protocol-app-v${PCP_VERSION:-0.4.33}
     mem_limit: 1g
-    image: personal-context-protocol:${PCP_VERSION:-0.4.32}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.33}
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: "${PCP_VERSION:-0.4.32}"
+        APP_VERSION: "${PCP_VERSION:-0.4.33}"
     depends_on:
       db:
         condition: service_healthy
@@ -48,7 +48,7 @@ services:
       # Loopback by default; put a TLS reverse proxy in front for remote use.
       - "${PCP_PORT:-127.0.0.1:3000}:3000"
     labels:
-      org.opencontainers.image.version: ${PCP_VERSION:-0.4.32}
+      org.opencontainers.image.version: ${PCP_VERSION:-0.4.33}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -58,7 +58,7 @@ services:
       start_period: 30s
 
   notification-worker:
-    image: personal-context-protocol:${PCP_VERSION:-0.4.32}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.33}
     command: ["node", "scripts/notification-worker.js"]
     depends_on:
       app:
@@ -104,7 +104,7 @@ services:
         bind: { create_host_path: false }
     restart: unless-stopped
   search-indexer:
-    image: personal-context-protocol:${PCP_VERSION:-0.4.32}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.33}
     command: ["node", "search/indexer.js"]
     networks: [default, search]
     mem_limit: 512m
@@ -125,8 +125,8 @@ services:
   # profile (deploy.sh enables it when the secrets directory exists).
   broker:
     profiles: ["broker"]
-    container_name: personal-context-protocol-broker-v${PCP_VERSION:-0.4.32}
-    image: personal-context-protocol:${PCP_VERSION:-0.4.32}
+    container_name: personal-context-protocol-broker-v${PCP_VERSION:-0.4.33}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.33}
     command: ["node", "broker/server.js"]
     network_mode: host
     mem_limit: 128m
@@ -149,7 +149,7 @@ services:
         bind:
           create_host_path: false
     labels:
-      org.opencontainers.image.version: ${PCP_VERSION:-0.4.32}
+      org.opencontainers.image.version: ${PCP_VERSION:-0.4.33}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:'+(process.env.PCP_BROKER_PORT||3101)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -159,7 +159,7 @@ services:
       start_period: 10s
 
   db:
-    container_name: personal-context-protocol-db-v${PCP_VERSION:-0.4.32}
+    container_name: personal-context-protocol-db-v${PCP_VERSION:-0.4.33}
     mem_limit: 512m
     image: postgres:16-alpine
     environment:
@@ -184,7 +184,7 @@ services:
       retries: 10
       start_period: 10s
     labels:
-      org.opencontainers.image.version: ${PCP_VERSION:-0.4.32}
+      org.opencontainers.image.version: ${PCP_VERSION:-0.4.33}
     restart: unless-stopped
 
 networks:

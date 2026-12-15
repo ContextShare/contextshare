@@ -817,3 +817,13 @@ Append what this round actually did below:
 - The Jenkins workflow checks an isolated restore and Chromium with the
   actual command and fixture credentials. A live device trial still needs a
   release decision and a second device.
+
+### December 15, 2026 — Approvals first (0.4.33)
+
+- Preserved the ContextShare home icon and the core links on the right.
+  Approvals is the first signed-in destination after the logo. Other
+  components open from the grid beside search.
+- Jenkins checks the label, link order, keyboard focus and hit targets at
+  six widths. The phone reviewer opens the inbox from the navbar to answer
+  the packaged waiter's question. The Codex 0.4.12 candidate includes the
+  opt-in `pcp-approval` skill. Its release remains separate.
