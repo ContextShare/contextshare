@@ -807,3 +807,13 @@ Append what this round actually did below:
   favicon metadata, and anonymous SVG and PNG responses in the local build.
 - All 570 tests with disposable PostgreSQL, typecheck and production build
   passed. Checked passive app and CLI payloads with mock Bark delivery.
+
+### December 15, 2026 - Approval pilot (0.4.31)
+
+- Added the authenticated inbox, versioned questions, owner-only responses,
+  reviewed defaults and the Codex waiter. Core hosts the in-process pilot.
+- Initial checks passed for 17 database scenarios, nine UI cases and
+  14 adapter tests. The database fixture used disposable PostgreSQL.
+- The Jenkins workflow checks an isolated restore and Chromium with the
+  actual command and fixture credentials. A live device trial still needs a
+  release decision and a second device.

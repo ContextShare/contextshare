@@ -194,3 +194,23 @@ in backups with the PostgreSQL dump. `PCP_BLOB_HOST_DIR` and
 `PCP_ADAPTER_CONFIG_HOST_DIR` override the host paths. Compose refuses missing
 bind paths. Optional nginx configuration is `deploy/nginx/pcp.conf`; it does
 not enable public caching of private images.
+
+## Approval pilot gates
+
+Changes to the in-process Approval pilot travel through this repository's
+Pipeline from SCM. Check the checkout line for the remote SHA and GitHub
+push cause count. Use the test-only trailer for the pilot. This runs the
+full app build with the Jenkins worker's existing bounds, the documentation
+build with warnings as errors, fresh PostgreSQL tests, all adapter suites,
+the Approval browser workflow and storage guard tests. Do not run a
+second deployment job for the same writer.
+
+The Approval stage uses private test networking, randomly generated fixture
+identities and no published ports. It restores the pre-043 database from
+a synthetic dump, checks the original session and task after two migration
+passes, starts the built app and drives the waiter and Chromium. The worker
+needs the Git history through `629dc22`, the Playwright 1.58.2 image, npm
+and access to the Python package index for the separate documentation stage.
+Temporary containers, the private network and the test image tag are removed
+on exit. The CI interaction uses a test device. Complete a live second-device
+trial separately before claiming that a real coding thread resumed.

@@ -25,6 +25,7 @@ pipeline {
         script {
           def revision = checkout scm
           env.GIT_COMMIT = revision.GIT_COMMIT
+          echo "SCM revision ${env.GIT_COMMIT}, GitHub push causes: ${currentBuild.getBuildCauses('com.cloudbees.jenkins.GitHubPushCause').size()}"
           // The tip commit can request full CI without touching the running stack.
           env.TEST_ONLY = sh(script: 'git show -s --format="%(trailers:key=PCP-Test-Only,valueonly)" HEAD', returnStdout: true).trim().equalsIgnoreCase('true') ? 'true' : 'false'
         }
@@ -36,11 +37,20 @@ pipeline {
     stage('Build, typecheck and test') {
       steps { sh 'bash deploy/jenkins/build_test.sh "$WORKSPACE/$DEPLOY_ENV"' }
     }
+    stage('Documentation checks') {
+      steps {
+        sh '''timeout 8m docker run --rm --cpus=2 --memory=1g -v "$PWD/docs:/source:ro" -v "$PWD/VERSION:/tmp/VERSION:ro" python:3.12-slim \
+          sh -ec 'cp -R /source /tmp/docs && cd /tmp/docs && pip install -q --disable-pip-version-check -r requirements.txt && sphinx-build -q -W --keep-going -b html . /tmp/html' '''
+      }
+    }
     stage('Database tests') {
       steps { sh 'timeout 15m bash deploy/jenkins/db_test.sh' }
     }
     stage('Plugin tests') {
       steps { sh 'timeout 10m bash deploy/jenkins/adapters_test.sh' }
+    }
+    stage('Approval restore and browser workflow') {
+      steps { sh 'timeout 12m bash deploy/jenkins/approval_test.sh' }
     }
     stage('Deploy guard tests') {
       steps { sh 'timeout 5m bash deploy/jenkins/test_check_storage.sh' }
