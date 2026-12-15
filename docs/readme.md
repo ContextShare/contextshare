@@ -1,6 +1,9 @@
 # Personal Context Protocol — Documentation
 
-For the next design, see [Task-centric agent collaboration](plans/task-centric-collaboration.md).
+See the [minimal core roadmap](plans/minimal-core-roadmap.md) for the current
+product boundary and the proposed migration from repository instructions to
+conditional rules. See [task-centric agent collaboration](plans/task-centric-collaboration.md)
+for the task and session model.
 The guide below describes the current implementation.
 
 ## Start Codex from the sprint board

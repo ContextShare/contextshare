@@ -10,6 +10,7 @@
    deployment-jenkins
    adapter-install
    plugin-feature-matrix
+   plans/minimal-core-roadmap
    plans/agent-plugin-migration
    plans/task-centric-collaboration
    agent-instructions

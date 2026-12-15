@@ -1,0 +1,146 @@
+# PCP minimal core roadmap
+
+**Decision, December 14, 2026: task-centered context management (option B).**
+PCP owns objectives, task relationships, shared knowledge and execution
+history. Agents and their runtimes decide how and where to do the work.
+Cross-device orchestration is deferred. The milestones and migration steps
+below are proposals, not a release announcement or approval to remove data,
+change credentials or replace repository instructions.
+
+**Continuation stays.** A user can continue a task on another device with a
+fresh native thread, a separate session and an authorized read of the source.
+PCP records the relationship. It does not pick a machine, dispatch a prompt,
+schedule a worker or retry a remote job. The same distinction applies to
+recording who spawned a subagent versus running it.
+
+## What must work with everything optional turned off
+
+The target installation has two containers: the PCP application, including a
+small web UI, and PostgreSQL. Human sign-in still uses the configured
+[identity provider](../auth-oidc.md). Keep these operations in one backend:
+
+- Authenticate people and devices, check ownership, scope and revocation.
+- Manage task trees, project and repository references, published briefs,
+  decisions and revisions. Preserve categories and existing task links.
+- Bind a coding session to one device, agent and native thread. Fence competing
+  writers, append in order, deduplicate offline retries and verify sync receipts.
+  Presence alone is not proof of sync.
+- Resolve [authorized context](../task-context.md), read bounded history and
+  perform basic keyword retrieval. Shared context never grants write access to
+  another session. Audit changes and retain provenance.
+
+**Release test:** start from a clean install and separately from an isolated
+restore. With no extension processes, credentials, model downloads or extension
+mounts, sign in, enroll a device, create a task, record and replay a batch,
+verify one copy and its receipt, find it by keyword and continue on a second
+device. Reject a competing writer, a write to the source and a read after
+revocation. Restart and verify the same IDs, message order and task links.
+
+## Delivery order
+
+Baseline: source 0.4.30. Start with modules in the existing repository. Split
+a process only when it needs independent resources, privileges or availability.
+Keep optional components off the recording path. A new service must replace
+an existing responsibility, not add a second implementation to maintain.
+
+| Milestone | Change | Evidence required before moving on |
+| --- | --- | --- |
+| 1. Establish the baseline | Inventory clients, mounts, credentials and stored relationships. Add the release test above. Review due dates and expected-turn estimates for removal from the default UI; retain stored values. | Record failing dependencies and compare restored data. Confirm UI simplifications with users before removing controls. |
+| 2. Make core independently deployable | Make search, notifications and the broker opt-in in Compose and Jenkins. Move blob and execution-policy mounts out of the minimal profile. Preserve enabled integrations on existing installs. | Pass the release test and a separate full-install test. A missing optional service must not block startup or sync. |
+| 3. Pilot conditional rules | Use the existing context hooks and PCP's own repository for the [migration below](#migrating-repository-instructions). Ship as an optional module, with no new daemon. | Compare effective instructions, test isolation and demonstrate offline use and rollback before changing authority. |
+| 4. Separate integrations | Extract delivery, messaging and media one at a time. Move speech and execution to their host runtimes. | Stop and restore each integration independently. Verify no lost or duplicated deliveries, inaccessible historical files or new privileges. |
+| 5. Consolidate clients | Keep provider hooks in [adapter packages](agent-plugin-migration.md). Move analytics into optional views and one-off imports into tools. Review obsolete recording and merge paths. | Verify adapter parity, replay and recovery before retiring any path. No automatic credential retirement. |
+
+### What each extension owns
+
+- **Search:** the indexer, OpenSearch, embeddings, ranking and suggestions.
+  Today the keyword fallback still needs OpenSearch. First add a bounded
+  PostgreSQL path for UI and agent queries. Disable unsupported suggestions
+  when absent. For ranked results, send an authorized candidate scope, then
+  recheck returned IDs before reading live text. Rebuild indexes from core.
+- **Notifications:** devices, subscriptions, Bark formatting, retries and
+  history. The current worker calls back into the app for delivery. Replace
+  provider-specific task triggers, presence and plugin check-in writes with
+  durable event IDs recorded in the same transaction as the change. Deduplicate
+  per device, preserve history and bound retention when no consumer is enabled.
+- **Messaging:** the AstrBot/OpenClaw bridge owns routing and channel delivery.
+  Core verifies scoped access and stores attributed turns. Keep group and
+  coding identities distinct. No gateway secrets or Docker socket in core.
+- **Artifacts:** storage owns bytes, normalization and extraction. Core retains
+  hashes, source references and access decisions. Verify copies by hash and
+  authorized read before switching storage. Keep the old store for rollback.
+- **Clients:** adapters own native parsing, local launch and offline retry.
+  Core validates identity and receipts. Keep reports and statistics out of
+  recording transactions. Keep any future credential vault independent.
+
+For each extraction, switch one reader or consumer at a time. Compare parity,
+retain the old configuration and prevent simultaneous delivery by both paths.
+On failure, stop the new consumer, reconcile accepted writes and delivery IDs,
+then restore the prior route. Follow the [legacy recording retirement gates](../operations/legacy-recording-readiness.md)
+before removing manual uploads, standalone tokens or manager paths. Zero rows
+in a snapshot do not establish that a client is unused.
+
+## Migrating repository instructions
+
+**Goal:** define a shared rule once, select it only where relevant, and explain
+which revision applied to a particular session. Core keeps the authorized task
+and decision history. The optional rules component manages reusable Markdown
+nodes, conditions, project bindings, previews and exports. An adapter delivers
+the result through its supported instruction mechanism. A repository without
+the component continues to use its own files.
+
+### Proposed rule model
+
+Organize nodes in a tree and let projects reference shared nodes by stable ID.
+Start with explicit project bindings and repository-relative path patterns.
+Add task labels or agent capabilities only when a concrete rule requires them.
+Conditions are data, never shell commands. A path match cannot establish
+project identity, grant access or authorize execution.
+
+| Example node | Applies when | Effect |
+| --- | --- | --- |
+| Shared / Git workflow | Project subscribes | Apply the reviewed commit and branch policy. |
+| Shared / Database migrations | Subscribed project touches `drizzle/**` | Require an isolated migration and replay check. |
+| PCP / Session integrity | Any PCP task | Preserve writer isolation and immutable native identity. |
+| PCP / Documentation | PCP task touches `docs/**` | Build Sphinx with warnings treated as errors. |
+
+For a docs-only edit, deliver Git, session integrity and documentation rules.
+If the work expands to a migration, resolve again before the SQL change and
+include the database rule. Unknown paths are not proof that a rule is irrelevant:
+show unresolved conditions and require a preview before affected work proceeds.
+
+1. Resolve authorized project, task and rule references first. Apply shared
+   defaults, project rules and matching path rules in that order. Deduplicate
+   identical IDs, reject cycles and require explicit, reviewed overrides for
+   conflicting rules. Never silently weaken mandatory constraints.
+2. Show the effective text, source, revision and match reason next to the
+   current task brief. Flag missing mandatory rules instead of truncating them.
+   Store the ordered revision IDs, input scope and digest per refresh so a
+   reviewer can reconstruct what was supplied without logging prompt bodies.
+3. Keep edits as drafts until an authorized human publishes a revision with
+   rationale, author, timestamp and source reference. A recorded decision can
+   be proposed from a message, never promoted automatically. A rollback
+   publishes a new revision. Recheck access to linked evidence on every read.
+
+### Pilot and cutover
+
+| Step | Source of truth | Action and exit criterion |
+| --- | --- | --- |
+| 1. Inventory | Git | Pin the PCP commit and `AGENTS.md` submodule commit. Map `AGENTS.md/AGENTS.md`, [project overrides](../AGENTS.md), nested files and the `CLAUDE.md` and `CODEX.md` pointers. Record scope, precedence and exact source for each section. |
+| 2. Import drafts | Git | Import reviewed sections into shared and project nodes. Track source path, commit and digest so a repeated import creates no duplicates. Flag conflicts, private material and unmapped sections. Do not import executable hooks or secrets. |
+| 3. Compare silently | Git | Resolve without injection for docs, database, mixed-path and unrelated projects. Diff against the native instructions each adapter actually reads. Require owner review of every missing, extra or conflicting rule. Test revoked access and wrong-project isolation. |
+| 4. Opt in | One owner per rule | Pilot Codex on PCP. Enable one approved rule group at a time. Suppress duplicates already loaded from files. Verify startup, turn refresh, path changes, compaction and resume. Exclude injected context from transcript uploads. |
+| 5. Publish and expand | PCP for migrated groups | After approval, replace migrated hand-edited text with a small bootstrap or generated fallback. Keep unmigrated sections in Git. Test Claude Code and OpenCode separately before enrolling another repository. |
+
+**Offline and rollback:** export only repository-safe, approved instructions
+with a revision manifest. Never commit private task context or credentials.
+Use the checked-in fallback when PCP is unreachable; do not reuse revoked
+private rules. If required instructions cannot be established, pause the
+affected work, not transcript recording. To reverse the pilot, disable delivery,
+restore the pinned Git files and submodule pointer, then verify the native
+instructions on a fresh session. Preserve PCP revisions and audit history.
+
+**Decision after the pilot:** keep the module only if a shared change can be
+reviewed once, applied to two opted-in projects without hand-editing both,
+and traced back to its decision. Defer automatic rule extraction, semantic
+selection and a separate knowledge service until this simpler model is proven.

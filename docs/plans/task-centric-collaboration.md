@@ -5,6 +5,10 @@ the target for new work. See the [session lifecycle](../session-lifecycle.md)
 for the current implementation. The migration order below is proposed; this
 document does not authorize changing existing records or revoking credentials.
 
+The [minimal core roadmap](minimal-core-roadmap.md) sets the current scope and
+updates the proposed delivery order below. Cross-device continuation remains
+in scope; cross-device orchestration is deferred.
+
 PCP coordinates agents through tasks, shared knowledge, delegation and progress
 tracking. External runtimes execute the work. A task owns the objective; each
 session records one agent's independent execution. Sharing context never grants
