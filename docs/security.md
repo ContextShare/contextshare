@@ -234,3 +234,10 @@ summaries. Pattern checks cannot identify every secret. Notifications carry
 a generic authenticated link and never accept choices. Treat every response
 as data, preserve native consent and stop for local reconciliation if delivery
 is uncertain. See [the protocol](protocol-connections.md#approval-decisions).
+
+The latest message link carries only a question ID. On each open, a single
+database snapshot checks the browser session, account membership, task,
+project, device binding and current session visibility before returning one
+recorded message. This read also works for a visible closed question. It
+cannot read an archived, locked, group or reassigned session. It issues no
+agent grant and never copies the message into a notification or decision.

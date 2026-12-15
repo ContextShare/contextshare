@@ -234,6 +234,19 @@ empty list. The response contains active questions and up to 100 recent
 closed or expired records. Each item carries a question, binding, revision,
 timestamps, state, history, uncertainty, clarification and decision if present.
 
+`GET /api/v1/approvals/{id}/context` looks up the question by UUID and
+returns `{id, title, session_id, message}`. The title belongs to the question.
+The message contains `ordinal`, `role`, `content` and `observed_at` from
+the highest recorded ordinal in that session. It is `null` if the session
+has no recorded messages. Opening the link again picks up new messages,
+including after a decision. The inbox and waiter never include these fields
+from the transcript.
+
+Only the signed-in owner with current access to the bound task and session
+can use this endpoint. An invalid or unavailable link returns 404. A missing
+sign-in returns 401. Disabling Approval returns 503. Every response uses
+`Cache-Control: private, no-store`.
+
 `POST /api/v1/approvals` requires the session cookie and CSRF header.
 The server rechecks the authenticated session inside the write transaction.
 Losing required group membership hides open questions and history.

@@ -13,10 +13,47 @@ export type Row = Omit<ApprovalItem, 'can_local' | 'uncertainty'> & {
 };
 export const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 
-// Keep ownership stricter than general session visibility, including for admins.
-// The join also fences project moves, replaced grants and terminated runs.
-export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActor, lock = false) {
+// Share the full ownership and binding check between the board and each link.
+// Keep it stricter than general session visibility, including for admins.
+function ownedQuestions() {
   const group = process.env.PCP_OIDC_REQUIRED_GROUP;
+  return sql`
+    FROM approval_questions q
+    JOIN sessions ON sessions.id=q.session_id AND sessions.owner_user_id=q.owner_id
+      AND sessions.task_id=q.task_id AND sessions.project_id IS NOT DISTINCT FROM q.project_id
+      AND sessions.device_id=q.device_id AND sessions.agent_name=q.agent
+      AND sessions.external_key=q.device_id || ':' || q.agent || ':' || q.native_id
+      AND NOT sessions.archived AND sessions.mode<>'locked' AND sessions.class<>'group'
+    JOIN tasks t ON t.id=q.task_id AND t.owner_user_id=q.owner_id
+    -- Losing account access hides the whole record, including terminal history.
+    -- A revoked device alone should still leave the owner an audit trail.
+    JOIN users u ON u.id=q.owner_id
+      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::jsonb)` : sql`true`}`;
+}
+
+// Check browser membership, session visibility and the latest recorded message
+// in one snapshot. Never copy transcript data into a decision or its history.
+export async function latestContext(tx: Tx, actor: UiActor, cookieHash: string, id: string) {
+  const [row] = await tx.execute<{
+    id: string; title: string; session_id: string;
+    ordinal: number | null; role: string; content: string; observed_at: string;
+  }>(sql`
+    SELECT q.id, q.question->>'title' AS title, q.session_id, m.ordinal, m.role, m.content, m.observed_at
+    ${ownedQuestions()}
+    JOIN web_sessions w ON w.user_id=q.owner_id AND w.id_hash=${cookieHash} AND w.expires_at > clock_timestamp()
+    LEFT JOIN LATERAL (
+      SELECT ordinal, role, content, observed_at FROM messages
+      WHERE session_id=q.session_id ORDER BY ordinal DESC, id DESC LIMIT 1
+    ) m ON true
+    WHERE q.id=${id} AND q.owner_id=${actor.userId} AND (${visibleSessionsFilter(actor) ?? sql`true`})`);
+  if (!row) throw new ApprovalError('CONTEXT_NOT_FOUND', 404);
+  const {title, session_id, ordinal, role, content, observed_at} = row;
+  return {id: row.id, title, session_id, message: ordinal == null ? null : {
+    ordinal, role, content, observed_at: new Date(observed_at).toISOString(),
+  }};
+}
+
+export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActor, lock = false) {
   const visibility = actor ? visibleSessionsFilter(actor) : undefined;
   return tx.execute<Row>(sql`
     SELECT q.*, clock_timestamp() AS now, q.expires_at <= clock_timestamp() AS expired,
@@ -28,17 +65,7 @@ export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActo
         AND c.local_key=sessions.external_key AND c.created_at=q.grant_created_at AND c.expires_at IS NULL
         AND l.owner_key='plugin:' || q.instance_id AND l.run_id=q.run_id
         AND r.run_id IS NOT NULL AND r.ended_at IS NULL, false) AS authorized
-    FROM approval_questions q
-    JOIN sessions ON sessions.id=q.session_id AND sessions.owner_user_id=q.owner_id
-      AND sessions.task_id=q.task_id AND sessions.project_id IS NOT DISTINCT FROM q.project_id
-      AND sessions.device_id=q.device_id AND sessions.agent_name=q.agent
-      AND sessions.external_key=q.device_id || ':' || q.agent || ':' || q.native_id
-      AND NOT sessions.archived AND sessions.mode<>'locked' AND sessions.class<>'group'
-    JOIN tasks t ON t.id=q.task_id AND t.owner_user_id=q.owner_id
-    -- Losing account access hides the whole record, including terminal history.
-    -- A revoked device alone should still leave the owner an audit trail.
-    JOIN users u ON u.id=q.owner_id
-      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::jsonb)` : sql`true`}
+    ${ownedQuestions()}
     LEFT JOIN plugin_instances i ON i.id=q.instance_id
     LEFT JOIN connection_sessions c ON c.instance_id=i.id AND c.session_id=q.session_id AND c.purpose='upload'
     LEFT JOIN session_writer_locks l ON l.session_id=q.session_id

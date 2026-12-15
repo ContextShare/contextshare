@@ -975,6 +975,7 @@ See the [lifecycle, hierarchy and delegated assignment endpoints](protocol-conne
 ## Approval decisions
 
 See the [Approval contract](protocol-connections.md#approval-decisions) for
-the owner inbox at `/api/v1/approvals` and the bound writer endpoint at
+the owner inbox at `/api/v1/approvals`, its signed-in latest message view at
+`/api/v1/approvals/{id}/context` and the bound writer endpoint at
 `/api/v1/plugin/approvals`. A browser login and the original active writer
 have distinct roles.
