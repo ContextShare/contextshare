@@ -364,3 +364,19 @@ Permanent session deletion still removes questions and decisions. The
 digest stays reserved so an old form or preview can never approve a new
 question using a retired ID. Preserve `approval_request_ids` when backing
 up or restoring the database.
+
+## 046 and 047 — Session measurements and component preferences
+
+Migration 046 creates `session_stats` and two nullable fields on
+`sync_receipts`. Existing receipts remain valid for recording. A writer must
+verify again under its own instance and run before adding measurements.
+No historical message is rewritten and no measurement is inferred.
+
+Migration 047 adds `users.component_preferences`. Existing accounts start with
+an empty object and inherit the deployment switches. The Settings endpoint
+updates one boolean at a time under the owner lock.
+
+Both migrations are additive and idempotent. Jenkins restores a pre-043
+database, runs both boot passes and checks the prior account and session.
+For rollback stop measurement uploads and use the previous application
+image. Keep the new rows and columns in the database and its backups.

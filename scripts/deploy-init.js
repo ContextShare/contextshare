@@ -637,6 +637,10 @@ async function main() {
       if (!approvalAuthority) await tx.unsafe(await readFile(join(__dirname, '../drizzle/044_approval_authority.sql'), 'utf8'));
       const [approvalIds] = await tx`SELECT 1 FROM schema_migrations WHERE version = '045_approval_request_ids'`;
       if (!approvalIds) await tx.unsafe(await readFile(join(__dirname, '../drizzle/045_approval_request_ids.sql'), 'utf8'));
+      const [sessionStats] = await tx`SELECT 1 FROM schema_migrations WHERE version = '046_session_stats'`;
+      if (!sessionStats) await tx.unsafe(await readFile(join(__dirname, '../drizzle/046_session_stats.sql'), 'utf8'));
+      const [components] = await tx`SELECT 1 FROM schema_migrations WHERE version = '047_component_preferences'`;
+      if (!components) await tx.unsafe(await readFile(join(__dirname, '../drizzle/047_component_preferences.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });

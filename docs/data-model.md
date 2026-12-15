@@ -711,6 +711,22 @@ Migration 042 protects established device, agent and native thread bindings
 on sessions. New claims are serialized by owner, agent and normalized native
 ID. Existing duplicates remain distinct; OpenCode IDs are case sensitive.
 
+## Component preferences and measurements
+
+`users.component_preferences` is a sparse JSON object keyed by component ID.
+Absent keys default to enabled. Deployment switches always take priority.
+This setting never confers access to an account, session or measurement.
+
+`session_stats` identifies each message, turn, model report or tool event by
+`(session_id, event_key)` and references its recorded message. Deleting a
+message or a session cascades to its measurements. A partial unique index
+allows only one message measurement per anchor. The time fields are UTC epoch
+milliseconds and elapsed milliseconds. Token counts can be partial. Cached
+input and reasoning output remain subsets of input and output respectively.
+Null means unreported. No column accepts a command, tool argument, response,
+file name or URL. `sync_receipts.stats_instance_id` and `stats_run_id` bind a
+writer to the snapshot it verified.
+
 ## Approval storage
 
 `approval_questions` binds a request UUID to the account, task, optional

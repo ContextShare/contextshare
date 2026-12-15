@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, integer, jsonb, uniqueIndex, primaryKey, index, doublePrecision, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, integer, bigint, jsonb, uniqueIndex, primaryKey, index, doublePrecision, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { APP_VERSION } from './version';
 
@@ -35,6 +35,7 @@ export const users = pgTable('users', {
   pictureUrl: text('picture_url'),
   email: text('email'),
   groupsJson: jsonb('groups_json').notNull().default([]),
+  componentPreferences: jsonb('component_preferences').notNull().default({}),
   isAdmin: boolean('is_admin').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
@@ -300,6 +301,8 @@ export const sessionWriterLocks = pgTable('session_writer_locks', {
 // may be idle. One current receipt is retained per PCP session.
 export const syncReceipts = pgTable('sync_receipts', {
   snapshotHash: text('snapshot_hash'),
+  statsInstanceId: text('stats_instance_id'),
+  statsRunId: text('stats_run_id'),
   sessionId: text('session_id').primaryKey().references(() => sessions.id, { onDelete: 'cascade' }),
   sourceKey: text('source_key').notNull().unique(),
   provider: text('provider').notNull(),
@@ -571,6 +574,31 @@ export const messageSyncKeys = pgTable('message_sync_keys', {
   externalId: text('external_id').notNull(),
   messageId: text('message_id').notNull().unique().references(() => messages.id, { onDelete: 'cascade' }),
 }, table => ({ pk: primaryKey({ columns: [table.sessionId, table.externalId] }) }));
+
+// Optional, bound to a recorded message, and removed with it (046).
+export const sessionStats = pgTable('session_stats', {
+  sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  eventKey: text('event_key').notNull(),
+  messageId: text('message_id').notNull().references(() => messages.id, { onDelete: 'cascade' }),
+  messageKey: text('message_key').notNull(),
+  kind: text('kind').notNull(),
+  state: text('state').notNull(),
+  sequence: integer('sequence').notNull(),
+  roundKey: text('round_key'),
+  startMs: bigint('start_ms', {mode: 'number'}),
+  endMs: bigint('end_ms', {mode: 'number'}),
+  durationMs: bigint('duration_ms', {mode: 'number'}),
+  tool: text('tool'),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  cachedTokens: integer('cached_tokens'),
+  reasoningTokens: integer('reasoning_tokens'),
+  totalTokens: integer('total_tokens'),
+}, table => ({
+  pk: primaryKey({columns: [table.sessionId, table.eventKey]}),
+  messageIdx: index('session_stats_message_idx').on(table.messageId),
+  messageOnce: uniqueIndex('session_stats_message_once').on(table.sessionId, table.messageId).where(sql`${table.kind} = 'message'`),
+}));
 
 // Original sync positions, not a second copy of a compacted transcript.
 export const importReceipts = pgTable('import_compaction_receipts', {

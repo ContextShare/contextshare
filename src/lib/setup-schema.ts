@@ -682,6 +682,10 @@ async function applySchema() {
     if (!approvalAuthority) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/044_approval_authority.sql'), 'utf8')));
     const [approvalIds] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '045_approval_request_ids'`);
     if (!approvalIds) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/045_approval_request_ids.sql'), 'utf8')));
+    const [sessionStats] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '046_session_stats'`);
+    if (!sessionStats) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/046_session_stats.sql'), 'utf8')));
+    const [components] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '047_component_preferences'`);
+    if (!components) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/047_component_preferences.sql'), 'utf8')));
     const [pluginUpdatesInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`);
     if (!pluginUpdatesInstalled) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/037_plugin_outdated_notifications.sql'), 'utf8')));
   });
