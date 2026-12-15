@@ -1,5 +1,7 @@
 # API Reference
 
+Base path: `/api/v1`
+
 ## Components and session timing
 
 `GET /api/v1/components` returns `{editable, components}` for a signed-in
@@ -26,12 +28,18 @@ example paths displayed on `/rules`) and `maxBytes` (integer 0–512). The
 response explains matches, skips, conflicts and required instructions. A
 blocked preview returns no combined text. No user rules or files are read.
 
-Base path: `/api/v1`
+## Personal profile
 
 `GET /profile` requires web UI authentication. It returns `account_url` for
 Casdoor settings and `stats` with `tasks`, `completed`, `sessions`, `archived`.
 Totals include completed tasks and archived sessions. Counts are personal even
 for admins and exclude group sessions. Break-glass login returns two nulls.
+With Stats disabled, a personal account keeps its account URL and receives
+`stats: null`. With Stats enabled, `GET /profile?recent=1` can also return up
+to six recent personal sessions for timeline navigation. Group and archived
+sessions are excluded from this list. Measurements load on the session page.
+
+## Authentication
 
 See [account resume](protocol-connections.md#account-resume) for child launches
 and the owner-only session resume preview.

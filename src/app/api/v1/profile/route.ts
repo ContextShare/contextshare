@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
+import { sessions } from '@/lib/schema';
+import { visibleSessionsFilter } from '@/lib/session-access';
 import { logError } from '@/lib/logging';
 import { readOidcConfig } from '@/lib/oidc-config';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
@@ -35,7 +37,18 @@ export async function GET(request: NextRequest) {
         SELECT count(*)::int AS sessions, count(*) FILTER (WHERE archived)::int AS archived
         FROM sessions WHERE owner_user_id = ${actor.userId} AND class <> 'group'
       ) s`);
-    return NextResponse.json({ account_url: accountUrl(), stats }, { headers });
+    const profile = { account_url: accountUrl(), stats };
+    if (request.nextUrl.searchParams.get('recent') !== '1') return NextResponse.json(profile, { headers });
+    // A personal list never inherits broader admin or linked-principal access.
+    // Return navigation metadata only. The dashboard authorizes its own reads.
+    const recent_sessions = await db.select({
+      id: sessions.id, title: sessions.title,
+      last_message_at: sessions.lastMessageAt, created_at: sessions.createdAt,
+    }).from(sessions).where(and(
+      visibleSessionsFilter(actor), eq(sessions.ownerUserId, actor.userId),
+      ne(sessions.sessionClass, 'group'), eq(sessions.archived, false),
+    )).orderBy(desc(sql`coalesce(${sessions.lastMessageAt}, ${sessions.createdAt})`), asc(sessions.id)).limit(6);
+    return NextResponse.json({ ...profile, recent_sessions }, { headers });
   } catch (error) {
     logError({ consequence: 'Unable to load profile statistics', moduleProcess: 'profile / personal totals', cause: 'query failed', error });
     return NextResponse.json({ error: 'Unable to load statistics: profile / personal totals - query failed' }, { status: 500, headers });
