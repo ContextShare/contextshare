@@ -28,7 +28,7 @@ def request(path, data=None):
 
 crumb = json.loads(request('crumbIssuer/api/json'))
 headers[crumb['crumbRequestField']] = crumb['crumb']
-repository = 'https://github.com/Nesbitt-bot/personal-context-protocol.git'
+repository = 'https://github.com/ContextShare/contextshare.git'
 job = 'job/personal-context-protocol/'
 raw = request(job + 'config.xml')
 backup = Path('logs/jenkins-job-before-scm.xml')
