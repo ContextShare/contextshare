@@ -234,7 +234,7 @@ empty list. The response contains active questions and up to 100 recent
 closed or expired records. Each item carries a question, binding, revision,
 timestamps, state, history, uncertainty, clarification and decision if present.
 
-`GET /api/v1/approvals/{id}/context` looks up the question by UUID and
+`GET /api/v1/approvals/:id/context` looks up the question by UUID and
 returns `{id, title, session_id, message}`. The title belongs to the question.
 The message contains `ordinal`, `role`, `content` and `observed_at` from
 the highest recorded ordinal in that session. It is `null` if the session
