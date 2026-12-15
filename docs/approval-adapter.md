@@ -9,9 +9,9 @@ native permission prompt.
 
 ## Requirements
 
-- Run `adapters/codex/bin/pcp-approval.mjs` from a checkout or plugin package
-  containing this command and its sibling libraries. An older installed
-  release may lack the new CLI.
+- Run `adapters/codex/bin/pcp-approval.mjs` from a checkout or a
+  [0.4.12](releases/codex-0.4.12.md) or newer plugin package containing
+  this command and its sibling libraries.
 - Use the existing enrolled Codex upload connection with sync enabled, a
   linked task and an active [writer lease](session-lifecycle.md). The
   original Codex process supplies `CODEX_THREAD_ID`. Keep authentication
