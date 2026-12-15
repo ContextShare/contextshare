@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyConfig } from './lib/config.mjs';
 import { parseTranscript, syncTranscript, track } from './lib/transcript.mjs';
-import { diagnostic, observations } from './lib/instance.mjs';
+import { diagnostic, observations, VERSION } from './lib/instance.mjs';
+import { cycle } from './lib/poll.mjs';
 const id = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
 const config = {schema_version:1,model:'fixture-model',reasoning_effort:'high',sync_enabled:true,poll_seconds:30};
 const transcript = (text='hello') => [JSON.stringify({type:'session_meta',payload:{id}}),JSON.stringify({type:'response_item',timestamp:'2026-12-03T10:00:00Z',payload:{type:'message',role:'user',content:[{type:'input_text',text}]}})].join('\n')+'\n';
@@ -17,6 +18,16 @@ async function fixture() {
   await writeFile(hook.transcript_path,transcript());
   return {cfg,hook};
 }
+test('an installed candidate newer than the published version never suggests a downgrade',async()=>{
+  for (const [version,update_available] of [['0.4.11',false],[VERSION,false],['9.9.9',true]]) {
+    const {cfg}=await fixture();
+    const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,revision:1,
+      config:{schema_version:1,sync_enabled:false,poll_seconds:60},release:{version,update_available}};
+    await cycle(cfg,async()=>Response.json(settings));
+    const updates=(await observations(cfg)).diagnostics.filter(d=>d.code==='UPDATE_AVAILABLE');
+    assert.equal(updates.length,update_available?1:0);
+  }
+});
 test('sync settings never overwrite local model, reasoning, profiles or hooks, including legacy policy',async()=>{
   const before='model = "old"\nmodel_reasoning_effort = "low"\nmodel_provider = "custom"\n[model_providers.custom]\nbase_url = "https://example.test"\n[plugins.pcp]\nenabled = true\n[profiles.work]\nmodel = "different"\n';
   const {cfg}=await fixture();const file=join(cfg.codexHome,'config.toml');await writeFile(file,before);

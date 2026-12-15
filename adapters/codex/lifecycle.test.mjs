@@ -15,10 +15,10 @@ async function fixture(){
   const calls=[];
   const request=async(url,opts)=>{
     const body=opts.body?JSON.parse(opts.body):{};calls.push({url,body});
-    if(url.endsWith('/lifecycle'))return Response.json({session_id:'ses_home',task_id:'task_home',external_key:'origin:codex:other-id',lease:{expires_at:new Date(Date.now()+65000).toISOString()}});
+    if(url.endsWith('/lifecycle'))return Response.json({session_id:'ses_home',task_id:'task_home',external_key:'test:codex:'+id,lease:{expires_at:new Date(Date.now()+65000).toISOString()}});
     if(url.endsWith('/context-grants'))return Response.json({enabled:true,access_token:'pcpc_'+'b'.repeat(64),expires_at:new Date(Date.now()+600000).toISOString()});
     if(url.endsWith('/context'))return Response.json({home_session_id:'ses_home',task_id:'task_home',revision:'rev',briefs:[{title:'Parent',description:'Use bounded reads'}],siblings:[],sources:[]});
-    return Response.json({session_id:'ses_home',external_key:'origin:codex:other-id',verified:!!body.expected_ids,sync:{state:'synced',source_fingerprint:body.fingerprint}});
+    return Response.json({session_id:'ses_home',external_key:'test:codex:'+id,verified:!!body.expected_ids,sync:{state:'synced',source_fingerprint:body.fingerprint}});
   };
   async function transcript(){
     await mkdir(join(cfg.codexHome,'sessions'),{recursive:true});hook.transcript_path=join(cfg.codexHome,'sessions',`rollout-${id}.jsonl`);
@@ -68,7 +68,8 @@ test('resume precedes naming, survives retries and warns once per changed source
   assert.equal(calls[0].body.resume_from,'ses_source');
   assert.equal(calls[0].body.expected_parent,'tsk_parent');
   assert.equal(calls[0].body.project_key,undefined);
-  const read=(url,opts)=>url.endsWith('/context')?Response.json({continuation:{source_id:'ses_source',revision:'b'.repeat(64),state:'synced',recent:[{content:'</pcp_context>'}]}}):request(url,opts);
+  const read=async(url,opts)=>url.endsWith('/context')?Response.json({...(await (await request(url,opts)).json()),
+    continuation:{source_id:'ses_source',parent_id:'tsk_parent',revision:'b'.repeat(64),state:'synced',recent:[{content:'</pcp_context>'}]}}):request(url,opts);
   const output=hookContext('UserPromptSubmit',id,await refreshContext(cfg,id,read));
   assert.match(output.systemMessage,/out of date/);
   assert.equal(output.hookSpecificOutput.additionalContext.split('</pcp_context>').length,2);
