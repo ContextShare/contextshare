@@ -159,6 +159,54 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect((await item(poll(p))).decision).toBeNull();
   });
 
+  it('rechecks a browser session that changed while the decision body was arriving', async () => {
+    const {createWebSession, sha256Hex} = await import('../src/lib/web-session');
+    const p = await open(await bind());
+    for (const change of ['logout', 'expired', 'reassigned', 'csrf']) {
+      const browser = await createWebSession('owner');
+      const hash = sha256Hex(browser.sessionValue);
+      // A zero high-water mark delays the change until the handler requests the body.
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (change === 'logout') await db`DELETE FROM web_sessions WHERE id_hash = ${hash}`;
+          if (change === 'expired') await db`UPDATE web_sessions SET expires_at = now() WHERE id_hash = ${hash}`;
+          if (change === 'reassigned') await db`UPDATE web_sessions SET user_id = 'other' WHERE id_hash = ${hash}`;
+          if (change === 'csrf') await db`UPDATE web_sessions SET csrf_hash = ${sha256Hex('rotated')} WHERE id_hash = ${hash}`;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(answer(p))));
+          controller.close();
+        },
+      }, {highWaterMark: 0});
+      const {url, headers} = request('approvals', browser);
+      const init = {method: 'POST', headers, body: stream, duplex: 'half'};
+      const res = await approvals.POST(new NextRequest(url, init));
+      expect(res.status, change).toBe(change === 'csrf' ? 403 : 401);
+    }
+    expect(await item(poll(p))).toMatchObject({state: 'open', decision: null});
+  });
+
+  it('rechecks group membership on existing cookies for open questions, history and previously reviewed choices', async () => {
+    const key = await bind(), active = await open(key), closed = await open(key);
+    await item(submit({...ref(closed), action: 'local'}));
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'reviewers');
+    try {
+      await db`UPDATE users SET groups_json = '["reviewers"]' WHERE id = 'owner'`;
+      expect((await items()).filter(row => row.session_id === key.session_id)).toHaveLength(2);
+      const preview = await success<Preview>(submit({action: 'preview', items: [ref(active)]}));
+      expect(preview.eligible).toHaveLength(1);
+      await db`UPDATE users SET groups_json = '[]' WHERE id = 'owner'`;
+      expect(await items()).toEqual([]);
+      expect((await poll(active)).status).toBe(401);
+      expect((await submit(answer(active))).status).toBe(404);
+      expect(await success(submit({action: 'confirm', preview_id: preview.preview_id, items: preview.eligible})))
+        .toMatchObject({accepted: [], skipped: [{id: active.id}]});
+      await db`UPDATE users SET is_admin = true WHERE id = 'owner'`;
+      expect((await items()).find(row => row.id === active.id)).toMatchObject({state: 'open', decision: null});
+    } finally {
+      vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+      await db`UPDATE users SET is_admin = false, groups_json = '[]' WHERE id = 'owner'`;
+    }
+  });
+
   it('cannot publish a malformed question or attach it to a different thread, run, device or task', async () => {
     const key = await bind(), another = await bind();
     const p = {...key, id: randomUUID()};
@@ -416,7 +464,24 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
       expect(id === 'revoked' ? [401] : [403, 404, 409]).toContain(denied.status);
       expect([403, 404, 409]).toContain((await submit(answer(q))).status);
       expect(await db`SELECT decision FROM approval_questions WHERE id = ${q.id}`).toMatchObject([{decision: null}]);
+      if (id === 'paused') {
+        await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":true}' WHERE id = ${id}`;
+        expect((await item(poll(p, 1, secret))).state).toBe('cancelled');
+        expect((await agent({...p, action: 'consume', revision: 1, decision_id: decision.id}, secret)).status).toBe(409);
+        expect((await submit(answer(q))).status).toBe(409);
+      }
     }
+  });
+
+  it('keeps requests cancelled when a task returns to its original owner', async () => {
+    const p = await open(await bind());
+    await db`UPDATE tasks SET owner_user_id = 'other' WHERE id = ${p.task_id}`;
+    expect((await items()).some(row => row.id === p.id)).toBe(false);
+    await db`UPDATE tasks SET owner_user_id = 'owner' WHERE id = ${p.task_id}`;
+    const row = await item(poll(p));
+    expect(row.state).toBe('cancelled');
+    expect(row.history.filter(event => event.action === 'cancelled')).toHaveLength(1);
+    expect((await submit(answer(p))).status).toBe(409);
   });
 
   it('keeps the writer independent when Approval is disabled and enables explicit cancellation', async () => {
@@ -444,12 +509,14 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     const decision = await item(submit(answer(p)));
     const before = await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`;
     expect(before).toHaveLength(1);
-    const migration = readFileSync('drizzle/043_approval.sql', 'utf8');
-    await db.unsafe(migration);
-    await db.unsafe(migration);
+    for (const name of ['043_approval', '044_approval_authority']) {
+      const migration = readFileSync('drizzle/' + name + '.sql', 'utf8');
+      await db.unsafe(migration);
+      await db.unsafe(migration);
+      expect(await db`SELECT version FROM schema_migrations WHERE version = ${name}`).toHaveLength(1);
+    }
     expect(await item(poll(p))).toEqual(decision);
     expect(await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`).toEqual(before);
-    expect(await db`SELECT version FROM schema_migrations WHERE version = '043_approval'`).toHaveLength(1);
   });
 
   it('queues one private alert per subscribed device, skips revoked access and preserves open questions on delivery failure', async () => {

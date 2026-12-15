@@ -2,11 +2,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
+import { ReviewDefaults, ReviewResults } from '../src/components/approvals/review';
 import type { ApprovalItem } from '../src/lib/approval/contract';
 import { checkReview, filterQuestions, type Review } from '../src/components/approvals/inbox';
 
 const created = '2030-01-01T00:00:00Z';
 const later = '2030-01-01T01:00:00Z';
+
+// Server-render just the dialog body. The shared portal mounts only in a browser.
+vi.mock('../src/components/modal', () => ({ Modal: ({ children }: { children: React.ReactNode }) => children }));
 
 function item(id: string, changes: Partial<ApprovalItem> = {}): ApprovalItem {
   return {
@@ -90,6 +94,23 @@ describe('Approval review form', () => {
   const render = (question: ApprovalItem) => renderToStaticMarkup(React.createElement(QuestionDetail, {
     item: question, busy: false, respond: vi.fn(),
   }));
+
+  it('focuses the top of a bulk review and identifies same-title questions in results', () => {
+    const rows = [item('first-id'), item('second-id')];
+    const skipped = [{ id: 'second-id', reason: 'Individual review' }];
+    const review: Review = { preview_id: 'preview', expires_at: later, skipped,
+      eligible: [{ id: 'first-id', revision: 2, choice_id: 'query' }] };
+    const html = renderToStaticMarkup(React.createElement(ReviewDefaults, {
+      preview: { rows, scope: 'Search', review }, busy: false, close: vi.fn(), confirm: vi.fn(),
+    }));
+    expect(html).toMatch(/<p [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>1 eligible · 1 excluded/i);
+    expect(html).not.toMatch(/<button [^>]*data-autofocus/);
+    const result = renderToStaticMarkup(React.createElement(ReviewResults, {
+      rows, result: { accepted: ['first-id'], skipped }, close: vi.fn(),
+    }));
+    expect(result).toMatch(/<h3 [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>Accepted \(1\)/i);
+    expect(result).toMatch(/first-id[^]*Skipped \(1\)[^]*second-id/);
+  });
 
   it('does not preselect a recommendation and shows trade-offs with estimates', () => {
     const html = render(item('a'));
