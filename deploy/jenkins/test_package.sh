@@ -10,6 +10,9 @@ docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
   -v "$PWD/scripts/plugins:/code/scripts/plugins:ro" -v "$PWD/adapters/codex:/code/adapters/codex:ro" \
   -w /code -e GIT_COMMIT node:22-bookworm sh -ec '
     node scripts/plugins/package-codex.mjs /tmp/plugins
+    (umask 077 && node scripts/plugins/package-codex.mjs /tmp/rebuilt)
+    cmp /tmp/plugins/SHA256SUMS /tmp/rebuilt/SHA256SUMS
+    echo "Verified reproducible Codex archive with different staging permissions."
     cd /tmp/plugins
     sha256sum --check SHA256SUMS
     mkdir check

@@ -25,6 +25,16 @@ const manifest={version:VERSION,protocol:1,capabilities:CAPABILITIES,source_sha:
 const plugin=JSON.parse(await readFile(join(target,'adapters/codex/.codex-plugin/plugin.json')));
 if(plugin.version!==VERSION)throw Error('Cannot package plugin: release / version check - plugin manifest differs');
 await writeFile(join(target,'release.json'),JSON.stringify(manifest,null,2)+'\n');
-execFileSync('tar',['-czf',join(root,`${name}.tar.gz`),'-C',root,name]);
+// Jenkins and the tag publisher must produce identical bytes for the same
+// commit. The Windows validation job uses bsdtar and never publishes its copy.
+const gnuTar = execFileSync('tar',['--version'],{encoding:'utf8'}).includes('GNU tar');
+const options = [];
+if (gnuTar) {
+  const timestamp = execFileSync('git',['show','-s','--format=%ct',manifest.source_sha],{encoding:'utf8'}).trim();
+  if (!/^\d+$/.test(timestamp)) throw Error('Cannot package plugin: release / missing source timestamp');
+  options.push('--format=gnu','--sort=name','--mtime=@'+timestamp,'--numeric-owner',
+    '--owner=0','--group=0','--mode=u=rwX,go=rX');
+}
+execFileSync('tar',[...options,'-czf',join(root,`${name}.tar.gz`),'-C',root,name]);
 await writeFile(join(root,'SHA256SUMS'),`${createHash('sha256').update(await readFile(join(root,`${name}.tar.gz`))).digest('hex')}  ${name}.tar.gz\n`);
 console.info(`Packaged ${name} at ${root}; source ${manifest.source_sha}`);

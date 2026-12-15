@@ -153,9 +153,12 @@ Session search uses the private Compose services described in [Docker deployment
 
 ## Codex plugin releases
 
-Plugin tags `pcp-codex-v*` trigger `.github/workflows/plugin-release.yml` to test
-and publish versioned archives/checksums through GitHub Releases. Server deployment
-continues through Jenkins on `main`. See [release procedure](releases/codex-0.4.0.md).
+First verify the candidate on Jenkins. Plugin tags `pcp-codex-v*` at that
+commit trigger `.github/workflows/plugin-release.yml` to check Windows
+compatibility and publish the Linux package through GitHub Releases. Compare
+the published archive digest to the archived Jenkins checksum before
+installing or advertising the new version. Jenkins deploys the server from
+`main`. See the [release procedure](releases/codex-0.4.0.md).
 
 ## Bark notification worker
 

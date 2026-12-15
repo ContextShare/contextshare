@@ -81,15 +81,21 @@ The unit container receives the session-import planner read-only from the
 checked-out commit. Jenkins runs `tests/*-db.test.ts` separately on a
 throwaway PostgreSQL database and checks the two JUnit reports together.
 Every Vitest suite must run exactly once without skips. The worker also
-runs the Python protocol and adapter tests, packages the Codex plugin,
-validates its archive, revision and installer in verification mode, and
-tests the storage guard. This does not install or publish the plugin.
+runs the Python protocol and adapter tests, builds the Codex archive twice
+under different directory permissions and compares checksums. The installer
+checks the revision and file hashes. Jenkins then uses the native Codex CLI
+with temporary profiles and networking off to verify a fresh install and
+an upgrade from the published 0.4.11 archive. A separate container downloads
+the pinned CLI and prior archive without access to those profiles. Neither
+container can change the worker's installed plugins.
 The browser tests unpack that verified archive into a fresh client directory.
 Successful builds retain the candidate `pcp-codex-v*.tar.gz` and `SHA256SUMS`
 as Jenkins artifacts. Download both into one directory and run
 `sha256sum --check SHA256SUMS` before extracting the candidate. Compare the
-`source_sha` in `release.json` with the Jenkins checkout. A build artifact
-does not change the published release or the installed plugin.
+`source_sha` in `release.json` with the Jenkins checkout. When publishing,
+tag that verified commit. The Linux release job normalizes file permissions,
+timestamps and archive ordering. Compare the published checksum to the
+Jenkins artifact before updating the server's advertised version.
 
 ## Release backups and restore checks
 

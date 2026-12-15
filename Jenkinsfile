@@ -55,6 +55,7 @@ pipeline {
       steps {
         sh 'timeout 10m bash deploy/jenkins/adapters_test.sh'
         sh 'timeout 5m bash deploy/jenkins/test_package.sh'
+        sh 'timeout 5m bash deploy/jenkins/test_codex_install.sh'
       }
     }
     stage('Restore, Approval and full app workflows') {

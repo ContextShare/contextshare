@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Run on the Linux ARM64 Jenkins worker after test_package.sh. The networked
+# container sees only an empty tools directory. All profiles live in tmpfs.
+set -Eeuo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+ROOT=$(pwd -P)
+[[ $ROOT != / && $ROOT == "${WORKSPACE:?Jenkins workspace required}" && ${BUILD_NUMBER:-} =~ ^[0-9]+$ ]]
+[[ ${GIT_COMMIT:-} =~ ^[0-9a-f]{40}$ && $(realpath -e reports/codex) == "$ROOT/reports/codex" ]]
+SCRATCH=$(mktemp -d -- "$ROOT/.tmp-codex-install-XXXXXXXXXXXX")
+cleanup() {
+  [[ $SCRATCH == "$ROOT"/.tmp-codex-install-???????????? && ! -L $SCRATCH && -O $SCRATCH ]] || return 1
+  rm -rf --one-file-system -- "$SCRATCH"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$SCRATCH/tools"
+RUN=(docker run --rm --init --pull=never -i --read-only --memory=1g --cpus=2
+  --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges
+  --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m)
+
+echo 'Preparing the pinned Codex CLI and published 0.4.11 archive in isolation'
+timeout -k 10s 3m "${RUN[@]}" --mount "type=bind,source=$SCRATCH/tools,target=/tools" \
+  -w /tools -e HOME=/tmp node:22-bookworm bash -seu <<'PREPARE'
+[[ $(node -p process.arch) == arm64 ]]
+npm install --ignore-scripts --include=optional --no-audit --no-fund --no-package-lock \
+  --fetch-retries=1 --fetch-timeout=60000 @openai/codex@0.178.0-alpha.5
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+  --connect-timeout 10 --max-time 45 --retry 1 -o prior.tar.gz \
+  https://github.com/ContextShare/contextshare/releases/download/pcp-codex-v0.4.11/pcp-codex-v0.4.11.tar.gz
+PREPARE
+
+echo 'Checking fresh install and marketplace upgrade with networking disabled'
+timeout -k 10s 100s "${RUN[@]}" --network none -e GIT_COMMIT \
+  --mount "type=bind,source=$SCRATCH/tools,target=/tools,readonly" \
+  --mount "type=bind,source=$ROOT/reports/codex,target=/verified,readonly" \
+  -w /tmp node:22-bookworm bash -seu <<'OFFLINE'
+set -o pipefail
+umask 077
+export HOME=/tmp/home CODEX_HOME=/tmp/upgrade PATH="/tools/node_modules/.bin:$PATH"
+export PCP_AUTO_BIND=0 PCP_URL=http://127.0.0.1:1 PCP_INSTANCE_CONFIG=/tmp/missing-instance.json
+mkdir "$HOME" "$CODEX_HOME"
+codex --version </dev/null | grep -E '(^|[[:space:]])0\.178\.0-alpha\.5([[:space:]]|$)'
+echo '583e39d146f8793d1a929474c30b28c9d4fe75658d99d21a605ee27c7e790aa6  /tools/prior.tar.gz' | sha256sum --check -
+archives=(/verified/pcp-codex-v*.tar.gz)
+[[ ${#archives[@]} == 1 && -f ${archives[0]} && ! -L ${archives[0]} ]]
+archive=${archives[0]##*/}
+[[ $archive =~ ^pcp-codex-v[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]
+(cd /verified && sha256sum "$archive" | cmp -s - SHA256SUMS)
+prior=/tmp/pcp-codex-v0.4.11
+candidate=/tmp/${archive%.tar.gz}
+[[ $candidate != "$prior" ]]
+tar -xzf /tools/prior.tar.gz
+tar -xzf "/verified/$archive"
+node -e 'if (require(process.argv[1]).source_sha !== process.env.GIT_COMMIT) process.exit(1)' "$candidate/release.json"
+test -s "$candidate/adapters/codex/skills/pcp-approval/SKILL.md"
+test -s "$candidate/adapters/codex/bin/pcp-approval.mjs"
+
+install_and_check() {
+  local root=$1
+  echo "Checking ${root##*/} in ${CODEX_HOME##*/}"
+  node "$root/install.mjs" </dev/null >/dev/null
+  codex plugin list -m personal-context-protocol --json </dev/null >/tmp/plugins.json
+  codex plugin marketplace list --json </dev/null >/tmp/markets.json
+  node - "$root" <<'CHECK'
+const assert = require('node:assert/strict');
+const root = process.argv[2], name = 'personal-context-protocol';
+const {version} = require(root + '/release.json');
+assert.equal(root, '/tmp/pcp-codex-v' + version);
+const markets = require('/tmp/markets.json').marketplaces.filter(m => m.name === name);
+assert.deepEqual(markets.map(m => m.root), [root]);
+const plugins = require('/tmp/plugins.json').installed.filter(p => p.pluginId === 'pcp@' + name);
+assert.equal(plugins.length, 1);
+const [plugin] = plugins;
+assert.equal(plugin.installed, true);
+assert.equal(plugin.enabled, true);
+assert.equal(plugin.version, version);
+assert.equal(plugin.marketplaceSource.source, root);
+assert.equal(plugin.source.path, root + '/adapters/codex');
+CHECK
+  [[ ! -e $PCP_INSTANCE_CONFIG ]]
+}
+install_and_check "$prior"
+install_and_check "$candidate"
+export CODEX_HOME=/tmp/fresh
+mkdir "$CODEX_HOME"
+install_and_check "$candidate"
+echo 'Codex CLI verified enabled PCP from the candidate after upgrade and fresh install.'
+OFFLINE
