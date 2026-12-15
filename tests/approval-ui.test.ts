@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
 import { ReviewDefaults, ReviewResults } from '../src/components/approvals/review';
 import type { ApprovalItem } from '../src/lib/approval/contract';
-import { checkReview, filterQuestions, type Review } from '../src/components/approvals/inbox';
+import { checkReview, filterQuestions, reviewVisible, type Review } from '../src/components/approvals/inbox';
 
 const created = '2030-01-01T00:00:00Z';
 const later = '2030-01-01T01:00:00Z';
@@ -68,6 +68,13 @@ describe('Approval default preview', () => {
     skipped: [{ id: 'b', reason: 'No recommendation' }] };
   const rows = [item('a'), item('b')];
 
+  it('requires current access to eligible and excluded rows while ignoring later arrivals', () => {
+    expect(reviewVisible(rows, [item('b'), item('late'), item('a')])).toBe(true);
+    expect(reviewVisible(rows, [item('b'), item('late')])).toBe(false);
+    expect(reviewVisible(rows, [item('a'), item('late')])).toBe(false);
+    expect(reviewVisible(rows, [])).toBe(false);
+  });
+
   it('requires a complete, disjoint partition of the filtered list', () => {
     expect(checkReview(rows, preview)).toBe(true);
     expect(checkReview(rows, { ...preview, skipped: [] })).toBe(false);
@@ -110,6 +117,25 @@ describe('Approval review form', () => {
     }));
     expect(result).toMatch(/<h3 [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>Accepted \(1\)/i);
     expect(result).toMatch(/first-id[^]*Skipped \(1\)[^]*second-id/);
+  });
+
+  it('keeps accepted and skipped totals while hiding withdrawn titles, IDs and reasons', () => {
+    const result = { accepted: ['withdrawn-accepted', 'current-question-id'],
+      skipped: [{ id: 'withdrawn-skipped', reason: 'Private reason' }] };
+    const renderResults = (rows: ApprovalItem[]) => renderToStaticMarkup(React.createElement(ReviewResults, {
+      rows, result, close: vi.fn(),
+    }));
+    const partial = renderResults([item('current-question-id')]);
+    expect(partial).toContain('Accepted (2)');
+    expect(partial).toContain('Skipped (1)');
+    expect(partial).toContain('current-question-id');
+    expect(partial).not.toMatch(/withdrawn-|Private reason/);
+    expect(partial.match(/Question no longer available/g)).toHaveLength(2);
+    const withdrawn = renderResults([]);
+    expect(withdrawn).toContain('Accepted (2)');
+    expect(withdrawn).toContain('Skipped (1)');
+    expect(withdrawn).not.toMatch(/withdrawn-|current-question-id|Private reason|Which search strategy/);
+    expect(withdrawn.match(/Question no longer available/g)).toHaveLength(3);
   });
 
   it('does not preselect a recommendation and shows trade-offs with estimates', () => {
