@@ -9,6 +9,9 @@ When the user wants to decide on PCP, use the board for a real choice that
 blocks this task. Keep routine implementation choices with the agent. Never
 post the same question to two decision channels at once.
 
+The signed-in owner can open **Components → Approvals** on desktop or
+phone and use **Latest message** on a question to check its linked session.
+
 Use the current enrolled Codex thread and its active writer lease. Resolve
 `../../bin/pcp-approval.mjs` relative to this skill directory. Leave the
 thread ID and device configuration unchanged. The command needs no transcript

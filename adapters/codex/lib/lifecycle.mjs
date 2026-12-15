@@ -77,7 +77,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
     try {
       // Leave idle leases to expire; a changed rollout must reacquire the same run.
-      if(checkChanges && await receiptMatches(cfg,current,state.remoteId))return;
+      if(checkChanges && await receiptMatches(cfg,current,state.remoteId,{lease:state,request}))return;
       if(state.status==='releasing') {
         await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'end'},request);
         state.status='closed';state.context=null;delete state.lastError;await atomic(file,JSON.stringify(state));return state;

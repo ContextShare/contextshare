@@ -19,7 +19,7 @@ RUN=(docker run --rm --init --pull=never -i --read-only --memory=1g --cpus=2
   --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges
   --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m)
 
-echo 'Preparing the pinned Codex CLI and published 0.4.11 archive in isolation'
+echo 'Preparing the pinned Codex CLI and published 0.4.12 archive in isolation'
 timeout -k 10s 3m "${RUN[@]}" --mount "type=bind,source=$SCRATCH/tools,target=/tools" \
   -w /tools -e HOME=/tmp node:22-bookworm bash -seu <<'PREPARE'
 [[ $(node -p process.arch) == arm64 ]]
@@ -27,7 +27,7 @@ npm install --ignore-scripts --include=optional --no-audit --no-fund --no-packag
   --fetch-retries=1 --fetch-timeout=60000 @openai/codex@0.178.0-alpha.5
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
   --connect-timeout 10 --max-time 45 --retry 1 -o prior.tar.gz \
-  https://github.com/ContextShare/contextshare/releases/download/pcp-codex-v0.4.11/pcp-codex-v0.4.11.tar.gz
+  https://github.com/ContextShare/contextshare/releases/download/pcp-codex-v0.4.12/pcp-codex-v0.4.12.tar.gz
 PREPARE
 
 echo 'Checking fresh install and marketplace upgrade with networking disabled'
@@ -42,13 +42,13 @@ export HOME=/profiles/home CODEX_HOME=/profiles/upgrade PATH="/tools/node_module
 export PCP_AUTO_BIND=0 PCP_URL=http://127.0.0.1:1 PCP_INSTANCE_CONFIG=/tmp/missing-instance.json
 mkdir "$HOME" "$CODEX_HOME"
 codex --version </dev/null | grep -E '(^|[[:space:]])0\.178\.0-alpha\.5([[:space:]]|$)'
-echo '583e39d146f8793d1a929474c30b28c9d4fe75658d99d21a605ee27c7e790aa6  /tools/prior.tar.gz' | sha256sum --check -
+echo 'b856720b79ffbb9c021a83b2b40dc257f2d059fd676038b00943853a7872e84f  /tools/prior.tar.gz' | sha256sum --check -
 archives=(/verified/pcp-codex-v*.tar.gz)
 [[ ${#archives[@]} == 1 && -f ${archives[0]} && ! -L ${archives[0]} ]]
 archive=${archives[0]##*/}
 [[ $archive =~ ^pcp-codex-v[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]
 (cd /verified && sha256sum "$archive" | cmp -s - SHA256SUMS)
-prior=/tmp/pcp-codex-v0.4.11
+prior=/tmp/pcp-codex-v0.4.12
 candidate=/tmp/${archive%.tar.gz}
 [[ $candidate != "$prior" ]]
 tar --no-same-owner -xzf /tools/prior.tar.gz

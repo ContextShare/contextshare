@@ -33,6 +33,7 @@
    projects
    task-context
    session-lifecycle
+   releases/codex-0.4.13
    releases/codex-0.4.12
    releases/codex-0.4.11
    data-model

@@ -49,3 +49,22 @@ preserves human edits, and verifies final sync before
 release. Task context arrives by default through startup/prompt hooks; the
 injected `bin/pcp-context.mjs` commands read parent/sibling history using separate
 private read credentials. See [lifecycle setup](../../docs/session-lifecycle.md).
+
+## Optional session stats
+
+Session stats start disabled on each device enrollment. After binding an upload
+connection with sync enabled, run these commands from the installed adapter.
+
+```sh
+node bin/pcp-instance.mjs stats status
+node bin/pcp-instance.mjs stats on
+node bin/pcp-instance.mjs stats off
+```
+
+Turning stats on allows the current verified rollout of an active session,
+including earlier turns in that rollout, to supply timings, tool categories and
+provider-reported token counts. Unlinked model usage stays on a separate row.
+Tool arguments, outputs and message text stay out of stats. Unknown values
+remain unavailable. Normal transcript sync continues if stats are unsupported
+or unavailable. Turning stats off stops further uploads and keeps previously
+stored measurements. The local choice is separate from the account setting.
