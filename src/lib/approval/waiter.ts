@@ -22,12 +22,14 @@ async function checkWriter(tx: Tx, instance: Connection, b: PluginRequest) {
   return session;
 }
 
-export async function waiter(tx: Tx, instance: Connection, b: PluginRequest) {
+export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, enabled: boolean) {
   const session = await checkWriter(tx, instance, b);
   const owner = instance.ownerUserId;
   const actor = 'plugin:' + instance.id;
   let created = false;
-  if (b.action === 'create') {
+  // Opt-out stops new remote waits. Existing verified answers and lost
+  // create/revise replies still need the normal, exact-bound recovery path.
+  if (enabled && b.action === 'create') {
     const waits = b.capabilities.includes('decision.wait.v1');
     const clarifies = waits && b.capabilities.includes('decision.clarify.v1');
     const [clock] = await tx.execute<{valid:boolean}>(sql`SELECT ${b.expires_at}::timestamptz
@@ -49,8 +51,13 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest) {
 
   const [row] = await rows(tx, owner, sql`q.id=${b.id} AND q.session_id=${session.id} AND q.task_id=${b.task_id}
     AND q.run_id=${b.run_id} AND q.instance_id=${instance.id} AND lower(q.native_id)=${b.native_id}`, undefined, true);
+  if (!row && !enabled && b.action === 'create') throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
   if (!row || !row.authorized || !row.online) throw denied();
   if (row.expired) throw new ApprovalError('WAIT_EXPIRED');
+  // The settings transaction moves pending rows to local. Fail closed if a
+  // preference was changed by another mechanism without updating the row.
+  if (!enabled && (row.state === 'open' || row.state === 'clarification'))
+    throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
   if (b.action === 'create') {
     if (row.request_hash !== digest(b) || row.revision !== 1) throw new ApprovalError('REQUEST_ID_REUSED');
     if (created && row.state === 'open') {
@@ -77,6 +84,7 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest) {
     return save(tx, row, actor, 'cancel');
   }
   if (b.action === 'revise') {
+    if (!enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
     if (row.state !== 'clarification' || !row.can_clarify || row.revision >= 32)
       throw new ApprovalError('REVISION_NOT_REQUESTED');
     row.revision++;

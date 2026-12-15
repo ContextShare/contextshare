@@ -3,6 +3,21 @@
 PCP limits what an AI session token can do, and (since v0.2.0) which human
 can see which session.
 
+## Component data
+
+Server switches bound account preferences. Enabling a component grants no
+additional session access. Settings changes require an authenticated account
+and CSRF protection. Disabling Approvals returns unanswered requests for
+local review. It never approves or rejects on the owner's behalf.
+
+Stats uploads additionally require per-enrollment consent on the device,
+the original active writer and a verified transcript receipt. The measurement
+endpoint stores timing, counters, tool categories and opaque links. It rejects
+unexpected fields, including tool arguments and outputs. Browser requests
+use existing session visibility checks and private, non-cacheable responses.
+Stopping uploads leaves previous measurements in place. Removing a recorded
+message deletes its associated measurements.
+
 ## Human Sign-in
 
 - People sign in with Casdoor OIDC (authorization code + state + nonce + PKCE

@@ -5,6 +5,7 @@ import { authenticateUi } from '@/lib/ui-auth';
 import { CSRF_HEADER, SESSION_COOKIE, csrfMatches, sha256Hex } from '@/lib/web-session';
 import { humanSchema } from '@/lib/approval/contract';
 import { approvalComponent, ApprovalError } from '@/lib/approval/component';
+import { ownerApproval } from '@/lib/approval/preference';
 import { inbox } from '@/lib/approval/store';
 import { review } from '@/lib/approval/reviewer';
 import { reply, readBody, failure } from '@/lib/approval/http';
@@ -16,17 +17,20 @@ async function handle(request: NextRequest, write: boolean) {
     const auth = await authenticateUi(request);
     if ('error' in auth) return reply({code:auth.code,error:auth.error},auth.status);
     if (auth.actor.kind !== 'user') throw new ApprovalError('OWNER_SIGN_IN_REQUIRED',403);
-    const component = approvalComponent();
     if (!write) {
-      const items = component.enabled ? await db.transaction(tx => inbox(tx, auth.actor)) : [];
-      return reply({items,component});
+      return reply(await db.transaction(async tx => {
+        const component = await ownerApproval(auth.userId, tx);
+        const items = component.enabled ? await inbox(tx, auth.actor) : [];
+        return {items, component};
+      }));
     }
-    if (!component.enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED',503);
+    if (!approvalComponent().enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED',503);
     const cookie = request.cookies.get(SESSION_COOKIE)?.value;
     if (!cookie) throw new ApprovalError('SESSION_EXPIRED',401);
     const body = humanSchema.safeParse(await readBody(request));
     if (!body.success) throw new ApprovalError('INVALID_REVIEW',400);
     return reply(await db.transaction(async tx => {
+      if (!(await ownerApproval(auth.userId, tx)).enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
       // The browser can sign out while its request body is still arriving.
       // Check expiry after the lock and keep logout serialized with the review.
       const [session] = await tx.execute<{csrf_hash: string}>(sql`

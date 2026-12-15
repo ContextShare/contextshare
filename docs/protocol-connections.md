@@ -225,6 +225,11 @@ All successful responses use HTTP 200. Errors include `code` and `error`.
 A conflict (409) requires refreshing the question or reconciling the
 original request. An unavailable component (503) requires local review.
 
+Disabling Approvals under **Settings → Components** closes unanswered
+questions as local, without picking any option. Prior answer delivery and
+acknowledgment still require the original writer. Re-enabling the component
+does not reopen those questions.
+
 ### Human review
 
 `GET /api/v1/approvals` returns `{component, items}` for the signed-in owner.

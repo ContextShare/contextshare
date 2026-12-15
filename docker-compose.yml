@@ -18,6 +18,10 @@ services:
       PCP_INSTANCE_SECRET: ${PCP_INSTANCE_SECRET:-local-compose-secret-change-me-32chars}
       PCP_APP_URL: ${PCP_APP_URL:-http://localhost:3000}
       PCP_APPROVAL_ENABLED: ${PCP_APPROVAL_ENABLED:-true}
+      PCP_STATS_ENABLED: ${PCP_STATS_ENABLED:-true}
+      PCP_SEARCH_ENABLED: ${PCP_SEARCH_ENABLED:-true}
+      PCP_ARTIFACTS_ENABLED: ${PCP_ARTIFACTS_ENABLED:-true}
+      PCP_RULES_ENABLED: ${PCP_RULES_ENABLED:-true}
       PCP_ADMIN_TOKEN: ${PCP_ADMIN_TOKEN:-}
       # Casdoor OIDC sign-in. Login stays disabled until all six are set.
       PCP_OIDC_ISSUER: ${PCP_OIDC_ISSUER:-}

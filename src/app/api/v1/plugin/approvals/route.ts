@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { authenticatePlugin } from '@/lib/plugin-auth';
 import { pluginSchema } from '@/lib/approval/contract';
 import { approvalComponent, ApprovalError } from '@/lib/approval/component';
+import { ownerApproval } from '@/lib/approval/preference';
 import { waiter } from '@/lib/approval/waiter';
 import { reply, readBody, failure } from '@/lib/approval/http';
 
@@ -15,6 +16,9 @@ export async function POST(request: NextRequest) {
     if (!approvalComponent().enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED',503);
     const body = pluginSchema.safeParse(await readBody(request));
     if (!body.success) throw new ApprovalError('INVALID_QUESTION',400);
-    return reply({item: await db.transaction(tx => waiter(tx,instance,body.data))});
+    return reply({item: await db.transaction(async tx => {
+      const {enabled} = await ownerApproval(instance.ownerUserId, tx);
+      return waiter(tx, instance, body.data, enabled);
+    })});
   } catch (error) { return failure(error); }
 }

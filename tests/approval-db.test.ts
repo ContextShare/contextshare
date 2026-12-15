@@ -92,6 +92,8 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     await ensureDatabaseSchema();
     await db`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name) VALUES
       ('owner', 'https://id.test', 'one', 'Owner'), ('other', 'https://id.test', 'two', 'Other')`;
+    expect(await db`SELECT component_preferences FROM users WHERE id='owner'`)
+      .toMatchObject([{component_preferences: {}}]);
     const {createWebSession} = await import('../src/lib/web-session');
     owner = await createWebSession('owner');
     secondTab = await createWebSession('owner');
@@ -136,6 +138,13 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     const init = request('plugin/lifecycle', auth, {...key, action: 'start', title: 'Evaluate search fallback'});
     const {session_id, task_id} = await success<Binding>(lifecycle.POST(init));
     return {...key, session_id, task_id};
+  }
+
+  async function setApproval(enabled: boolean, browser = owner) {
+    const components = await import('../src/app/api/v1/components/route');
+    const {url, headers} = request('components', browser);
+    const patch = new NextRequest(url, {method: 'PATCH', headers, body: JSON.stringify({id: 'contextapproval', enabled})});
+    return success(components.PATCH(patch));
   }
 
   it('requires the right auth surface, CSRF and ordinary account ownership at every action', async () => {
@@ -567,6 +576,73 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect((await submit(answer(p))).status).toBe(409);
   });
 
+  it('returns unanswered waits to the original device on owner opt-out and never revives them', async () => {
+    const binding = await bind(), pending = await open(binding), clarifying = await open(binding);
+    const elsewhere = await open(await bind(foreign), {}, foreign);
+    const candidate = {...binding, id: randomUUID()};
+    const preview = await success<Preview>(submit({action: 'preview', items: [ref(pending)]}));
+    expect(preview.eligible).toHaveLength(1);
+    await item(submit({...ref(clarifying), action: 'clarify', text: 'Which limits apply?'}));
+    await setApproval(false);
+    try {
+      expect(await success(inbox(secondTab))).toMatchObject({items: [], component: {enabled: false, fallback: 'local'}});
+      expect((await latest(pending.id, owner)).status).toBe(503);
+      expect((await submit(answer(pending), secondTab)).status).toBe(503);
+      expect((await submit({action: 'preview', items: [ref(pending)]})).status).toBe(503);
+      expect((await agent(body(candidate))).status).toBe(503);
+      expect((await agent({...clarifying, revision: 1, action: 'revise', question, response: 'Use a fixed limit.'})).status).toBe(503);
+      expect(await db`SELECT 1 FROM approval_questions WHERE id=${candidate.id}`).toHaveLength(0);
+      expect((await item(poll(elsewhere, 1, foreign))).state).toBe('open');
+      for (const p of [pending, clarifying]) {
+        const returned = await item(poll(p));
+        expect(returned).toMatchObject({state: 'local', decision: null});
+        expect(returned.history.at(-1)).toMatchObject({action: 'local', actor: 'user:owner'});
+      }
+      await setApproval(false);
+    } finally { await setApproval(true); }
+    expect((await item(poll(pending))).history.filter(e => e.action === 'local')).toHaveLength(1);
+    expect((await item(poll(clarifying))).state).toBe('local');
+    expect((await submit(answer(pending))).status).toBe(409);
+    expect((await submit({action: 'confirm', preview_id: preview.preview_id, items: preview.eligible})).status).toBe(409);
+    expect(await item(agent(body(candidate)))).toMatchObject({state: 'open', decision: null});
+  });
+
+  it('keeps a submitted answer recoverable only by the exact bound waiter after opt-out', async () => {
+    const binding = await bind(), claimed = await open(binding);
+    const answered = {...binding, id: randomUUID()};
+    const original = body(answered);
+    await item(agent(original));
+    const first = await item(submit(answer(claimed)));
+    const second = await item(submit(answer(answered, 'index')));
+    const claim = {...claimed, revision: 1, action: 'consume', decision_id: first.decision!.id};
+    const collect = {...answered, revision: 1, action: 'consume', decision_id: second.decision!.id};
+    await item(agent(claim));
+    await setApproval(false);
+    try {
+      const ack = {...claim, action: 'ack'};
+      expect([403, 404, 409]).toContain((await agent(ack, otherDevice)).status);
+      expect((await agent({...ack, decision_id: randomUUID()})).status).toBe(409);
+      const acknowledged = await item(agent(ack));
+      expect(acknowledged).toMatchObject({state: 'consumed', decision: first.decision});
+      expect(await item(agent(ack))).toEqual(acknowledged);
+      expect(await item(agent(original))).toMatchObject({state: 'answered', decision: second.decision});
+      expect(await item(poll(answered))).toMatchObject({state: 'answered', decision: second.decision});
+      expect((await item(agent(collect))).state).toBe('claimed');
+      expect((await item(agent({...collect, action: 'ack'}))).state).toBe('consumed');
+    } finally { await setApproval(true); }
+  });
+
+  it('serializes a racing owner opt-out and answer without making a choice on behalf of the user', async () => {
+    const p = await open(await bind());
+    try {
+      const [review] = await Promise.all([submit(answer(p, 'index'), secondTab), setApproval(false)]);
+      const after = await item(poll(p));
+      expect([200, 503]).toContain(review.status);
+      if (review.ok) expect(after).toMatchObject({state: 'answered', decision: {choice_id: 'index'}});
+      else expect(after).toMatchObject({state: 'local', decision: null});
+    } finally { await setApproval(true); }
+  });
+
   it('keeps the writer independent when Approval is disabled and enables explicit cancellation', async () => {
     const p = await open(await bind());
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
@@ -583,7 +659,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect((await submit(answer(p))).status).toBe(409);
   });
 
-  it('replays the migration without changing a live decision, binding, or recorded message', async () => {
+  it('replays migrations without changing a live decision, binding, account setting or recorded message', async () => {
     const key = await bind();
     const sync = await import('../src/app/api/v1/plugin/sync/route');
     const message = {external_id: 'fixture', role: 'assistant', content: 'Checking query limits.'};
@@ -592,10 +668,12 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     const p = await open(key);
     const decision = await item(submit(answer(p)));
     const before = await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`;
+    const preferences = await db`SELECT component_preferences FROM users WHERE id='owner'`;
     expect(before).toHaveLength(1);
     // Simulate a pre-045 question so replay also exercises the ID backfill.
     await db`DELETE FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`;
-    for (const name of ['043_approval', '044_approval_authority', '045_approval_request_ids']) {
+    for (const name of ['043_approval', '044_approval_authority', '045_approval_request_ids',
+      '046_session_stats', '047_component_preferences']) {
       const migration = readFileSync('drizzle/' + name + '.sql', 'utf8');
       await db.unsafe(migration);
       await db.unsafe(migration);
@@ -603,6 +681,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     }
     expect(await db`SELECT 1 FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`).toHaveLength(1);
     expect(await item(poll(p))).toEqual(decision);
+    expect(await db`SELECT component_preferences FROM users WHERE id='owner'`).toEqual(preferences);
     expect(await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`).toEqual(before);
   });
 
