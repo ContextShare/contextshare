@@ -88,8 +88,7 @@ and a client without remote support. Local decisions remain available on outage.
 ## Open the pilot
 
 [Start a wait in Codex](../approval-adapter.md) from the existing thread.
-Sign in with Casdoor and choose **Approvals**, the first link after the logo
-on desktop and mobile. Use `/approvals?id=<UUID>`
+Sign in with Casdoor and open **Components → Approvals** on desktop or phone. Use `/approvals?id=<UUID>`
 for a direct link. **Inbox** groups current questions and delivery status.
 **History** includes acknowledgments, local decisions, cancellations and
 expired requests. A locally required action closes the remote choice.

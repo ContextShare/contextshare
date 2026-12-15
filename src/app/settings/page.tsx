@@ -1,6 +1,7 @@
 'use client';
 
 import { NotificationSettingsPanel } from '@/components/notification-settings';
+import { ComponentSettingsPanel } from '@/components/component-settings';
 
 import Link from 'next/link';
 import { PluginInstances } from '@/components/plugin-instances';
@@ -167,6 +168,7 @@ export default function SettingsPage() {
         {signedIn && !showRecoverySettings && <PluginInstances />}
         {signedIn && !showRecoverySettings && <NotificationSettingsPanel />}
         {signedIn && !showRecoverySettings && <SessionLaunchSettings />}
+        {signedIn && <ComponentSettingsPanel />}
 
         {signedIn && <section className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
           <h2 className="mb-2 text-lg font-semibold text-slate-950 dark:text-white">Preferences</h2>

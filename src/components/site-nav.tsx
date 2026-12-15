@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ChevronDown, Code2, FolderGit2, KeyRound, LayoutGrid, Menu, MessageSquare, X } from 'lucide-react';
-import { ApprovalShortcut, ComponentNavigation, componentIsActive } from './component-navigation';
+import { refreshComponentSettings, useComponentEnabled } from '@/lib/use-component-settings';
+import { ComponentNavigation, componentIsActive } from './component-navigation';
 import { SessionSearch } from './session-search';
 import { AccountMenu } from './account-menu';
 import { ThemeToggle } from './theme-toggle';
@@ -75,8 +76,8 @@ function NavDisclosure({ components = false, active = false, children }: {
         onClick={() => setOpen(value => !value)}>
         {components ? <>
           <LayoutGrid size={17} aria-hidden />
-          <span className="hidden xl:inline">Components</span>
-          <ChevronDown size={14} aria-hidden className={`hidden xl:block ${open ? 'rotate-180' : ''}`} />
+          <span className="hidden lg:inline">Components</span>
+          <ChevronDown size={14} aria-hidden className={`hidden lg:block ${open ? 'rotate-180' : ''}`} />
         </> : open ? <X size={16} aria-hidden /> : <Menu size={16} aria-hidden />}
       </button>
       {open && (
@@ -97,6 +98,7 @@ export function SiteNav() {
   const router = useRouter();
   const pathname = usePathname() || '/';
   const personal = user?.method === 'oidc';
+  const searchEnabled = useComponentEnabled('contextsearch');
 
   useEffect(() => {
     let active = true;
@@ -125,6 +127,7 @@ export function SiteNav() {
 
   async function logout() {
     await signOut();
+    refreshComponentSettings();
     setUser(null);
     router.push('/');
   }
@@ -139,11 +142,10 @@ export function SiteNav() {
             <span className="block text-xs leading-4 text-slate-500 dark:text-slate-400">v {APP_VERSION}</span>
           </span>
         </Link>
-        {personal && <ApprovalShortcut pathname={pathname} />}
         {user && <NavDisclosure key={pathname} components active={componentIsActive(pathname, personal)}>
           <ComponentNavigation pathname={pathname} personal={personal} />
         </NavDisclosure>}
-        {user && pathname !== '/search' && <div className="min-w-0 flex-1 md:max-w-sm"><SessionSearch compact /></div>}
+        {user && searchEnabled && pathname !== '/search' && <div className="min-w-0 flex-1 md:max-w-sm"><SessionSearch compact /></div>}
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           <CoreLinks pathname={pathname} signedIn={!!user} />
           <div className={user ? 'hidden sm:block' : ''}><ThemeToggle /></div>

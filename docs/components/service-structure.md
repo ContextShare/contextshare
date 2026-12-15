@@ -5,9 +5,11 @@
 or as a separate service. Use a separate process for isolation, resource or
 availability needs, not just because the code has its own repository.
 The [Approval pilot](approval.md) implements the first in-process contract.
-Core 0.4.31 advertises `decision.wait.v1` on the authenticated inbox endpoint.
+Core advertises `decision.wait.v1` on the authenticated inbox endpoint.
 Set `PCP_APPROVAL_ENABLED=false` to use local decisions. Recording does
-not depend on an Approval service. Other component contracts remain planned.
+not depend on an Approval service. [Stats](stats.md) and Conditional Rules use pinned libraries with their
+own Jenkins builds. The browser uses [component preferences](index.md) to
+expose the enabled tools in one dropdown.
 
 ## Core notifications
 

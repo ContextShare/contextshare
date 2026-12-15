@@ -3,8 +3,8 @@
 When you want PCP to receive decisions first, tell the agent to use
 `$pcp-approval` for blocking choices. This skill ships with the Codex 0.4.12
 plugin. The command below also works directly from a checkout.
-Use the original coding thread. A signed-in owner can choose **Approvals**
-next to the logo on a second device to open the
+Use the original coding thread. A signed-in owner can choose
+**Components → Approvals** on a second device to open the
 [Approval board](components/approval.md). The adapter returns a single JSON
 event to the calling process. It never starts a thread, types into a
 terminal, executes an option, writes a transcript message or satisfies a

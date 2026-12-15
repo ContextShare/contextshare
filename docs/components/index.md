@@ -2,10 +2,10 @@
 
 [Roadmap and priorities](../plans/minimal-core-roadmap.md) | [Service structure and CI](service-structure.md)
 
-As of source 0.4.31, the implementation lives in
+The application and Messaging live in
 [ContextShare/contextshare](https://github.com/ContextShare/contextshare).
-The tables distinguish existing code from planned work. Repository names below
-are extraction targets, not a claim that a service has shipped or moved.
+All five optional components have separate repositories and Jenkins jobs.
+The application integrates selected libraries in-process.
 Use lowercase `context` followed by the short component name, without a
 separator, for repositories under [ContextShare](https://github.com/ContextShare).
 
@@ -29,16 +29,20 @@ worker, but it is maintained in the core repository.
 
 ## Optional components
 
-These five components are the only new repositories planned under `ContextShare`.
-Build Messaging in `contextshare` alongside agent adapters and notifications.
+Open **Components** to the left of search on desktop or tap its grid icon
+on a phone. **Approvals** is first. Signed-in owners can answer questions,
+review prior decisions and follow **Latest message** to the linked session.
+**Stats** opens personal totals. For a timeline open a session and choose
+**Session stats** at the bottom. **Search** opens the full search workspace.
+**Artifacts** opens Sessions for viewing attachments. **Conditional Rules**
+previews the effect of paths and a byte budget on sample instructions.
 
-When signed in with Casdoor, choose **Approvals** beside the logo to answer
-waiting agents. It stays visible on phones. Open **Components** using the grid
-icon to the left of search for the other tools. **Stats** opens personal
-totals on your profile, and **Search** opens the full search workspace.
-**Artifacts** opens Sessions so you can select a session and view its
-attachments. **Conditional Rules** is marked as planned. Personal totals and
-decisions require a Casdoor account.
+All five appear in the same dropdown even when disabled. Use **Settings →
+Components** to change your account defaults. A component disabled by the
+server cannot be turned on from Settings. Turning off Search hides the full
+search workspace and suggestions while keeping the local session title
+filter. Turning off Artifacts hides attachment previews. Both preserve
+recording and existing data. Stats uploads also require device consent.
 
 **Sessions**, **Projects**, **Connections** and **Source** stay on the right,
 inside **Menu** on phones. Register component destinations in
@@ -48,8 +52,8 @@ access checks.
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
 | [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
-| [Stats](stats.md) | `contextstats` | Personal task and session totals exist in `src/app/api/v1/profile/route.ts`. Add a forest for completed, current and planned work and context relationships. |
-| [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `contextrules` | New. Resolve versioned shared and project instructions, explain matches and retain decision history. Task briefs already exist. |
+| [Stats](stats.md) | `contextstats` | Profile totals and a session waterfall with token counts and timed operations. The library also models task relationships. |
+| [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `contextrules` | Interactive preview of versioned example instructions. Explains matches and budget decisions without modifying a project. |
 | [Search](../scoped-search.md) | `contextsearch` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |
 | [Artifacts](../session-files.md) | `contextartifacts` | `src/lib/attachments.ts` and media handlers: store and normalize files, images and audio. Core retains references, hashes and access checks. |
 
