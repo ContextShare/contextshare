@@ -94,6 +94,14 @@ for a direct link. **Inbox** groups current questions and delivery status.
 **History** includes acknowledgments, local decisions, cancellations and
 expired requests. A locally required action closes the remote choice.
 
+Choose **Latest message** on a question, in a batch review or in History
+to see the newest recorded message from that session in another tab. The
+page shows the author role, position and recording time. **Refresh** checks
+for newer messages, **Open session** opens the conversation, and **Back to
+question** returns to the decision. A device may still have unsynced turns.
+If the session has no messages yet, the page says so. Links stop working
+when you lose access.
+
 Review the question, evidence, impact and estimates. No choice is selected
 until you pick it. To review several recommendations, filter the queue to
 100 items or fewer, choose **Review defaults**, inspect the eligible and

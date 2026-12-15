@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Check, Clock3, FileText, MessageCircleQuestion, MessageSquare, Monitor, TriangleAlert } from 'lucide-react';
 import type { ApprovalItem, Question } from '@/lib/approval/contract';
 import { formatTime, unsupportedWait, type ResponseAction } from './inbox';
-import { input, link, primary, quiet, secondary, Status, Uncertainty } from './controls';
+import { input, LatestMessageLink, link, primary, quiet, secondary, Status, Uncertainty } from './controls';
 
 type QuestionProps = {
   item: ApprovalItem;
@@ -35,6 +35,7 @@ function Scope({ item }: { item: ApprovalItem }) {
       <Link href={`/dashboard?session=${encodeURIComponent(item.session_id)}`} className={`${link} inline-flex items-center gap-1`}>
         <MessageSquare size={14} /> Session
       </Link>
+      <LatestMessageLink id={item.id} title={item.question.title} />
       <details className="group open:w-full">
         <summary className="w-fit cursor-pointer font-medium hover:underline">Request details</summary>
         <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-slate-50 p-3 dark:bg-slate-950">

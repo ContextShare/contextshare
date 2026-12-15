@@ -5,7 +5,7 @@ import { ArrowLeft, CheckCircle2, ChevronRight, Inbox, ListChecks, RefreshCw, Se
 import type { ApprovalItem } from '@/lib/approval/contract';
 import { filterQuestions, filters, formatTime, sectionFor, unsupportedWait, type Filter, type Section } from './inbox';
 import { useApprovals } from './use-approvals';
-import { input, link, quiet, secondary, Status, Uncertainty } from './controls';
+import { input, LatestMessageLink, link, quiet, secondary, Status, Uncertainty } from './controls';
 import { QuestionDetail } from './question';
 import { ReviewDefaults, ReviewResults } from './review';
 
@@ -16,11 +16,10 @@ function Queue({ items, current, section, choose }: {
     {items.map(({ id, question, uncertainty, state, device_id, updated_at, agent }, i) => {
       const selected = current === id;
       const unscored = section === 'inbox' && uncertainty == null && (i === 0 || items[i - 1].uncertainty != null);
-      return <li key={id}>
+      return <li key={id} className={selected ? 'lg:bg-sky-50 lg:shadow-[inset_3px_0_0_#0284c7] lg:dark:bg-sky-950/50' : ''}>
         {unscored && <h3 className={`bg-slate-50 px-4 py-2 text-xs font-semibold dark:bg-slate-950 ${quiet}`}>Unscored</h3>}
-        <button type="button" aria-current={selected ? 'true' : undefined}
-          className={`block w-full px-4 py-3.5 text-left text-sm focus-visible:outline-offset-[-3px] hover:bg-slate-50 dark:hover:bg-slate-800
-            ${selected ? 'lg:bg-sky-50 lg:shadow-[inset_3px_0_0_#0284c7] lg:dark:bg-sky-950/50' : ''}`}
+        <button type="button" aria-current={selected ? 'true' : undefined} aria-describedby={`origin-${id}`}
+          className="block w-full px-4 pb-1 pt-3.5 text-left text-sm focus-visible:outline-offset-[-3px] hover:bg-slate-50 dark:hover:bg-slate-800"
           onClick={() => choose(id)}>
           <span className="flex flex-wrap items-center justify-between gap-2">
             <Status state={state} />
@@ -31,12 +30,15 @@ function Queue({ items, current, section, choose }: {
             <span dir="auto" className="line-clamp-3 font-semibold [overflow-wrap:anywhere]">{question.title}</span>
             <ChevronRight size={16} className={`shrink-0 ${selected ? 'text-sky-600' : quiet}`} />
           </span>
-          <span className={`mt-1.5 flex flex-wrap items-center gap-x-2 text-xs ${quiet}`}>
-            <span className="truncate">{agent} · {device_id}</span>
+          <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs empty:hidden">
             {question.urgency === 'urgent' && <span className="font-medium text-rose-700 dark:text-rose-300">Urgent</span>}
             {question.impact !== 'normal' && <span className="font-medium text-amber-800 dark:text-amber-300">Individual review</span>}
           </span>
         </button>
+        <div className={`flex flex-wrap items-center justify-between gap-x-2 px-4 pb-1.5 text-xs ${quiet}`}>
+          <span id={`origin-${id}`} className="min-w-0 truncate">{agent} · {device_id}</span>
+          <LatestMessageLink id={id} title={question.title} />
+        </div>
       </li>;
     })}
   </ol>;

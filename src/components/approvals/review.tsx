@@ -3,7 +3,7 @@ import { ListChecks } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import type { ApprovalItem } from '@/lib/approval/contract';
 import { formatTime, type BatchResult, type Review } from './inbox';
-import { primary, quiet, secondary } from './controls';
+import { LatestMessageLink, primary, quiet, secondary } from './controls';
 
 export type Preview = {
   rows: ApprovalItem[];
@@ -24,7 +24,10 @@ function Outcome({ row, reason }: { row?: ApprovalItem; reason?: string }) {
   return <li>
     <span className="font-medium">{row.question.title}</span>
     {reason && <span className={quiet}> · {reason}</span>}
-    <span className={`block text-xs ${quiet}`}>{row.id}</span>
+    <div className={`flex flex-wrap items-center gap-x-3 text-xs ${quiet}`}>
+      <span>{row.id}</span>
+      <LatestMessageLink id={row.id} title={row.question.title} />
+    </div>
   </li>;
 }
 
@@ -59,7 +62,10 @@ export function ReviewDefaults({ preview, busy, close, confirm }: Props) {
               <p className="font-medium text-sky-800 dark:text-sky-300">{choice.label}</p>
               <p className={quiet}>Advantage · {choice.advantage}</p>
               <p className={quiet}>Drawback · {choice.drawback}</p>
-              <p className={`text-xs ${quiet}`}>{id} · Revision {revision}</p>
+              <div className={`flex flex-wrap items-center gap-x-3 text-xs ${quiet}`}>
+                <span>{id} · Revision {revision}</span>
+                <LatestMessageLink id={id} title={row.question.title} />
+              </div>
             </li>;
           })}
         </ol>

@@ -1,3 +1,4 @@
+import { ExternalLink } from 'lucide-react';
 import type { ApprovalItem } from '@/lib/approval/contract';
 import { labels } from './inbox';
 
@@ -7,6 +8,15 @@ const button = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-m
 export const primary = button + ' bg-sky-700 text-white enabled:hover:bg-sky-800 dark:bg-sky-400 dark:text-slate-950 dark:enabled:hover:bg-sky-300';
 export const secondary = button + ' border border-slate-300 bg-white text-slate-800 enabled:hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:enabled:hover:bg-slate-800';
 export const link = 'font-medium text-sky-800 underline-offset-4 hover:underline dark:text-sky-300';
+
+// Use a plain link so listing questions never preloads transcript content.
+export function LatestMessageLink({ id, title }: { id: string; title: string }) {
+  return <a href={`/approvals/${encodeURIComponent(id)}/context`} target="_blank" rel="noopener noreferrer"
+    title={`Latest message for “${title}” (opens in a new tab)`}
+    className={`${link} inline-flex min-h-9 shrink-0 items-center gap-1 rounded-sm text-xs`}>
+    Latest message <ExternalLink size={13} aria-hidden="true" />
+  </a>;
+}
 
 export function Status({ state }: Pick<ApprovalItem, 'state'>) {
   const color = state === 'open' ? 'bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200'
