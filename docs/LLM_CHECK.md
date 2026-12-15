@@ -827,3 +827,21 @@ Append what this round actually did below:
   six widths. The phone reviewer opens the inbox from the navbar to answer
   the packaged waiter's question. The Codex 0.4.12 candidate includes the
   opt-in `pcp-approval` skill. Its release remains separate.
+
+### December 15, 2026 — Latest message and Codex access recovery (0.4.34)
+
+- Approvals links each visible question to the latest recorded message in
+  its session. The server checks ownership, the current account and session
+  binding on each request. The inbox, plugin and notifications receive no
+  transcript text from the new view.
+- Codex 0.4.12 no longer treats persisted resume metadata as a fresh loss
+  of access on every prompt. Failed refreshes clear cached grants. A valid
+  bound refresh is required to resume reading.
+- Jenkins 83 verified 612 app and database tests, 158 protocol and adapter
+  tests, a fresh install and an upgrade from 0.4.11. Chromium verified
+  the link before a decision, after acknowledgement and after removal of
+  access. The full interface run passed all 442 checks. A live board
+  decision returned to the original run once. A retry returned only a
+  reconciliation receipt.
+- The published `pcp-codex-v0.4.12` archive matches the Jenkins checksum
+  at `81d2d32`. The app advertises that tag in ContextShare.
