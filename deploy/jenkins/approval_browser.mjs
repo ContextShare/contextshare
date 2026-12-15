@@ -111,6 +111,15 @@ try {
     (await list()).find(row => row.id === id && row.state === state && row.revision === revision);
   const first = waiter('wait','--file',stateDir+'/request.json');
   await attempt('initial question',() => find(id,'open',1));
+  // A stale Connections form must not strand a process already waiting for a decision.
+  const override = await page.context().request.post(api('connections/authorize'), {
+    headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION,'x-pcp-csrf':process.env.PCP_UI_CSRF},
+    data:{instance_id:'fixture',session_id,purpose:'upload',native_id},maxRedirects:0,timeout:5000,
+  });
+  assert.equal(override.status(),409);
+  assert.equal((await override.json()).code,'PERMANENT_UPLOAD_BINDING_PROTECTED');
+  assert.ok(await find(id,'open',1));
+  console.log('Verified a temporary grant cannot overwrite the active Approval writer.');
   for (const client of [page,phone]) {
     await client.goto(baseUrl+'/approvals?id='+id);
     await client.getByRole('heading',{name:question.title,exact:true}).waitFor();

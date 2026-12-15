@@ -142,10 +142,17 @@ deploy when:
 - the project's running database uses a different mount (copying while it
   runs would produce a stale copy).
 
-The guard resolves the project and bind paths from the same Compose config
-as the release, including private file overrides. The test uses real bind
-mounts in an isolated workspace and simulates only the legacy volume metadata.
-It creates no Docker volumes and leaves the rollback copy untouched.
+Before starting services, Jenkins checks the settings Compose resolves from
+the private file and worker environment. Both the app and search indexer
+must use the local database at `db:5432/pcp`. The default port may be omitted.
+Only the `sslmode` query parameter is accepted. A nonempty `PCP_ADMIN_TOKEN`
+blocks deployment to preserve the stored credential.
+
+The media and adapter directories must exist. When an app is running,
+both paths must match its current bind mounts. A first install needs no
+running app, and the broker secrets directory remains optional. Guard tests
+use synthetic settings and isolated bind mounts, simulate only legacy volume
+metadata and leave the rollback copy untouched.
 
 ### Migrating from the named volume (done 2026-11-05)
 
@@ -244,9 +251,11 @@ second deployment job for the same writer.
 
 The Approval stage uses private test networking, randomly generated fixture
 identities and no published ports. It restores the pre-043 database from
-a synthetic dump, checks the original session and task after two migration
-passes, checks the runtime image label and health revision against Git,
-then drives the waiter and two separately signed-in Chromium contexts.
+a synthetic dump and verifies that the original session, task and Settings
+credential survive two migration passes and startup. It runs the same
+runtime verifier used by deployment, checks the image label and health
+revision against Git, then exercises the waiter and two separately signed-in
+Chromium contexts. A temporary grant must leave the active writer intact.
 The phone session requests clarification and submits the revised choice.
 The desktop session submits a stale choice and must see a conflict. A
 second test withdraws a session during bulk confirmation. No choice may be

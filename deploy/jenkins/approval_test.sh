@@ -68,28 +68,38 @@ docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
   --mount "type=bind,src=$ROOT/blobs,dst=/app/blobs" \
   --mount "type=bind,src=$ROOT/adapters,dst=/run/pcp-adapters,readonly" \
-  -e DATABASE_URL -e PCP_ADMIN_TOKEN -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
+  -e DATABASE_URL -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
   -e PCP_BREAK_GLASS_ADMIN_LOGIN=1 -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 1000 >/dev/null
 # Restore the schema that actually preceded the pilot, including a linked row.
 export BASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/before_approval"
 git archive 629dc22139e36aee13cf3329e8c2490f69eed946 VERSION scripts/deploy-init.js scripts/project-version.js drizzle |
   docker exec -i "$APP" sh -c 'mkdir /app/previous && tar -xf - -C /app/previous'
-docker exec -e BASE_URL -w /app/previous "$APP" sh -c 'DATABASE_URL=$BASE_URL node scripts/deploy-init.js' >/dev/null
+docker exec -e BASE_URL -e PCP_ADMIN_TOKEN -w /app/previous "$APP" sh -c 'DATABASE_URL=$BASE_URL node scripts/deploy-init.js' >/dev/null
 docker exec -i "$DB" psql -U postgres -d before_approval -v ON_ERROR_STOP=1 <<'SQL'
+-- Model a Settings-managed credential. No token override reaches the new app.
+UPDATE ui_auth SET source='user' WHERE id='ui_1';
 INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('reviewer','https://id.test','owner','Test owner');
 INSERT INTO tasks(id,title,owner_user_id) VALUES ('tsk_prior','Before migration','reviewer');
 INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('ses_prior','Kept on restore','tsk_prior','reviewer');
 SQL
+admin_fingerprint() {
+  docker exec "$DB" psql -XqAtw -U postgres -d "$1" -v ON_ERROR_STOP=1 \
+    -c "SELECT token_hash,salt FROM ui_auth WHERE id='ui_1' AND source='user'" |
+    awk 'NF { print; seen++ } END { if (seen!=1) exit 1 }' | sha256sum
+}
+before_admin=$(admin_fingerprint before_approval)
 docker exec "$DB" pg_dump -U postgres -Fc -f /tmp/prior.dump before_approval
 docker exec "$DB" pg_restore -U postgres -d pcp_test --exit-on-error /tmp/prior.dump
 for run in 1 2; do
   echo "Migrating restored fixture (pass $run)"
   docker exec "$APP" node scripts/deploy-init.js >/dev/null
+  [[ $(admin_fingerprint pcp_test) == "$before_admin" ]] || { echo 'Settings credential changed during migration' >&2; exit 1; }
 done
 docker exec -i "$DB" psql -U postgres -d pcp_test -v ON_ERROR_STOP=1 <<SQL
 DO \$\$ BEGIN
   IF NOT EXISTS (SELECT FROM sessions WHERE id='ses_prior' AND task_id='tsk_prior'
       AND owner_user_id='reviewer' AND title='Kept on restore') OR to_regclass('approval_questions') IS NULL
+      OR to_regclass('approval_request_ids') IS NULL
   THEN RAISE EXCEPTION 'Approval migration did not preserve the fixture'; END IF;
 END \$\$;
 INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at) VALUES
@@ -122,6 +132,9 @@ run_check() {
 run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium and real CLI)"
+docker exec "$APP" node deploy/jenkins/verify_runtime.js
+[[ $(admin_fingerprint pcp_test) == "$before_admin" ]] || { echo 'Settings credential changed on startup' >&2; exit 1; }
+echo 'Verified Settings credential preservation across restore, migration replay and runtime startup.'
 
 # The legacy manager test needs a throwaway admin token. Only give it to that check.
 run_check deploy/docker/test-session-sync.mjs -e PCP_BASE_URL="$PCP_UI_BASE" -e PCP_ADMIN_TOKEN

@@ -21,6 +21,8 @@
 set -Eeuo pipefail
 
 DATA_DIR=${PCP_POSTGRES_DATA_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/postgres}
+BLOBS=${PCP_BLOB_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/blobs}
+ADAPTERS=${PCP_ADAPTER_CONFIG_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/adapters}
 LEGACY_VOLUME=${PCP_LEGACY_POSTGRES_VOLUME:-personal-context-protocol_pcp-postgres-0-1-0}
 PROJECT=${COMPOSE_PROJECT_NAME:-personal-context-protocol}
 PROBE_IMAGE=${PCP_STORAGE_PROBE_IMAGE:-postgres:16-alpine}
@@ -69,6 +71,22 @@ require_no_legacy_cluster() {
       block "the legacy volume still holds a cluster. Migrate it before starting an empty database"
   done <<<"$names"
 }
+
+# A different existing directory can pass a Compose bind check while hiding
+# the files just backed up. A first installation has no app to compare with.
+RUNNING_APP=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app)
+check_app_bind() {
+  local target=$1 path=$2 current
+  [[ $path == /* && -d $path ]] || block "$target requires an existing host directory"
+  [[ -n $RUNNING_APP ]] || return 0
+  current=$(docker inspect --format \
+    "{{range .Mounts}}{{if and (eq .Destination \"$target\") (eq .Type \"bind\")}}{{.Source}}{{end}}{{end}}" "$RUNNING_APP") ||
+    block "cannot inspect the running app bind for $target"
+  [[ $current == "$path" ]] || block "the configured $target bind differs from the running app. Migrate the directory before switching"
+}
+[[ "$RUNNING_APP" != *$'\n'* ]] || block "more than one running project app"
+check_app_bind /app/blobs "$BLOBS"
+check_app_bind /run/pcp-adapters "$ADAPTERS"
 
 # A running db container of this project that is NOT on DATA_DIR means the
 # live cluster is elsewhere; recreating it now would switch to a stale copy.
