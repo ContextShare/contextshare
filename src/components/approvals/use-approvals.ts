@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ApprovalItem, HumanRequest } from '@/lib/approval/contract';
+import { BREAK_GLASS_STORAGE_KEY, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
+import { readJsonResponse } from '@/lib/http';
+import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { checkReview, type BatchResult, type ResponseAction, type Review } from './inbox';
+import type { Preview } from './review';
+
+type Inbox = {
+  component: { enabled: boolean; reason: string | null };
+  items: ApprovalItem[];
+};
+type Request = { controller: AbortController; write: boolean };
+const success = {
+  answer: 'Approval saved your choice for this revision.',
+  clarify: 'Approval sent your question to the agent for clarification.',
+  local: 'Approval closed the remote request. Continue on the original device.',
+};
+const guidance = new Map([
+  ['STALE_REVISION', 'The agent revised this question. Review the new options before submitting again.'],
+  ['NO_LONGER_OPEN', 'The question is no longer open. Check the latest decision and status.'],
+  ['ALREADY_HANDLED', 'Someone already responded. Check the latest decision and status.'],
+  ['CANNOT_CLARIFY', 'The agent cannot accept another clarification for this question.'],
+  ['WAIT_EXPIRED', 'The question or agent connection expired. Check the latest status.'],
+  ['OWNER_SIGN_IN_REQUIRED', 'Sign in as the owner of the questions to review them.'],
+]);
+
+export function useApprovals() {
+  const [inbox, setInbox] = useState<Inbox | null>(null);
+  const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [result, setResult] = useState<BatchResult | null>(null);
+  const pending = useRef<Request | null>(null);
+  const csrf = useRef('');
+
+  // A writer supersedes any in-flight GET. Never let a stale response restore a form.
+  const request = useCallback(async <T,>(action?: HumanRequest, manual = false): Promise<T | null> => {
+    if (pending.current?.write || (!action && !manual && pending.current)) return null;
+    pending.current?.controller.abort();
+    const controller = new AbortController();
+    pending.current = { controller, write: !!action };
+    const current = () => pending.current?.controller === controller;
+    const timer = window.setTimeout(() => controller.abort(), 15000);
+    const consequence = !action ? 'Unable to refresh questions'
+      : action.action === 'preview' ? 'Unable to preview defaults' : 'Unable to verify the response';
+    const moduleProcess = `Approval / ${action?.action ?? 'inbox'}`;
+    const reject = action ? setError : setReadError;
+    if (action) {
+      setBusy(true);
+      setNotice('');
+      setRefreshing(false);
+    } else if (manual) setRefreshing(true);
+    try {
+      if (csrf.current !== csrfCookie()) { window.location.reload(); return null; }
+      const response = await fetch('/api/v1/approvals', {
+        cache: 'no-store', signal: controller.signal, redirect: 'error',
+        method: action ? 'POST' : 'GET',
+        headers: { ...uiAuthHeaders(), ...(action && { 'Content-Type': 'application/json' }) },
+        body: action ? JSON.stringify(action) : undefined,
+      });
+      const data = await readJsonResponse(response, { consequence, moduleProcess, fallbackCause: 'expected a JSON response' });
+      if (!current()) return null;
+      if (csrf.current !== csrfCookie()) { window.location.reload(); return null; }
+      if (response.status === 401) {
+        window.location.replace('/login?next=' + encodeURIComponent(window.location.pathname + window.location.search));
+      }
+      if (!response.ok || data?.error) {
+        const hint = guidance.get(data?.code);
+        reject(hint ? diagnosticMessage({ consequence, moduleProcess, cause: hint })
+          : data?.error || diagnosticMessage({ consequence, moduleProcess, cause: `HTTP ${response.status}` }));
+        if (!action || response.status === 401 || response.status === 403) setInbox(null);
+        setPreview(null);
+        setResult(null);
+        return null;
+      }
+      setReadError('');
+      if (manual || action) setError('');
+      return data as T;
+    } catch (err) {
+      if (!current()) return null;
+      reject(diagnosticMessage({ consequence, moduleProcess,
+        cause: controller.signal.aborted ? 'request timed out after 15 seconds' : errorCause(err) }));
+      setInbox(null);
+      setPreview(null);
+      setResult(null);
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      if (current()) {
+        pending.current = null;
+        setBusy(false);
+        setRefreshing(false);
+      }
+    }
+  }, []);
+
+  const refresh = useCallback(async (manual = false) => {
+    const board = await request<Inbox>(undefined, manual);
+    if (!board) return;
+    if (!board.component?.enabled || !Array.isArray(board.items)) {
+      setPreview(null);
+      setResult(null);
+      setInbox(null);
+      setReadError(board.component?.reason || 'Unable to load approvals. The Approval inbox returned an unsupported response.');
+      return;
+    }
+    setInbox(board);
+    // Do not keep withdrawn questions on screen if access changes during review.
+    setPreview(value => value && value.rows.every(row => board.items.some(item => item.id === row.id)) ? value : null);
+  }, [request]);
+
+  useEffect(() => {
+    csrf.current = csrfCookie();
+    function onStorage(event: StorageEvent) {
+      if (!event.key || event.key === BREAK_GLASS_STORAGE_KEY) window.location.reload();
+    }
+    function poll() { if (!document.hidden) void refresh(); }
+    void refresh();
+    const timer = window.setInterval(poll, 8000);
+    document.addEventListener('visibilitychange', poll);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', poll);
+      pending.current?.controller.abort();
+      pending.current = null;
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 7000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  async function respond(action: ResponseAction) {
+    const saved = await request<{ item: ApprovalItem }>(action);
+    if (saved) {
+      setNotice(success[action.action]);
+      setInbox(value => value && { ...value, items: value.items.map(item => item.id === action.id ? saved.item : item) });
+    }
+    await refresh();
+  }
+
+  async function reviewDefaults(rows: ApprovalItem[], scope: string) {
+    const review = await request<Review>({ action: 'preview', items: rows.map(({ id, revision }) => ({ id, revision })) });
+    if (!review || !checkReview(rows, review)) {
+      if (review) setError('Unable to confirm defaults. The Approval preview no longer matches the inbox. Review defaults again.');
+      await refresh();
+      return;
+    }
+    setPreview({ rows, review, scope });
+  }
+
+  async function confirm() {
+    if (!preview) return;
+    const { preview_id, eligible } = preview.review;
+    const batch = await request<BatchResult>({ action: 'confirm', preview_id, items: eligible });
+    setPreview(null);
+    setResult(batch);
+    await refresh();
+  }
+
+  return {
+    inbox, busy, refreshing, error: readError || error, notice, preview, result, refresh, respond, reviewDefaults, confirm,
+    dismiss: () => { setNotice(''); setError(''); },
+    close: () => { if (!busy) { setPreview(null); setResult(null); } },
+  };
+}

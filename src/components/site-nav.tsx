@@ -4,7 +4,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Code2, FolderGit2, KeyRound, Menu, MessageSquare, X } from 'lucide-react';
+import { Code2, FolderGit2, KeyRound, ListChecks, Menu, MessageSquare, X } from 'lucide-react';
 import { SessionSearch } from './session-search';
 import { AccountMenu } from './account-menu';
 import { ThemeToggle } from './theme-toggle';
@@ -69,6 +69,7 @@ export function SiteNav() {
     ? [
         { href: '/dashboard', label: 'Sessions', icon: MessageSquare, active: pathname.startsWith('/dashboard') || pathname.startsWith('/sessions') },
         { href: '/projects', label: 'Projects', icon: FolderGit2, active: pathname.startsWith('/projects') },
+        { href: '/approvals', label: 'Approvals', icon: ListChecks, active: pathname === '/approvals' },
       ]
     : [];
 
@@ -77,7 +78,7 @@ export function SiteNav() {
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <Link href="/" aria-label="PCP home" className="inline-flex min-w-0 items-center gap-3 text-slate-950 dark:text-slate-50">
           <Image src="/icon.svg" alt="" width={34} height={34} className="shrink-0" unoptimized />
-          <span className="hidden min-w-0 lg:block">
+          <span className="hidden min-w-0 xl:block">
             <span className="block truncate text-sm font-semibold">Personal Context Protocol</span>
             <span className="block text-xs leading-4 text-slate-500 dark:text-slate-400">v {APP_VERSION}</span>
           </span>
@@ -85,8 +86,8 @@ export function SiteNav() {
         {user && pathname !== '/search' && <div className="min-w-0 flex-1 md:max-w-sm"><SessionSearch /></div>}
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {links.map(({ href, label, icon: Icon, active }) => (
-            <Link key={href} href={href} className={`hidden md:inline-flex ${ENTRY} ${active ? ACTIVE : ''}`} aria-current={active ? 'page' : undefined}>
-              <Icon size={16} /> {label}
+            <Link key={href} href={href} title={label} className={`hidden md:inline-flex ${ENTRY} ${active ? ACTIVE : ''}`} aria-current={active ? 'page' : undefined}>
+              <Icon size={16} /> <span className="sr-only lg:not-sr-only">{label}</span>
             </Link>
           ))}
           {user && (

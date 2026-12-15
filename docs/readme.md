@@ -311,3 +311,9 @@ Updates are manual. Follow the download link, verify and install the package,
 then restart Codex or the helper. The badge clears after the updated instance
 checks in. For example, a connection reporting 0.4.4 will show **Download 0.4.5**
 when the server recommends 0.4.5.
+
+## Approval inbox
+
+Open **Approvals** after signing in. Search by question, task or device,
+review one decision, or preview eligible defaults. Check **History** for
+acknowledgments. See the [board guide](components/approval.md#open-the-pilot).

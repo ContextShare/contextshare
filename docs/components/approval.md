@@ -84,3 +84,17 @@ Ask for clarification, revise the options, answer, then observe exactly one
 continuation on the original thread. Test stale tabs, two reviewers, wrong
 device, replay, disconnection, revocation, missing scores, partial bulk success
 and a client without remote support. Local decisions remain available on outage.
+
+## Open the pilot
+
+Sign in and choose **Approvals** in the navigation. Use `/approvals?id=<UUID>`
+for a direct link. **Inbox** groups current questions and delivery status.
+**History** includes acknowledgments, local decisions, cancellations and
+expired requests. A locally required action closes the remote choice.
+
+Review the question, evidence, impact and estimates. No choice is selected
+until you pick it. To review several recommendations, filter the queue to
+100 items or fewer, choose **Review defaults**, inspect the eligible and
+excluded questions, then confirm the listed choices. A newer question stays
+open. Each skipped item has a reason. If the preview expires, start a new
+review. No action grants approval for future questions.
