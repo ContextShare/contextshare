@@ -31,23 +31,43 @@ block() {
 }
 
 [[ "$DATA_DIR" == /* ]] || block "PCP_POSTGRES_DATA_DIR must be an absolute host path"
+[[ "$LEGACY_VOLUME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || block "invalid legacy volume name"
 
-# 0 = has a cluster, 1 = exists but no cluster, 2 = missing / not mountable.
+# Use the image's declared data path to avoid an anonymous Docker volume.
+# --mount must fail for a missing source, never create a new host directory.
 probe_bind() {
-  local out
-  if ! out=$(docker run --rm --network none --entrypoint sh \
-      --mount "type=bind,source=$DATA_DIR,target=/data,readonly" "$PROBE_IMAGE" \
-      -c 'if [ -s /data/PG_VERSION ]; then echo "cluster $(stat -c %u:%g /data) $(cat /data/PG_VERSION)"; else echo empty; fi' 2>/dev/null); then
-    return 2
-  fi
-  echo "$out"
-  [[ "$out" == cluster* ]] && return 0 || return 1
+  local path=$1
+  [[ "$path" == /* && "$path" != / && "$path" != *','* && "$path" != *'"'* && ! "$path" =~ [[:cntrl:]] ]] || return 1
+  docker run --rm --network none --entrypoint sh \
+    --mount "type=bind,source=$path,target=/var/lib/postgresql/data,readonly" "$PROBE_IMAGE" -ec '
+      cd /var/lib/postgresql/data
+      if [ -f PG_VERSION ] && [ -s PG_VERSION ]; then
+        version=$(cat PG_VERSION)
+        case "$version" in ""|*[!0-9]*) exit 1;; esac
+        echo "cluster $(stat -c %u:%g .) $version"
+      else
+        entries=$(ls -A)
+        [ -z "$entries" ] || exit 1
+        echo empty
+      fi' 2>/dev/null
 }
 
-legacy_has_cluster() {
-  docker volume inspect "$LEGACY_VOLUME" >/dev/null 2>&1 || return 1
-  docker run --rm --network none --entrypoint sh -v "$LEGACY_VOLUME:/data:ro" "$PROBE_IMAGE" \
-    -c 'test -s /data/PG_VERSION' >/dev/null 2>&1
+# A named mount could silently create a new volume if the original vanished.
+# Check only the mountpoint of an existing plain local rollback volume. Never
+# treat a failed query, a remote driver or an unreadable directory as empty.
+require_no_legacy_cluster() {
+  local names name mountpoint state
+  names=$(docker volume ls --filter "name=$LEGACY_VOLUME" --format '{{.Name}}') ||
+    block "cannot determine whether a legacy database volume exists"
+  while IFS= read -r name; do
+    [[ "$name" == "$LEGACY_VOLUME" ]] || continue
+    mountpoint=$(docker volume inspect --format '{{if and (eq .Driver "local") (not .Options)}}{{.Mountpoint}}{{end}}' "$name") ||
+      block "cannot inspect the legacy database volume"
+    state=$(probe_bind "$mountpoint") ||
+      block "cannot verify the legacy database volume is empty"
+    [[ "$state" == empty ]] ||
+      block "the legacy volume still holds a cluster. Migrate it before starting an empty database"
+  done <<<"$names"
 }
 
 # A running db container of this project that is NOT on DATA_DIR means the
@@ -61,24 +81,20 @@ if [[ -n "$RUNNING_DB" ]]; then
   fi
 fi
 
-set +e
-STATE=$(probe_bind)
-CODE=$?
-set -e
-case $CODE in
-  0)
+STATE=$(probe_bind "$DATA_DIR") ||
+  block "the database bind is missing, unreadable or contains unrecognized data"
+case "$STATE" in
+  cluster\ *)
     read -r _ OWNER PG <<<"$STATE"
     [[ "$OWNER" == "70:70" ]] || echo "Storage warning: PCP.Jenkins/storage — $DATA_DIR is owned by $OWNER, expected 70:70 (postgres in postgres:16-alpine)" >&2
     echo "Storage verified: PCP.Jenkins/storage — PostgreSQL $PG cluster present in bind mount $DATA_DIR"
     ;;
-  1)
-    if legacy_has_cluster; then
-      block "$DATA_DIR is empty but the legacy volume $LEGACY_VOLUME still holds a cluster; copy it first (docs/deployment-jenkins.md, storage migration). Refusing to initialize an empty database"
-    fi
+  empty)
+    require_no_legacy_cluster
     [[ "${PCP_POSTGRES_ALLOW_EMPTY_INIT:-}" == "1" ]] || block "$DATA_DIR is empty; set PCP_POSTGRES_ALLOW_EMPTY_INIT=1 only for a brand-new install"
     echo "Storage verified: PCP.Jenkins/storage — empty $DATA_DIR accepted for a new install (PCP_POSTGRES_ALLOW_EMPTY_INIT=1)"
     ;;
   *)
-    block "$DATA_DIR does not exist or cannot be mounted; create it (owner 70:70, mode 700) or migrate the legacy volume first"
+    block "unexpected result from database storage probe"
     ;;
 esac
