@@ -1,13 +1,13 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.34** and the bound Codex plugin **0.4.12**.
+Updated for server **0.4.35** and the bound Codex plugin **0.4.13**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
 ## Resume on another device
 
 1. Connect the destination to the **same PCP account** and enable sync. For
-   Codex, install [0.4.12](releases/codex-0.4.12.md) or newer and restart it.
+   Codex, install [0.4.13](releases/codex-0.4.13.md) or newer and restart it.
 2. Open the source session's key icon (**Resume or connect**). Check **Parent
    task**, sync status and last resume platform. Choose **Copy resume prompt**.
    In task details, use the copy icon for the same prompt. A matching
@@ -95,13 +95,13 @@ whether the transcript is synchronized.
 
 ## Check a Windows thread
 
-After installing plugin 0.4.12, restart Codex to load the hooks. Run this
+After installing plugin 0.4.13, restart Codex to load the hooks. Run this
 in PowerShell from the affected Codex thread, or give `doctor` the thread UUID
 explicitly if the shell does not have `CODEX_THREAD_ID`:
 
 ```powershell
 $root = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-$pcp = Join-Path $root 'plugins/cache/personal-context-protocol/pcp/0.4.12/bin/pcp-instance.mjs'
+$pcp = Join-Path $root 'plugins/cache/personal-context-protocol/pcp/0.4.13/bin/pcp-instance.mjs'
 node $pcp doctor $env:CODEX_THREAD_ID
 ```
 
@@ -163,6 +163,13 @@ human-edited task descriptions, and consolidated multi-session task names surviv
 The summary is explicitly generated reference material, not an approved goal.
 
 ## Writer lease and failures
+
+Codex 0.4.13 can add [session measurements](components/stats.md) after a
+successful sync. This requires opt-in on the enrolled device, an active
+writer and a matching verified receipt. Changes in the run or the device
+setting trigger a new check of the receipt. Retrying an upload cannot renew
+an idle lease. Turning off Stats keeps ordinary recording and its receipt.
+See the [device commands](releases/codex-0.4.13.md) to opt in or out.
 
 The lease lasts **65 seconds**, with **20-second** heartbeats while a verified
 local writer remains alive. Each batch renews the lease during long uploads.

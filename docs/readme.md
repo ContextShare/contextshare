@@ -283,10 +283,12 @@ to each profile or session while syncing transcripts; the server stores sync set
 receipts and diagnostic codes.
 Plugin archives are published from version tags through GitHub Releases. Server
 changes deploy from `main` through the existing Jenkins pipeline. See the
-[Codex 0.4.12 release guide](releases/codex-0.4.12.md) for installation and limitations.
+[Codex 0.4.13 release guide](releases/codex-0.4.13.md) for installation and limitations.
 
-Codex 0.4.12 includes the [Approval waiter](approval-adapter.md) for decisions
-from another device. Model and reasoning settings stay local. During first
+Open **Components → Approvals** for the [Approval waiter](approval-adapter.md)
+or **Components → Stats** to open a [session timeline](components/stats.md).
+Codex 0.4.13 can report timings, tool categories and provider token counts
+after device opt-in. Model and reasoning settings stay local. During first
 setup a signed-in user approves the device and the plugin stores its private
 credential without manual copying. Existing connections survive upgrades. Marketplace-only
 installs can run `pcp-instance.mjs login --base <PCP-origin>` from the plugin bundle.

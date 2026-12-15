@@ -845,3 +845,21 @@ Append what this round actually did below:
   reconciliation receipt.
 - The published `pcp-codex-v0.4.12` archive matches the Jenkins checksum
   at `81d2d32`. The app advertises that tag in ContextShare.
+
+### December 15, 2026 — Session timelines and component settings (0.4.35)
+
+- Components is a single dropdown to the left of search on desktop and
+  mobile. Approvals is first, followed by Stats, Search, Artifacts and
+  Conditional Rules. The sample preview never changes repository rules.
+- Account and deployment controls default to enabled. Turning off Approvals
+  returns unanswered requests to local review. Optional Codex measurements
+  require consent for the device and a verified active writer.
+- Session stats links individual turns, messages and operations to the
+  recorded conversation. Missing counts stay unknown. Durations and model
+  usage are checked in a synthetic browser workflow with no live session data.
+- Jenkins 86 verified 656 app and database tests, 175 protocol and
+  adapter tests and 474 browser checks. The package matched the public
+  pcp-codex-v0.4.13 release at a240f8c. The installed version can be
+  upgraded from 0.4.12 without replacing the existing device enrollment.
+- Component builds passed all 58 tests. Each of the five public repositories
+  has its own webhook and package job. Messaging stays in contextshare.
