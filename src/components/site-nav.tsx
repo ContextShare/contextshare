@@ -76,10 +76,10 @@ export function SiteNav() {
   return (
     <nav className="sticky top-0 z-20 border-b border-slate-200 bg-white/85 backdrop-blur dark:border-slate-800 dark:bg-slate-950/85">
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <Link href="/" aria-label="PCP home" className="inline-flex min-w-0 items-center gap-3 text-slate-950 dark:text-slate-50">
-          <Image src="/icon.svg" alt="" width={34} height={34} className="shrink-0" unoptimized />
+        <Link href="/" aria-label="ContextShare home" title="ContextShare home" className="inline-flex shrink-0 items-center gap-3 text-slate-950 dark:text-slate-50">
+          <Image src="/icon.svg" alt="" width={34} height={34} priority unoptimized />
           <span className="hidden min-w-0 xl:block">
-            <span className="block truncate text-sm font-semibold">Personal Context Protocol</span>
+            <span className="block truncate text-sm font-semibold">ContextShare</span>
             <span className="block text-xs leading-4 text-slate-500 dark:text-slate-400">v {APP_VERSION}</span>
           </span>
         </Link>
@@ -93,7 +93,7 @@ export function SiteNav() {
           {user && (
             <Link className={`hidden md:inline-flex ${ENTRY}`} href="/settings#installed-plugins"><KeyRound size={16} /> Connections</Link>
           )}
-          <a className={`hidden lg:inline-flex ${ENTRY}`} href="https://github.com/Nesbitt-bot/personal-context-protocol" rel="noreferrer" target="_blank">
+          <a className={`hidden lg:inline-flex ${ENTRY}`} href="https://github.com/ContextShare/contextshare" rel="noreferrer" target="_blank">
             <Code2 size={16} /> Source
           </a>
           <div className={user ? 'hidden sm:block' : ''}><ThemeToggle /></div>
