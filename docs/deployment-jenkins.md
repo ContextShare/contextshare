@@ -28,6 +28,11 @@ control. Existing bind-mount paths and backup procedures are unchanged.
 
 ### Main job
 
+Run PostgreSQL suites on the disposable server with at most two Vitest
+workers, matching the container CPU limit. Setup and teardown hooks have
+30 seconds for the restored schemas. The normal test timeout and the
+report check requiring every suite and zero skips still apply.
+
 - Controller: http://127.0.0.1:8081/; job: `personal-context-protocol`.
 - Repository: `https://github.com/ContextShare/contextshare.git`.
 - Branch: `*/main`; script path: `Jenkinsfile`; lightweight checkout disabled.

@@ -14,6 +14,8 @@ docker run -d --name "$ID-db" --network "$ID" --memory=512m --tmpfs /var/lib/pos
 for _ in $(seq 1 30); do docker exec "$ID-db" pg_isready -h 127.0.0.1 -U postgres -d pcp_test >/dev/null 2>&1 && break; sleep 1; done
 docker exec "$ID-db" pg_isready -h 127.0.0.1 -U postgres -d pcp_test
 mkdir -p reports
+# Vitest can see every host core even with a two-CPU container limit. Avoid
+# starting all migration fixtures concurrently against the same test server.
 timeout 10m docker run --rm --network "$ID" --memory=2g --cpus=2 -v "$PWD/reports:/reports" \
   -e PCP_TEST_DATABASE_URL="postgresql://postgres:$PASSWORD@$ID-db:5432/pcp_test" "$CI_IMAGE" \
-  sh -c 'npx vitest run tests/*-db.test.ts --reporter=default --reporter=junit --outputFile=/reports/pcp-db-junit.xml'
+  sh -c 'npx vitest run tests/*-db.test.ts --minWorkers=1 --maxWorkers=2 --hookTimeout=30000 --reporter=default --reporter=junit --outputFile=/reports/pcp-db-junit.xml'
