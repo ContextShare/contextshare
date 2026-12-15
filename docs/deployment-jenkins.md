@@ -28,7 +28,7 @@ For a release, verify `/api/v1/health` reports that SHA with target `jenkins`.
 For a test-only commit, verify the deployment stages were skipped and the
 running SHA did not change. Keep the job name, Compose project, image prefix,
 private environment and volume identities stable across repository transfers.
-Each [optional component](components/index.md) gets its own build when it
+Each [component repository](components/index.md) gets its own build when it
 ships code. A component push must never implicitly deploy core.
 
 Keep runtime settings in the existing private, mode-0600 agent env file.

@@ -1,12 +1,12 @@
-// Provision only the optional repositories listed in docs/components/index.md.
+// Component repositories under ContextShare; contextshare itself already exists.
 const organization = 'ContextShare';
 const components = {
-  approval: 'Remote decisions and clarification for waiting local agents',
-  stats: 'Personal statistics and task forest visualization',
-  'conditional-rules': 'Versioned project instructions and decision history',
-  search: 'Scoped indexing, ranking and search suggestions',
-  messaging: 'Two-way chat bridge between external channels and agents',
-  artifacts: 'Attachment storage and media processing',
+  contextmessaging: 'Core component for two-way conversations, user replies and reactions',
+  contextapproval: 'Remote decisions and clarification for waiting local agents',
+  contextstats: 'Personal statistics and task forest visualization',
+  contextrules: 'Versioned project instructions and decision history',
+  contextsearch: 'Scoped indexing, ranking and search suggestions',
+  contextartifacts: 'Attachment storage and media processing',
 };
 
 const args = process.argv.slice(2);

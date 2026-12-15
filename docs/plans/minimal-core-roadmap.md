@@ -24,6 +24,9 @@ small web UI, and PostgreSQL. Human sign-in still uses the configured
 - Authenticate people and devices, check ownership, scope and revocation.
 - Maintain agent adapters and their installable plugins in core. Native hooks
   run on the agent's device, not on the PCP server.
+- Include [Messaging](../components/service-structure.md#messaging-versus-notifications)
+  from `ContextShare/contextmessaging` in core. Users can reply and react
+  in ContextShare without configuring an external chat bridge.
 - Show subscribed events through a [dedicated web bell](../components/service-structure.md#web-notification-bell).
   Keep preferences in **Settings > Notifications**. Default external delivery
   to email via [optional per-user SMTP](../components/service-structure.md#user-configured-smtp),
@@ -44,6 +47,8 @@ mounts, sign in, enroll a device, create a task, record and replay a batch,
 verify one copy and its receipt, find it by keyword and continue on a second
 device. Reject a competing writer, a write to the source and a read after
 revocation. Restart and verify the same IDs, message order and task links.
+With external bridges disabled, verify a reply and a reaction reach the right
+conversation, survive a refresh and remain hidden from unauthorized users.
 Verify alerts remain visible without SMTP or Bark. Configure SMTP for one
 user and verify a test email arrives without any Bark devices or chat bridge.
 
@@ -51,8 +56,9 @@ user and verify a test email arrives without any Bark devices or chat bridge.
 
 Baseline: source 0.4.30. The core repository is now
 [ContextShare/contextshare](https://github.com/ContextShare/contextshare).
-Use the hybrid model (C). Each optional component has its own repository and
-can ship a library, UI or worker without requiring another always-on service.
+Use the hybrid model (C). The [catalog](../components/index.md) lists one
+separately maintained core component (`contextmessaging`) and five optional
+components. A separate repository need not require another always-on service.
 Keep optional components off the recording path. Use the following priority
 order for implementation, not the order in which repositories are created.
 
@@ -79,7 +85,7 @@ for the scheduled bug phase.
   PostgreSQL path for UI and agent queries. Disable unsupported suggestions
   when absent. For ranked results, send an authorized candidate scope, then
   recheck returned IDs before reading live text. Rebuild indexes from core.
-- **Messaging:** the AstrBot/OpenClaw bridge owns routing and channel delivery.
+- **External chat bridges:** the AstrBot/OpenClaw bridge owns channel routing and delivery.
   Core verifies scoped access and stores attributed turns. Keep group and
   coding identities distinct. No gateway secrets or Docker socket in core.
 - **Artifacts:** storage owns bytes, normalization and extraction. Core retains

@@ -6,6 +6,8 @@ As of source 0.4.30, the implementation lives in
 [ContextShare/contextshare](https://github.com/ContextShare/contextshare).
 The tables distinguish existing code from planned work. Repository names below
 are extraction targets, not a claim that a service has shipped or moved.
+Use lowercase `context` followed by the short component name, without a
+separator, for repositories under [ContextShare](https://github.com/ContextShare).
 
 ## Core: contextshare
 
@@ -24,19 +26,23 @@ worker, but it is maintained in the core repository.
 | Notifications | Bark works today. Planned: a dedicated web bell for event notifications, preferences in Settings and email via user-configured SMTP as the default external channel. | [Web inbox](service-structure.md#web-notification-bell), [SMTP settings](service-structure.md#user-configured-smtp), [current Bark API](../protocol-connections.md#bark-notifications) |
 | Administration and audit | Setup, access review, claims, diagnostics and audit events | [Security](../security.md), [logging](../logging.md) |
 
-## Optional components
+## Core component: contextmessaging
 
-Each row names one repository under [ContextShare](https://github.com/ContextShare).
-Select the component name for the relevant documentation.
+`ContextShare/contextmessaging` is a separate repository target that ships
+with core. It keeps conversations interactive through user replies and
+reactions. Individual [external chat bridges](../broker.md) such as the
+AstrBot relay remain optional. [Notifications](service-structure.md#messaging-versus-notifications)
+stay in `contextshare` and alert users about events.
+
+## Optional components
 
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
-| [Approval](approval.md) | `approval` | New. Collect blocking questions, compare options and return a human decision or clarification to the waiting agent. Separate from device enrollment. |
-| [Stats](stats.md) | `stats` | Personal task and session totals exist in `src/app/api/v1/profile/route.ts`. Add a forest for completed, current and planned work and context relationships. |
-| [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `conditional-rules` | New. Resolve versioned shared and project instructions, explain matches and retain decision history. Task briefs already exist. |
-| [Search](../scoped-search.md) | `search` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |
-| [Messaging: external chat bridge](../broker.md) | `messaging` | `broker/` and `adapters/astrbot/`: route a user's chat message to OpenClaw and return the reply to that conversation. Never required for PCP alerts. |
-| [Artifacts](../session-files.md) | `artifacts` | `src/lib/attachments.ts` and media handlers: store and normalize files, images and audio. Core retains references, hashes and access checks. |
+| [Approval](approval.md) | `contextapproval` | New. Collect blocking questions, compare options and return a human decision or clarification to the waiting agent. Separate from device enrollment. |
+| [Stats](stats.md) | `contextstats` | Personal task and session totals exist in `src/app/api/v1/profile/route.ts`. Add a forest for completed, current and planned work and context relationships. |
+| [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `contextrules` | New. Resolve versioned shared and project instructions, explain matches and retain decision history. Task briefs already exist. |
+| [Search](../scoped-search.md) | `contextsearch` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |
+| [Artifacts](../session-files.md) | `contextartifacts` | `src/lib/attachments.ts` and media handlers: store and normalize files, images and audio. Core retains references, hashes and access checks. |
 
 ## Other existing code
 

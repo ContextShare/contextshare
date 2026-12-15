@@ -77,22 +77,27 @@ an allowed provider.
 mailboxes. Verify that two users cannot access or send through each other's
 configuration. Verify one bell entry with no external channels and still only
 one after email and two Bark deliveries. Change preferences in Settings and
-check the next event. Exercise all four destination combinations with Messaging off,
+check the next event. Exercise all four destination combinations with external chat bridges off,
 an unverified address, invalid credentials, transport outage and recovery,
 revoked access and a retry with two Bark devices. Confirm no duplicate
 deliveries or silent loss.
 
 ## Messaging versus notifications
 
-[Messaging](../broker.md) is optional two-way chat: someone asks a question
-in QQ, AstrBot forwards it through the broker to OpenClaw, and the answer
-returns to the same conversation. Core checks identity and stores permitted
-turns. The bridge handles channel-specific routing and replies.
+**Messaging is core.** `contextmessaging` is maintained separately and ships
+with `contextshare` so users can reply and react inside ContextShare even
+without an external chat account. Check access to the conversation and
+attribute each reply or reaction to the signed-in user.
+
+[External chat bridges](../broker.md) are optional. For example, someone asks
+a question in QQ, AstrBot forwards it through the broker to OpenClaw, and the
+answer returns to the same conversation. The bridge handles channel routing.
 
 By contrast, when an agent needs a decision, [Approval](approval.md) owns the
 question and response, core Notifications alerts the developer, and the local
 agent plugin returns the decision to the waiting session. No chat bridge is
-needed. Removing Messaging must leave session sync and notifications intact.
+needed. A reply or reaction is not an approval. A bridge outage must leave
+in-app conversations, session sync and notifications intact.
 
 ## Ownership and boundaries
 
@@ -100,7 +105,7 @@ needed. Removing Messaging must leave session sync and notifications intact.
    context and the audit trail in core. Core runs with PostgreSQL. Do not require
    a service registry, a message broker, an embedding model or a component SDK
    to record a session.
-2. Give each optional component an independent repository, release, test suite
+2. Give each separately maintained component an independent repository, release, test suite
    and owner for its data. Stats can ship a read-only view. Agent adapters
    stay in core as separately installable plugins. Optional workers own their
    queues and migrations. No direct writes to core
@@ -130,7 +135,7 @@ Do not require an event bus for synchronous reads.
 
 ## Repository and release checklist
 
-- Prepare the repositories from the core checkout with
+- Prepare the [component repositories](index.md) from the core checkout with
   `node scripts/component-repos.mjs`. This prints the plan without writing.
   An authorized operator can set `GH_TOKEN` locally and run the same command
   with `--apply`. New repositories start private with a README. Never change
