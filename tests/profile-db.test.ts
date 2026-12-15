@@ -19,10 +19,14 @@ describe.skipIf(!url || !/test/i.test(new URL(url).pathname))('personal profile'
     const target = new URL(url!);
     target.pathname = '/' + name;
     vi.stubEnv('DATABASE_URL', target.href);
+    vi.stubEnv('PCP_STATS_ENABLED', 'true');
     vi.stubEnv('PCP_OIDC_ISSUER', 'https://auth.example.org/');
     vi.stubEnv('PCP_OIDC_REDIRECT_URI', 'https://pcp.test/auth/callback');
     for (const key of ['CLIENT_ID', 'CLIENT_SECRET', 'REQUIRED_GROUP', 'ADMIN_GROUP']) vi.stubEnv('PCP_OIDC_' + key, 'fixture');
     client = postgres(target.href);
+    await client`CREATE TABLE users(id text PRIMARY KEY, component_preferences jsonb NOT NULL DEFAULT '{}')`;
+    await client`INSERT INTO users (id) VALUES ('me'), ('empty')`;
+    await client`INSERT INTO users VALUES ('opted-out', '{"contextstats":false}')`;
     await client`CREATE TABLE tasks(owner_user_id text, completed boolean)`;
     await client`CREATE TABLE sessions(owner_user_id text, archived boolean, class text)`;
     await client`INSERT INTO tasks VALUES ('me',true), ('me',false), ('other',true), (null,false)`;
@@ -35,6 +39,12 @@ describe.skipIf(!url || !/test/i.test(new URL(url).pathname))('personal profile'
     expect(result.headers.get('cache-control')).toContain('no-store');
     expect(await result.json()).toEqual({ account_url: 'https://auth.example.org/account',
       stats: { tasks: 2, completed: 1, sessions: 1, archived: 1 } });
+  });
+  it('keeps the account link without totals when Stats is disabled or the user row is missing', async () => {
+    for (const userId of ['opted-out', 'missing']) {
+      actor.userId = userId;
+      expect(await (await request()).json()).toEqual({ account_url: 'https://auth.example.org/account', stats: null });
+    }
   });
   it('shows zero totals and suppresses unsafe provider URLs', async () => {
     actor.userId = 'empty';

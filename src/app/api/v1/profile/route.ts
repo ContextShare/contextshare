@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { logError } from '@/lib/logging';
 import { readOidcConfig } from '@/lib/oidc-config';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { statsEnabled } from '@/lib/session-stats/enabled';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -22,6 +23,9 @@ export async function GET(request: NextRequest) {
   const { actor } = auth;
   if (actor.kind !== 'user') return NextResponse.json({ account_url: null, stats: null }, { headers });
   try {
+    if (!await statsEnabled(actor.userId)) {
+      return NextResponse.json({ account_url: accountUrl(), stats: null }, { headers });
+    }
     // Personal totals are narrower than board visibility, even for administrators.
     const [stats] = await db.execute(sql`
       SELECT * FROM (

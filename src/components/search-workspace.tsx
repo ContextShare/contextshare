@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Monitor, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 import { keywordPattern, scopeLabels, searchScopes, type SearchHit, type SearchMode, type SearchResults, type SearchScope } from '@/lib/search-options';
 import { searchUrl, SessionSearch } from './session-search';
 import { parseSearch, type SearchQuery } from '@/lib/search-query';
@@ -29,7 +30,35 @@ function ResultSection({ section, hits, pattern }: { section: Exclude<SearchScop
   </section>;
 }
 
-export function SearchWorkspace({ q, scope, mode }: { q: string; scope: SearchScope; mode: SearchMode }) {
+type SearchProps = { q: string; scope: SearchScope; mode: SearchMode };
+
+export function SearchWorkspace(props: SearchProps) {
+  const enabled = useComponentEnabled('contextsearch');
+  const { settings, failed } = useComponentSettingsState();
+  const search = settings?.components.find(item => item.id === 'contextsearch');
+  const [anonymous, setAnonymous] = useState(false);
+  useEffect(() => {
+    if (settings || failed) return;
+    const auth = uiAuthHeaders();
+    setAnonymous(!auth.Authorization && !auth['X-PCP-CSRF']);
+  }, [settings, failed]);
+
+  // Unmount the entire form and result set on revocation. This also cancels
+  // pending suggestions and prevents a prior search reappearing on re-enable.
+  if (enabled) return <ActiveSearch {...props} />;
+  return <div className="space-y-4 px-4 py-8 sm:px-6">
+    <h1 className="text-2xl font-semibold">Search PCP</h1>
+    {failed ? <p role="alert">Search is unavailable.{' '}
+      <button type="button" className="underline" onClick={refreshComponentSettings}>Retry</button></p>
+    : search ? <p role="status">{search.available && settings?.editable
+      ? <>Search is off. <Link className="underline" href="/settings#components">Manage components</Link></>
+      : 'Search is unavailable on this server.'}</p>
+    : anonymous ? <Link className="underline" href="/login?next=/search">Sign in to search</Link>
+    : <p role="status">Loading search…</p>}
+  </div>;
+}
+
+function ActiveSearch({ q, scope, mode }: SearchProps) {
   const [data, setData] = useState<SearchResults | null>(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);

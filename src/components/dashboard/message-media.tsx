@@ -12,7 +12,9 @@ export function MessageMedia({ items }: { items: Attachment[] }) {
     const controller = new AbortController();
     setError(''); setImages([]);
     Promise.all(items.map(async item => {
-      const response = await fetch(`/api/v1/attachments/${encodeURIComponent(item.id)}/content`, { headers: uiAuthHeaders(), signal: controller.signal });
+      const response = await fetch(`/api/v1/attachments/${encodeURIComponent(item.id)}/content`, {
+        headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
+      });
       if (!response.ok) throw new Error(`Image unavailable: media/download - HTTP ${response.status}`);
       const url = URL.createObjectURL(await response.blob()); urls.push(url);
       if (!active) URL.revokeObjectURL(url);

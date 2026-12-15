@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { useComponentEnabled } from '@/lib/use-component-settings';
 import { useRouter } from 'next/navigation';
 import { Folder, ListChecks, Monitor, Plus, Search } from 'lucide-react';
 import { filterKeys, pendingFilter, type FilterKey } from '@/lib/search-query';
@@ -16,9 +17,22 @@ export function searchUrl(q: string, scope: SearchScope, mode: SearchMode) {
 type Suggestion = { text: string; count: number } | { text: string; filter: FilterKey; value: string };
 const icons = { project: Folder, task: ListChecks, device: Monitor };
 
-export function SessionSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Search PCP', onQueryChange, showFilters, compact }: {
+type SearchProps = {
   query?: string; scope?: SearchScope; mode?: SearchMode; label?: string; onQueryChange?: (q: string) => void; showFilters?: boolean; compact?: boolean;
-}) {
+};
+
+export function SessionSearch(props: SearchProps) {
+  const enabled = useComponentEnabled('contextsearch');
+  if (enabled) return <ActiveSearch {...props} />;
+  // The dashboard can still filter the already loaded titles locally.
+  if (!props.onQueryChange) return null;
+  return <input type="search" value={props.query ?? ''} maxLength={500}
+    aria-label={props.label} placeholder={props.label} autoComplete="off"
+    onChange={event => props.onQueryChange?.(event.target.value)}
+    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900" />;
+}
+
+function ActiveSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Search PCP', onQueryChange, showFilters, compact }: SearchProps) {
   const router = useRouter();
   const listId = useId();
   const listRef = useRef<HTMLUListElement>(null);
