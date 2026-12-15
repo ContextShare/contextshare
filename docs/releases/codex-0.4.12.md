@@ -1,6 +1,7 @@
 # Codex plugin 0.4.12
 
-This version adds an opt-in [Approval waiter](../approval-adapter.md).
+This version adds an opt-in [Approval waiter](../approval-adapter.md) and
+the `pcp-approval` skill for users who prefer decisions on the PCP board.
 It requires core 0.4.31 with Approval enabled for remote decisions.
 Sync and recording remain independent of Approval.
 

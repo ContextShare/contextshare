@@ -1,7 +1,10 @@
 # Wait for an Approval decision in Codex
 
-Use the adapter from the original coding thread when a choice blocks its
-work. A signed-in owner can answer from a second device on the
+When you want PCP to receive decisions first, tell the agent to use
+`$pcp-approval` for blocking choices. This skill ships with the Codex 0.4.12
+candidate. The command below also works directly from a checkout.
+Use the original coding thread. A signed-in owner can choose **Approvals**
+next to the logo on a second device to open the
 [Approval board](components/approval.md). The adapter returns a single JSON
 event to the calling process. It never starts a thread, types into a
 terminal, executes an option, writes a transcript message or satisfies a
@@ -72,8 +75,9 @@ node -e "const fs=require('node:fs'), id=require('node:crypto').randomUUID(), qu
 node /path/to/adapters/codex/bin/pcp-approval.mjs wait --file ask.json
 ```
 
-Keep `ask.json` for retries. Progress on stderr includes the private board
-link, question ID and remaining time. The adapter sends authenticated
+Keep `ask.json` for retries. The waiter shares a private link only after
+it verifies an open question and saves its local record. Progress on stderr
+includes that link, the question ID and remaining time. The adapter sends authenticated
 outbound requests to the configured PCP origin, using HTTPS except for
 local loopback tests. It polls about every four seconds and checks the
 existing lease on startup and about every 18 seconds during the wait.

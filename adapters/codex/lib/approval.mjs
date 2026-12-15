@@ -35,6 +35,7 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
   const parent = process.ppid;
   const { native_id, run_id, session_id, task_id } = bound;
   let nextHeartbeat = 0;
+  let progressDue = false;
   async function recheck() {
     requireValue(now() < deadline, 'QUESTION_EXPIRED');
     // A container's foreground process can legitimately be PID 1.
@@ -66,14 +67,21 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
       requireValue(result?.session_id === session_id && result.task_id === task_id && result.external_key === bound.external_key &&
         result.lease?.run_id === run_id && Date.parse(result.lease.expires_at) > now(), 'HEARTBEAT_MISMATCH');
       nextHeartbeat = now() + 18000;
-      progress({ event: 'waiting', id: action.id, board: bound.origin + '/approvals?id=' + action.id,
-        remaining_seconds: Math.ceil((deadline - now()) / 1000) });
+      progressDue = true;
     }
     const result = await post('approvals', { native_id, run_id, session_id, task_id, ...action });
     await recheck();
     return result?.item;
   }
-  return { send, recheck };
+  // A heartbeat proves the writer is live, but the board may not have a question yet.
+  // Announce only a verified, journaled question that is still open.
+  function announceWaiting(item) {
+    if (!progressDue || item.state !== 'open') return;
+    progressDue = false;
+    progress({ event: 'waiting', id: item.id, board: bound.origin + '/approvals?id=' + item.id,
+      remaining_seconds: Math.ceil((deadline - now()) / 1000) });
+  }
+  return { send, recheck, announceWaiting };
 }
 
 function verify(item, record, bound) {
@@ -146,7 +154,7 @@ async function transact(path, cfg, bound, input, runtime) {
   if (!previous) requireValue(input.action === 'create', 'NO_LOCAL_REQUEST');
   const deadline = Date.parse(previous?.expires_at ?? input.expires_at);
   requireValue(deadline > now() && deadline - now() <= 86400000, 'EXPIRY_OUTSIDE_24_HOURS');
-  const { send, recheck } = connection(cfg, native, bound, deadline, runtime);
+  const { send, recheck, announceWaiting } = connection(cfg, native, bound, deadline, runtime);
   let record = previous;
   async function persist(patch) {
     record = { ...record, ...patch };
@@ -171,6 +179,7 @@ async function transact(path, cfg, bound, input, runtime) {
         { ...input, capabilities: ['decision.wait.v1', 'decision.clarify.v1'] } : input);
       verify(item, next, bound);
       await persist({ ...next, phase: 'waiting', project_id: item.project_id });
+      announceWaiting(item);
     }
   }
   requireValue(record.phase !== 'posting', 'RETRY_ORIGINAL_FILE');
@@ -190,6 +199,7 @@ async function transact(path, cfg, bound, input, runtime) {
     verify(item, record, bound);
     if (action === 'poll') {
       if (item.state === 'open') {
+        announceWaiting(item);
         await sleep(Math.max(0, Math.min(4000, deadline - now())));
         continue;
       }
