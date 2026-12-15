@@ -53,6 +53,7 @@ export PCP_UI_SESSION=$(random)
 export PCP_UI_CSRF=$(random)
 export PCP_PHONE_SESSION=$(random)
 export PCP_PHONE_CSRF=$(random)
+export PCP_OTHER_SESSION=$(random)
 export PCP_TEST_PLUGIN="pcpi_$(random)"
 docker run -d --name "$DB" --network "$ID" --memory=512m --tmpfs /var/lib/postgresql/data \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=db \
@@ -81,6 +82,9 @@ UPDATE ui_auth SET source='user' WHERE id='ui_1';
 INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('reviewer','https://id.test','owner','Test owner');
 INSERT INTO tasks(id,title,owner_user_id) VALUES ('tsk_prior','Before migration','reviewer');
 INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('ses_prior','Kept on restore','tsk_prior','reviewer');
+-- Even an empty Approval session must never fall back to another session.
+INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+  VALUES ('msg_decoy','ses_prior',99,'assistant','Context fixture: unrelated session','2030-01-01T00:00:00Z');
 SQL
 admin_fingerprint() {
   docker exec "$DB" psql -XqAtw -U postgres -d "$1" -v ON_ERROR_STOP=1 \
@@ -102,9 +106,11 @@ DO \$\$ BEGIN
       OR to_regclass('approval_request_ids') IS NULL
   THEN RAISE EXCEPTION 'Approval migration did not preserve the fixture'; END IF;
 END \$\$;
+INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('other','https://id.test','other','Other reviewer');
 INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at) VALUES
   ('$(sha "$PCP_UI_SESSION")','reviewer','$(sha "$PCP_UI_CSRF")',now()+interval '1 hour'),
-  ('$(sha "$PCP_PHONE_SESSION")','reviewer','$(sha "$PCP_PHONE_CSRF")',now()+interval '1 hour');
+  ('$(sha "$PCP_PHONE_SESSION")','reviewer','$(sha "$PCP_PHONE_CSRF")',now()+interval '1 hour'),
+  ('$(sha "$PCP_OTHER_SESSION")','other','$(sha "$(random)")',now()+interval '1 hour');
 INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
   VALUES ('fixture','reviewer','ci-desktop','Fixture','$(sha "$PCP_TEST_PLUGIN")',
     '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour');
@@ -130,7 +136,8 @@ run_check() {
     '
 }
 run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
-  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_TEST_PLUGIN -e GIT_COMMIT
+  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
+  -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium and real CLI)"
 docker exec "$APP" node deploy/jenkins/verify_runtime.js
 [[ $(admin_fingerprint pcp_test) == "$before_admin" ]] || { echo 'Settings credential changed on startup' >&2; exit 1; }

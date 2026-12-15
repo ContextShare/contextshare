@@ -58,6 +58,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
   let lifecycle: typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let plugin: typeof import('../src/app/api/v1/plugin/approvals/route');
   let approvals: typeof import('../src/app/api/v1/approvals/route');
+  let context: typeof import('../src/app/api/v1/approvals/[id]/context/route');
   let owner: Browser, secondTab: Browser, stranger: Browser;
   const token = credential(), otherDevice = credential(), foreign = credential();
   const database = 'pcp_test_approval_' + randomUUID().replaceAll('-', '');
@@ -100,6 +101,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     await device('foreign', foreign, 'other');
     lifecycle = await import('../src/app/api/v1/plugin/lifecycle/route');
     approvals = await import('../src/app/api/v1/approvals/route');
+    context = await import('../src/app/api/v1/approvals/[id]/context/route');
     plugin = await import('../src/app/api/v1/plugin/approvals/route');
   }, 30000);
 
@@ -114,6 +116,8 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
 
   const submit = (body: object, auth: Auth = owner) => approvals.POST(request('approvals', auth, body));
   const inbox = (auth: Auth = owner) => approvals.GET(request('approvals', auth));
+  const latest = (id: string, auth?: Auth) =>
+    context.GET(request('approvals/' + id + '/context', auth), {params: {id}});
   const agent = (body: object, auth: Auth = token) => plugin.POST(request('plugin/approvals', auth, body));
   const item = async (res: Promise<Response>) => (await success<{item: ApprovalItem}>(res)).item;
   const items = async (auth?: Auth) => (await success<{items: ApprovalItem[]}>(inbox(auth))).items;
@@ -159,6 +163,57 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect((await item(poll(p))).decision).toBeNull();
   });
 
+  it('returns just the last recorded ordinal for the bound session on each open, even after a decision', async () => {
+    const p = await open(await bind()), other = await open(await bind());
+    const header = {id: p.id, title: question.title, session_id: p.session_id};
+    expect(await success(latest(p.id, owner))).toEqual({...header, message: null});
+    async function append(binding: Prompt, count: number, content: string) {
+      await db.begin(async tx => {
+        await tx`SELECT set_config('pcp.writer_run', ${binding.run_id}, true),
+          set_config('pcp.writer_owner', 'plugin:desktop', true)`;
+        await tx`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at, source_json, metadata_json)
+          VALUES (${randomUUID()}, ${binding.session_id}, ${count}, 'assistant', ${content},
+            '2026-01-15T00:00:00Z'::timestamptz - ${count}::integer * interval '1 second',
+            '{"private":"source"}', '{"private":"metadata"}')`;
+      });
+    }
+    await append(p, 1, 'First message');
+    await append(other, 500, 'Other session');
+    expect(await success(latest(p.id, secondTab))).toEqual({...header, message: {
+      ordinal: 1, role: 'assistant', content: 'First message', observed_at: '2026-01-14T23:59:59.000Z',
+    }});
+    await item(submit(answer(p)));
+    await append(p, 2, 'Most recent recorded message');
+    const res = await latest(p.id, owner);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(await res.json()).toEqual({...header, message: {
+      ordinal: 2, role: 'assistant', content: 'Most recent recorded message', observed_at: '2026-01-14T23:59:58.000Z',
+    }});
+    expect(JSON.stringify(await items())).not.toContain('Most recent recorded message');
+    expect(JSON.stringify(await item(poll(p)))).not.toContain('Most recent recorded message');
+    await db`UPDATE sessions SET task_id = ${other.task_id} WHERE id = ${p.session_id}`;
+    expect((await latest(p.id, owner)).status).toBe(404);
+  });
+
+  it('hides context from non-owners, agent credentials, invalid IDs and signed-out browsers', async () => {
+    const p = await open(await bind());
+    for (const auth of [undefined, token, credential(), {...owner, sessionValue: 'expired'}]) {
+      const denied = await latest(p.id, auth);
+      expect(denied.status).toBe(401);
+      expect(denied.headers.get('cache-control')).toBe('private, no-store');
+    }
+    const missing = await latest(randomUUID(), owner);
+    expect(missing.status).toBe(404);
+    const hidden = await missing.json();
+    expect(await (await latest('invalid', owner)).json()).toEqual(hidden);
+    expect(await (await latest(p.id, stranger)).json()).toEqual(hidden);
+    await db`UPDATE users SET is_admin = true WHERE id = 'other'`;
+    try { expect(await (await latest(p.id, stranger)).json()).toEqual(hidden); }
+    finally { await db`UPDATE users SET is_admin = false WHERE id = 'other'`; }
+    await db`UPDATE sessions SET archived = true WHERE id = ${p.session_id}`;
+    expect(await (await latest(p.id, owner)).json()).toEqual(hidden);
+  });
+
   it('rechecks a browser session that changed while the decision body was arriving', async () => {
     const {createWebSession, sha256Hex} = await import('../src/lib/web-session');
     const p = await open(await bind());
@@ -191,10 +246,13 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     try {
       await db`UPDATE users SET groups_json = '["reviewers"]' WHERE id = 'owner'`;
       expect((await items()).filter(row => row.session_id === key.session_id)).toHaveLength(2);
+      expect((await latest(closed.id, owner)).status).toBe(200);
       const preview = await success<Preview>(submit({action: 'preview', items: [ref(active)]}));
       expect(preview.eligible).toHaveLength(1);
       await db`UPDATE users SET groups_json = '[]' WHERE id = 'owner'`;
       expect(await items()).toEqual([]);
+      expect((await latest(active.id, owner)).status).toBe(404);
+      expect((await latest(closed.id, owner)).status).toBe(404);
       expect((await poll(active)).status).toBe(401);
       expect((await submit(answer(active))).status).toBe(404);
       expect(await success(submit({action: 'confirm', preview_id: preview.preview_id, items: preview.eligible})))
@@ -514,6 +572,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
     try {
       expect(await success(inbox())).toMatchObject({items: [], component: {enabled: false, fallback: 'local'}});
+      expect((await latest(p.id, owner)).status).toBe(503);
       expect((await poll(p)).status).toBe(503);
       expect((await submit(answer(p))).status).toBe(503);
       const heartbeat = {native_id: p.native_id, run_id: p.run_id, action: 'heartbeat'};

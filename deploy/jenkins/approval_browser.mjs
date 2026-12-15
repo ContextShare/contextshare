@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import postgres from 'postgres';
 
 // No configurable target. CI shares only the disposable app's network namespace.
 const baseUrl = 'http://127.0.0.1:3000';
@@ -72,9 +73,86 @@ await write('lifecycle/'+native_id+'.json',{baseUrl,instanceId:'fixture',remoteI
 const expires_at = new Date(Date.now()+600000).toISOString();
 const id = randomUUID();
 await write('request.json',{id,expires_at,question});
+
+// Deliberately disagree with timestamp order. Only this run's highest ordinal
+// should be visible, even after the question has moved to history.
+const messages = [
+  {ordinal:1,role:'user',content:'Context fixture: first message',observed_at:'2026-02-04T12:00:00.000Z'},
+  {ordinal:2,role:'assistant',content:'Context fixture: second message',observed_at:'2026-02-03T12:00:00.000Z'},
+  {ordinal:3,role:'assistant',content:'Context fixture: <em>literal</em> '+ 'x'.repeat(128),observed_at:'2026-02-02T12:00:00.000Z'},
+  {ordinal:4,role:'user',content:'Context fixture: after acknowledgement',observed_at:'2026-02-01T12:00:00.000Z'},
+];
+async function appendFixture(rows) {
+  const database = process.env.PCP_TEST_DATABASE_URL;
+  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database),
+    'Approval context requires the disposable Jenkins database');
+  const sql = postgres(database,{max:1,connect_timeout:5});
+  try {
+    await sql.begin(async tx => {
+      await tx`SELECT id FROM sessions WHERE id=${session_id} FOR UPDATE`;
+      const lease = await tx`SELECT set_config('pcp.writer_run',run_id,true),
+        set_config('pcp.writer_owner',owner_key,true)
+        FROM session_writer_locks WHERE session_id=${session_id} AND run_id=${run_id}
+          AND owner_key='plugin:fixture' AND expires_at>clock_timestamp() FOR UPDATE`;
+      assert.equal(lease.length,1);
+      for (const row of rows) await tx`INSERT INTO messages
+        (id,session_id,ordinal,role,content,observed_at,created_at)
+        VALUES (${randomUUID()},${session_id},${row.ordinal},${row.role},${row.content},${row.observed_at},${row.observed_at})`;
+    });
+  } finally { await sql.end({timeout:3}); }
+}
+const contextPath = '/approvals/'+id+'/context';
+const noTranscript = text => assert.ok(!text.includes('Context fixture:'),'Unexpected message outside the context view');
+async function readContext(cookie, status = 200) {
+  const response = await fetch(api('approvals/'+id+'/context'), {
+    headers:cookie ? {cookie:'__Host-pcp_session='+cookie} : {}, redirect:'error', signal:AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status,status);
+  assert.match(response.headers.get('cache-control') || '',/\bno-store\b/i);
+  if (status !== 200) {
+    const body = await response.text();
+    noTranscript(body);
+    assert.ok(!body.includes(session_id) && !body.includes(question.title));
+    return;
+  }
+  return response.json();
+}
+async function contextLink(scope, approvalId) {
+  const link = scope.getByRole('link',{name:'Latest message',exact:true});
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'),'/approvals/'+approvalId+'/context');
+  assert.equal(await link.getAttribute('target'),'_blank');
+  const rel = (await link.getAttribute('rel') || '').split(/\s+/);
+  assert.ok(rel.includes('noopener') && rel.includes('noreferrer'));
+  return link;
+}
+async function openContext(phone, link) {
+  const [view] = await Promise.all([phone.context().waitForEvent('page',{timeout:15000}),link.tap()]);
+  view.setDefaultTimeout(15000);
+  await view.bringToFront();
+  await view.waitForURL(baseUrl+contextPath);
+  await view.getByRole('heading',{name:'Latest message',exact:true}).waitFor();
+  assert.equal(await view.evaluate(() => window.opener === null),true);
+  assert.equal(await view.getByRole('link',{name:'Back to question'}).getAttribute('href'),'/approvals?id='+id);
+  assert.equal(await view.getByRole('link',{name:'Open session'}).getAttribute('href'),'/dashboard?session='+session_id);
+  return view;
+}
+async function verifyContext(view, title, message) {
+  const data = await readContext(process.env.PCP_PHONE_SESSION);
+  assert.deepEqual(data,{id,title,session_id,message});
+  const article = view.getByRole('article',{name:'Latest session message'});
+  await article.getByText(message.content,{exact:true}).waitFor();
+  await view.getByText(title,{exact:true}).waitFor();
+  assert.ok((await article.innerText()).includes('#'+message.ordinal));
+  assert.equal(await article.locator('strong').textContent(),message.role);
+  assert.equal(await article.locator('time').getAttribute('datetime'),message.observed_at);
+  assert.equal(await article.locator('em').count(),0);
+  assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+}
 const browser = await chromium.launch({headless:true});
 try {
   const errors = [];
+  let backgroundReads = 0;
   async function reviewer(session, csrf, options) {
     const context = await browser.newContext(options);
     const cookie = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
@@ -85,6 +163,9 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     page.on('pageerror', error => errors.push(error.name));
+    page.on('request', request => {
+      if (!request.isNavigationRequest() && /\/approvals\/[^/]+\/context$/.test(new URL(request.url()).pathname)) backgroundReads++;
+    });
     return page;
   }
   const page = await reviewer(process.env.PCP_UI_SESSION,process.env.PCP_UI_CSRF,{viewport:{width:1280,height:850}});
@@ -105,7 +186,9 @@ try {
       headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION}, maxRedirects:0, timeout:5000,
     });
     assert.equal(result.status(),200);
-    return (await result.json()).items;
+    const body = await result.text();
+    noTranscript(body);
+    return JSON.parse(body).items;
   }
   const find = async (id, state, revision) =>
     (await list()).find(row => row.id === id && row.state === state && row.revision === revision);
@@ -127,10 +210,26 @@ try {
   const shortcut = phone.getByRole('navigation',{name:'Primary'}).getByRole('link',{name:'Approvals',exact:true});
   await shortcut.tap();
   await phone.waitForURL('**/approvals');
+  const phoneRow = title => phone.locator('aside[aria-label="Questions"] li').filter({hasText:title});
+  await contextLink(phoneRow(question.title),id);
   await phone.getByRole('button').filter({hasText:question.title}).tap();
   await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
   assert.equal(new URL(phone.url()).searchParams.get('id'),id);
   console.log('Verified the first phone navbar link opens the pending question from the packaged waiter.');
+  await readContext(null,401);
+  assert.deepEqual(await readContext(process.env.PCP_PHONE_SESSION),{id,title:question.title,session_id,message:null});
+  const selected = await contextLink(phone.getByRole('article',{name:question.title,exact:true}),id);
+  const preview = await openContext(phone,selected);
+  await preview.getByText('No messages recorded yet.',{exact:true}).waitFor();
+  await appendFixture(messages.slice(0,3));
+  await readContext(process.env.PCP_OTHER_SESSION,404);
+  await preview.getByRole('button',{name:'Refresh latest message'}).tap();
+  await verifyContext(preview,question.title,messages[2]);
+  await preview.close();
+  await phone.bringToFront();
+  assert.equal(new URL(phone.url()).searchParams.get('id'),id);
+  noTranscript(await phone.locator('main').textContent());
+  console.log('Verified private, uncached mobile context, empty state and latest message by ordinal.');
   assert.equal(await button('Submit choice').isDisabled(),true);
   // Keep a real revision-one form on the desktop while the phone clarifies.
   // Delay only background reads. Every write and response uses the real server.
@@ -178,6 +277,17 @@ try {
   await page.getByRole('button',{name:'Refresh approvals'}).click();
   await page.getByText('Decision · Full text',{exact:true}).waitFor();
   console.log('Independent phone and desktop sessions passed clarification, stale rejection, revised choice, claim, acknowledgment and replay.');
+  await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
+  await appendFixture(messages.slice(3));
+  await phone.goto(baseUrl+'/approvals');
+  await phone.getByRole('button',{name:'History 1',exact:true}).tap();
+  const historyLink = await contextLink(phoneRow(revised.title),id);
+  const historyView = await openContext(phone,historyLink);
+  await verifyContext(historyView,revised.title,messages[3]);
+  await historyView.close();
+  await phone.bringToFront();
+  assert.ok(await find(id,'consumed',2));
+  console.log('Verified the consumed question opens fresh session context from phone history.');
   const create = async (title,impact='normal',capabilities=['decision.wait.v1']) => (await plugin('approvals',{
     native_id,run_id,session_id,task_id,action:'create',id:randomUUID(),expires_at,
     capabilities,question:{...question,title,impact},
@@ -185,11 +295,18 @@ try {
   const normal = await create('Select the scope');
   const sensitive = await create('Review access','security');
   await page.goto(baseUrl+'/approvals');
-  await submit('Review defaults');
+  const review = await submit('Review defaults');
+  noTranscript(await review.text());
   await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();
+  const dialog = page.getByRole('dialog');
+  await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
+  await contextLink(dialog.locator('li').filter({hasText:sensitive}),sensitive);
+  noTranscript(await dialog.textContent());
   const late = await create('Later request');
   await submit('Confirm 1 default');
   await page.getByText('Accepted (1)',{exact:true}).waitFor();
+  await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
+  noTranscript(await dialog.textContent());
   await click('Done');
   assert.equal((await find(normal,'answered',1)).decision.choice_id,'sql');
   assert.ok(await find(sensitive,'open',1));
@@ -233,7 +350,14 @@ try {
     await page.getByText('Skipped (1)',{exact:true}).waitFor();
     assert.equal(await page.getByText(late,{exact:false}).count(),0);
     assert.equal(await page.getByText('Later request',{exact:false}).count(),0);
+    assert.equal(await dialog.getByRole('link',{name:'Latest message'}).count(),0);
     assert.equal((await list()).length,0);
+    await readContext(process.env.PCP_PHONE_SESSION,404);
+    assert.equal(backgroundReads,0,'The board must not prefetch private messages');
+    await phone.goto(baseUrl+contextPath);
+    await phone.getByRole('alert').filter({hasText:'This message is unavailable.'}).waitFor();
+    assert.equal(await phone.getByRole('link',{name:'Open session'}).count(),0);
+    noTranscript(await phone.locator('main').textContent());
   } finally {
     if (archived) {
       const restored = await phone.context().request.patch(api('sessions/'+session_id),
