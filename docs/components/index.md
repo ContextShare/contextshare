@@ -9,7 +9,8 @@ are extraction targets, not a claim that a service has shipped or moved.
 
 ## Core: contextshare
 
-These are modules in the same application, not services to deploy separately.
+Core owns these capabilities. Some code runs on the user's device or in a
+worker, but it is maintained in the core repository.
 
 | Module | Function today | Reference |
 | --- | --- | --- |
@@ -19,6 +20,8 @@ These are modules in the same application, not services to deploy separately.
 | Sessions | Bind a native thread, track presence, fence competing writers and support explicit continuation | [Lifecycle](../session-lifecycle.md) |
 | Recording and sync | Ordered messages, corrections, compactions, deduplication, receipts and export | [Sync](../session-sync.md), [export](../export-format.md) |
 | Shared context | Published task briefs, ancestry, revisions, bounded sibling reads and source references | [Task context](../task-context.md) |
+| Agent adapters and plugins | Native hooks, transcript parsing, context delivery, local launch and offline retry | [Adapter ownership](../plans/agent-plugin-migration.md), [feature matrix](../plugin-feature-matrix.md) |
+| Notifications | Bark works today. Planned: a dedicated web bell for event notifications, preferences in Settings and email via user-configured SMTP as the default external channel. | [Web inbox](service-structure.md#web-notification-bell), [SMTP settings](service-structure.md#user-configured-smtp), [current Bark API](../protocol-connections.md#bark-notifications) |
 | Administration and audit | Setup, access review, claims, diagnostics and audit events | [Security](../security.md), [logging](../logging.md) |
 
 ## Optional components
@@ -32,13 +35,14 @@ Select the component name for the relevant documentation.
 | [Stats](stats.md) | `stats` | Personal task and session totals exist in `src/app/api/v1/profile/route.ts`. Add a forest for completed, current and planned work and context relationships. |
 | [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `conditional-rules` | New. Resolve versioned shared and project instructions, explain matches and retain decision history. Task briefs already exist. |
 | [Search](../scoped-search.md) | `search` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |
-| [Notifications](../protocol-connections.md) | `notifications` | `scripts/notification-worker.js` and `src/lib/notification-dispatch.ts`: Bark devices, subscriptions, delivery attempts and history. |
-| [Messaging](../broker.md) | `messaging` | `broker/` and channel bridges: route AstrBot and OpenClaw messages, preserve channel identity and deliver replies. |
+| [Messaging: external chat bridge](../broker.md) | `messaging` | `broker/` and `adapters/astrbot/`: route a user's chat message to OpenClaw and return the reply to that conversation. Never required for PCP alerts. |
 | [Artifacts](../session-files.md) | `artifacts` | `src/lib/attachments.ts` and media handlers: store and normalize files, images and audio. Core retains references, hashes and access checks. |
-| [Speech](../plans/media-attachments.md) | `speech` | `speech/server.py`: turn authorized audio into text independently of storage and message recording. |
-| [Agent Adapters](../plugin-feature-matrix.md) | `agent-adapters` | `adapters/`: native coding-agent hooks, parsing, context delivery, local launch and offline retry. Channel routing belongs to Messaging. |
 
 ## Other existing code
+
+Speech recognition belongs to external infrastructure. The existing `speech/`
+sidecar is not a ContextShare component to provision. Verify consumers and
+preserve existing audio and transcripts before retiring or relocating it.
 
 Host execution (`broker/executor.py`, `deploy/executor.compose.yaml`) stays
 host-managed. It is not an Approval worker. One-off imports, merge tools and

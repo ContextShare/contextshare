@@ -22,6 +22,13 @@ small web UI, and PostgreSQL. Human sign-in still uses the configured
 [identity provider](../auth-oidc.md). Keep these operations in one backend:
 
 - Authenticate people and devices, check ownership, scope and revocation.
+- Maintain agent adapters and their installable plugins in core. Native hooks
+  run on the agent's device, not on the PCP server.
+- Show subscribed events through a [dedicated web bell](../components/service-structure.md#web-notification-bell).
+  Keep preferences in **Settings > Notifications**. Default external delivery
+  to email via [optional per-user SMTP](../components/service-structure.md#user-configured-smtp),
+  with optional Bark pushes. The bell and email are planned; today's dispatcher
+  supports Bark only. No chat bridge is required.
 - Manage task trees, project and repository references, published briefs,
   decisions and revisions. Preserve categories and existing task links.
 - Bind a coding session to one device, agent and native thread. Fence competing
@@ -37,19 +44,21 @@ mounts, sign in, enroll a device, create a task, record and replay a batch,
 verify one copy and its receipt, find it by keyword and continue on a second
 device. Reject a competing writer, a write to the source and a read after
 revocation. Restart and verify the same IDs, message order and task links.
+Verify alerts remain visible without SMTP or Bark. Configure SMTP for one
+user and verify a test email arrives without any Bark devices or chat bridge.
 
 ## Delivery order
 
 Baseline: source 0.4.30. The core repository is now
 [ContextShare/contextshare](https://github.com/ContextShare/contextshare).
-Give each optional component a separate repository. A repository can ship a
-library, UI, adapter or worker without requiring another always-on service.
+Use the hybrid model (C). Each optional component has its own repository and
+can ship a library, UI or worker without requiring another always-on service.
 Keep optional components off the recording path. Use the following priority
 order for implementation, not the order in which repositories are created.
 
 | Milestone | Change | Evidence required before moving on |
 | --- | --- | --- |
-| 1. Component service structure | Establish the [contracts, ownership and CI gates](../components/service-structure.md). Inventory clients, mounts, credentials and relationships. Make search, notifications, broker, blob and execution mounts optional on new installs. Preserve existing enabled integrations. | Pass the core release test and a full-install test. Disconnect each component without stopping sync. Demonstrate rollback. |
+| 1. Component service structure | Establish the [contracts, ownership and CI gates](../components/service-structure.md). Include email-first alerts in core. Inventory clients, mounts, credentials and relationships. Make advanced search, broker, blob and execution mounts optional on new installs. Preserve existing enabled integrations. | Pass the core release test and a full-install test. Disconnect each component without stopping sync or alerts. Demonstrate rollback. |
 | 2. Approval first | Pilot [remote decisions](../components/approval.md) with one local adapter that can wait for answers. Add trade-offs, entropy order, clarification and reviewed bulk defaults. | Answer from another device. Only the original waiting session consumes the answer; prove acknowledgement, retries, expiry and unsupported-client behavior. |
 | 3. Fix bugs | Reproduce and rank open defects by user impact. Check registration, sync and resume, permissions, adapter parity, approval races and board regressions with core only and components enabled. | Record reproduction, regression test, fix SHA and verification per issue. Resolve data-loss, authorization and blocking regressions before proceeding. Track remaining issues with an owner. |
 | 4. Conditional Rules | Build the optional rule tree, publication history and preview using existing context hooks. No live replacement yet. | Explain every match, conflict and omission. Test isolation, budget limits and deterministic reconstruction. |
@@ -70,20 +79,14 @@ for the scheduled bug phase.
   PostgreSQL path for UI and agent queries. Disable unsupported suggestions
   when absent. For ranked results, send an authorized candidate scope, then
   recheck returned IDs before reading live text. Rebuild indexes from core.
-- **Notifications:** devices, subscriptions, Bark formatting, retries and
-  history. The current worker calls back into the app for delivery. Replace
-  provider-specific task triggers, presence and plugin check-in writes with
-  durable event IDs recorded in the same transaction as the change. Deduplicate
-  per device, preserve history and bound retention when no consumer is enabled.
 - **Messaging:** the AstrBot/OpenClaw bridge owns routing and channel delivery.
   Core verifies scoped access and stores attributed turns. Keep group and
   coding identities distinct. No gateway secrets or Docker socket in core.
 - **Artifacts:** storage owns bytes, normalization and extraction. Core retains
   hashes, source references and access decisions. Verify copies by hash and
   authorized read before switching storage. Keep the old store for rollback.
-- **Clients:** adapters own native parsing, local launch and offline retry.
-  Core validates identity and receipts. Keep reports and statistics out of
-  recording transactions. Keep any future credential vault independent.
+- **Stats:** keep reports and statistics out of recording transactions.
+  Keep any future credential vault independent.
 
 For each extraction, switch one reader or consumer at a time. Compare parity,
 retain the old configuration and prevent simultaneous delivery by both paths.

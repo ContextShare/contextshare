@@ -1,7 +1,98 @@
 # Component service structure
 
 **First milestone.** [Catalog](index.md) and [delivery order](../plans/minimal-core-roadmap.md).
-This is the proposed contract, not an API already available on the server.
+**Decision: hybrid components (option C).** A capability may run in the app
+or as a separate service. Use a separate process for isolation, resource or
+availability needs, not just because the code has its own repository.
+The contracts below are design targets, not released APIs.
+
+## Core notifications
+
+**Decision:** notifications belong in core. Email is the default external channel
+for subscribed alerts. SMTP support will ship with core, but configuring a mail service
+is optional and belongs to each user. Bark is an optional push provider in
+core. Adding a Bark device does not disable email.
+
+**Today:** `src/lib/notification-dispatch.ts` delivers through Bark. The
+account email from sign-in is nullable. An email address on file does not
+establish verification or mail delivery. The bell and email dispatch are planned.
+
+### Web notification bell
+
+Give notifications a dedicated bell icon in the web navigation. It opens the
+signed-in user's event inbox. Show one entry per subscribed event, even when
+the same event also triggers email and multiple Bark pushes. For example,
+selecting a pending decision opens its Approval question. Reading the alert
+does not answer the question.
+
+Keep preferences in **Settings > Notifications**. Users choose which events
+appear in the inbox and which also go to email or individual Bark devices.
+The bell works without either external channel. Delivery attempts belong in
+delivery history, not as separate inbox entries. Recheck access before showing
+event details or opening the linked task, session or question.
+
+### User-configured SMTP
+
+In **Settings > Notifications > Email**, offer common SMTP service presets
+alongside **Custom SMTP**. A preset fills in connection defaults, not account
+credentials. No administrator setup or separate component is required to use
+an allowed provider.
+
+1. Choose the service, review the host, port and TLS mode, and enter the
+   username, app password or provider credential, and sender address. Default
+   the recipient to the user's verified account email. Offer verification if
+   the address is missing or unverified.
+2. Send a rate-limited test to the user's own address. Show connection,
+   authentication and delivery errors without exposing credentials. Let the
+   user enable, edit, retest, disable or remove their service and choose events.
+3. Scope settings and delivery to the signed-in owner. Encrypt stored secrets,
+   never return them in settings or logs, and discard them on removal. Require
+   authenticated TLS with certificate validation. Restrict outbound destinations
+   and ports; private relays require explicit operator approval. Do not provide
+   a general-purpose mail relay.
+
+| Enabled external destinations | Behavior for a subscribed alert |
+| --- | --- |
+| Email only | Send through that user's SMTP service. No phone or chat bridge needed. |
+| Email and Bark | Notify each subscribed destination independently. |
+| Bark only | Send to subscribed Bark devices without requiring SMTP. |
+| Neither | Keep the alert in PCP and show that external delivery is not configured. Never block sign-in, recording or local decisions. |
+
+### Delivery and verification
+
+- Core owns event preferences, recipient authorization, queueing, retry and
+  history. A component emits one event, not a separate request per provider.
+  Recheck visibility before dispatch. Send minimal text with a link requiring
+  sign-in, never a transcript, credential or approval action.
+- Deliver to a verified account address by default. Surface missing verification,
+  unavailable transport and permanent failures in PCP. Offer a test email.
+  Keep alerts visible in the app when no external route works. Never report
+  a queued event as delivered or provider acceptance as proof the user read it.
+- Preserve existing subscriptions and opt-outs. Each Bark device keeps its own
+  nickname and event choices. Group attempts under one event, deduplicate per
+  destination and retry failures independently. Do not resend successful email
+  when a Bark device fails, or block recording while waiting on a provider.
+
+**Release check:** test a preset and a custom service against controlled
+mailboxes. Verify that two users cannot access or send through each other's
+configuration. Verify one bell entry with no external channels and still only
+one after email and two Bark deliveries. Change preferences in Settings and
+check the next event. Exercise all four destination combinations with Messaging off,
+an unverified address, invalid credentials, transport outage and recovery,
+revoked access and a retry with two Bark devices. Confirm no duplicate
+deliveries or silent loss.
+
+## Messaging versus notifications
+
+[Messaging](../broker.md) is optional two-way chat: someone asks a question
+in QQ, AstrBot forwards it through the broker to OpenClaw, and the answer
+returns to the same conversation. Core checks identity and stores permitted
+turns. The bridge handles channel-specific routing and replies.
+
+By contrast, when an agent needs a decision, [Approval](approval.md) owns the
+question and response, core Notifications alerts the developer, and the local
+agent plugin returns the decision to the waiting session. No chat bridge is
+needed. Removing Messaging must leave session sync and notifications intact.
 
 ## Ownership and boundaries
 
@@ -10,8 +101,9 @@ This is the proposed contract, not an API already available on the server.
    a service registry, a message broker, an embedding model or a component SDK
    to record a session.
 2. Give each optional component an independent repository, release, test suite
-   and owner for its data. Stats can ship a read-only view; adapters ship local
-   packages. Workers own their queues and migrations. No direct writes to core
+   and owner for its data. Stats can ship a read-only view. Agent adapters
+   stay in core as separately installable plugins. Optional workers own their
+   queues and migrations. No direct writes to core
    tables, production database credentials or implicit access to all transcripts.
 3. Publish a versioned capability description: component ID, contract version,
    required scopes, supported core versions, health check and disabled behavior.

@@ -5,11 +5,8 @@ const components = {
   stats: 'Personal statistics and task forest visualization',
   'conditional-rules': 'Versioned project instructions and decision history',
   search: 'Scoped indexing, ranking and search suggestions',
-  notifications: 'Device subscriptions, delivery and retry history',
-  messaging: 'Channel bridges and message routing',
+  messaging: 'Two-way chat bridge between external channels and agents',
   artifacts: 'Attachment storage and media processing',
-  speech: 'Audio transcription',
-  'agent-adapters': 'Local coding agent integrations and context delivery',
 };
 
 const args = process.argv.slice(2);

@@ -5,6 +5,11 @@ An agent already running locally can ask a developer to resolve a blocker
 from PCP on another device. A decision answers that question only. It does
 not start jobs, grant shell access or bypass a local permission prompt.
 
+For a new blocker, request one [core notification](service-structure.md#core-notifications)
+with a link to the authenticated question. Email is the default; Bark is
+optional. A delivery failure leaves the question open in the inbox. Neither
+email replies nor external chat messages authorize a choice.
+
 ## What the developer sees
 
 Example: **Where should the new search fallback run?**
