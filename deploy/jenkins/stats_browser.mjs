@@ -49,11 +49,13 @@ const rows = [
   item(100, 'function_call', { name: 'exec_command', call_id: 'omit-call', arguments: 'omit-arguments' }),
   item(850, 'function_call_output', { call_id: 'omit-call', output: 'omit-private-output' }),
   item(900, 'message', { role: 'assistant', content: 'Here is the first result.', usage }),
-  marker(1000, 'task_complete'),
+  marker(1000, 'task_complete', {time_to_first_token_ms: 80}),
   marker(5000, 'task_started'),
   item(5010, 'message', { role: 'user', content: 'Show the second result.' }),
   item(5070, 'custom_tool_call', { name: 'apply_patch', call_id: 'omit-edit', input: 'omit-file-path' }),
   item(5110, 'custom_tool_call_output', { call_id: 'omit-edit', output: 'omit-output', status: 'failed' }),
+  item(5200, 'function_call', { name: 'wait_agent', namespace: 'multi_agent_v1', call_id: 'omit-wait', arguments: 'omit-worker' }),
+  item(5450, 'function_call_output', { call_id: 'omit-wait', output: 'omit-results' }),
   marker(5500, 'token_count', { info: { last_token_usage: usage, total_token_usage: { total_tokens: 76 } } }),
   item(5900, 'message', { role: 'assistant', content: 'Here is the second result.' }),
   marker(6000, 'task_complete'),
@@ -90,7 +92,10 @@ await sync();
 assert.equal(uploads, 1, 'Opting in on the active fixture should deliver one idempotent batch');
 const { events, next } = await read(owner);
 assert.equal(next, null);
-assert.equal(events.length, 9);
+assert.equal(events.length, 11);
+assert.equal(events.find(e => e.action === 'agent_wait')?.tool, 'agent');
+const initialWait = events.find(e => e.action === 'turn_ttft');
+assert.equal(initialWait.end_ms - initialWait.start_ms, 80);
 const command = events.find(e => e.tool === 'exec_command');
 assert.equal(command.end_ms - command.start_ms, 750);
 assert.equal(events.find(e => e.tool === 'apply_patch').state, 'failed');
@@ -136,85 +141,232 @@ async function timeline(page, phone) {
   assert.equal(reads, 0, 'Collapsed dock must not fetch measurements');
   if (phone) await toggle.tap(); else await toggle.press('Enter');
   const panel = role(page, 'region', 'Session stats panel');
-  const table = role(panel, 'table', 'Session timeline');
-  await table.waitFor();
+  const chart = role(panel, 'group', 'Session timeline');
+  const detail = role(panel, 'region', 'Event details');
+  const list = role(panel, 'region', 'Selected events');
+  const ruler = role(panel, 'slider', 'Time cursor');
+  const selected = page.locator('article[data-stats-selected=true]');
+  const lane = name => chart.locator('[data-lane="'+name+'"]');
+  const fit = async () => {
+    assert.ok(await panel.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 200 && r.height > 100 && r.left >= -1 && r.right <= innerWidth + 1 &&
+        r.bottom <= innerHeight + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
+    }), 'Bottom dock must fit the viewport');
+  };
+  const onChart = async () => {
+    if (phone && await button(panel,'Timeline').isVisible()) await button(panel,'Timeline').tap();
+    await chart.waitFor();
+  };
+  await chart.waitFor();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(await table.locator('button[data-stats-kind]').count(), 9);
-  assert.ok(await table.locator('[data-timing=span]').count() >= 4);
+  assert.equal(await panel.getByRole('table').count(), 0);
+  assert.ok(await chart.locator('[data-timing=span]').count() >= 5);
+  assert.ok(await chart.locator('[data-timing=point]').count() >= 1);
+  assert.match(await lane('agent_wait').innerText(), /250 ms/);
+  assert.match(await lane('turn_ttft').innerText(), /80 ms/);
+  assert.match(await lane('unmeasured').innerText(), /4\.88 s/);
+  assert.equal(await lane('idle').count(), 0);
   const summary = panel.locator('summary');
   assert.match(await summary.innerText(), /Tokens\s*76/);
   assert.match(await summary.innerText(), /2 turns/);
-  assert.match(await summary.innerText(), /Active\s*2 s/);
+  assert.match(await summary.innerText(), /Timed\s*1\.12 s/);
   assert.match(await summary.innerText(), /Elapsed\s*6 s/);
   await summary.click();
   assert.match(await panel.locator('details').innerText(), /Cached\s*24/);
   assert.match(await panel.locator('details').innerText(), /Reasoning\s*6/);
+  assert.match(await panel.locator('details').innerText(), /Turn time\s*2 s/);
   await summary.click();
-  assert.ok(await panel.evaluate(el => {
-    const r = el.getBoundingClientRect();
-    return r.width > 200 && r.height > 100 && r.left >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1 &&
-      document.documentElement.scrollWidth <= innerWidth + 1;
-  }), 'The bottom dock must fit the viewport');
+  await fit();
   const handle = role(panel, 'separator', 'Resize session stats');
   const old = await handle.getAttribute('aria-valuenow');
   await handle.press('ArrowUp');
   assert.notEqual(await handle.getAttribute('aria-valuenow'), old);
   await handle.press('ArrowDown');
+  await ruler.scrollIntoViewIfNeeded();
+  const box = await ruler.boundingBox();
+  assert.ok(box.width > 65);
+  const x = ms => box.x + Math.max(1,box.width*ms/6000);
+  const y = box.y+18;
+  if (phone) {
+    const cd = await page.context().newCDPSession(page);
+    const send = (type, t) => cd.send('Input.dispatchTouchEvent', {type, touchPoints:t==null?[]:[{x:x(t),y}]});
+    await send('touchStart',1000);
+    for (let i=1;i<=8;i++) await send('touchMove',1000-i*125);
+    await send('touchEnd');
+    await cd.detach();
+  } else {
+    await page.mouse.move(x(0),y);
+    await page.mouse.down();
+    await page.mouse.move(x(1000),y+5,{steps:7});
+    await page.mouse.up();
+  }
+  await list.waitFor();
+  assert.ok(await list.getByRole('listitem').count()>=3);
+  await list.getByRole('button',{name:/exec_command/}).click();
+  assert.match(await detail.innerText(),/750 ms/);
+  assert.equal(await selected.count(),0,'Inspecting a selection must not jump to the transcript');
+  await button(panel,'Back to selection').click();
+  await list.waitFor();
+  await button(panel,'Zoom to selection').click();
+  await onChart();
+  const length = async () => ruler.evaluate(el => Number(el.max)-Number(el.min));
+  assert.ok(await length()<=1010);
+  if (await button(panel,'Clear').isVisible()) await button(panel,'Clear').click();
+  await button(panel,'Fit session').click();
+  assert.equal(await length(),6000);
+  if (!phone) {
+    await ruler.scrollIntoViewIfNeeded();
+    const b = await ruler.boundingBox();
+    const anchor = Math.round(b.x+b.width*.3);
+    const fraction = (anchor-b.x)/b.width;
+    await page.mouse.move(anchor,b.y+20);
+    await page.mouse.wheel(0,-145);
+    await page.waitForFunction(()=>{const el=document.querySelector('input[aria-label="Time cursor"]');return el&&Number(el.max)-Number(el.min)<6000});
+    const min = Number(await ruler.getAttribute('min'));
+    assert.ok(Math.abs(min + fraction*await length() - Date.UTC(2026,2,3)-6000*fraction)<3, 'Wheel shifted the time at the pointer');
+    await button(panel,'Fit session').click();
+    await ruler.focus();
+    await ruler.press('Home');
+    await ruler.press('Shift+ArrowRight');
+    await detail.waitFor();
+    assert.match(await detail.innerText(), /1 ms/);
+    await button(panel,'Clear').click();
+  }
   await role(panel, 'combobox', 'Event kind').selectOption('tool');
-  assert.equal(await table.locator('button[data-stats-kind]').count(), 2);
+  assert.equal(await chart.locator('button[data-stats-kind=tool]').count(),3);
   await role(panel, 'combobox', 'Turn').selectOption('1');
+  assert.equal(await length(),1000);
   const query = role(panel, 'searchbox', 'Filter session stats');
   await query.fill('exec_command');
-  const tool = table.locator('button[data-stats-kind=tool]');
+  const tool = lane('command').locator('button');
   await tool.waitFor();
-  assert.match(await tool.innerText(), /exec_command/);
   const ordinal = await tool.getAttribute('data-message-ordinal');
   if (phone) await tool.tap(); else await tool.press('Enter');
-  const selected = page.locator('article[data-stats-selected=true]');
-  const detail = role(selected, 'region', 'Selected operation');
   await detail.waitFor();
+  assert.match(await detail.innerText(),/exec_command/);
+  assert.equal(await selected.count(),0);
+  await button(panel,'Go to message').click();
+  const context = role(selected, 'region', 'Selected operation');
+  await context.waitFor();
   assert.equal(await selected.getAttribute('aria-label'), 'Message #' + ordinal);
   assert.match(await selected.innerText(), /Show the first result/);
-  assert.match(await detail.innerText(), /exec_command/);
-  assert.match(await detail.innerText(), /750 ms/);
-  assert.equal(await tool.getAttribute('aria-pressed'), 'true');
+  assert.match(await context.innerText(), /exec_command/);
+  assert.match(await context.innerText(), /750 ms/);
   await button(panel, 'Reset stats filters').click();
   await role(panel, 'combobox', 'Turn').selectOption('2');
-  await table.locator('button[data-stats-kind=tool]').click();
-  await detail.getByText(/apply_patch/).first().waitFor();
-  assert.match(await selected.innerText(), /Show the second result/);
+  await lane('agent_wait').locator('button').click();
+  assert.match(await detail.innerText(),/Subagent wait/);
+  await onChart();
+  await lane('edit').locator('button').click();
   assert.match((await detail.innerText()).toLowerCase(), /failed/);
   const received = page.waitForResponse(res => res.url() === statsApi && res.status() === 200);
   await button(panel, 'Refresh session stats').click();
   await received;
-  await table.waitFor();
+  await detail.waitFor();
+  assert.match(await detail.innerText(),/apply_patch/);
+  await fit();
   await button(panel, 'Close session stats').click();
   await panel.waitFor({ state: 'hidden' });
   const anchor = button(page, 'Show stats for message #' + ordinal);
   await anchor.click();
-  const message = table.locator('button[data-stats-kind=message][aria-pressed=true]');
-  await message.waitFor();
-  assert.equal(await message.getAttribute('data-message-ordinal'), ordinal);
-  await message.press('Escape');
+  await detail.waitFor();
+  assert.ok((await detail.innerText()).includes('Message #'+ordinal));
+  await button(panel, 'Go to message').press('Escape');
   await panel.waitFor({ state: 'hidden' });
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.doesNotMatch(await page.locator('body').innerText(), /omit-/);
-  console.log('Verified ' + (phone ? 'dark phone' : 'desktop') + ' waterfall, elapsed and active time, filters, jumps in both directions and refresh.');
+  console.log('Verified ' + (phone?'dark phone':'desktop') + ' action rows, unmeasured time, drag, scoped event list, back, zoom, tokens, refresh and both navigation directions.');
+}
+
+async function personalStats(page, phone, session) {
+  await page.bringToFront();
+  if (phone) await page.setViewportSize({ width: 320, height: 680 });
+  const report = role(page, 'region', 'Compare sessions');
+  const actions = role(page, 'region', 'Time by action');
+  const ranges = role(page, 'group', 'Session activity window');
+  const timeline = 'a[href="/dashboard?session=' + sid + '&stats=1"]';
+  const row = report.getByRole('listitem').filter({ has: page.locator(timeline) });
+  const open = role(row, 'link', 'View timeline');
+  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  let reads = 0;
+  const countReads = request => { if (request.url() === statsApi) reads++; };
+  page.on('request', countReads);
+  await page.goto(host + '/stats');
+  await role(page, 'heading', 'Stats').waitFor();
+  await open.waitFor();
+  assert.equal(await button(ranges, '30 days').getAttribute('aria-pressed'), 'true');
+  assert.equal(await role(page, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
+  for (const days of [7, 30]) {
+    const changed = page.waitForResponse(response => response.url() === api('stats?days=' + days));
+    const option = button(ranges, days + ' days');
+    if (phone) await option.tap(); else await option.press('Enter');
+    const response = await changed;
+    assert.equal(response.status(), 200);
+    assert.match(response.headers()['cache-control'] || '', /\bno-store\b/i);
+    assert.equal((await response.json()).days, days);
+    await open.waitFor();
+    assert.equal(await option.getAttribute('aria-pressed'), 'true');
+  }
+  await actions.getByText('Commands', { exact: true }).waitFor();
+  await actions.getByText('Editing files', { exact: true }).waitFor();
+  await button(actions, 'Waits only').click();
+  await actions.getByText('Subagent wait', { exact: true }).waitFor();
+  assert.equal(await actions.getByText('Commands', { exact: true }).count(), 0);
+  await button(actions, 'Waits only').click();
+  await role(report, 'combobox', 'Sort sessions').selectOption('waiting');
+  await role(row, 'heading', session.title).waitFor();
+  await row.getByText('76', { exact: true }).waitFor();
+  await row.getByText(/1 failure ·/).waitFor();
+  await button(row, 'Details').click();
+  for (const [name, value] of [['Input', 60], ['Cached input', 24], ['Output', 16], ['Reasoning output', 6]]) {
+    const pair = row.locator('dl > div').filter({ has: page.getByText(name, { exact: true }) });
+    assert.equal(await pair.locator('dd').innerText(), String(value));
+  }
+  assert.ok(await fits(), 'Session comparison overflows the viewport');
+  assert.equal(reads, 0, 'The overview must not fetch individual timelines');
+  assert.doesNotMatch(await page.locator('main').innerText(), /omit-|first result|second result/i);
+  page.off('request', countReads);
+  if (phone) await open.tap(); else await open.click();
+  await page.waitForURL(dashboard + '&stats=1');
+  await role(page, 'group', 'Session timeline').waitFor();
+  await button(page, 'Close session stats').click();
+  await role(page, 'region', 'Session stats panel').waitFor({ state: 'hidden' });
+  await page.waitForURL(dashboard);
 }
 
 async function preferences(page) {
+  async function overview(cookie, status = 200) {
+    const response = await fetch(api('stats'), { headers: cookie ? { cookie: '__Host-pcp_session=' + cookie } : {},
+      redirect: 'error', signal: AbortSignal.timeout(10000) });
+    assert.equal(response.status, status);
+    assert.match(response.headers.get('cache-control') || '', /\bprivate\b/i);
+    assert.match(response.headers.get('cache-control') || '', /\bno-store\b/i);
+    const body = await response.text();
+    assert.ok(!/omit-|first result|second result|message_key|native_id|fingerprint/i.test(body));
+    return JSON.parse(body);
+  }
+  await overview(null, 401);
+  const other = await overview(process.env.PCP_OTHER_SESSION);
+  assert.ok(!other.sessions.some(row => row.id === sid));
+  const data = await overview(owner);
+  assert.equal(data.days, 30);
+  assert.ok(data.sessions.length <= 40);
+  const session = data.sessions.find(row => row.id === sid);
+  assert.equal(session?.usage.total, 76);
+  assert.equal(session.failures, 1);
+  assert.ok(session.wait_ms > 0 && session.timed_ms >= session.wait_ms);
+  assert.ok(data.actions.some(row => row.lane === 'agent_wait' && row.duration_ms > 0));
+  await page.bringToFront();
   await page.goto(host + '/profile');
-  const recent = role(page, 'region', 'Session timelines');
-  const open = recent.locator('a[href="/dashboard?session=' + sid + '&stats=1"]');
-  await open.waitFor();
-  assert.equal((await open.innerText()).trim(), 'View timeline');
-  assert.equal(await role(recent, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
-  await open.click();
-  await page.waitForURL(dashboard + '&stats=1');
-  await role(page, 'table', 'Session timeline').waitFor();
-  await button(page, 'Close session stats').click();
-  await role(page, 'region', 'Session stats panel').waitFor({state: 'hidden'});
-  console.log('Verified the personal Stats list opens the exact session with its timing panel already expanded.');
+  await role(page, 'heading', 'Personal sessions').waitFor();
+  assert.equal(await page.locator('main a[href*="stats=1"]').count(), 0);
+  await personalStats(page, false, session);
+  const mobile = await newPage(true);
+  try { await personalStats(mobile, true, session); }
+  finally { await mobile.context().close(); }
+  await page.bringToFront();
+  console.log('Verified private Stats, time windows, waits, per-session tokens and timeline links on desktop and phone.');
   await page.goto(host + '/settings#components');
   const settings = role(page, 'region', 'Components');
   const nav = role(page, 'navigation', 'Primary');
@@ -232,18 +384,30 @@ async function preferences(page) {
   }
   await toggle(false);
   assert.deepEqual(await read(owner), { events: [], next: null, disabled: true });
+  assert.deepEqual(await overview(owner), { disabled: true });
   await trigger.click();
   const enable = role(menu, 'link', 'Enable Stats in Settings');
   await enable.waitFor();
   assert.equal(await enable.getAttribute('href'), '/settings#components');
   assert.equal(await menu.getByRole('listitem').count(), 5);
-  assert.equal(await menu.locator('a[href="/profile"]').count(), 0);
+  assert.equal(await menu.locator('a[href="/stats"]').count(), 0);
   await page.keyboard.press('Escape');
-  await page.reload();
+  await page.goto(host + '/stats');
+  await page.getByText('Stats is off.', { exact: true }).waitFor();
+  assert.equal(await role(page, 'region', 'Compare sessions').count(), 0);
+  assert.equal(await page.locator('main a[href*="stats=1"]').count(), 0);
+  await page.goto(host + '/profile');
+  await role(page, 'heading', 'Personal sessions').waitFor();
+  await page.goto(dashboard + '&stats=1');
+  await button(page, 'Resume or connect').waitFor();
+  assert.equal(await button(page, 'Session stats').count(), 0);
+  await page.goto(host + '/settings#components');
   await settings.getByRole('checkbox', { name: 'Stats', exact: true, checked: false }).waitFor();
   await toggle(true);
   assert.equal((await read(owner)).events.length, events.length);
+  assert.ok((await overview(owner)).sessions.some(row => row.id === sid));
   await trigger.click();
+  assert.equal(await role(menu, 'link', 'Stats').getAttribute('href'), '/stats');
   await role(menu, 'link', 'Conditional Rules').click();
   await page.waitForURL('**/rules');
   await role(page, 'heading', 'Conditional Rules').waitFor();

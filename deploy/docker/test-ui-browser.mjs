@@ -45,7 +45,7 @@ async function newContext(browser, who, viewport, theme) {
 
 const primary = page => role(page, 'navigation', 'Primary');
 const components = {
-  Approvals: '/approvals', Stats: '/profile', Search: '/search', Artifacts: '/dashboard', 'Conditional Rules': '/rules',
+  Approvals: '/approvals', Stats: '/stats', Search: '/search', Artifacts: '/dashboard', 'Conditional Rules': '/rules',
 };
 const core = {
   Sessions: '/dashboard', Projects: '/projects', Connections: '/settings#installed-plugins',
@@ -333,12 +333,19 @@ async function connection(run) {
 
 async function approvals({ page, check, stage, shot, phone, admin, theme }) {
   if (!admin && theme === 'light') {
+    stage('personal profile independent of Stats');
+    await button(page, 'Account: UI Member').click();
+    await role(page.locator('#account-options'), 'link', 'Profile').click();
+    await page.waitForURL('**/profile');
+    await role(page, 'heading', 'Personal sessions').waitFor();
+    check('Profile keeps session counts separate from timeline links',
+      await page.locator('main a[href*="stats=1"]').count() === 0 && await fits(page));
     stage('Stats and session attachments via Components');
     await (await navEntry(page, 'Stats')).click();
-    await page.waitForURL('**/profile');
-    await role(page, 'heading', 'Your work').waitFor();
+    await page.waitForURL('**/stats');
+    await role(page, 'heading', 'Stats').waitFor();
     const attachments = await navEntry(page, 'Artifacts');
-    check('Stats opens personal totals and marks the current component',
+    check('Stats opens its own page and marks the current component',
       await role(primary(page), 'link', 'Stats').getAttribute('aria-current') === 'page');
     await attachments.click();
     await page.waitForURL('**/dashboard');
