@@ -262,6 +262,26 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect(second.next_offset).toBeNull();
     const ids = [...first.project_sessions,...second.project_sessions].map(s=>s.id);
     expect(ids.sort()).toEqual(Array.from({length:55},(_,i)=>'a-'+(i+1)).sort());
+    await sql`UPDATE sessions SET archived=true WHERE id=${first.project_sessions[0].id}`;
+    const resume = () => listing.GET(request(access,'/tasks?level=L3&cursor='+first.next_cursor));
+    expect(await read(resume())).toEqual(second);
+    await sql`DELETE FROM task_projects WHERE task_id='home' AND project_id='p'`;
+    expect(await read(resume())).not.toHaveProperty('project_sessions');
+  });
+
+  it('continues from an L3 task into project sessions when an earlier task loses its tag', async () => {
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
+    await sql`INSERT INTO tasks(id,title,owner_user_id)
+      SELECT 'a-peer-'||n,'Shared','owner' FROM generate_series(1,53) n`;
+    await sql`INSERT INTO task_projects(task_id,project_id)
+      SELECT id,'p' FROM tasks WHERE id='home' OR id LIKE 'a-peer-%'`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,project_id) VALUES ('a-solo','Standalone','owner','p')`;
+    const access=await token();
+    const first=await read(list(access,'L3'));
+    const expected=await read(list(access,'L3',first.next_offset));
+    expect(expected.project_sessions[0].id).toBe('a-solo');
+    await sql`DELETE FROM task_projects WHERE task_id=${first.tasks[0].id} AND project_id='p'`;
+    expect(await read(listing.GET(request(access,'/tasks?level=L3&cursor='+first.next_cursor)))).toEqual(expected);
   });
 
   it('limits project-only transcripts to conversation and rechecks membership even for saved cursors', async () => {
@@ -306,6 +326,17 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     const all = [...first.tasks,...second.tasks];
     expect(new Set(all.map(t=>t.id)).size).toBe(55);
     expect(all.filter(t=>t.session_count===0 && t.title.length===180)).toHaveLength(53);
+    const cursor = first.next_cursor;
+    expect(cursor).toMatch(/^[A-Za-z0-9_-]{24,2048}$/);
+    const next = (bearer:string,query:string) => listing.GET(request(bearer,'/tasks?'+query));
+    for (const query of ['level=L3&cursor='+cursor,'level=L2&cursor='+cursor+'&offset=0',
+      'level=L2&cursor='+cursor+'&cursor='+cursor,'level=L2&cursor=','level=L2&cursor='+cursor+'A']) {
+      expect((await next(access,query)).status).toBe(400);
+    }
+    expect((await next(await token('s-child'),'level=L2&cursor='+cursor)).status).toBe(400);
+    await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES ('a-new','New','left','owner')`;
+    // The new sibling changes the grant. The position survives a fresh grant on the same home.
+    expect(await read(next(await token(),'level=L2&cursor='+cursor))).toEqual(second);
   });
 
   it('reads an eligible known task from another root on demand and logs sizes without its text', async () => {
@@ -461,9 +492,12 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect(JSON.stringify([first,last])).not.toMatch(/Foreign|Secret|snapshot_json|actor|sessions/);
     const id=first.revisions[0].id;
     await sql`UPDATE tasks SET description='Later' WHERE id='remote'`;
+    expect(await read(get('versions=1&cursor='+first.next_cursor))).toEqual(last);
     const left=await read(get('revision='+id));
     expect(left.next_offset).toBe(8192);
     const right=await read(get('revision='+id+'&offset='+left.next_offset));
+    expect(await read(get('revision='+id+'&cursor='+left.next_cursor))).toEqual(right);
+    expect((await get('revision=before:'+id+'&cursor='+left.next_cursor)).status).toBe(400);
     expect(right.next_offset).toBeNull();
     expect(left.revision.description+right.revision.description).toBe(long);
     expect((await read(get('revision=before:'+id))).revision.description).toBe('revision 13');
@@ -480,6 +514,26 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
       VALUES ('remote','owner',false,'[]')`;
     expect((await get('revision='+id)).status).toBe(404);
     expect((await get('versions=1')).status).toBe(404);
+  });
+
+  it('continues a Unicode preview from the next character and rejects edited live descriptions', async () => {
+    const preview='🪴'.repeat(4096), middle='漢字'.repeat(4096);
+    await sql`UPDATE tasks SET description=${preview+middle+'z'} WHERE id='remote'`;
+    const bearer=await token();
+    const first=(await read(task(bearer,'remote'))).task;
+    expect(first.description).toBe(preview);
+    expect(first.description_next_url).toBe(first.description_url+'&cursor='+first.description_cursor);
+    const more=(cursor:string,id='remote')=>detail.GET(request(bearer,'/tasks/'+id+'?revision=current&cursor='+cursor),{params:{id}});
+    const second=await read(more(first.description_cursor));
+    expect(second).toMatchObject({offset:4096,next_offset:12288,revision:{description:middle}});
+    expect(await read(more(second.next_cursor))).toMatchObject({offset:12288,next_offset:null,revision:{description:'z'}});
+    expect((await more(first.description_cursor,'third')).status).toBe(400);
+    await sql`UPDATE tasks SET description=${preview+middle+'x'} WHERE id='remote'`;
+    for (const cursor of [first.description_cursor,second.next_cursor]) {
+      const result=await more(cursor);
+      expect(result.status).toBe(409);
+      expect((await result.json()).code).toBe('CONTEXT_DESCRIPTION_CHANGED');
+    }
   });
 
   it('bounds escaped transcript JSON and continues at the last delivered ordinal', async () => {
@@ -599,6 +653,31 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect(new Set([...first.sessions,...second.sessions].map(s=>s.id)).size).toBe(11);
   });
 
+  it('keeps timestamp ties across archived and inserted sessions without repeating earlier pages', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,created_at)
+      SELECT 'live-'||lpad(n::text,2,'0'),'Live','third','owner','2100-01-01T00:00:00.123456Z'
+      FROM generate_series(1,11) n`;
+    const first=await read(task(await token(),'third'));
+    expect(first.sessions[9].id).toBe('live-10');
+    expect(first.sessions[0]).toMatchObject({recent:[],recent_truncated:false});
+    expect(JSON.stringify(first)).not.toMatch(/cursor_at|fingerprint/);
+    await sql`UPDATE sessions SET archived=true WHERE id='live-01'`;
+    const next=async (suffix='')=>detail.GET(request(await token(),'/tasks/third?cursor='+first.next_cursor+suffix),
+      {params:{id:'third'}});
+    const afterArchive=await read(next());
+    expect(afterArchive).not.toHaveProperty('task');
+    expect(afterArchive.sessions.map((s:{id:string})=>s.id)).toEqual(['live-11','s-third']);
+    expect(afterArchive.sessions[1].recent.map((m:{ordinal:number})=>m.ordinal)).toEqual([4,5]);
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,created_at)
+      VALUES ('live-new','New','third','owner','2100-01-02T00:00:00Z')`;
+    expect(await read(next())).toEqual(afterArchive);
+    expect((await next('&versions=1')).status).toBe(400);
+    expect((await next('&offset=10')).status).toBe(400);
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('third','owner',false,'[]')`;
+    expect((await next()).status).toBe(404);
+  });
+
   it('bounds UTF-8 task history and resumes every session after shortening a full page', async () => {
     for (let i=0; i<5; i++) await sql`UPDATE tasks SET description=repeat(chr(1),5000)||${i}::text WHERE id='third'`;
     await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
@@ -616,6 +695,8 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
         expect(result.task).toMatchObject({description_truncated:true,revisions_truncated:true});
         expect(result.task.revisions).toHaveLength(4);
         expect(result.task.description_url).toMatch(/revision=current$/);
+        const continuation=detail.GET(request(access,'/tasks/third?cursor='+result.next_cursor),{params:{id:'third'}});
+        expect(await read(continuation)).toEqual(await read(task(access,'third',result.next_offset)));
       } else expect(result.task).toBeUndefined();
       expect(result.sessions.length).toBeGreaterThan(0);
       if (!offset) expect(result.sessions.length).toBeLessThan(10);
