@@ -10,10 +10,10 @@ have different answers to all three.
 | --- | --- | --- |
 | Working | `session_presence.activity = working`, a non-closed `state` and server `seen_at` less than 65 seconds old | The reporter recently observed work. A fresh idle report keeps the connection alive. Legacy reporters without activity can light the UI based on freshness alone. |
 | Waiting for approval | The authorized [Approval](components/approval.md) item is `open` for this session, task, writer run and revision | The owner owes a decision on that question. Independent work may continue. `clarification` puts the next action with the agent. `answered`, `claimed` and `consumed` track delivery, without proving execution. |
-| Completed turn | A distinct `notification_completions(session_id, reporter, completion_id)` or an optional `session_stats` round with `state = complete` | A turn ended. Reports can arrive late. The task and writer can remain open. |
-| Interrupted | A round with `state = cancelled`, such as a recorded Codex `turn_aborted` | That turn was interrupted. A failed tool describes that operation only. Missing Stop, a lost connection or an unfinished timer leaves the outcome unknown. |
-| Marked done | `tasks.completed` and `completed_at`, with task audit or `delegation.completed` events for provenance | A board action or delegated completion can close a task. Later work can reopen it. Check the specific task even when its session is archived. |
-| Ready for review | No dedicated session outcome field currently exists | Inspect the deliverable and acceptance checks. A final assistant message, turn completion or consumed decision alone cannot certify readiness. |
+| Turn complete | The verified recording ends in a measured message belonging to the latest `session_stats` round with `state = complete` | A turn ended. A late `notification_completions` entry alone cannot identify the last recorded turn. |
+| Interrupted | The same evidence with `state = cancelled`, such as a recorded Codex `turn_aborted` | That turn was interrupted. A failed tool describes that operation only. Missing Stop, a lost connection or an unfinished timer leaves the outcome unknown. |
+| Owner outcome | The latest `session_outcomes` decision for this owner matches the current verified result | The owner chose Ready for review, Done or Terminated for this recording. A clear decision removes the mark. |
+| Task complete | `tasks.completed` and `completed_at`, with task audit or `delegation.completed` events for provenance | A board action or delegated completion can close a task. Later work can reopen it. Session outcomes leave this control independent. |
 | Stale or unavailable | A non-closed presence report is at least 65 seconds old, or the latest sync cannot be verified | Show loss of contact and recording freshness separately. A never-monitored session has no liveness evidence. |
 | Unmeasured | Missing Stats data or a gap outside the union of measured action intervals | Time is unclassified. Keep overlapping actions from double counting. A turn bounds the clock but does not explain every gap. |
 
@@ -56,23 +56,47 @@ call need not be a board request.
    The `compactions` table holds separately submitted summaries. Neither
    proves loss of instructions, and a missing marker cannot rule it out.
 
-## Proposed owner review mark
+## Review a session outcome
 
-This proposal adds no live behavior. Let an authorized owner mark a
-specific result **Ready for review**, **Done** or **Terminated**.
-Keep the task completion
-control independent. Record an append-only revision with actor and server
-time, task and session IDs, result reference, verified transcript digest
-and the applicable brief and policy revisions. Where work produces an
-external artifact, include its immutable revision. Require the displayed
-revision on write and reject concurrent changes.
+In **Sessions**, open your verified recording, inspect the deliverable
+and acceptance checks, then choose **Session outcome**. Select **Ready
+for review**, **Done**, **Terminated** or **Clear my outcome** and save.
+Terminated records your assessment. It leaves the process running.
+Saving never closes a task, answers a question or sends a notification.
+Stats reads the current status for its visible page from core. It has
+no separate decision store or write control.
 
-Supersede the current mark on new work, edits or deletions, a replacement
-artifact, a changed requirement or relevant decision, reparenting or
-reopening. Preserve the earlier verdict against its original evidence.
-When sync is uncertain, show that the mark needs verification. Recheck
-ownership and scope before every read or write and hide inaccessible
-evidence. A heartbeat, elapsed time or compaction alone leaves it unchanged.
+The activity label prioritizes an actionable Approval, fresh work, then
+the verified latest completed or interrupted turn. Without those signals
+it shows stale or unknown activity. A lost reporter and a verified earlier
+result can coexist. Disabled Approval or Stats settings hide their signals.
+
+An agent can advise by ending its final assistant message with exactly
+one standalone line, either `[PCP-OUTCOME v1 done]` or
+`[PCP-OUTCOME v1 ready_for_review]`. Place it outside code fences.
+PCP displays **Agent suggests** only for the last recorded assistant
+message in a measured completed turn, with matching message and round
+keys and no later tool in that turn. The recording has no independent
+provider signature for a final answer. Treat the marker as advisory.
+PCP never infers a decision from prose or preselects the suggestion.
+
+Only the signed-in personal owner can read or save. A linked identity,
+administrator override or recording credential grants no extra access.
+Locked, archived, group and transferred recordings are excluded. A missing
+or mismatched sync receipt hides the outcome and disables changes. Refresh
+after sync or a conflict, review the new result, then choose again.
+
+Each change appends a core decision for the displayed revision. New
+messages, edits, deletions, attachment changes, material Approval changes,
+binding changes and task changes such as reopening invalidate earlier
+decisions. Relevant published briefs and policy revisions follow the
+owned task path up to its nearest policy. A heartbeat, elapsed time or a
+compaction alone leaves a mark intact. External files and offline work
+can change unseen. Verify their immutable revisions separately.
+
+See `src/lib/session-health/` and `drizzle/049_session_health.sql` for
+the evidence checks. Health responses contain the current assessment
+only, without transcript text, question details or past outcomes.
 
 ## When a long session helps
 
