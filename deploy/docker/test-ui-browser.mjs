@@ -45,7 +45,7 @@ async function newContext(browser, who, viewport, theme) {
 
 const primary = page => role(page, 'navigation', 'Primary');
 const components = {
-  Approvals: '/approvals', Stats: '/stats', Search: '/search', Artifacts: '/dashboard', 'Conditional Rules': '/rules',
+  Approvals: '/approvals', Stats: '/stats', Search: '/search', Artifacts: '/artifacts', 'Conditional Rules': '/rules',
 };
 const core = {
   Sessions: '/dashboard', Projects: '/projects', Connections: '/settings#installed-plugins',
@@ -348,9 +348,10 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
     check('Stats opens its own page and marks the current component',
       await role(primary(page), 'link', 'Stats').getAttribute('aria-current') === 'page');
     await attachments.click();
-    await page.waitForURL('**/dashboard');
+    await page.waitForURL('**/artifacts');
+    await role(page, 'heading', 'Artifacts').waitFor();
     await button(primary(page), 'Components').waitFor();
-    check('Artifacts opens the session picker with the disclosure closed',
+    check('Artifacts opens its own explorer with the disclosure closed',
       await button(primary(page), 'Components').getAttribute('aria-expanded') === 'false');
   }
   stage('Search via Components');
