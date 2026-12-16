@@ -1,0 +1,137 @@
+import { sql } from 'drizzle-orm';
+import { componentAvailable } from '../component-settings';
+import { db } from '../db';
+import { visibleSessionsFilter } from '../session-access';
+import { LifecycleError } from '../session-writer-lock';
+import type { ForestReference, ForestTask, StatsForest } from '../stats-forest';
+import type { UiActor } from '../ui-auth';
+
+type Personal = Extract<UiActor, {kind: 'user'}>;
+type TaskRow = ForestTask & {
+  cut: boolean;
+  publication: number | null;
+  policy: boolean;
+  account: boolean;
+  homes: string[];
+};
+type Link = Pick<ForestReference, 'from' | 'to'> & {type: 'source_session' | 'linked_session'};
+
+function referencesFor(rows: TaskRow[], links: Link[]): ForestReference[] {
+  const tasks = new Map(rows.map(t => [t.id, t]));
+  const scopes = new Map<string, {boundary: string | null; enabled: boolean}>();
+  const references: ForestReference[] = [];
+  for (const task of rows) {
+    // Like contextScope, validate the full visible lineage before taking the
+    // nearest policy. A missing parent must never reconnect two visible ends.
+    const path: TaskRow[] = [];
+    let row: TaskRow | undefined = task;
+    while (row && path.length < 32 && !path.includes(row)) {
+      path.push(row);
+      row = row.parent_id === null ? undefined : tasks.get(row.parent_id);
+    }
+    if (row) continue;
+    const policy = path.find(t => t.policy);
+    const root = path[path.length - 1];
+    const enabled = !policy || policy.account || policy.homes.includes(task.id);
+    scopes.set(task.id, {boundary: policy?.id ?? (root.cut ? root.id : null), enabled});
+    if (!enabled) continue;
+    for (const source of path) {
+      if (source !== task && source.publication !== null) {
+        references.push({from: source.id, to: task.id, type: 'inherited_brief', revision: source.publication});
+      }
+      if (source === policy) break;
+    }
+  }
+  for (const link of links) {
+    const source = scopes.get(link.from), target = scopes.get(link.to);
+    if (!source || !target?.enabled || source.boundary !== target.boundary) continue;
+    // Cross-task continuations predate same-task resume. Both the source's
+    // stored task and the destination's direct parent must still match.
+    if (link.type === 'source_session' && tasks.get(link.to)?.parent_id !== link.from) continue;
+    if (link.type === 'linked_session' && !source.enabled) continue;
+    references.push({...link, revision: null});
+  }
+  return references;
+}
+
+// Read only the current owner's task graph. Explicit session links describe
+// associations, not reads. Neither sibling access nor a shared project proves
+// that context was used. No transcript, event payload or link label is read.
+export async function readStatsForest(actor: Personal, cookieHash: string): Promise<StatsForest | {disabled: true}> {
+  return db.transaction(async tx => {
+    const group = process.env.PCP_OIDC_REQUIRED_GROUP;
+    const [owner] = await tx.execute<{permitted: boolean; enabled: boolean}>(sql`
+      SELECT ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS permitted,
+        u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS enabled
+      FROM users u JOIN web_sessions w ON w.user_id=u.id
+      WHERE u.id=${actor.userId} AND w.id_hash=${cookieHash} AND w.expires_at>clock_timestamp()`);
+    if (!owner) throw new LifecycleError('SESSION_EXPIRED', 401);
+    if (!owner.permitted) throw new LifecycleError('FORBIDDEN', 403);
+    if (!owner.enabled || !componentAvailable('contextstats')) return {disabled: true as const};
+
+    const eligible = sql`
+      SELECT sessions.id, sessions.task_id, sessions.project_id FROM sessions
+      WHERE sessions.owner_user_id=${actor.userId} AND NOT sessions.archived AND sessions.class<>'group'
+        AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
+    const rows = await tx.execute<TaskRow>(sql`
+      WITH eligible AS (${eligible}), owned AS (
+        SELECT id, parent_id, title, completed, position, updated_at FROM tasks WHERE owner_user_id=${actor.userId}
+      ), tags AS (
+        SELECT tp.task_id, tp.project_id FROM task_projects tp JOIN owned t ON t.id=tp.task_id
+        UNION SELECT task_id, project_id FROM eligible WHERE task_id IS NOT NULL AND project_id IS NOT NULL
+      ), names AS (
+        SELECT tags.task_id, jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name)
+          ORDER BY lower(p.display_name), p.id) AS projects
+        FROM tags JOIN projects p ON p.id=tags.project_id AND NOT p.archived
+        WHERE p.owner_user_id=${actor.userId} OR p.id IN (SELECT project_id FROM eligible)
+        GROUP BY tags.task_id
+      ), permissions AS (
+        SELECT p.task_id, bool_or(i.scope_session_id IS NULL AND i.client_type IN ('plugin','helper')) AS account,
+          jsonb_agg(DISTINCT e.task_id) FILTER (WHERE e.task_id IS NOT NULL) AS homes
+        FROM task_context_policies p JOIN plugin_instances i ON i.owner_user_id=p.owner_user_id
+          AND jsonb_typeof(p.instance_ids)='array' AND p.instance_ids ? i.id
+          AND NOT i.revoked AND i.credential_expires_at>clock_timestamp()
+          AND i.purpose='upload' AND i.desired_config @> '{"sync_enabled":true}'::jsonb
+        LEFT JOIN connection_sessions c ON i.scope_session_id IS NULL AND i.client_type NOT IN ('plugin','helper')
+          AND c.instance_id=i.id
+          AND c.purpose='upload' AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())
+        LEFT JOIN eligible e ON e.id=coalesce(i.scope_session_id,c.session_id)
+        WHERE p.owner_user_id=${actor.userId} AND p.enabled
+        GROUP BY p.task_id
+      )
+      SELECT t.id, t.title, parent.id AS parent_id, t.completed, t.updated_at,
+        t.parent_id IS NOT NULL AND parent.id IS NULL AS cut,
+        coalesce(s.n,0) AS session_count, coalesce(n.projects,'[]'::jsonb) AS projects,
+        p.task_id IS NOT NULL AS policy, coalesce(a.account,false) AS account, coalesce(a.homes,'[]'::jsonb) AS homes,
+        b.publication
+      FROM owned t LEFT JOIN owned parent ON parent.id=t.parent_id
+      LEFT JOIN (SELECT task_id,count(*)::integer AS n FROM eligible GROUP BY task_id) s ON s.task_id=t.id
+      LEFT JOIN names n ON n.task_id=t.id
+      LEFT JOIN task_context_policies p ON p.task_id=t.id
+      LEFT JOIN permissions a ON a.task_id=t.id
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN revision>0 AND jsonb_typeof(body->'goal')='string' AND btrim(body->>'goal')<>''
+          THEN revision END AS publication
+        FROM task_published_briefs WHERE task_id=t.id AND publisher=${actor.userId}
+        ORDER BY revision DESC LIMIT 1
+      ) b ON true
+      ORDER BY t.completed,t.position,t.updated_at DESC,t.id`);
+
+    const links = await tx.execute<Link>(sql`
+      WITH eligible AS (${eligible})
+      SELECT a.task_id AS "from", b.task_id AS "to", 'source_session' AS type
+        FROM session_continuations c JOIN eligible a ON a.id=c.source_id AND a.task_id=c.parent_id
+        JOIN eligible b ON b.id=c.destination_id
+        WHERE c.owner_user_id=${actor.userId} AND a.task_id<>b.task_id
+      UNION
+      SELECT least(a.task_id,b.task_id), greatest(a.task_id,b.task_id), 'linked_session'
+        FROM session_links l JOIN eligible a ON a.id=l.session_a JOIN eligible b ON b.id=l.session_b
+        WHERE a.task_id<>b.task_id
+      ORDER BY 1,2,3`);
+
+    const tasks = rows.map(({id, title, parent_id, completed, session_count, projects, updated_at}) => ({
+      id, title, parent_id, completed, session_count, projects, updated_at: new Date(updated_at).toISOString(),
+    }));
+    return {tasks, references: referencesFor(rows, links)};
+  }, {isolationLevel: 'repeatable read', accessMode: 'read only'});
+}

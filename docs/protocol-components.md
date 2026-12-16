@@ -101,6 +101,21 @@ The endpoint never accepts a host path.
 
 ## Personal Stats
 
+`GET /api/v1/stats/forest` requires the same personal browser access
+as the comparison report and accepts no query parameters. The response
+is `{tasks, references}` or `{disabled: true}`. The task set includes
+completed tasks across all dates. Each task has `id`, `title`, visible
+`parent_id` or null, `completed`, `updated_at`, visible `projects` and a
+direct `session_count`. Only the owner’s active personal sessions count.
+
+References have `from`, `to`, `type` and optional revision (null when
+unavailable). An `inherited_brief` points from an eligible published
+ancestor to a descendant. A `source_session` records a valid historical
+continuation across two tasks. A `linked_session` records an undirected
+session relationship between visible tasks. A link grants no access and
+cannot establish that a model read a brief. The API omits the bodies,
+session IDs and connection grants. See the [Stats guide](components/stats.md).
+
 `GET /api/v1/stats?days=30` requires a signed-in personal browser session.
 All parameters are optional. `days` accepts 7, 30 (default) or 90.
 `page` starts at 1 and is clamped to the last page. `limit` accepts
