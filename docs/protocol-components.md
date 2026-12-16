@@ -207,7 +207,12 @@ administrator cannot read another owner's rule bodies.
   revision zero. A stale change returns 409. A draft can contain 64 KiB of
   UTF-8 text and up to 16 exact or recursive directory conditions.
 
-When `PCP_RULES_DELIVERY=true`, an active context grant can resolve
+Agent delivery defaults to off. For one account set `PCP_RULES_DELIVERY`
+to `owner-sha256:` followed by the lowercase SHA-256 digest of the account’s
+exact UTF-8 user ID. A value of `true` enables the feature for every
+eligible account on the server. All other values disable it. The catalog
+returns only the signed-in account’s effective boolean. This switch grants
+no permissions. An active context grant can resolve only the owner's
 published additions on its authorized project. Repeat `path` on the
 context manifest GET for conditional matches. The server rechecks current
 task ownership, project identity, sharing scope and component preferences.

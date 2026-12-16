@@ -137,6 +137,12 @@ register missing canonical Git projects for that owner. Existing project metadat
 and Git files stay intact. Recheck a docs path, a migration path, both
 together, and an unrelated project before enabling delivery.
 
+Agent delivery starts disabled. A single-account rollout uses the
+[account selector](../protocol-components.md) in the private deployment
+environment. The library shows the effective setting for the signed-in
+account. Set `PCP_RULES_DELIVERY=false` and redeploy to stop future
+delivery without changing any drafts, publications or task links.
+
 When enabled, only published additions from the authorized scope enter
 an agent manifest. Git mirrors remain available for comparison. A client
 can use `--path docs/setup.md` on its context command to resolve a
