@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, defaultConfig, json, load, locked, origin } from './instance.mjs';
 import { lifecycleFile } from './lifecycle.mjs';
 import { writerIsLive } from './local-activity.mjs';
+import { windowsWaitReporter } from './windows-presence.mjs';
 import { ApprovalError, command, hash, maxBytes, question, redactApproval, requireValue, uuid } from './approval-input.mjs';
 
 const retryable = status => !status || status === 429 || status >= 500;
@@ -31,11 +32,12 @@ async function binding(cfg, native) {
 
 // An explicit local wait can extend its active lease. It may never start a
 // lifecycle or obtain a replacement lease after a writer change.
-function connection(cfg, native, bound, deadline, { request, now, sleep, progress }) {
+function connection(cfg, native, bound, deadline, { request, now, sleep, progress, platform }) {
   const parent = process.ppid;
   const { native_id, run_id, session_id, task_id } = bound;
+  const reporter = platform === 'win32' ? windowsWaitReporter(cfg, bound).catch(() => undefined) : null;
   let nextHeartbeat = 0;
-  let progressDue = false;
+  let progressDue;
   async function recheck() {
     requireValue(now() < deadline, 'QUESTION_EXPIRED');
     // A container's foreground process can legitimately be PID 1.
@@ -66,8 +68,8 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
       const result = await post('lifecycle', { native_id, run_id, action: 'heartbeat' });
       requireValue(result?.session_id === session_id && result.task_id === task_id && result.external_key === bound.external_key &&
         result.lease?.run_id === run_id && Date.parse(result.lease.expires_at) > now(), 'HEARTBEAT_MISMATCH');
-      nextHeartbeat = now() + 18000;
-      progressDue = true;
+      progressDue = { at: now(), expires: Date.parse(result.lease.expires_at) };
+      nextHeartbeat = progressDue.at + 18000;
     }
     const result = await post('approvals', { native_id, run_id, session_id, task_id, ...action });
     await recheck();
@@ -75,9 +77,13 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
   }
   // A heartbeat proves the writer is live, but the board may not have a question yet.
   // Announce only a verified, journaled question that is still open.
-  function announceWaiting(item) {
+  async function announceWaiting(item) {
     if (!progressDue || item.state !== 'open') return;
-    progressDue = false;
+    // Only the existing verified heartbeat of this open, journaled request
+    // can extend Windows activity. Never publish the question or decision.
+    const report = reporter && await reporter;
+    if (report) await report(progressDue.at, progressDue.expires).catch(() => {});
+    progressDue = undefined;
     progress({ event: 'waiting', id: item.id, board: bound.origin + '/approvals?id=' + item.id,
       remaining_seconds: Math.ceil((deadline - now()) / 1000) });
   }
@@ -179,7 +185,7 @@ async function transact(path, cfg, bound, input, runtime) {
         { ...input, capabilities: ['decision.wait.v1', 'decision.clarify.v1'] } : input);
       verify(item, next, bound);
       await persist({ ...next, phase: 'waiting', project_id: item.project_id });
-      announceWaiting(item);
+      await announceWaiting(item);
     }
   }
   requireValue(record.phase !== 'posting', 'RETRY_ORIGINAL_FILE');
@@ -199,7 +205,7 @@ async function transact(path, cfg, bound, input, runtime) {
     verify(item, record, bound);
     if (action === 'poll') {
       if (item.state === 'open') {
-        announceWaiting(item);
+        await announceWaiting(item);
         await sleep(Math.max(0, Math.min(4000, deadline - now())));
         continue;
       }
@@ -232,13 +238,13 @@ async function transact(path, cfg, bound, input, runtime) {
 }
 
 export async function waitForApproval(args, { native = process.env.CODEX_THREAD_ID, configFile = defaultConfig,
-  request = fetch, now = Date.now, sleep = delay, progress = () => {} } = {}) {
+  request = fetch, now = Date.now, sleep = delay, progress = () => {}, platform = process.platform } = {}) {
   const input = await command(args);
   const cfg = await load(configFile);
   const bound = await binding(cfg, native);
   const path = join(cfg.stateDir, 'approvals', input.id + '.json');
   const result = await locked(path + '.lock', () =>
-    transact(path, cfg, bound, input, { native, request, now, sleep, progress }));
+    transact(path, cfg, bound, input, { native, request, now, sleep, progress, platform }));
   requireValue(result, 'ALREADY_WAITING');
   return result;
 }

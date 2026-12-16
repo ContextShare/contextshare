@@ -19,7 +19,7 @@ export async function writerIsLive(owner) {
   return Boolean(owner && (await readlink(owner.fd).catch(() => '')) === owner.path);
 }
 
-const turnId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value) ? value : undefined;
+export const turnId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value) ? value : undefined;
 export const PRESENCE_INTERVAL_MS = 5_000;
 
 export async function completedTurn(hook, file) {
@@ -38,8 +38,17 @@ export async function currentActivity(file, activity, changedAt) {
   return marker.type.endsWith('_started') ? 'working' : 'idle';
 }
 
-// Read just the rollout tail for the latest turn marker; never publish its contents.
+const turnMarkers = new Set(['task_complete', 'task_started', 'turn_complete', 'turn_completed', 'turn_started', 'turn_aborted']);
 async function latestTurnMarker(file) {
+  for await (const event of rolloutTail(file)) {
+    if (event?.type === 'event_msg' && turnMarkers.has(event.payload?.type)) {
+      return { type: event.payload.type, turn_id: event.payload.turn_id, at: Date.parse(event.timestamp) };
+    }
+  }
+}
+
+// Read just the rollout tail for structured markers; never publish its contents.
+export async function* rolloutTail(file) {
   const input = await open(file, 'r');
   try {
     const size = (await input.stat()).size;
@@ -48,10 +57,7 @@ async function latestTurnMarker(file) {
     for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n').reverse()) {
       let event;
       try { event = JSON.parse(line); } catch { continue; }
-      if (event.type !== 'event_msg') continue;
-      if (['task_complete', 'task_started', 'turn_completed', 'turn_started', 'turn_aborted'].includes(event.payload?.type)) {
-        return { type: event.payload.type, turn_id: event.payload.turn_id, at: Date.parse(event.timestamp) };
-      }
+      yield event;
     }
   } finally {
     await input.close();
