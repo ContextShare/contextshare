@@ -48,6 +48,16 @@ activate, retire to withdraw, or use history to copy an older version
 into a new draft. Reload after a concurrent change. The history panel
 shows up to 64 recent revisions. Git mirrors are read-only.
 
+Draft rows show the first 12 characters of the content’s SHA-256 digest.
+Use this to distinguish alternate versions with the same title. Expand a
+row for the full digest and text. **Edit draft** shows the revision you
+started from and its rationale. For an imported draft, the first
+revision’s rationale records the source path and base commit. Enter a
+new rationale for your edits.
+
+**Save before switching tabs.** For privacy, hiding the Rules tab closes
+the editor and clears unsaved changes. Saved revisions remain available.
+
 The nearest project bindings take precedence. Adding a private Rules
 link at a child can replace inherited project choices. Unlinking that
 entry restores the applicable ancestor links. A repository restriction

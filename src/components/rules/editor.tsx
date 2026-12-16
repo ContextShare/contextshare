@@ -8,6 +8,10 @@ import { libraryPath, useRules, type RuleWriter } from './use-rules';
 export type Edit = { mode: 'save'; row?: RuleEntry; restore?: RuleRevision } |
   { mode: 'publish' | 'retire' | 'history'; row: RuleEntry };
 
+export function ShortDigest({ value }: {value: RuleRevision}) {
+  return <span>SHA-256 <code title={value.digest}>{value.digest.slice(0, 12)}</code></span>;
+}
+
 export function Revision({ value }: {value: RuleRevision}) {
   const { source } = value;
   return <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
@@ -80,8 +84,11 @@ function Form({ scope, edit, writer, close }: {
     }
   }}>
     {mode === 'save' ? <>
-      <p className={muted}>{edit.restore ? 'Restoring revision ' + edit.restore.revision + ' as a new draft. ' : ''}
-        Saving a draft leaves any published revision active.</p>
+      {revision && <div className={note + ' rounded-md bg-slate-50 p-3 [overflow-wrap:anywhere] dark:bg-slate-950/50'}>
+        <p className="font-medium">{edit.restore ? 'Restoring' : 'Based on'} {revision.title} · rev {revision.revision} · <ShortDigest value={revision} /></p>
+        <p className="whitespace-pre-wrap">Revision rationale · {revision.rationale}</p>
+      </div>}
+      <p className={muted}>Saving a draft leaves any published revision active.</p>
       <label className="block space-y-1 font-medium">Rule title
         <input type="text" ref={titleField} required autoComplete="off" className={input} value={title} disabled={writer.busy}
           aria-invalid={title.trim().length > 100} onChange={event => setTitle(event.target.value)} />
@@ -137,6 +144,7 @@ export function Editor({ initial, scope, source, writer, close }: {
   const label = edit.mode === 'history' ? 'Revision history' : edit.mode === 'publish' ? 'Publish rule' :
     edit.mode === 'retire' ? 'Retire rule' : edit.row ? 'Edit draft' : scope.taskId ? 'New task rule' : 'New project rule';
   return <dialog ref={modal} aria-labelledby="rule-editor-label"
+    aria-describedby={edit.mode === 'save' ? 'rule-editor-privacy' : undefined}
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-50 sm:p-6"
     onKeyDown={event => event.stopPropagation()}
     onCancel={event => {event.preventDefault(); if (!writer.busy) close();}}>
@@ -144,6 +152,9 @@ export function Editor({ initial, scope, source, writer, close }: {
       <div className="min-w-0 [overflow-wrap:anywhere]">
         <h2 id="rule-editor-label" className="text-lg font-semibold">{label}</h2>
         <p className={note}>{source}</p>
+        {edit.mode === 'save' && <p className={note + ' mt-1'} id="rule-editor-privacy">
+          Save before switching tabs. For privacy, hiding this tab clears unsaved edits.
+        </p>}
       </div>
       <button type="button" aria-label="Close rule dialog" className={button} disabled={writer.busy} onClick={close}>
         <X size={16} aria-hidden />

@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { RuleEntry, RuleProject, RuleResolution } from '@/lib/rules/library-contract';
-import { Editor, Revision, type Edit } from './editor';
+import { Editor, Revision, ShortDigest, type Edit } from './editor';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
 import { blockedReason, decision, editable, fullPrompt, relativeFiles, sourceKind, type PreviewMode, type TaskContext } from './library-model';
@@ -35,6 +35,10 @@ function Instructions({ row, task, open }: {row: RuleEntry; task?: TaskContext; 
         {previous && ' · draft rev ' + latest.revision}
       </span>
       {shown.source && <code className={'block ' + note}>{shown.source.path} @ {shown.source.commit.slice(0, 12)}</code>}
+      {latest.state === 'draft' && <span className={'block ' + note}>
+        {previous && 'Draft · ' + (latest.title !== shown.title ? latest.title + ' · ' : '')}
+        <ShortDigest value={latest} />
+      </span>}
       <span className="mt-1 block">{decision(row)}</span>
     </summary>
     {expanded && <div className="space-y-3 border-t border-slate-200 py-3 dark:border-slate-700">
