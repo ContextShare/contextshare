@@ -13,11 +13,12 @@ Stats reads these events on demand. The default window is 30 days.
 Missing records remain **Unmeasured**. Repeat checks with unchanged L1
 and Rules-only refreshes do not count as new history reads.
 
-Any of three signals invites a review of an individual session. The session
-has reached five other tasks, received 256 KiB from other tasks, or spent
-at least half of 32 KiB or more on other tasks. These initial thresholds
-are advisory. A warning leaves retrieval available. Compare relevant
-sources with the goal before drawing conclusions about drift.
+A session can raise a warning after reading five other tasks or five other
+sessions, receiving 256 KiB of external history, or spending at least half
+of 32 KiB or more on external history. For volume and share, use the larger
+of other-task and other-session bytes to avoid counting content twice.
+Only direct task detail and transcript reads contribute to these signals.
+Discovery still contributes to total bandwidth. All thresholds are advisory.
 
 ## Task forest
 

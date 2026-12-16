@@ -13,9 +13,9 @@ export const ContextUsageWindow = createContext({ days: 30, refresh: 0 });
 type Scope = { sessionId?: string; taskId?: never } | { taskId: string; sessionId?: never };
 
 const explanations: Record<ContextWarning, string> = {
-  breadth: `At least ${limits.otherTasks} other tasks contributed context.`,
-  volume: `Other tasks contributed at least ${limits.otherTaskBytes / 1024} KiB.`,
-  share: `Other tasks contributed at least ${limits.sharePercent}% of the bytes in a session with at least ${limits.shareMinimumBytes / 1024} KiB.`,
+  breadth: `Readers opened history from at least ${limits.otherTasks} other tasks or ${limits.otherSessions} other sessions.`,
+  volume: `External history contributed at least ${limits.otherTaskBytes / 1024} KiB.`,
+  share: `External history contributed at least ${limits.sharePercent}% of the bytes in a session with at least ${limits.shareMinimumBytes / 1024} KiB.`,
 };
 const levels = { L1: 'L1 · Home', L2: 'L2 · Nearby tasks and bridges', L3: 'L3 · Tree and shared projects', direct: 'Direct · Known ID' };
 const kinds = { L1: 'Initial context', list: 'List', detail: 'Detail', history: 'History', search: 'Search' };
@@ -66,7 +66,7 @@ function Metrics({ value }: { value: ContextUsage }) {
       <summary className="w-fit cursor-pointer py-2 font-medium text-sky-800 hover:underline dark:text-sky-300">Context breakdown</summary>
       <div className="space-y-3 pb-1">
         <p>{count(value.home_sessions)} measured {value.home_sessions === 1 ? 'session' : 'sessions'} · {count(value.other_tasks)} distinct other tasks ({bytes(value.other_task_bytes)}) · {count(value.other_sessions)} distinct other sessions ({bytes(value.other_session_bytes)})</p>
-        <p className={quiet}>Shares use total uncompressed response bytes. Task and session shares can overlap.
+        <p className={quiet}>Shares use uncompressed history and discovery bytes. Task and session shares can overlap. Only task detail and transcript reads count toward drift.
           These measurements reflect retrieval. They cannot establish whether a response helped or hurt the result.</p>
         <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
           <Breakdown label="Retrieval level" total={value.bytes} rows={contextLevels.map(level => ({
