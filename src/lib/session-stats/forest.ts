@@ -10,6 +10,7 @@ type Personal = Extract<UiActor, {kind: 'user'}>;
 type TaskRow = ForestTask & {
   cut: boolean;
   publication: number | null;
+  description_available: boolean;
   policy: boolean;
   account: boolean;
   homes: string[];
@@ -36,7 +37,7 @@ function referencesFor(rows: TaskRow[], links: Link[]): ForestReference[] {
     scopes.set(task.id, {boundary: policy?.id ?? (root.cut ? root.id : null), enabled});
     if (!enabled) continue;
     for (const source of path) {
-      if (source !== task && source.publication !== null) {
+      if (source !== task && (source.publication !== null || source.description_available)) {
         references.push({from: source.id, to: task.id, type: 'inherited_brief', revision: source.publication});
       }
       if (source === policy) break;
@@ -75,7 +76,9 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
     const rows = await tx.execute<TaskRow>(sql`
       WITH eligible AS (${eligible}), owned AS (
-        SELECT id, parent_id, title, completed, position, updated_at FROM tasks WHERE owner_user_id=${actor.userId}
+        SELECT id, parent_id, title, completed, position, updated_at,
+          coalesce(description ~ '[^[:space:]]',false) AS described
+        FROM tasks WHERE owner_user_id=${actor.userId}
       ), tags AS (
         SELECT tp.task_id, tp.project_id FROM task_projects tp JOIN owned t ON t.id=tp.task_id
         UNION SELECT task_id, project_id FROM eligible WHERE task_id IS NOT NULL AND project_id IS NOT NULL
@@ -103,14 +106,14 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         t.parent_id IS NOT NULL AND parent.id IS NULL AS cut,
         coalesce(s.n,0) AS session_count, coalesce(n.projects,'[]'::jsonb) AS projects,
         p.task_id IS NOT NULL AS policy, coalesce(a.account,false) AS account, coalesce(a.homes,'[]'::jsonb) AS homes,
-        b.publication
+        b.publication, b.present IS NULL AND t.described AS description_available
       FROM owned t LEFT JOIN owned parent ON parent.id=t.parent_id
       LEFT JOIN (SELECT task_id,count(*)::integer AS n FROM eligible GROUP BY task_id) s ON s.task_id=t.id
       LEFT JOIN names n ON n.task_id=t.id
       LEFT JOIN task_context_policies p ON p.task_id=t.id
       LEFT JOIN permissions a ON a.task_id=t.id
       LEFT JOIN LATERAL (
-        SELECT CASE WHEN revision>0 AND jsonb_typeof(body->'goal')='string' AND btrim(body->>'goal')<>''
+        SELECT true AS present, CASE WHEN revision>0 AND jsonb_typeof(body->'goal')='string' AND (body->>'goal') ~ '[^[:space:]]'
           THEN revision END AS publication
         FROM task_published_briefs WHERE task_id=t.id AND publisher=${actor.userId}
         ORDER BY revision DESC LIMIT 1
