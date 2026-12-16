@@ -53,7 +53,8 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
       SELECT id,'Private',task,'owner' FROM (VALUES
         ('discovery','gates'),('gate','gates'),('one','data'),('two','data'),('breadth','warnings'),('volume','warnings'),
-        ('share','warnings'),('low','safe'),('small','safe'),('moved','later'),('old','legacy')) t(id,task)`;
+        ('share','warnings'),('low','safe'),('small','safe'),('moved','later'),('old','legacy'),
+        ('mixed','eligible'),('empty_pages','eligible'),('earlier','eligible')) t(id,task)`;
     web = await import('../src/lib/web-session');
     route = await import('../src/app/api/v1/stats/context-usage/route');
     usage = await import('../src/lib/context-usage');
@@ -83,7 +84,8 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
 
   async function event(sessionId: string, taskId: string, total: number, other: number, targets: string[]) {
     const details = {
-      v:1, task_id:taskId, kind:'detail', level:'direct', bytes:total, other_task_bytes:other,
+      v:2, task_id:taskId, kind:'detail', level:'direct', bytes:total, other_task_bytes:other,
+      content_bytes:total, external_content_bytes:other, read_tasks:targets, read_sessions:[],
       other_session_bytes:0, other_tasks:targets, other_sessions:[],
     };
     await sql`INSERT INTO events(id,session_id,actor,action,details_json)
@@ -143,12 +145,13 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
       {taskId:'sensitive-task',sessionId:'sensitive-session',value:remote}, {taskId:'sensitive-task',value:task},
     ];
     await usage.recordContextUsage({...home,kind:'list',level:'L2',response,references});
-    const other = {taskId:'sensitive-task',sessionId:'sensitive-session',value:remote};
+    const other = {taskId:'sensitive-task',sessionId:'sensitive-session',value:remote,content:[remote.text]};
     await usage.recordContextUsage({...home,kind:'history',level:'direct',response:remote,references:[other]});
     await usage.recordContextUsage({...home,sessionId:'two',kind:'search',level:'L3',response:remote,references:[other]});
     const first = await read('?session_id=one');
     expect(first).toEqual({
       days:30,status:'measured',reasons:[],home_sessions:1,warning_sessions:0,
+      legacy_requests:0,l1:null,content_reads:1,content_sessions:1,content_bytes:3,external_content_bytes:3,
       requests:2,bytes:bytes(response)+bytes(remote),
       other_task_bytes:bytes(task)+2*bytes(remote),other_session_bytes:bytes(sibling)+2*bytes(remote),
       other_tasks:1,other_sessions:2,
@@ -169,10 +172,54 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     const who = {ownerId:'owner',taskId:'gates',sessionId:'discovery'};
     await usage.recordContextUsage({...who,kind:'list',level:'L3',response:entries,references:entries});
     expect(await read('?session_id=discovery')).toMatchObject({status:'measured',other_tasks:6,reasons:[]});
-    const references=entries.slice(0,5).map((_,i)=>({taskId:'gates',sessionId:'session-'+i,value:'preview'}));
+    const references=entries.slice(0,5).map((_,i)=>({taskId:'gates',sessionId:'session-'+i,value:'preview',content:['preview']}));
     await usage.recordContextUsage({...who,kind:'detail',level:'direct',response:references,references});
     expect(await read('?session_id=discovery')).toMatchObject({
       status:'warning',reasons:['breadth'],other_sessions:5,other_session_bytes:45,
+    });
+  });
+
+  it('counts mixed external reads once and excludes metadata from both sides of the share', async () => {
+    const scope = {ownerId:'owner',sessionId:'mixed',taskId:'eligible',level:'direct'} as const;
+    const text = (n:number) => 'x'.repeat(n*1024);
+    const refs = [
+      {taskId:'outside', value:text(150)},
+      {taskId:'eligible', sessionId:'other', value:text(140)},
+      {taskId:'outside', sessionId:'both', value:text(10)},
+      {taskId:'eligible', sessionId:'mixed', value:text(300)},
+    ];
+    await usage.recordContextUsage({...scope,kind:'detail',response:refs.map(r=>r.value),
+      references:refs.map(r=>({...r,content:[r.value]}))});
+    await usage.recordContextUsage({...scope,kind:'search',response:{title:text(400)},references:[]});
+    expect(await read('?session_id=mixed')).toMatchObject({
+      requests:2,status:'warning',reasons:['volume','share'],content_reads:1,
+      content_bytes:600*1024,external_content_bytes:300*1024,
+    });
+  });
+
+  it('keeps empty transcripts and title-only session previews in traffic without raising drift', async () => {
+    const scope = {ownerId:'owner',sessionId:'empty_pages',taskId:'eligible',level:'direct'} as const;
+    const references = Array.from({length:6},(_,i)=>({
+      taskId:'outside-'+i,sessionId:'empty-'+i,value:{title:'x'.repeat(48000),recent:[]},content:[],
+    }));
+    await usage.recordContextUsage({...scope,kind:'detail',response:references.map(r=>r.value),references});
+    for (const ref of references) {
+      const response = {source:ref.value,messages:[]};
+      await usage.recordContextUsage({...scope,kind:'history',response,references:[{...ref,value:response,content:[null,'','   ']}]});
+    }
+    expect(await read('?session_id=empty_pages')).toMatchObject({
+      requests:7,status:'measured',reasons:[],other_tasks:6,other_sessions:6,
+      content_reads:0,content_bytes:0,external_content_bytes:0,
+    });
+  });
+
+  it('retains prior traffic without inventing history or savings for v1 measurements', async () => {
+    const earlier = {v:1,task_id:'eligible',kind:'history',level:'direct',bytes:500000,
+      other_task_bytes:490000,other_session_bytes:490000,other_tasks:['a','b','c','d','e'],other_sessions:['s']};
+    await sql`INSERT INTO events(id,session_id,actor,action,details_json)
+      VALUES (${randomUUID()},'earlier','user:owner','context.usage',${sql.json(earlier)})`;
+    expect(await read('?session_id=earlier')).toMatchObject({
+      requests:1,legacy_requests:1,bytes:500000,l1:null,status:'measured',reasons:[],content_reads:0,
     });
   });
 
@@ -214,6 +261,7 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
           "other_session_bytes":2,"other_tasks":[],"other_sessions":[]}')`;
     expect(await read('?session_id=old&days=1')).toEqual({
       days:1,status:'unmeasured',reasons:[],requests:0,bytes:0,home_sessions:0,warning_sessions:0,
+      legacy_requests:0,l1:null,content_reads:0,content_sessions:0,content_bytes:0,external_content_bytes:0,
       other_tasks:0,other_sessions:0,other_task_bytes:0,other_session_bytes:0,by_kind:[],by_level:[],
     });
     expect(await read('?task_id=legacy&days=7')).toMatchObject({requests:1,bytes:80,status:'measured'});

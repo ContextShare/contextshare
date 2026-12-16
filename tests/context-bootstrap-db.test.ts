@@ -14,6 +14,7 @@ const credential = (id: string) => 'pcpi_' + hash(id);
 const contextUrl = 'https://pcp.test/api/v1/agent/context';
 const ruleUrl = 'https://pcp.test/api/v1/rules/library';
 const selected = '?level=L1';
+const bytes = (data: unknown) => Buffer.byteLength(JSON.stringify(data), 'utf8');
 const receipts = (result: {revision:string; rules_revision:string}) => ({
   'x-pcp-l1-revision':result.revision, 'x-pcp-rules-revision':result.rules_revision,
 });
@@ -209,7 +210,7 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(await read(token,selected,receipts(next))).toMatchObject({unchanged:true,sources:[]});
   });
 
-  it('reuses only the same-task continuation binding on refresh and skips duplicate history measurements', async () => {
+  it('measures refresh traffic without counting the same-task continuation as repeated history', async () => {
     await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
       VALUES ('s-leaf','before','leaf','owner','win32')`;
     const token = await grant();
@@ -229,13 +230,26 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(repeat.continuation.recent).toBeUndefined();
     expect(Buffer.byteLength(JSON.stringify(repeat))).toBeLessThan(1024);
     expect(JSON.stringify(repeat)).not.toMatch(/Prior |Previous|Current|Excluded|New writer|Selected/);
-    expect(await measurements()).toHaveLength(1);
+    const refreshed = await measurements();
+    expect(refreshed).toHaveLength(2);
+    expect(refreshed[1].d).toMatchObject({
+      bytes:bytes(repeat),other_session_bytes:0,other_sessions:[],content_bytes:0,
+      l1:{result:'unchanged',history_saved_bytes:expect.any(Number),rules_saved_bytes:expect.any(Number)},
+    });
+    // The comparison is against the current response without validators.
+    // Even changes to an ignored writer title can alter its exact size.
+    const complete = await read(token);
+    const withRules = {...repeat, rules:complete.rules, rules_unchanged:false};
+    expect(refreshed[1].d.l1).toEqual({
+      result:'unchanged',full_bytes:bytes(complete),
+      history_saved_bytes:bytes(complete)-bytes(withRules),rules_saved_bytes:bytes(withRules)-bytes(repeat),
+    });
     await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       VALUES ('late','before',3,'user','New source turn',now())`;
     const latest = await read(token,selected,receipts(first));
     expect(latest).toMatchObject({unchanged:false,rules_unchanged:true});
     expect(latest.continuation.recent[2].content).toBe('New source turn');
-    expect(await measurements()).toHaveLength(2);
+    expect(await measurements()).toHaveLength(4);
   });
 
   it('keeps only a legacy continuation binding when the source belongs to the parent', async () => {
@@ -270,8 +284,8 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(first.rules).toMatchObject({status:'ready',text:[project,root,parent,child].join('\n\n')});
     expect(JSON.stringify(first)).not.toMatch(/Excluded|Override ancestor/);
     const [{d}] = await measurements();
-    const historyOnly = {...first,rules:undefined,rules_revision:undefined,rules_unchanged:undefined};
-    expect(d.bytes).toBe(Buffer.byteLength(JSON.stringify(historyOnly)));
+    expect(d.bytes).toBe(bytes(first));
+    expect(d.l1).toEqual({result:'history',full_bytes:bytes(first),history_saved_bytes:0,rules_saved_bytes:0});
     expect(d.other_task_bytes).toBe(0);
     expect(JSON.stringify(d)).not.toMatch(/instructions|Previous|Selected/);
 
@@ -300,7 +314,16 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     const repeat = await read(token,selected,receipts(edited));
     expect(repeat).toMatchObject({unchanged:true,rules_unchanged:true,history:[],briefs:[],sources:[]});
     expect(repeat.rules).toBeUndefined();
-    expect(await measurements()).toHaveLength(2);
+    const rows = await measurements();
+    expect(rows.map(r=>r.d.bytes)).toEqual([first,changed,appended,waiting,edited,repeat].map(bytes));
+    expect(rows.map(r=>r.d.l1.result)).toEqual(['history','history','rules_only','unchanged','rules_only','unchanged']);
+    const fullChanged = {...changed,rules:first.rules,rules_unchanged:false};
+    expect(rows[1].d.l1).toEqual({result:'history',full_bytes:bytes(fullChanged),
+      history_saved_bytes:0,rules_saved_bytes:bytes(fullChanged)-bytes(changed)});
+    const fullAppended = {...fullChanged,rules:appended.rules,rules_revision:appended.rules_revision};
+    expect(rows[2].d.l1).toEqual({result:'rules_only',full_bytes:bytes(fullAppended),
+      history_saved_bytes:bytes(fullAppended)-bytes(appended),rules_saved_bytes:0});
+    expect(JSON.stringify(rows)).not.toMatch(/instructions|Previous|Selected|Additional work|Different goal/);
   }, 15_000);
 
   it('re-evaluates conditional paths and the current policy independently of a valid history receipt', async () => {
@@ -315,13 +338,13 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     const source = await read(token,selected+'&path=src/index.ts',receipts(docs));
     expect(source).toMatchObject({unchanged:true,rules_unchanged:false,
       rules:{status:'ready',text:'Default instructions'}});
-    expect(await measurements()).toHaveLength(1);
+    expect((await measurements()).map(r=>r.d.l1.result)).toEqual(['history','rules_only','rules_only']);
     await read(token,selected+'&path=../private',receipts(source),400);
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('leaf','owner',false,'[]')`;
     await read(token,selected,receipts(unknown),403);
     await read(token,selected,receipts(unknown),401);
-    expect(await measurements()).toHaveLength(1);
+    expect(await measurements()).toHaveLength(3);
   });
 
   it('rejects receipt reuse across sessions, writer runs and account devices and still checks revoked credentials', async () => {

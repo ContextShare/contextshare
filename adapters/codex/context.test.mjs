@@ -61,6 +61,11 @@ function levelResponse(f) {
     history:[{title:'Earlier name',description:'Previous description'}]};
 }
 
+function homeBinding(f) {
+  return {home_session_id:f.state.remoteId,task_id:f.state.taskId,
+    continuation:{source_id:f.state.resume.source,parent_id:f.state.resume.parent}};
+}
+
 test('automatic L1 delivers once, validates both revisions and reissues only modified Rules', async t => {
   const f = await fixture(t);
   const initial = levelResponse(f);
@@ -81,13 +86,31 @@ test('automatic L1 delivers once, validates both revisions and reissues only mod
   };
   const first = (await f.hook()).hookSpecificOutput.additionalContext;
   for (const term of ['Only the current task.', 'Previous description','Follow the published project guide.',
-    'Prior work','--level L2','--level L3','--task TASK_ID']) assert.ok(first.includes(term));
+    'Prior work','--level L2','--level L3','--task TASK_ID','--versions','--revision REVISION_ID','before:ID'])
+    assert.ok(first.includes(term));
   assert.equal(await f.hook(),undefined);
   const rules = (await f.hook()).hookSpecificOutput.additionalContext;
   assert.match(rules,/Updated task rule/);
   assert.doesNotMatch(rules,/Previous description|Only the current task|Prior work/);
   assert.doesNotMatch(JSON.stringify(await f.local()),/Prior work|project guide|Updated task rule|Previous description/);
   assert.equal(calls,3);
+});
+
+test('Rules edits always supersede the previous selection even when history also changed',async t=>{
+  for (const [rules,hint] of [[null,/No active project Rules/],[{status:'ready',text:'  '},/No active project Rules/],
+    [{status:'blocked'},/Check the Rules preview/],[{status:'paths_required'},/--path REPO_RELATIVE_FILE/],
+    [{status:'ready',text:'Updated selection.'},/Updated selection/]]) {
+    const f=await fixture(t);
+    let response=levelResponse(f);
+    f.intercept=path=>path===root ? Response.json(response) : undefined;
+    assert.match((await f.hook()).hookSpecificOutput.additionalContext,/Follow the published project guide/);
+    response={...response,revision:'3'.repeat(64),rules_revision:'4'.repeat(64),rules};
+    const output=(await f.hook()).hookSpecificOutput.additionalContext;
+    assert.match(output,/Discard earlier PCP Rules/);
+    assert.match(output,hint);
+    assert.match(output,/Only the current task/);
+    assert.doesNotMatch(output,/Follow the published project guide/);
+  }
 });
 
 test('rejects false unchanged receipts, out-of-scope automatic content and sibling lists', async t => {
@@ -128,10 +151,19 @@ test('CLI provides separate discovery, direct detail and history without implici
   assert.equal(path('--level','L2','--offset','50'),root+'/tasks?level=L2&offset=50');
   assert.equal(path('--level','L3'),root+'/tasks?level=L3');
   assert.equal(path('--task','tsk_X','--offset','10'),root+'/tasks/tsk_X?offset=10');
+  assert.equal(path('--task','tsk_X','--versions','--offset','10'),root+'/tasks/tsk_X?versions=1&offset=10');
+  assert.equal(path('--task','tsk_X','--revision','current'),root+'/tasks/tsk_X?revision=current');
+  assert.equal(path('--task','tsk_X','--revision','before:ver_1','--offset','25'),root+'/tasks/tsk_X?revision=before%3Aver_1&offset=25');
   assert.equal(path('src','7','frozen','--task','tsk_X'),root+'/sources/src/messages?after=7&snapshot=frozen&task_id=tsk_X');
   for (const args of [['--level','all'],['--level','L3','--task','tsk_X'],['--level','L2','--path','a'],
     ['--task','..'],['--task','x/y'],['--task','tsk_X','--search','x'],['--level','L2','--level','L3'],
-    ['--level','L3','--offset','-1'],['--task','x','--offset','-1']])
+    ['--level','L3','--offset','-1'],['--task','x','--offset','-1'],['--versions'],['--revision','current'],
+    ['--task','x','--versions','--revision','current'],['--task','x','--versions','--versions'],
+    ['--task','x','--revision','v','--revision','v'],['--task','x','--revision','../private'],
+    ['--task','x','--revision','y'.repeat(161)],['--task','x','--revision','before:'],
+    ['--task','x','--revision','current','--search','q'],
+    ['--task','x','--versions','--level','L1'],['--task','x','--versions','--path','x'],
+    ['--task','x','--versions','source'],['source','--task','x','--revision','current']])
     assert.throws(()=>path(...args),/INVALID_CONTEXT_ARGS/);
   await f.hook();
   f.intercept=route=>route.startsWith(root+'/tasks/') ? new Response('',{status:404}) : undefined;
@@ -146,6 +178,57 @@ function withheld(output) {
 
 const scopeChanged = () => Response.json({code:'CONTEXT_SCOPE_CHANGED', error:'private server details'}, {status:403});
 const mint = '/api/v1/plugin/context-grants';
+
+test('a cold CLI read requests only its selected endpoint when the grant identifies the home task',async t=>{
+  for (const path of [root,root+'?level=L1',root+'/tasks?level=L2',root+'/tasks/tsk_X?versions=1',
+    root+'/tasks/tsk_X?revision=current',root+'/search?q=term',history]) {
+    const f=await fixture(t);
+    f.grant.binding=homeBinding(f);
+    const calls=[];
+    f.intercept=(route,options,query)=>{
+      if(route===mint) return;
+      calls.push({route,query:query.toString(),level:options.headers['x-pcp-context-level']});
+      if(route===root && query.has('level')) return Response.json(levelResponse(f));
+    };
+    await f.read(path);
+    const [route,query='']=path.split('?');
+    assert.deepEqual(f.calls,[mint,route]);
+    assert.deepEqual(calls,[{route,query,level:undefined}]);
+    assert.equal((await f.local()).context.seen,undefined);
+  }
+});
+
+test('a mismatched grant or selected continuation is rejected before reading any source',async t=>{
+  const f=await fixture(t);
+  const home=homeBinding(f);
+  for(const binding of [null,{}, {...home,home_session_id:'ses_other'}, {...home,task_id:'tsk_other'},
+    {...home,continuation:null},{...home,continuation:{...home.continuation,source_id:'ses_other'}},
+    {...home,continuation:{...home.continuation,parent_id:'tsk_other'}}]) {
+    await write(f.file,f.state);
+    f.calls.length=0;
+    f.grant.binding=binding;
+    await assert.rejects(f.read(),/CONTEXT_NOT_ENABLED/);
+    assert.deepEqual(f.calls,[mint]);
+    assert.equal((await f.local()).context,null);
+  }
+});
+
+test('a legacy server still verifies home binding and a missing discovery route preserves access',async t=>{
+  const f=await fixture(t);
+  f.intercept=route=>route===root+'/tasks' ? new Response('',{status:404}) : undefined;
+  for (const level of ['L2','L3']) {
+    await assert.rejects(f.read(root+'/tasks?level='+level),/CONTEXT_DISCOVERY_UNAVAILABLE/);
+    assert.equal((await f.local()).context.token,f.grant.access_token);
+    assert.equal((await f.local()).contextLoss,undefined);
+  }
+  assert.deepEqual(f.calls,[mint,root,root+'/tasks',root+'/tasks']);
+  assert.deepEqual(await f.read(root+'?level=L1'),f.manifest);
+  assert.equal((await f.read()).messages.length,1);
+  const g=await fixture(t);
+  g.manifest.continuation=null;
+  await assert.rejects(g.read(),/CONTEXT_NOT_ENABLED/);
+  assert.deepEqual(g.calls,[mint,root]);
+});
 
 test('a hook retries a scope race with a fresh grant and never publishes the rejected snapshot', async t => {
   const f = await fixture(t);
@@ -229,9 +312,86 @@ test('a changed session, disabled device or missing selected source cannot be re
   }
 });
 
-test('a CLI manifest, cursor or history read never silently starts a replacement snapshot', async t => {
-  for (const path of [root, root + '?offset=50', history + '&snapshot=rev']) {
+test('ordinary CLI reads retry a scope change once and preserve automatic delivery receipts',async t=>{
+  for (const [warm,path] of [[false,root],[true,root+'?offset=50'],[true,history],[false,history],
+    [true,root+'/tasks?level=L3&offset=10'],[false,root+'/tasks/tsk_X?revision=current']]) {
+    const f=await fixture(t);
+    f.grant.binding=homeBinding(f);
+    const initial=levelResponse(f);
+    if(warm) {
+      f.intercept=route=>route===root ? Response.json(initial) : undefined;
+      await f.hook();
+      f.calls.length=0;
+    }
+    const next='pcpc_'+'c'.repeat(64);
+    const reads=[];
+    f.intercept=async (route,options,params)=>{
+      if (route===mint) {
+        if (!reads.length) return;
+        assert.equal((await f.local()).context,null);
+        return Response.json({...f.grant,access_token:next});
+      }
+      reads.push([options.headers.authorization,params.toString()]);
+      if (reads.length===1) return scopeChanged();
+      if (route===root) return Response.json({...initial,revision:'4'.repeat(64),rules_revision:'5'.repeat(64)});
+    };
+    const result=await f.read(path);
+    const [route,query='']=path.split('?');
+    assert.deepEqual(f.calls,[...(warm?[]:[mint]),route,mint,route]);
+    assert.deepEqual(reads,[['Bearer '+f.grant.access_token,query],['Bearer '+next,query]]);
+    assert.doesNotMatch(JSON.stringify(result),/private server details|pcpc_/);
+    const grant=(await f.local()).context;
+    assert.equal(grant.token,next);
+    assert.deepEqual(grant.seen,warm ? {l1:initial.revision,rules:initial.rules_revision} : undefined);
+  }
+});
+
+test('CLI retries neither a second rejection nor grant failures or unrelated denials',async t=>{
+  for (const [status,code,expected] of [[403,'CONTEXT_SCOPE_CHANGED',2],[401,'CONTEXT_SCOPE_CHANGED',1],
+    [403,'CONTEXT_ACCOUNT_REJECTED',1],[403,'CONTEXT_RUN_EXPIRED',1],[503,'CONTEXT_SCOPE_CHANGED',1]]) {
+    const f=await fixture(t);
+    f.grant.binding=homeBinding(f);
+    f.intercept=route=>route!==mint ? Response.json({code},{status}) : undefined;
+    await assert.rejects(f.read(),expected===2 || status===503 ? /CONTEXT_TEMPORARY/ : /CONTEXT_NOT_ENABLED/);
+    assert.deepEqual(f.calls,Array(expected).fill([mint,history.split('?')[0]]).flat());
+    assert.equal((await f.local()).context,null);
+  }
+  const f=await fixture(t);
+  f.intercept=scopeChanged;
+  await assert.rejects(f.read(),/CONTEXT_TEMPORARY/);
+  assert.deepEqual(f.calls,[mint]);
+});
+
+test('CLI cannot retry through a changed writer, disabled device, rotated credential, busy prompt or changed selection',async t=>{
+  for(const change of ['writer','device','credential','busy','selection']) {
+    const f=await fixture(t);
+    await f.hook();
+    f.calls.length=0;
+    const replacement={...f.state,writerRevision:randomUUID()};
+    f.intercept=async route=>{
+      if(route===mint) return Response.json({...f.grant,binding:{...homeBinding(f),continuation:null}});
+      if(change==='writer') await write(f.file,replacement);
+      if(change==='device') await write(f.settingsFile,{...f.settings,config:{sync_enabled:false}});
+      if(change==='credential') await write(f.cfg.configFile,{...await json(f.cfg.configFile),token:'pcpi_'+'d'.repeat(64)});
+      if(change==='busy') await write(join(f.cfg.stateDir,'context-busy',f.id+'-'+f.state.runId+'.json'),randomUUID());
+      return scopeChanged();
+    };
+    await assert.rejects(f.read(),change==='busy' ? /CONTEXT_TEMPORARY/ : /CONTEXT_NOT_ENABLED/);
+    assert.deepEqual(f.calls,[history.split('?')[0],...(change==='selection'?[mint]:[])]);
+    if(change==='writer') assert.deepEqual(await f.local(),replacement);
+    else assert.equal((await f.local()).context,null);
+  }
+});
+
+test('a frozen CLI read never silently switches snapshots or remints an expired grant', async t => {
+  const path=history + '&snapshot=rev';
+  for (const warm of [false,true]) {
     const f = await fixture(t);
+    if (!warm) {
+      await assert.rejects(f.read(path),/CONTEXT_SNAPSHOT_EXPIRED/);
+      assert.deepEqual(f.calls,[]);
+      continue;
+    }
     await f.hook();
     f.calls.length = 0;
     f.intercept = scopeChanged;
@@ -240,6 +400,29 @@ test('a CLI manifest, cursor or history read never silently starts a replacement
     assert.equal((await f.local()).context, null);
     assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'scope_changed');
   }
+});
+
+test('a changed indexed history requires an explicit restart and keeps the prompt receipts',async t=>{
+  const f=await fixture(t);
+  f.grant.binding=homeBinding(f);
+  const initial=levelResponse(f);
+  f.intercept=route=>route===root ? Response.json(initial) : undefined;
+  await f.hook();
+  f.calls.length=0;
+  const path=history+'&snapshot=frozen';
+  f.intercept=()=>Response.json({code:'INVALID_CONTEXT_SNAPSHOT'},{status:400});
+  await assert.rejects(f.read(path),/CONTEXT_SNAPSHOT_EXPIRED/);
+  assert.equal((await f.local()).context.token,f.grant.access_token);
+  f.intercept=()=>Response.json({code:'CONTEXT_SNAPSHOT_CHANGED'},{status:409});
+  await assert.rejects(f.read(path),/CONTEXT_SNAPSHOT_CHANGED/);
+  assert.equal((await f.local()).context.token,undefined);
+  await assert.rejects(f.read(path),/CONTEXT_SNAPSHOT_EXPIRED/);
+  const route=history.split('?')[0];
+  assert.deepEqual(f.calls,[route,route]);
+  f.intercept=undefined;
+  assert.equal((await f.read()).messages.length,1);
+  assert.deepEqual(f.calls,[route,route,mint,route]);
+  assert.deepEqual((await f.local()).context.seen,{l1:initial.revision,rules:initial.rules_revision});
 });
 
 test('one outage and one restriction notice per interruption, with only allowlisted doctor reasons', async t => {
@@ -488,7 +671,7 @@ test('manifest selections preserve order and exact names through a bound GET, wi
   };
   assert.deepEqual((await f.read(path)).rules,rules);
   assert.deepEqual(requests,[[['offset','50'],...files.map(file=>['path',file])]]);
-  assert.deepEqual(f.calls,['/api/v1/plugin/context-grants',root,root]);
+  assert.deepEqual(f.calls,[mint,root]);
   const state = JSON.stringify(await f.local());
   for (const name of files) assert.ok(!state.includes(name));
   assert.ok(!state.includes('path=') && !state.includes(rules.text));

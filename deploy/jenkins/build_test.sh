@@ -24,6 +24,8 @@ timeout 5m docker run --rm --memory=2g --cpus=2 \
 mkdir -p reports
 test -f adapters/session-import/projects-lib.mjs
 timeout 10m docker run --rm --memory=2g --cpus=2 \
+  -v "$PWD/adapters/core:/app/adapters/core:ro" \
+  -v "$PWD/adapters/codex/lib:/app/adapters/codex/lib:ro" \
   -v "$PWD/adapters/session-import/projects-lib.mjs:/app/adapters/session-import/projects-lib.mjs:ro" \
   -v "$PWD/reports:/reports" "$CI_IMAGE" npm run test:run -- \
   --exclude 'tests/*-db.test.ts' --maxWorkers=2 --minWorkers=1 \

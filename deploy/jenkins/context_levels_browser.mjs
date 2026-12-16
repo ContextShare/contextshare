@@ -12,6 +12,7 @@ const host = 'http://127.0.0.1:3000';
 const {PCP_TEST_DATABASE_URL:database, PCP_UI_BASE, GIT_COMMIT, PCP_UI_SESSION, PCP_UI_CSRF} = process.env;
 const api = part => host+'/api/v1/'+part;
 const hash = value => createHash('sha256').update(value).digest('hex');
+const bytes = value => Buffer.byteLength(JSON.stringify(value),'utf8');
 const tag = randomUUID(), native = randomUUID(), runId = randomUUID(), requestId = randomUUID();
 const id = label => 'tsk_levels_'+tag+'_'+label;
 const [parent,home,sibling,child,linked,projectPeer,known] =
@@ -138,6 +139,11 @@ async function verify() {
   phase = 'same run, unchanged revisions and zero repeated injection';
   const before = await usage();
   assert.equal(before.requests,1);
+  assert.equal(before.bytes,bytes(first));
+  const last_history_at = before.l1.last_history_at;
+  assert.ok(Number.isFinite(Date.parse(last_history_at)));
+  assert.deepEqual(before.l1,{requests:1,bytes:bytes(first),history:1,last_history_at,rules_only:0,unchanged:0,
+    full_bytes:bytes(first),history_saved_bytes:0,rules_saved_bytes:0});
   const next = await refreshContext(cfg,native,request);
   assert.deepEqual(headers[1],['L1',first.revision,first.rules_revision]);
   assert.equal(next.unchanged,true);
@@ -145,7 +151,14 @@ async function verify() {
   assert.equal(next.rules,undefined);
   for (const key of ['briefs','history','siblings','sources']) assert.deepEqual(next[key],[]);
   assert.equal(hookContext('UserPromptSubmit',native,next),undefined);
-  assert.deepEqual(await usage(),before);
+  const checked = await usage();
+  const withRules = {...next,rules:first.rules,rules_unchanged:false};
+  assert.equal(checked.requests,2);
+  assert.equal(checked.content_reads,0);
+  assert.equal(checked.bytes,bytes(first)+bytes(next));
+  assert.deepEqual(checked.l1,{requests:2,bytes:checked.bytes,history:1,last_history_at,rules_only:0,unchanged:1,
+    full_bytes:2*bytes(first),history_saved_bytes:bytes(first)-bytes(withRules),
+    rules_saved_bytes:bytes(withRules)-bytes(next)});
 
   phase = 'explicit L1 lookup and compact L2 and L3 discovery';
   const explicit = cli(['--level','L1']);
@@ -198,9 +211,25 @@ async function verify() {
   assert.ok(measured.reasons.includes('share'));
   assert.ok(measured.other_task_bytes>32768 && measured.other_session_bytes>32768);
   assert.equal(measured.other_tasks,6);
-  assert.deepEqual(Object.fromEntries(measured.by_level.map(row=>[row.level,row.requests])),{L1:2,L2:2,L3:1,direct:3});
+  assert.deepEqual(Object.fromEntries(measured.by_level.map(row=>[row.level,row.requests])),{L1:3,L2:2,L3:1,direct:3});
   assert.equal(measured.by_kind.find(row=>row.kind==='history').requests,2);
-  assert.equal(measured.requests,8);
+  assert.equal(measured.requests,9);
+  assert.equal(measured.l1.history,2);
+  assert.equal(measured.l1.unchanged,1);
+  assert.equal(measured.content_reads,3);
+  const returnedText = [detail.task.description,...detail.task.revisions.map(row=>row.description),
+    ...detail.sessions.flatMap(s=>s.recent.map(m=>m.content)),
+    ...page.messages.map(m=>m.content),...tail.messages.map(m=>m.content)];
+  assert.equal(measured.content_bytes,returnedText.filter(Boolean).reduce((n,value)=>n+Buffer.byteLength(value,'utf8'),0));
+  assert.equal(measured.external_content_bytes,measured.content_bytes);
+
+  phase = 'empty transcript page records response bytes only';
+  const empty = cli([source,'23',page.snapshot,'--task',known]);
+  assert.deepEqual(empty.messages,[]);
+  const after = await usage();
+  assert.equal(after.requests,measured.requests+1);
+  assert.equal(after.bytes,measured.bytes+bytes(empty));
+  for (const key of ['content_reads','content_bytes','external_content_bytes','reasons']) assert.deepEqual(after[key],measured[key]);
 }
 
 async function cleanup(sql) {
