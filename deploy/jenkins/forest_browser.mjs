@@ -267,6 +267,50 @@ async function checkDetails(page, name, phone = false) {
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-task-id') === id, key(name));
 }
 
+async function checkRouting(page) {
+  // A row of three followed by a row of two puts roots over the gap
+  // between children. A long wire must avoid every intermediate card.
+  const tasks = [], references = [];
+  const add = (id,parent_id,completed=false) => tasks.push({id,parent_id,title:id,completed,
+    session_count:1,projects:[],updated_at:'2026-01-01T00:00:00.000Z'});
+  add('a',null);
+  for (const part of ['a2','a3','a4']) add(part,'a');
+  add('a5','a4');
+  add('a6','a',true);
+  add('a7','a',true);
+  add('a8','a7',true);
+  add('a9','a6');
+  add('b',null);
+  add('b1','b');
+  add('b2','b',true);
+  for (const t of tasks) {
+    if (t.parent_id) references.push({from:t.parent_id,to:t.id,type:'inherited_brief',revision:2});
+  }
+  for (const to of ['a5','a8','a9']) references.push({from:'a',to,type:'inherited_brief',revision:2});
+  references.push({from:'a3',to:'b1',type:'linked_session',revision:null});
+  await page.route(endpoint, route => route.fulfill({json:{tasks,references}}));
+  await page.goto(host+'/stats');
+  const diagram = graph(page);
+  await diagram.locator(node('a8')).waitFor();
+  await button(forest(page),'Fit forest').click();
+  const counts = await diagram.evaluate(element => {
+    const boxes = [...element.querySelectorAll('[data-task-id]')].map(n=>n.getBoundingClientRect());
+    const lines = [...element.querySelectorAll('path[data-edge]')];
+    let overlaps = 0;
+    for (const line of lines) {
+      const matrix = line.getScreenCTM();
+      const length = line.getTotalLength();
+      for (let i=1; i<length; i+=3) {
+        const {x,y} = line.getPointAtLength(i).matrixTransform(matrix);
+        if (boxes.some(b=>x>b.left+1 && x<b.right-1 && y>b.top+1 && y<b.bottom-1)) overlaps++;
+      }
+    }
+    return {nodes:boxes.length,lines:lines.length,overlaps};
+  });
+  assert.deepEqual(counts,{nodes:tasks.length,lines:tasks.length-2+references.length,overlaps:0});
+  await page.unroute(endpoint);
+}
+
 async function checkDense(page) {
   // Stress the renderer without adding rows to the fixture database.
   const tasks = [], references = [];
@@ -289,6 +333,18 @@ async function checkDense(page) {
   await page.goto(host+'/stats');
   const diagram = graph(page);
   await diagram.waitFor();
+  const navigator = role(forest(page),'slider','Browse root tasks');
+  await navigator.press('Home');
+  assert.equal(await navigator.getAttribute('aria-valuenow'),'1');
+  assert.ok(await button(forest(page),'Previous root task').isDisabled());
+  await button(forest(page),'Next root task').click();
+  assert.equal(await navigator.getAttribute('aria-valuenow'),'2');
+  await navigator.press('End');
+  assert.equal(await navigator.getAttribute('aria-valuenow'),'23');
+  assert.ok(await button(forest(page),'Next root task').isDisabled());
+  await navigator.click();
+  assert.equal(await navigator.getAttribute('aria-valuenow'),'12');
+  await diagram.locator(node('tsk_overview_11')).waitFor();
   await button(forest(page), 'Fit forest').click();
   const canvas = diagram.locator('canvas');
   await canvas.waitFor();
@@ -373,9 +429,11 @@ async function verify(browser, sql) {
   await page.getByRole('button', {name: 'View prompt for ' + title('root'), exact: true, pressed: true}).waitFor();
   await button(page, 'View prompt for ' + title('branch')).waitFor();
   assert.ok((await page.locator('pre[aria-label="Full PCP task prompt"]').textContent()).includes(secret));
-  phase = '483-task overview, center marker, list pagination and focus restoration';
+  phase = 'crossing columns and reopened descendants avoid obscuring task cards';
+  await checkRouting(page);
+  phase = '483-task overview, tree navigation, center marker, list pagination and focus restoration';
   await checkDense(page);
-  console.log('Verified a 483-task overview, marker zoom, list pagination and task focus after switching views.');
+  console.log('Verified clear wire paths, 483-task overview, root navigation, marker zoom, list pagination and task focus.');
   await page.context().close();
 
   phase = '320px forest and project filter';
