@@ -328,7 +328,9 @@ test('ordinary CLI reads retry a scope change once and preserve automatic delive
     f.intercept=async (route,options,params)=>{
       if (route===mint) {
         if (!reads.length) return;
-        assert.equal((await f.local()).context,null);
+        // A cold read never persisted the rejected grant. A reused grant
+        // must be cleared before issuing a replacement.
+        assert.equal((await f.local()).context,warm ? null : undefined);
         return Response.json({...f.grant,access_token:next});
       }
       reads.push([options.headers.authorization,params.toString()]);
