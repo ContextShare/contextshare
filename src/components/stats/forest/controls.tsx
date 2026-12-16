@@ -12,7 +12,7 @@ export function Finder({model, jump}: {model: Model; jump: (id: string) => void}
     setTerm('');
     jump(taskId);
   }
-  return <div className="relative min-w-0 flex-1 basis-48"
+  return <div className="relative min-w-0 flex-1 basis-full sm:basis-48"
     onKeyDown={event => {
       if (event.key==='Escape' && term) {event.stopPropagation(); setTerm(''); input.current?.focus();}
     }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setTerm(''); }}>
@@ -55,9 +55,9 @@ export function Finder({model, jump}: {model: Model; jump: (id: string) => void}
 export function ViewMode({list, setList}: {list:boolean; setList:(value:boolean) => void}) {
   return <div role="group" aria-label="Forest view" className="flex max-w-full flex-wrap gap-1">
     {([['Graph', GitFork, false],['Task list',ListTree,true]] as const).map(([name,Icon,value]) =>
-      <button key={name} type="button" aria-pressed={value===list} className={control +
+      <button key={name} type="button" aria-label={name} title={name} aria-pressed={value===list} className={control +
         ' aria-pressed:border-sky-500 aria-pressed:bg-sky-50 aria-pressed:text-sky-800 dark:aria-pressed:bg-sky-950 dark:aria-pressed:text-sky-200'}
-        onClick={() => setList(value)}><Icon size={15} aria-hidden />{name}</button>)}
+        onClick={() => setList(value)}><Icon size={15} aria-hidden /><span className="hidden sm:inline">{name}</span></button>)}
   </div>;
 }
 

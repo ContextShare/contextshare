@@ -51,7 +51,7 @@ export function ForestBrowser({data}: {data: StatsForest}) {
   return <div ref={root} onKeyDown={e => { if (e.key==='Escape' && current) close(); }}>
     <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
       <Finder key={filter} model={model} jump={jump} />
-      <select className={field+' w-full sm:w-56'} aria-label="Filter forest by project" value={filter}
+      <select className={field+' grow basis-28 sm:w-56 sm:grow-0 sm:basis-auto'} aria-label="Filter forest by project" value={filter}
         onChange={e => {setProject(e.target.value); setTarget(null); setSelected(undefined);}}>
         <option value="">All projects</option>
         {choices.map(([id,name]) => <option key={id} value={id}>{name}</option>)}

@@ -5,6 +5,7 @@ import { card, type Model, type Node } from './model';
 import { useCamera } from './use-camera';
 import { hitTask, sceneFor, wireIndices } from './scene';
 import { OverviewMap } from './overview-map';
+import { Navigator } from './navigator';
 
 type Props = {
   model: Model;
@@ -129,6 +130,7 @@ export function Graph({model, target, selected, inspect, context}: Props) {
           linked={linked.has(node.task.id)} compact={k<.59} tab={tabbable===node.task.id} inspect={inspect} />)}
       </div>
     </div>
+    <Navigator model={model} camera={camera} size={size} change={change} />
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 dark:border-slate-700">
       <div className="flex flex-wrap items-center gap-1.5">
         <button type="button" aria-label="Zoom out" className={control + ' px-2.5'} onClick={() => zoom(.8)}>

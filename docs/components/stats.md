@@ -33,6 +33,9 @@ read. A similar title or a common repository creates no connection.
   the initial view favors a readable location near recent unfinished work.
   When hundreds of tasks fit at once, the overview uses colored markers.
   Choose one to zoom in or use the task list to find it by name.
+- A wide forest has a navigator below the graph. Drag along it to move
+  between trees or use the previous and next root buttons. The rectangle
+  shows the current view. Home and End take you to the outermost roots.
 - Choose a project to keep its tasks and their ancestors. Search by title
   or ID and choose a match to locate it. Turn off **Shared context** to
   inspect the solid hierarchy alone.
