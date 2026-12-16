@@ -9,13 +9,13 @@ import postgres from 'postgres';
 import { z } from 'zod';
 import { ruleHash, ruleTextIssue, validFile } from '../src/lib/rules/guard.mjs';
 
-class Refusal extends Error {}
-function requireSafe(value, code) {
+export class Refusal extends Error {}
+export function requireSafe(value, code) {
   if (!value) throw new Refusal(code);
 }
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const ref = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
-const repo = z.string().max(300).regex(/^git:[a-z0-9.-]+(?:\/[a-z0-9_.-]+){2,}$/)
+export const repo = z.string().max(300).regex(/^git:[a-z0-9.-]+(?:\/[a-z0-9_.-]+){2,}$/)
   .refine(s => !s.split('/').some(p => p === '.' || p === '..'));
 const entry = z.object({
   kind: z.enum(['shared','git']),
@@ -66,7 +66,7 @@ function validate(snapshot) {
   return input;
 }
 
-async function identify(tx, ownerTask) {
+export async function identify(tx, ownerTask) {
   const [actor] = await tx`SELECT u.id,u.is_admin,
     u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS enabled,
     u.groups_json AS groups FROM tasks t JOIN users u ON u.id=t.owner_user_id
@@ -78,7 +78,7 @@ async function identify(tx, ownerTask) {
   return actor;
 }
 
-async function projectIdentity(tx, actor, repository) {
+export async function projectIdentity(tx, actor, repository) {
   // Treat an alias or secondary remote as a collision, never as authority to
   // merge projects or update a registered canonical identity automatically.
   const candidates = await tx`SELECT p.id,p.owner_user_id,p.canonical_key,p.archived
