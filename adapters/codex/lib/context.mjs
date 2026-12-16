@@ -1,8 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
-import { atomic, call, json, load, locked, origin } from './instance.mjs';
-import { lifecycleFile } from './lifecycle.mjs';
+import { atomic, call, json, load, origin } from './instance.mjs';
+import { lifecycleFile, withLifecycleLock } from './lifecycle.mjs';
+import { failureReason, loseContext, transientContext } from './context-state.mjs';
 import { join } from 'node:path';
 
 const root = '/api/v1/agent/context';
@@ -55,7 +56,14 @@ export async function readContext(cfg, token, path, request = fetch) {
   const response = await request(`${origin(cfg.baseUrl)}${path}`, {
     headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
   });
-  if (!response.ok) throw Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
+  if (!response.ok) {
+    const error = Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
+    if (response.status === 403) {
+      const body = await response.json().catch(() => null);
+      if (body?.code === 'CONTEXT_SCOPE_CHANGED') error.code = 'CONTEXT_SCOPE_CHANGED';
+    }
+    throw error;
+  }
   return response.json();
 }
 
@@ -96,13 +104,14 @@ function matches(manifest, state) {
 
 // Hooks always obtain a fresh grant. Only explicit CLI reads may reuse one to
 // keep paginated history on a single snapshot. A CLI probe cannot dismiss an alert.
-async function contextAccess(cfg, id, request, { path, notify, disabled }) {
+async function contextAccess(cfg, id, request, { path, notify, disabled, session }) {
   if (!uuid.test(id)) throw Error('INVALID_SESSION_ID');
-  const result = await locked(join(cfg.stateDir, 'lifecycle', id + '.lock'), async () => {
+  const result = await withLifecycleLock(cfg, id, !path, async () => {
     const file = lifecycleFile(cfg, id);
     const state = await json(file, null);
     if (!active(cfg, state, id)) return { enabled: false, reason: 'binding' };
     const expected = binding(state);
+    if (session && binding(session) !== expected) return { enabled: false, reason: 'binding' };
     const previous = state.context;
     async function save() {
       if (!await sameRun(file, expected)) return false;
@@ -110,12 +119,9 @@ async function contextAccess(cfg, id, request, { path, notify, disabled }) {
       return true;
     }
     async function unavailable(reason) {
-      const loss = state.contextLoss ?? { hadAccess: Boolean(previous), notified: false };
-      const announce = notify && !loss.notified && (reason !== 'disabled' || loss.hadAccess);
-      state.context = null;
-      state.contextLoss = { reason, hadAccess: loss.hadAccess, notified: loss.notified || announce };
+      const failure = loseContext(state, reason, notify, previous);
       if (!await save()) return { enabled: false, reason: 'binding' };
-      return { enabled: false, reason, announce };
+      return failure;
     }
 
     if (disabled) return unavailable('disabled');
@@ -131,12 +137,22 @@ async function contextAccess(cfg, id, request, { path, notify, disabled }) {
     try {
       if (!await current(cfg, file, expected)) return unavailable('binding');
       if (!reuse) {
-        const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request);
-        if (issued?.enabled === false) return unavailable('disabled');
-        grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected };
-        if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
-        if (!await current(cfg, file, expected)) return unavailable('binding');
-        manifest = await readContext(cfg, grant.token, root, request);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request, 10000);
+          if (issued?.enabled === false) return unavailable('disabled');
+          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected };
+          if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
+          if (!await current(cfg, file, expected)) return unavailable('binding');
+          try {
+            manifest = await readContext(cfg, grant.token, root, request);
+            break;
+          } catch (error) {
+            // A sibling may join or leave between minting and reading. Only
+            // an automatic manifest refresh can start over on a new snapshot.
+            if (path || !notify || attempt || error.status !== 403 || error.code !== 'CONTEXT_SCOPE_CHANGED') throw error;
+            if (!await current(cfg, file, expected)) return unavailable('binding');
+          }
+        }
         if (!matches(manifest, state)) return unavailable('invalid');
       }
       if (path && (path !== root || !manifest)) {
@@ -149,9 +165,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled }) {
       // A bad cursor or a missing source does not revoke an otherwise valid grant.
       if (path && (reuse || manifest) &&
         ([400, 413, 414, 431].includes(error.status) || (error.status === 404 && path.startsWith(root + '/sources/')))) throw error;
-      const denied = [401, 403, 404].includes(error.status) || error.message === 'INSTANCE_CREDENTIAL_REJECTED';
-      const temporary = !(error instanceof SyntaxError) && (!error.status || [408, 429].includes(error.status) || error.status >= 500);
-      return unavailable(denied ? 'denied' : temporary ? 'temporary' : 'invalid');
+      return unavailable(failureReason(error));
     }
     if (!reuse) {
       if (notify && manifest.continuation) {
@@ -171,20 +185,20 @@ async function contextAccess(cfg, id, request, { path, notify, disabled }) {
   return result ?? { enabled: false, reason: 'busy' };
 }
 
-export function refreshContext(cfg, id, request = fetch, { notify = true, disabled = false } = {}) {
-  return contextAccess(cfg, id, request, { notify, disabled });
+export function refreshContext(cfg, id, request = fetch, { notify = true, disabled = false, session } = {}) {
+  return contextAccess(cfg, id, request, { notify, disabled, session });
 }
 
 export async function readBoundContext(cfg, id, path, request = fetch) {
   const result = await contextAccess(cfg, id, request, { path, notify: false });
-  if (result.enabled === false) throw Error(result.reason === 'temporary' ? 'CONTEXT_TEMPORARY' : 'CONTEXT_NOT_ENABLED');
+  if (result.enabled === false) throw Error(['temporary', 'scope_changed'].includes(result.reason) ? 'CONTEXT_TEMPORARY' : 'CONTEXT_NOT_ENABLED');
   return result;
 }
 
 export function hookContext(event,id,manifest) {
   if (!manifest) return;
   if (manifest.enabled === false) {
-    const transient = ['temporary', 'busy'].includes(manifest.reason);
+    const transient = transientContext(manifest.reason);
     const message = transient ? 'PCP could not refresh shared context. It will retry on the next prompt.'
       : manifest.reason === 'disabled' ? 'PCP shared context access is disabled for this session.'
       : manifest.reason === 'denied' ? 'PCP could not authorize shared context for this session.'
@@ -221,7 +235,10 @@ export function hookContext(event,id,manifest) {
       if (manifest.repeatedSyncWarning) lines.push(message);
       else warnings.push(message);
     }
-    lines.push(...warnings,'Resuming as a new child task. Identify the parent task and source for the user. Use the history command for earlier or truncated turns. Offline changes may be missing.',
+    const continuation = source.parent_id === manifest.task_id
+      ? 'Continuing the same task. Identify the task and source for the user.'
+      : 'Continuing a child task. Identify the parent task and source for the user.';
+    lines.push(...warnings,continuation + ' Use the history command for earlier or truncated turns. Offline changes may be missing.',
       JSON.stringify(source).replaceAll('<','\\u003c'));
   }
   lines.push('Briefs ordered from parent boundary to current task:');

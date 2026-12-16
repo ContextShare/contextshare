@@ -1,4 +1,4 @@
-import { instanceHook } from './instance-hook.mjs';
+import { failedHook, instanceHook } from './instance-hook.mjs';
 import { launch, close, updateActivity } from './codex-watch.mjs';
 import { settings } from './presence.mjs';
 import { register } from './registration.mjs';
@@ -6,10 +6,11 @@ export { register } from './registration.mjs';
 import { pathToFileURL } from 'node:url';
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let payload;
   try {
     let input = '';
     for await (const chunk of process.stdin) input += chunk;
-    const payload = JSON.parse(input);
+    payload = JSON.parse(input);
     if (await instanceHook(payload)) process.exit(0);
     const { config, token } = await settings();
     if (payload.hook_event_name === 'SessionEnd') await close(payload.session_id, config, token);
@@ -27,7 +28,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await launch(payload, remoteId, config, token);
     }
   } catch (err) {
-    console.error('Unable to synchronize session: Codex lifecycle / hook - configuration, authorization or transcript processing failed; inspect private sync diagnostics.');
-    process.exitCode = 1;
+    const output = failedHook(payload, err);
+    if (output) {
+      // Codex consumes additionalContext only on a successful hook exit.
+      process.stdout.write(JSON.stringify(output) + '\n');
+    } else {
+      console.error('Unable to synchronize session: Codex lifecycle / hook - configuration, authorization or transcript processing failed; inspect private sync diagnostics.');
+      process.exitCode = 1;
+    }
   }
 }

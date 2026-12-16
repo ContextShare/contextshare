@@ -50,6 +50,19 @@ release. Task context arrives by default through startup/prompt hooks; the
 injected `bin/pcp-context.mjs` commands read parent/sibling history using separate
 private read credentials. See [lifecycle setup](../../docs/session-lifecycle.md).
 
+Startup and prompt hooks wait briefly for a local writer. When the allowed
+source list changes between granting access and reading the manifest, the
+hook checks the device and active run again and retries once with a fresh
+grant. CLI history reads keep their original snapshot. A failed sync or
+refresh instructs the agent to disregard earlier briefs and continue with
+the current user request. A verified refresh restores access. Repeated
+outage or restriction notices are suppressed until that recovery.
+
+Run `node bin/pcp-instance.mjs doctor NATIVE_ID` to inspect a thread without
+contacting the server. The optional `context_reason` field records a category
+such as `scope_changed`, `temporary`, `disabled` or `denied`. It contains no
+message text, request details or credentials.
+
 When an authorized manifest reports `rules.status = paths_required`, use
 the injected command with one `--path` per intended file. For example,
 from the installed adapter directory, replace `NATIVE_ID` with the current

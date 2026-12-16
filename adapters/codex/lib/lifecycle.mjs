@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, json, locked, diagnostic } from './instance.mjs';
+import { failureReason, loseContext } from './context-state.mjs';
 import { parseRollout, receiptMatches, source, syncTranscript, track } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
@@ -11,6 +13,18 @@ import { repositoryKey } from './launch.mjs';
 
 const validId=id=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '');
 export const lifecycleFile=(cfg,id)=>join(cfg.stateDir,'lifecycle',`${id}.json`);
+
+// A watcher may be finishing a heartbeat just as a user submits a prompt.
+// Wait at most half a second for the existing lock. Never replay an operation
+// that acquired it, including one that intentionally returned undefined.
+export async function withLifecycleLock(cfg, id, wait, operation) {
+  const lock = join(cfg.stateDir, 'lifecycle', id + '.lock');
+  for (const ms of wait ? [0, 50, 150, 300] : [0]) {
+    if (ms) await delay(ms);
+    const result = await locked(lock, async () => ({ value: await operation() }));
+    if (result) return result.value;
+  }
+}
 export function resumeMarker(prompt) {
   const match=/^PCP-RESUME (ses_[\w-]{1,128})(?: (tsk_[\w-]{1,128}|-) ([a-f0-9]{64}))?$/.exec(prompt?.trim());
   if(match)return {source:match[1],parent:match[2]==='-'?undefined:match[2],revision:match[3]};
@@ -37,7 +51,8 @@ export async function metadata(cfg,hook) {
  * session after a completed end gets a new run; Stop and compaction keep it. */
 export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWriter=writerIsLive,git,recover,launchTicket}={}) {
   const id=hook.session_id;if(!validId(id))throw Error('INVALID_SESSION_ID');
-  return locked(join(cfg.stateDir,'lifecycle',`${id}.lock`),async()=>{
+  const starting=['SessionStart','UserPromptSubmit'].includes(hook.hook_event_name);
+  return withLifecycleLock(cfg,id,starting && !poll && !recover && !launchTicket,async()=>{
     const file=lifecycleFile(cfg,id);
     let state=await json(file,null);
     if(recover && (state || !await confirmWriter(recover.owner)))return;
@@ -45,7 +60,6 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       if(poll)return;
       state=null;
     }
-    const starting=['SessionStart','UserPromptSubmit'].includes(hook.hook_event_name);
     if(poll && ['closed','blocked'].includes(state?.status))return;
     if(!poll && !starting && ['closed','blocked'].includes(state?.status))return;
     const owner=starting ? recover?.owner ?? await findThreadWriter(id) : state?.owner;
@@ -115,6 +129,11 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       return state;
     }catch(error){
       if(error.code==='TASK_TITLE_REQUIRED')return {...state,needsTitle:true};
+      // A prompt that failed before manifest loading still invalidates the
+      // prior snapshot. Background polling alone cannot dismiss this guard.
+      if(starting && !poll && !recover && !launchTicket && state.status==='active') {
+        error.contextLoss=loseContext(state,failureReason(error),true);
+      }
       // A fenced run never starts a new run in the background. A deliberate
       // SessionStart/UserPromptSubmit is required after conflict resolution.
       if(['SESSION_RUN_ENDED','SESSION_LOCKED'].includes(error.code))state.status='blocked';
