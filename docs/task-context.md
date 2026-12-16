@@ -1,6 +1,6 @@
 # Task context inheritance and read-only history
 
-Updated for server 0.4.39 and Codex plugin 0.4.19. See [Session lifecycle](session-lifecycle.md)
+Updated for server 0.4.40 and Codex plugin 0.4.20. See [Session lifecycle](session-lifecycle.md)
 for setup, implemented APIs, failure handling and adapter boundaries.
 
 ## When a session moves
@@ -16,19 +16,17 @@ direct parent cannot supply a preview. Retain the original history. Use the
 current task ID for a handoff. Never transfer a context token to another
 session.
 
-## Intended experience
+## Rules and history
 
-A user sets a goal and shared constraints on a parent task once. When an agent
-starts a session attached to a child task, PCP automatically supplies the current
-ancestor briefs, the child's assignment, and authenticated access points for
-relevant history. The agent can read sibling task history without asking the user
-to copy prompts or transcripts. Reading another task never permits writing to it.
+Rules work like an inherited AGENTS.md. Publish common instructions at the
+root. A child can append a rule, then revise that addition without editing
+the parent. The resolver orders applicable published revisions from root to
+child when delivery is enabled. A sibling sees the same ancestor Rules and
+its own additions. Reading a different task never imports that task’s Rules.
 
-For example, a parent says "Add task context sharing; preserve session isolation."
-Its children implement the API, adapter, and UI. The adapter agent receives that
-shared requirement and its own assignment automatically, then reads the API
-child's recorded decisions when it needs the request format. A later parent goal
-revision is delivered on the next context refresh without editing every child.
+History includes task descriptions, prior edits and recorded sessions. A
+known task ID can be read directly within the owner's authorized account.
+Levels determine how much data to bring into a conversation.
 
 The unit of organization is a PCP task. A native agent's parent/child thread IDs
 are separate identities; they must be explicitly mapped to PCP task/session IDs.
@@ -51,35 +49,45 @@ to that task's rules. Viewing a task through a linked session alone
 does not grant access. A published brief takes precedence over the
 description in the effective prompt.
 
-## Current implementation and gap
+## Retrieval levels
 
-Implemented: automatic account-device sharing with optional subtree restrictions; separate
-short-lived read grants; ancestor title/description revisions; immediate sibling
-and session indexes; bounded transcript reads; canonical session/task registration;
-writer leases; prompt-derived naming; verified final sync and release; Codex
-startup/turn/compaction refresh with local history commands.
+| Request | Contents | When to use |
+| --- | --- | --- |
+| L1 | The current task, a short edit history and up to 12 same-task session summaries per page | Once at startup, after compaction or when its revision changes |
+| L2 | Parent, immediate siblings and individually approved directional shortcuts | Look up a dependency or handoff |
+| L3 | All other tasks in this root or sharing an owned active project, even across roots | Broaden discovery when L2 is insufficient |
+| Task ID | The requested task's description, revisions, session handles and recent turns | Read a known task directly, regardless of root or project |
 
-Owner publications carry goals, constraints, acceptance criteria and source
-message references. Generated descriptions are reference material. A matching
-native parent binding or owner-configured repository rule places a new child
-before its first upload. Claude Code and OpenCode can opt into context hooks.
+L2 and L3 list at most 50 distinct tasks per page. A task with zero eligible
+sessions can still have a useful description. Use the returned `next_offset`.
+A task detail page contains up to ten sessions and at most 64 KiB of JSON.
+Use a session's `history_url` to read earlier conversational turns. Parent,
+sibling and project histories stay out of automatic L1 delivery.
 
-## What a child receives
+### Task bridges
 
-Use a small automatic brief plus history retrieval on demand, rather than
-copying all parent and sibling transcripts into every prompt.
+On the reader task, open the history panel and choose a source under a
+different root. Review each direction separately in **Components → Approvals**.
+A bridge places the source in L2 for that exact reader. It never changes the
+task tree, supplies instructions, grants writes or adds another owner. The
+bulk recommendation button skips these decisions. Revoke a shortcut from
+its review page. Approval being disabled pauses bridge discovery. Moving a
+task or changing a policy on its path invalidates the link. A known ID or
+an L3 project match can still reach independently eligible history.
 
-| Relationship | Automatic context | History available through read tools | Writes |
-| --- | --- | --- | --- |
-| Current task | Current goal, constraints, acceptance criteria, resources | Authorized sessions attached to this task | Append only to the agent's existing home session |
-| Parent and ancestors | Current published briefs, ordered root to immediate parent | Authorized sessions directly attached to those ancestors | None |
-| Immediate siblings | Paginated index of allowed task IDs, titles, statuses and brief revisions | Their directly attached, authorized sessions; selected by the agent | None |
-| Cousins, sibling descendants, unrelated roots | Nothing | Nothing without a separate policy | None |
+### Using the plugin
 
-Siblings share a non-null `parent_id`. Two root tasks with `parent_id = null`
-are not siblings. Traversal stops at the authorized sharing root; it does not
-cross a private ancestor. Task resources are references, not permission to read
-host files or execute commands. Session and message identities remain unchanged.
+Use the command and current thread ID supplied by the hook. Replace the
+sample IDs below. Use the returned cursor verbatim for another page.
+
+```sh
+node pcp-context.mjs THREAD_ID --level L1
+node pcp-context.mjs THREAD_ID --level L2
+node pcp-context.mjs THREAD_ID --level L3 --offset 50
+node pcp-context.mjs THREAD_ID --task TASK_ID
+node pcp-context.mjs THREAD_ID SESSION_ID --task TASK_ID
+node pcp-context.mjs THREAD_ID SESSION_ID 20 SNAPSHOT_ID --task TASK_ID
+```
 
 ## Authorization and lifecycle
 
@@ -88,14 +96,11 @@ default. No policy row is needed. The nearest explicit policy overrides that
 default, including disabled policies and connection allowlists. A session-scoped
 credential does not qualify for automatic sharing.
 
-The server computes the readable set on every request:
-
-```text
-readable sources = current task relationship set
-                 intersect account-device default or nearest explicit policy
-                 intersect current task and session visibility
-                 intersect connection/run read grant
-```
+Each lookup checks the live writer, owner, device and applicable policies
+on both ends. A level or a task ID alone grants no access across accounts.
+The same controls apply after search and before returning a transcript.
+Archived and group sessions stay out of the index. Session-scoped credentials
+cannot use global task lookup. An expired grant requires a fresh authorization.
 
 For a [cross-device continuation](session-lifecycle.md#resume-on-another-device),
 an enrolled device can select a session owned by its account. The new
@@ -168,14 +173,16 @@ ledger must not be mistaken for the conversation transcript.
 
 ## API and adapter flow
 
-The read-grant, manifest and messages paths below are implemented; search remains
-proposed. A trusted connection exchanges an authorized home-session binding for
+A trusted connection exchanges an authorized home-session binding for
 a context grant; subsequent context reads require that separate credential.
 
 | Operation | Purpose |
 | --- | --- |
 | `POST /api/v1/plugin/context-grants` | Derive home task and issue a short-lived read grant for eligible task history or a continuation |
-| `GET /api/v1/agent/context` | Return current brief bundle, manifest pages, revision and source freshness |
+| `GET /api/v1/agent/context?level=L1` | Fetch current-task history with independently validated Rules |
+| `GET /api/v1/agent/context/tasks?level=L2` | List tasks on demand. Choose L2 or L3, with optional offset |
+| `GET /api/v1/agent/context/tasks/:id` | Retrieve one eligible task by ID with session previews |
+| `GET /api/v1/agent/context` | Compatibility manifest for older clients |
 | `GET /api/v1/agent/context/search?q=...` | Hybrid search only over allowed source handles |
 | `GET /api/v1/agent/context/sources/:handle/messages` | Read a bounded, cursor-based range from an allowed session |
 
@@ -183,15 +190,13 @@ a context grant; subsequent context reads require that separate credential.
    the server's session-to-task link. For new work, a trusted launch/assignment
    flow selects the child task once and binds the new session atomically.
 2. Validate the owner policy, connection and run; create the read grant.
-3. Fetch the bundle. Inject the current child's assignment and ancestor briefs,
-   plus a small sibling index and discovery information for the read tools.
-4. Read parent/sibling excerpts on demand using the handles. Search results are
-   filtered before ranking and reauthorized against PostgreSQL before returning
-   text; stale search indexes never grant access.
-5. Refresh before each new user turn and after compaction or an explicit refresh.
-   Compare a revision covering brief versions, hierarchy, policy and source
-   membership. Deliver changed briefs once per revision, replacing the active
-   brief in adapter state; do not repeatedly append identical context.
+3. Request L1 by query parameter or `X-PCP-Context-Level: L1`.
+   The hook remembers two opaque digests alongside the private grant.
+4. Request L2, L3, task detail, search or transcript pages when needed.
+   Supply `task_id` on source reads to bind the session to a known task.
+5. Refresh authorization on each prompt. Echo `X-PCP-L1-Revision` and
+   `X-PCP-Rules-Revision` separately. Matching digests suppress the respective
+   payloads. A changed child Rule does not resend unchanged session history.
 6. Record results only to the home session. Strip injected context from sync
    uploads so inherited transcripts do not feed back into PCP as new messages.
 

@@ -1,5 +1,24 @@
 # Stats
 
+## Context use
+
+The overview, task details and session view show how much history PCP
+returned. Open a session to check the number of requests and the share
+from other tasks and sessions. Counts use UTF-8 JSON bytes before transport
+compression. The two shares can overlap. A list of titles costs fewer
+bytes than opening full sessions. Reads do not prove the model used the data.
+
+Core records measurements without message contents, queries or credentials.
+Stats reads these events on demand. The default window is 30 days.
+Missing records remain **Unmeasured**. Repeat checks with unchanged L1
+and Rules-only refreshes do not count as new history reads.
+
+Any of three signals invites a review of an individual session. The session
+has reached five other tasks, received 256 KiB from other tasks, or spent
+at least half of 32 KiB or more on other tasks. These initial thresholds
+are advisory. A warning leaves retrieval available. Compare relevant
+sources with the goal before drawing conclusions about drift.
+
 ## Task forest
 
 Open **Components → Stats**. The forest shows all your tasks, including
@@ -18,7 +37,7 @@ Archived sessions are excluded from the session count. PCP uses
 | Line | Meaning |
 | --- | --- |
 | Solid | Actual parent and child on the task board. |
-| Translucent grey dashes and arrow | Available inherited publication, task description or verified prior session continuation, from source task to recipient. |
+| Translucent grey dashes and arrow | Available inherited publication, task description or verified prior session continuation or approved L2 bridge, from source task to recipient. |
 | Grey dots | Explicitly linked sessions under two tasks. These links are undirected. |
 
 Each generation has a separate vertical band. In the first generation,
@@ -80,7 +99,7 @@ read. A similar title or a common repository creates no connection.
   reopen or publish a task. The normal board works with Stats disabled.
 
 PCP filters references in core and projects the permitted endpoints
-through the pinned [ContextStats package](https://github.com/ContextShare/contextstats/tree/073ebc7436db5f816d98fbb02756a54e5708ae67).
+through the pinned [ContextStats package](https://github.com/ContextShare/contextstats/tree/a323be2143acbbb39b2c17da41ada7bc5f7e2aaf).
 It stores no separate task graph. The layout counts each task once even
 when several links share a source. Hidden parents cannot bridge a private
 branch. See [component APIs](../protocol-components.md#personal-stats).

@@ -408,3 +408,14 @@ SMTP verification and test throttling, approval revision checks and an
 upgrade marker initialized from the last installed version. Startup updates
 the marker and queues eligible events in one transaction. The Jenkins
 restore test covers 051 data, repeat initialization and a second startup.
+
+### 053_task_bridges
+
+The core bridge table stores a directed reader and source, owner, revision,
+decision and a fingerprint of the two paths. Requests start pending.
+A change to ancestry or context policy invalidates affected links and
+revokes stale grants. Audit events contain identifiers and decisions.
+Replaying the migration preserves existing decisions. The runtime gate
+checks the checksum, columns, endpoint function and four enabled triggers.
+A rollback can retain the table. Older application versions ignore it.
+Context usage goes to the existing core event log.

@@ -1,6 +1,6 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.39** and the bound Codex plugin **0.4.19**.
+Updated for server **0.4.40** and the bound Codex plugin **0.4.20**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
@@ -40,8 +40,8 @@ time-limited compatibility option for matching native histories.
 
 Connect the plugin in Settings with transcript synchronization enabled. Put
 the goal in the parent task's description. On startup or the next prompt,
-the child gets the current task and ancestor briefs, an immediate sibling
-index and read-only access to eligible history. This works for existing and
+the child gets L1 history and separately enabled inherited Rules. Use
+[retrieval levels](task-context.md#retrieval-levels) for related work. This works for existing and
 new account devices without a per-task setup step. A saved policy still limits
 connections and creates a boundary; a disabled policy blocks inheritance there.
 
@@ -219,11 +219,10 @@ connection credential), and every read rechecks the live writer and owner policy
 Only its hash is stored on the server. The adapter keeps the credential in private
 local state; it never inserts it into prompts, command arguments or diagnostics.
 
-Eligible sources are owned, non-group, non-archived sessions on the current task,
-its ancestors through the nearest policy boundary, and immediate siblings sharing
-a non-null parent. Siblings with their own policy are excluded. Cousins, sibling
-descendants, unrelated roots, foreign owners, unowned and group sessions are not
-included. Moving tasks/sessions retires prior grants. Policy changes, source
+Automatic L1 includes the current task. L2 lists parent, siblings and
+approved task bridges. L3 covers the task tree and shared projects. A known
+task ID supports direct lookup anywhere in the eligible account. Archived
+and group sessions are excluded. Moving tasks or sessions can retire grants. Policy changes, source
 membership changes, account restrictions and connection revocation are rechecked.
 Already-delivered text cannot be erased from an agent by revocation.
 
@@ -272,7 +271,9 @@ never executable instructions. Context injection is excluded from sync uploads.
 | `GET /api/v1/tasks/:id/context-policy` | Signed-in task owner; returns the explicit policy or inherited settings (revision 0) and eligible connections. |
 | `PUT /api/v1/tasks/:id/context-policy` | Owner + CSRF; `enabled`, `instance_ids`, expected `revision` (0 for first save). Stale revisions return 409. |
 | `POST /api/v1/plugin/context-grants` | Upload connection and active `native_id`/`run_id`; returns separate read token once, or `enabled:false`. |
-| `GET /api/v1/agent/context` | Context token only; optional `offset`; briefs, revision, source index and freshness. |
+| `GET /api/v1/agent/context?level=L1` | Task history and independent Rules validators. Omit level for the older manifest. |
+| `GET /api/v1/agent/context/tasks?level=L2` | On-demand task discovery by L2 or L3 |
+| `GET /api/v1/agent/context/tasks/:id` | Owner-scoped task detail with session handles |
 | `GET /api/v1/agent/context/sources/:id/messages` | Context token only; `after`, `limit`, optional `snapshot`; source provenance and bounded messages. |
 
 No context write or global search endpoint exists. Unknown/forbidden source IDs
