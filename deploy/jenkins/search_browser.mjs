@@ -1,0 +1,215 @@
+// Only the private network created by approval_test.sh. The node fixture
+// seeds its own index. The actual browser only ever contacts PCP.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { chromium } from 'playwright-core';
+
+const host = 'http://127.0.0.1:3000';
+const target = process.env.PCP_TEST_SEARCH_URL;
+const id = /^http:\/\/(pcp-approval-\d+-\d+)-search:9200$/.exec(target ?? '')?.[1];
+let database;
+try { database = new URL(process.env.PCP_TEST_DATABASE_URL); } catch { /* fail closed below */ }
+if (!id || target !== 'http://' + id + '-search:9200' || process.env.PCP_TEST_SEARCH_INDEX !== id + '-search' ||
+    process.env.PCP_UI_BASE !== host ||
+    !database || database.protocol !== 'postgresql:' || database.host !== id + '-db:5432' ||
+    database.pathname !== '/pcp_test' || database.username !== 'postgres' || database.search || database.hash ||
+    !process.env.GIT_COMMIT || !process.env.PCP_UI_SESSION || !process.env.PCP_UI_CSRF || !process.env.PCP_OTHER_SESSION) {
+  throw new Error('Search verification requires matching disposable Jenkins fixtures.');
+}
+const index = id + '-search';
+const api = path => host + '/api/v1/' + path;
+const owner = process.env.PCP_UI_SESSION;
+const csrf = process.env.PCP_UI_CSRF;
+const sid = 'ses_' + randomUUID(), foreign = 'ses_' + randomUUID();
+const word = 'maple' + randomUUID().replaceAll('-', '').slice(0, 10);
+const phrase = word + ' and ' + word.toUpperCase();
+const title = 'Field notes on red leaves';
+const role = (root, kind, name) => root.getByRole(kind, {name, exact: true});
+const nav = page => role(page, 'navigation', 'Primary');
+const input = page => role(nav(page), 'combobox', 'Find on page');
+const matchCount = page => role(nav(page), 'status', 'Page matches');
+const errors = [];
+let browser, sql;
+let stage = 'identity';
+let disabled = false;
+async function apiRead(path, status, body, session = owner, proof = csrf, method = body ? 'POST' : 'GET') {
+  const response = await fetch(api(path), {method, redirect: 'error', signal: AbortSignal.timeout(12000),
+    headers: {'content-type': 'application/json', ...(session && {cookie: '__Host-pcp_session=' + session}),
+      ...(proof && {'X-PCP-CSRF': proof})},
+    body: body ? JSON.stringify(body) : undefined});
+  assert.equal(response.status, status, 'Unexpected response from ' + path);
+  assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+  return response.json();
+}
+async function provision(path, body) {
+  const response = await fetch(target + '/' + index + path, {method: 'PUT', redirect: 'error',
+    signal: AbortSignal.timeout(15000), headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+  assert.ok(response.ok, 'Fixture index could not be seeded');
+}
+async function newPage(phone = false) {
+  const context = await browser.newContext(phone
+    ? {viewport: {width: 320, height: 720}, isMobile: true, hasTouch: true}
+    : {viewport: {width: 1280, height: 820}});
+  const cookie = {url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax'};
+  await context.addCookies([
+    {...cookie, name: '__Host-pcp_session', value: owner, httpOnly: true},
+    {...cookie, name: '__Host-pcp_csrf', value: csrf},
+  ]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.on('pageerror', () => errors.push('page failure'));
+  page.on('request', req => {
+    if (req.url().startsWith(target) || new URL(req.url()).port === '9200') errors.push('direct index request');
+  });
+  return page;
+}
+async function checkFind(page, available, mobile = false) {
+  const settings = page.waitForResponse(r => r.url() === api('components') && r.ok());
+  await page.goto(host + '/dashboard?session=' + sid);
+  await settings;
+  await page.getByText(phrase, {exact: true}).first().waitFor();
+  const field = input(page);
+  await field.fill(word);
+  const count = matchCount(page);
+  await count.filter({hasText: '1 of 2'}).waitFor();
+  await page.waitForFunction(() => CSS.highlights.get('pcp-find')?.size === 2);
+  const active = () => page.evaluate(() => Array.from(CSS.highlights.get('pcp-current') ?? [])[0]?.toString());
+  assert.equal(await active(), word);
+  const results = role(nav(page), 'region', 'OpenSearch sessions');
+  if (available) {
+    await role(results, 'link', title).waitFor();
+    assert.equal(await role(results, 'link', title).getAttribute('href'), '/dashboard?session=' + sid);
+    assert.equal(await role(results, 'link', 'Search all').getAttribute('href'), '/search?q=' + word);
+    assert.ok(!(await results.innerText()).includes('Private'));
+  } else {
+    assert.equal(await results.count(), 0);
+  }
+  const dialog = role(nav(page), 'dialog', 'Find results');
+  assert.equal(await dialog.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1;
+  }), true);
+  if (mobile) await role(dialog, 'button', 'Next match').tap();
+  else await field.press('Enter');
+  await count.filter({hasText: '2 of 2'}).waitFor();
+  await page.waitForFunction(expected => Array.from(CSS.highlights.get('pcp-current') ?? [])[0]?.toString() === expected,
+    word.toUpperCase());
+  if (mobile) await role(dialog, 'button', 'Previous match').tap();
+  else await field.press('Shift+Enter');
+  await count.filter({hasText: '1 of 2'}).waitFor();
+  if (mobile) await role(dialog, 'button', 'Close find').tap();
+  else await field.press('Escape');
+  await dialog.waitFor({state: 'detached'});
+  await page.waitForFunction(() => !CSS.highlights.has('pcp-find') && !CSS.highlights.has('pcp-current'));
+  assert.equal(await field.inputValue(), '');
+  assert.equal(await field.evaluate(el => document.activeElement === el), true);
+  assert.equal(new URL(page.url()).searchParams.get('session'), sid);
+}
+
+try {
+  const health = await (await fetch(api('health'), {redirect: 'error', signal: AbortSignal.timeout(10000)})).json();
+  assert.equal(health.build.target, 'jenkins-ci');
+  assert.equal(health.build.commit, process.env.GIT_COMMIT);
+  sql = postgres(database.href, {max: 1, connect_timeout: 5, onnotice() {}});
+  await sql`INSERT INTO sessions(id,title,owner_user_id,last_message_at) VALUES
+    (${sid},${title},'reviewer',now()), (${foreign},'Private foreign title','other',now())`;
+  await sql`INSERT INTO messages(id,session_id,role,content,ordinal,observed_at) VALUES
+    (${randomUUID()},${sid},'user',${phrase},1,now()),
+    (${randomUUID()},${sid},'assistant','Noted',2,now()),
+    (${randomUUID()},${foreign},'assistant',${'Private content ' + word},1,now())`;
+
+  stage = 'missing index and authorization';
+  await apiRead('search/status', 401, undefined, null);
+  await apiRead('search/status?session_id=' + foreign, 400);
+  await apiRead('search/quick', 403, {q: word}, owner, 'wrong-csrf');
+  await apiRead('search/quick', 400, {q: word, session_id: foreign});
+  assert.equal((await apiRead('search/status', 200)).state, 'unavailable');
+  await apiRead('search/quick', 503, {q: word});
+  browser = await chromium.launch({headless: true, args: ['--no-sandbox']});
+  const page = await newPage();
+  await page.goto(host + '/search');
+  const report = role(page, 'region', 'OpenSearch');
+  await report.getByText('Unavailable', {exact: true}).waitFor();
+  const offline = await newPage(true);
+  const ready = offline.waitForResponse(r => r.url() === api('components') && r.ok());
+  await offline.goto(host + '/dashboard?session=' + sid);
+  await ready;
+  await offline.getByText(phrase, {exact: true}).first().waitFor();
+  await input(offline).fill(word);
+  await matchCount(offline).filter({hasText: '1 of 2'}).waitFor();
+  await nav(offline).getByText('Index unavailable. Page find still works.', {exact: true}).waitFor();
+  await offline.context().close();
+  await page.bringToFront();
+
+  stage = 'real OpenSearch coverage';
+  await provision('', {
+    settings: {number_of_shards: 1, number_of_replicas: 0},
+    mappings: {dynamic: 'strict', properties: {
+      sid: {type: 'keyword'}, ready: {type: 'boolean'}, title: {type: 'text'}, summary: {type: 'text'},
+      messages: {properties: {ordinal: {type: 'integer'}, role: {type: 'keyword'}, content: {type: 'text'}}},
+    }},
+  });
+  for (const key of [sid, foreign, 'ses_' + randomUUID()]) {
+    await provision('/_create/' + encodeURIComponent(key) + '?refresh=true', {
+      sid: key, title: 'Private indexed title', ready: key === sid, summary: 'Private indexed summary',
+      messages: [{ordinal: 1, role: 'user', content: word}, ...(key === sid ? [{ordinal: 2, role: 'assistant', content: 'Noted'}] : [])],
+    });
+  }
+  const coverage = await apiRead('search/status', 200);
+  assert.equal(coverage.state, 'available');
+  assert.deepEqual(coverage.indexed, {sessions: 1, messages: 2, ready: 1});
+  assert.deepEqual((await apiRead('search/status', 200, undefined, process.env.PCP_OTHER_SESSION)).indexed,
+    {sessions: 1, messages: 1, ready: 0});
+  assert.deepEqual(Object.keys(coverage).sort(), ['checked_at','indexed','limited','state','visible']);
+  assert.deepEqual((await apiRead('search/quick', 200, {q: word})).results, [{id: sid, title}]);
+  const full = await apiRead('search', 200, {q: word, scope: 'sessions', mode: 'keyword'});
+  assert.equal(full.counts.sessions, 1);
+  assert.deepEqual(full.results.map(row => row.id), [sid]);
+  assert.ok(!JSON.stringify(full).includes('Private'));
+  await role(report, 'button', 'Refresh index status').click();
+  await report.getByText('Responding', {exact: true}).waitFor();
+  await report.getByText('Indexed messages', {exact: true}).waitFor();
+  assert.equal(await report.getByRole('link').count(), 0);
+  const search = role(page, 'combobox', 'Search PCP');
+  await search.fill(word);
+  await search.press('Enter');
+  await role(page, 'link', title).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('q'), word);
+
+  stage = 'page find, highlights and navigation';
+  await checkFind(page, true);
+  const phone = await newPage(true);
+  await checkFind(phone, true, true);
+  await phone.context().close();
+  await page.bringToFront();
+
+  stage = 'disable and restore';
+  await page.goto(host + '/settings#components');
+  const components = role(page, 'region', 'Components');
+  const checkbox = role(components, 'checkbox', 'Search');
+  const save = page.waitForResponse(r => r.url() === api('components') && r.request().method() === 'PATCH');
+  await checkbox.click();
+  assert.equal((await save).status(), 200);
+  disabled = true;
+  await components.getByRole('checkbox', {name: 'Search', exact: true, checked: false}).waitFor();
+  for (const path of ['search/status', 'search', 'search/suggestions', 'search/quick']) {
+    const blocked = await apiRead(path, 503, path.endsWith('status') ? undefined : {q: word});
+    assert.equal(blocked.code, 'SEARCH_DISABLED');
+  }
+  let reads = 0;
+  page.on('request', req => { if (req.url().startsWith(api('search'))) reads++; });
+  await checkFind(page, false);
+  await page.goto(host + '/search');
+  await page.getByText('Search is off.', {exact: false}).waitFor();
+  assert.equal(await report.count(), 0);
+  assert.equal(reads, 0);
+  assert.deepEqual(errors, []);
+  console.log('Verified scoped OpenSearch coverage, isolated lists, page find, mobile controls, access checks and disabled fallback.');
+} catch {
+  throw new Error('Search verification failed during ' + stage + '.');
+} finally {
+  if (disabled) await apiRead('components', 200, {id: 'contextsearch', enabled: true}, owner, csrf, 'PATCH');
+  await browser?.close();
+  await sql?.end({timeout: 3});
+}

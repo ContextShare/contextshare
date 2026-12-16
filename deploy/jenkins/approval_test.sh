@@ -26,10 +26,11 @@ mkdir -m 700 "$ROOT/blobs" "$ROOT/adapters" "$ROOT/backups"
 echo "Blob fixture" > "$ROOT/blobs/sample.txt"
 echo '{"groups":[]}' > "$ROOT/adapters/execution-policy.json"
 DB="$ID-db"
+SEARCH="$ID-search"
 APP="$ID-app"
 PW="$ID-browser"
 cleanup() {
-  docker rm -fv "$APP" "$DB" "$PW" >/dev/null 2>&1 || true
+  docker rm -fv "$APP" "$DB" "$PW" "$SEARCH" >/dev/null 2>&1 || true
   docker network rm "$ID" >/dev/null 2>&1 || true
   docker image rm "$ID:browser" >/dev/null 2>&1 || true
   rm -rf -- "$ROOT"
@@ -44,6 +45,12 @@ WORKDIR /checks
 RUN npm install --ignore-scripts --no-audit --no-fund playwright-core@1.58.2 postgres@3.4.9
 DOCKERFILE
 docker network create --internal "$ID" >/dev/null
+# A fresh, unexposed engine. No mapped ports, live index or persistent volume.
+export PCP_TEST_SEARCH_URL="http://$SEARCH:9200"
+docker run -d --name "$SEARCH" --network "$ID" --memory=2g --cpus=2 \
+  --tmpfs /usr/share/opensearch/data:rw,size=512m,mode=1777 \
+  -e discovery.type=single-node -e DISABLE_INSTALL_DEMO_CONFIG=true -e DISABLE_SECURITY_PLUGIN=true \
+  -e "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m" opensearchproject/opensearch:3.6.0 >/dev/null
 random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 sha() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
 export POSTGRES_PASSWORD=$(random)
@@ -69,6 +76,8 @@ docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
   --mount "type=bind,src=$ROOT/blobs,dst=/app/blobs" \
   --mount "type=bind,src=$ROOT/adapters,dst=/run/pcp-adapters,readonly" \
+  -e PCP_SEARCH_URL="$PCP_TEST_SEARCH_URL" -e PCP_TEST_SEARCH_INDEX="$SEARCH" \
+  -e PCP_BLOB_DIR=/app/blobs -e PCP_BLOB_HOST_DIR="$ROOT/blobs" \
   -e DATABASE_URL -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
   -e PCP_BREAK_GLASS_ADMIN_LOGIN=1 -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 1000 >/dev/null
 # Restore the schema that actually preceded the pilot, including a linked row.
@@ -121,6 +130,16 @@ INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired
     '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour');
 SQL
 # Start the exact shipped runtime without a PCP_BUILD_COMMIT override.
+search_ready() {
+  docker exec "$SEARCH" curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' \
+    | grep -Eq '"status"[ ]*:[ ]*"(yellow|green)"'
+}
+for _ in {1..60}; do
+  if search_ready; then break; fi
+  sleep 1
+done
+search_ready || { echo 'Isolated OpenSearch failed to start' >&2; exit 1; }
+echo 'Isolated OpenSearch is ready.'
 docker exec -d "$APP" npm run start -- -H 127.0.0.1 -p 3000
 export PCP_UI_BASE=http://127.0.0.1:3000
 export PCP_TEST_DATABASE_URL="$DATABASE_URL"
@@ -145,10 +164,15 @@ run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium and real CLI)"
 run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
-  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT
+  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT -e PCP_TEST_DATABASE_URL
 echo "Stats and Components CI passed for $GIT_COMMIT (synthetic turns and packaged CLI)"
 run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT
+for component in rules search; do
+  run_check "deploy/jenkins/${component}_browser.mjs" -e PCP_UI_SESSION -e PCP_UI_CSRF \
+    -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
+    -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT
+done
 docker exec "$APP" node deploy/jenkins/verify_runtime.js
 [[ $(admin_fingerprint pcp_test) == "$before_admin" ]] || { echo 'Settings credential changed on startup' >&2; exit 1; }
 echo 'Verified Settings credential preservation across restore, migration replay and runtime startup.'
