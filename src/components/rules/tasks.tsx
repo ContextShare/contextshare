@@ -1,9 +1,10 @@
 'use client';
 
-import { useId, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { CheckCircle2, ChevronDown, ChevronRight, FileText, Folder, RotateCw, Search, X } from 'lucide-react';
-import { taskForest, type RuleTask, type TaskNode } from '@/lib/rules/task-forest';
+import { linkedTaskPath, taskForest, type RuleTask, type TaskNode } from '@/lib/rules/task-forest';
 import { Prompt } from './prompt';
 import { useRules } from './use-rules';
 
@@ -56,6 +57,13 @@ function Branch({ node, controls, depth = 0 }: { node: TaskNode; controls: Contr
 }
 
 export function TaskRules() {
+  return <Suspense fallback={<p role="status" className={card + ' p-5'}>Loading your task tree…</p>}>
+    <TaskExplorer />
+  </Suspense>;
+}
+
+function TaskExplorer() {
+  const query = useSearchParams();
   const { state, refresh } = useRules<{ tasks: RuleTask[] }>('/api/v1/rules/tasks');
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(new Set<string>());
@@ -63,9 +71,46 @@ export function TaskRules() {
   const chosen = useRef<HTMLButtonElement | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const pane = useRef<HTMLElement>(null);
+  const tree = useRef<HTMLUListElement>(null);
+  const appliedLink = useRef<string>();
+  const reveal = useRef(false);
   const tasks = state.status === 'ready' ? state.data.tasks : undefined;
   const nodes = useMemo(() => taskForest(tasks ?? [], filter), [tasks, filter]);
   const selected = tasks?.find(task => task.id === selection?.id);
+
+  useEffect(() => {
+    const ids = query.getAll('task_id');
+    const key = JSON.stringify(ids);
+    // Refresh, closing a prompt and manual navigation must not replay a URL.
+    if (!tasks || appliedLink.current === key) return;
+    appliedLink.current = key;
+    const path = linkedTaskPath(tasks, ids);
+    if (!path) {
+      setSelection(undefined);
+      return;
+    }
+    setFilter('');
+    setCollapsed(previous => {
+      const next = new Set(previous);
+      for (const id of path) next.delete(id);
+      return next;
+    });
+    reveal.current = true;
+    setSelection(previous => ({id: path[0], attempt: (previous?.attempt ?? 0) + 1}));
+  }, [query, tasks]);
+
+  useEffect(() => {
+    if (!selection || !reveal.current) return;
+    const leaf = tree.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    if (!leaf) return;
+    reveal.current = false;
+    chosen.current = leaf;
+    leaf.scrollIntoView({block: 'nearest'});
+    if (window.matchMedia('(max-width: 1023px)').matches) {
+      pane.current?.focus({preventScroll: true});
+      pane.current?.scrollIntoView({block: 'start'});
+    }
+  }, [selection]);
 
   function back() {
     setSelection(undefined);
@@ -130,7 +175,7 @@ export function TaskRules() {
           <button type="button" className={button} onClick={() => setCollapsed(new Set(tasks.map(task => task.id)))}>Collapse all</button>
         </div>
         <div className="max-h-[48vh] overflow-y-auto border-t border-slate-200 p-2 dark:border-slate-700 lg:max-h-[65vh]">
-          {nodes.length ? <ul aria-label="Your tasks">{nodes.map(node =>
+          {nodes.length ? <ul ref={tree} aria-label="Your tasks">{nodes.map(node =>
             <Branch key={node.task.id} node={node} controls={controls} />)}</ul>
             : <p role="status" className={muted + ' p-3'}>No tasks match this filter.{' '}
               <button type="button" className="underline" onClick={() => changeFilter('')}>Clear filter</button>
