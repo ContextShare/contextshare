@@ -3,15 +3,17 @@ import { readFile, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, call, json, locked } from './instance.mjs';
 import { completedTurn, currentActivity, findThreadWriter, writerIsLive } from './local-activity.mjs';
-import { windowsActivity, windowsPrompt } from './windows-presence.mjs';
+import { windowsActivity, windowsPresenceDir, windowsPrompt } from './windows-presence.mjs';
 
 const lifecycleEvents = new Set(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']);
+const presenceDir = (cfg, platform = process.platform) => platform === 'win32' ? windowsPresenceDir(cfg) : cfg.stateDir;
 const validId = id => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '');
 
 export async function trackActivity(cfg, hook, transcriptPath, recoveredOwner, { platform = process.platform, now = Date.now } = {}) {
   const id = hook.session_id;
   if (!validId(id) || !lifecycleEvents.has(hook.hook_event_name)) return;
-  const path = join(cfg.stateDir, 'activity', `${id}.json`);
+  const dir = presenceDir(cfg, platform);
+  const path = join(dir, 'activity', `${id}.json`);
   const previous = await json(path, null);
   const prompt = hook.hook_event_name === 'UserPromptSubmit';
   const changedAt = recoveredOwner ? 0 : now();
@@ -21,7 +23,7 @@ export async function trackActivity(cfg, hook, transcriptPath, recoveredOwner, {
   const reset = previous?.windows && (hook.hook_event_name === 'SessionStart' || (prompt && !windows));
   const closing = hook.hook_event_name === 'SessionEnd' || !!reset;
   const owner = windows ? undefined : closing ? previous?.owner : recoveredOwner ?? await findThreadWriter(id) ?? previous?.owner;
-  const ack = prompt && await json(join(cfg.stateDir, 'activity-acks', `${id}.json`), null);
+  const ack = prompt && await json(join(dir, 'activity-acks', `${id}.json`), null);
   const newRun = !reset && (!previous || previous.closed || hook.hook_event_name === 'SessionStart' ||
     (prompt && (windows || owner?.fd !== previous.owner?.fd || (ack?.ended && ack.run === previous.run))));
   const run = newRun ? randomUUID() : previous.run;
@@ -41,11 +43,15 @@ export async function trackActivity(cfg, hook, transcriptPath, recoveredOwner, {
 export async function refreshActivity(cfg, id, settings, request = fetch, dependencies = {}) {
   if (!validId(id)) return;
   const confirmWriter = dependencies.writerIsLive ?? writerIsLive;
-  const path = join(cfg.stateDir, 'activity', `${id}.json`);
+  const dir = presenceDir(cfg, dependencies.platform);
+  const path = join(dir, 'activity', `${id}.json`);
+  // Share the lock and completion queue across versions while retaining
+  // delivery of pre-upgrade completion IDs. Never import their lease acks.
   return locked(join(cfg.stateDir, 'activity', `${id}.lock`), async () => {
-    const activity = await json(path, null);
+    const activity = await json(path, null) ??
+      (dir !== cfg.stateDir ? { closed: true, run: null } : null);
     if (!activity) return;
-    const sentPath = join(cfg.stateDir, 'activity-acks', `${id}.json`);
+    const sentPath = join(dir, 'activity-acks', `${id}.json`);
     const previous = await json(sentPath, null);
     const acknowledged = previous?.run === activity.run && previous.baseUrl === cfg.baseUrl && previous.instanceId === settings.instance_id;
     const completionDir = join(cfg.stateDir, 'completions', id);
@@ -93,10 +99,14 @@ export async function refreshActivity(cfg, id, settings, request = fetch, depend
   });
 }
 
-export async function refreshAllActivity(cfg, request = fetch) {
+export async function refreshAllActivity(cfg, request = fetch, dependencies = {}) {
   const settings = await json(join(cfg.stateDir, 'settings.json'), null);
   if (!settings?.config?.sync_enabled) return;
-  const names = await readdir(join(cfg.stateDir, 'activity')).catch(() => []);
-  const ids = names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
-  await Promise.allSettled(ids.map(id => refreshActivity(cfg, id, settings, request)));
+  const dirs = new Set([cfg.stateDir, presenceDir(cfg, dependencies.platform)]);
+  const ids = new Set();
+  for (const dir of dirs) {
+    const names = await readdir(join(dir, 'activity')).catch(() => []);
+    for (const name of names) if (name.endsWith('.json')) ids.add(name.slice(0, -5));
+  }
+  await Promise.allSettled([...ids].map(id => refreshActivity(cfg, id, settings, request, dependencies)));
 }

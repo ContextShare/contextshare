@@ -18,9 +18,12 @@ or context access is needed.
 
 Download the archive and `SHA256SUMS` from this release. Verify its checksum
 and extract into a new permanent directory. Use Node.js 22 or newer and
-the native Codex CLI on PATH. Run `node install.mjs` and restart Codex to
-load the new hooks. Keep the previous installation for rollback. To roll
-back, run its installer again and restart Codex.
+the native Codex CLI on PATH. Run `node install.mjs`. On Windows the installer
+can wait up to 315 seconds for a previous watcher to finish. It leaves the
+process and lock intact. Restart Codex after installation to load the hooks.
+The next prompt starts reporting activity. A prompt already in progress
+during the upgrade may stay unlit. Keep the previous installation for
+rollback. To roll back, run its installer again and restart Codex.
 
 The existing enrollment and measurement preference are preserved. Fresh
 enrollments start with measurement uploads off. Check or change this

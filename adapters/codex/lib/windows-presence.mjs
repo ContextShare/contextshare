@@ -13,7 +13,10 @@ const started = new Set(['task_started', 'turn_started']);
 const events = new Set(['token_count', 'exec_command_begin', 'exec_command_end', 'patch_apply_begin',
   'patch_apply_end', 'web_search_begin', 'web_search_end', 'mcp_tool_call_begin', 'mcp_tool_call_end']);
 const items = new Set(['function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output', 'web_search_call']);
-const stampFile = (cfg, id) => join(cfg.stateDir, 'activity-waits', id + '.json');
+// A still-running pre-0.4.14 watcher treats an ownerless prompt as a closed
+// Linux descriptor. Keep both the prompt and its ack outside its scan.
+export const windowsPresenceDir = cfg => join(cfg.stateDir, 'windows-presence');
+const stampFile = (cfg, id) => join(windowsPresenceDir(cfg), 'waits', id + '.json');
 
 export async function windowsPrompt(cfg, hook, path, at) {
   const settings = await json(join(cfg.stateDir, 'settings.json'), null);
@@ -57,7 +60,7 @@ async function turnStatus(prompt, now, waiting) {
 // Capture the original prompt once. A previous waiter cannot keep a later
 // turn alive, even when both turns share the same native and lifecycle IDs.
 export async function windowsWaitReporter(cfg, bound) {
-  const activity = await json(join(cfg.stateDir, 'activity', bound.native_id + '.json'), null);
+  const activity = await json(join(windowsPresenceDir(cfg), 'activity', bound.native_id + '.json'), null);
   const prompt = activity?.windows;
   if (!prompt || activity.closed || activity.activity !== 'working' || prompt.baseUrl !== cfg.baseUrl ||
       prompt.instanceId !== bound.instance_id || prompt.deviceId !== bound.device_id) return;

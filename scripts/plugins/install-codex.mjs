@@ -41,14 +41,26 @@ try {
     }
     throw error;
   }
-  const {load,atomic}=await import('./adapters/codex/lib/instance.mjs');
+  const {load}=await import('./adapters/codex/lib/instance.mjs');
   const cfg=await load().catch(e=>{if(e.code==='ENOENT')return null;throw e;});
-  if(cfg)await atomic(join(cfg.stateDir,'watch-version.json'),JSON.stringify(manifest.version));
+  if(cfg) {
+    const {selectWatchTarget}=await import('./adapters/codex/lib/watch-target.mjs');
+    const status=await selectWatchTarget(cfg,manifest.version,{
+      marketplaceChanged:!!changing,
+      onWait:()=>console.info('Waiting for the previous PCP watcher to exit. Restart Codex after the installation completes.'),
+    });
+    if(status!=='ready') {
+      console.error(status==='pending'
+        ? 'The previous PCP watcher has not confirmed shutdown. Wait for it to exit before restarting Codex. No process was stopped.'
+        : 'Another installation changed the requested watcher version. Check the installed version before restarting Codex.');
+      process.exitCode=1;
+    }
+  }
   const base = process.env.PCP_URL || process.env.PCP_BASE_URL || (await readFile(join(homedir(),'.config/pcp/codex.json'),'utf8').then(text=>JSON.parse(text).baseUrl).catch(()=>''));
   if (!cfg && process.env.PCP_AUTO_BIND !== '0' && (base || process.stdin.isTTY)) {
     execFileSync(process.execPath,[join(root,'adapters/codex/bin/pcp-instance.mjs'),'bind',...(base?['--base',base]:[])],{stdio:'inherit',timeout:660000});
   }
-  console.info(`Installed Codex plugin ${manifest.version}. Restart Codex so its hooks load this version. Existing enrollment and sync receipts are preserved.`);
+  if(!process.exitCode)console.info(`Installed Codex plugin ${manifest.version}. Restart Codex so its hooks load this version. Existing enrollment and sync receipts are preserved.`);
 } catch {
   console.error('Plugin installation or connection incomplete: local installer / package, Codex, or browser approval failed. Verify the release checksum and inspect the local Codex installation.');process.exitCode=1;
 }
