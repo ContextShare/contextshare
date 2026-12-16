@@ -1,0 +1,499 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { NextRequest } from 'next/server';
+import postgres from 'postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const base = process.env.PCP_TEST_DATABASE_URL;
+const target = base ? new URL(base) : undefined;
+const safe = target && /test/i.test(target.pathname) && (
+  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
+);
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const credential = (id: string) => 'pcpi_' + hash(id);
+const rank = vi.hoisted(() => vi.fn());
+vi.mock('../src/lib/session-search', () => ({ searchSessions: rank }));
+
+describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
+  const name = 'pcp_test_root_' + randomUUID().replaceAll('-', '');
+  const run = randomUUID();
+  let created = false;
+  let sql: ReturnType<typeof postgres>;
+  let browser: { sessionValue: string; csrfValue: string };
+  let context: typeof import('../src/lib/task-context');
+  let plugin: typeof import('../src/lib/plugin-auth');
+  let index: typeof import('../src/app/api/v1/agent/context/route');
+  let listing: typeof import('../src/app/api/v1/agent/context/tasks/route');
+  let detail: typeof import('../src/app/api/v1/agent/context/tasks/[id]/route');
+  let history: typeof import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
+  let search: typeof import('../src/app/api/v1/agent/context/search/route');
+  let links: typeof import('../src/app/api/v1/task-bridges/route');
+
+  beforeAll(async () => {
+    if (!safe || !target || !base) throw Error('A disposable PostgreSQL test server is required');
+    const admin = postgres(base, { max: 1 });
+    try {
+      await admin`CREATE DATABASE ${admin(name)}`;
+      created = true;
+    } finally { await admin.end(); }
+    target.pathname = '/' + name;
+    vi.stubEnv('DATABASE_URL', target.href);
+    vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+    vi.stubEnv('PCP_ADMIN_TOKEN', randomBytes(32).toString('hex'));
+    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
+    execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: process.env, stdio: 'pipe', timeout: 20_000 });
+    sql = postgres(target.href, { onnotice: () => {} });
+    await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
+      ('owner','test','1','First'),('other','test','2','Second')`;
+    browser = await (await import('../src/lib/web-session')).createWebSession('owner');
+    context = await import('../src/lib/task-context');
+    plugin = await import('../src/lib/plugin-auth');
+    index = await import('../src/app/api/v1/agent/context/route');
+    listing = await import('../src/app/api/v1/agent/context/tasks/route');
+    detail = await import('../src/app/api/v1/agent/context/tasks/[id]/route');
+    history = await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
+    search = await import('../src/app/api/v1/agent/context/search/route');
+    links = await import('../src/app/api/v1/task-bridges/route');
+  }, 30_000);
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await sql?.end();
+    if (!created || !base) return;
+    const admin = postgres(base, { max: 1 });
+    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
+    finally { await admin.end(); }
+  });
+
+  beforeEach(async () => {
+    if (!created || target?.pathname !== '/' + name) throw Error('Missing isolated test database');
+    await sql`TRUNCATE TABLE tasks, task_versions, sessions, projects, plugin_instances, task_bridges CASCADE`;
+    // The index may return obsolete or out-of-scope IDs. Never trust them.
+    rank.mockReset().mockResolvedValue({ ids: ['s-remote','s-deep','s-hidden','s-foreign'], semantic: false });
+    await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id,description) VALUES
+      ('root','Root',NULL,'owner','Root brief'),
+      ('left','Left','root','owner','Left brief'),
+      ('home','Home','left','owner','Home brief'),
+      ('sibling','Sibling','left','owner','Excluded brief'),
+      ('child','Below home','home','owner','Excluded brief'),
+      ('right','Right','root','owner','Excluded brief'),
+      ('cousin','Cousin','right','owner','Excluded brief'),
+      ('deep','Deep','cousin','owner','Excluded brief'),
+      ('private','Private','right','owner','Excluded brief'),
+      ('hidden','Hidden','private','owner','Excluded brief'),
+      ('pinned','Independent policy','root','owner','Excluded brief'),
+      ('foreign','Foreign branch','root','other','Excluded brief'),
+      ('gap','Behind foreign branch','foreign','owner','Excluded brief'),
+      ('outside','Another root',NULL,'owner','Excluded brief'),
+      ('remote','Remote task','outside','owner','Excluded brief'),
+      ('remote-child','Remote child','remote','owner','Excluded brief'),
+      ('third','Third root',NULL,'owner','Excluded brief')`;
+    await sql`INSERT INTO task_published_briefs(task_id,revision,publisher,body)
+      VALUES ('deep',1,'owner','{"goal":"Other assignment"}'),('remote',1,'owner','{"goal":"Other assignment"}')`;
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('private','owner',false,'[]'),('pinned','owner',true,'["reader"]')`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,context_summary)
+      SELECT 's-'||id, 'Session '||id, id, owner_user_id,
+        CASE WHEN id IN ('deep','remote','child','cousin') THEN 'Hidden summary' END FROM tasks`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,archived,class) VALUES
+      ('archived','Archive','deep','owner',true,'trusted'),('group','Group','deep','owner',false,'group'),
+      ('other-user','Foreign','deep','other',false,'trusted'),('import','Import','deep',NULL,false,'trusted'),
+      ('remote-group','Group','remote','owner',false,'group'),('remote-archive','Archive','remote','owner',true,'trusted'),
+      ('scoped','Scoped device','home','owner',false,'trusted')`;
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT s.id||'-'||m.n, s.id, m.n,m.role,m.content,now()
+      FROM sessions s CROSS JOIN (VALUES (1,'system','Private system prompt'),(2,'user','Needle in a conversation'),
+        (3,'tool','Private tool output'),(4,'assistant','Documented answer'),(5,'correction','Visible correction')) m(n,role,content)
+      WHERE s.id IN ('s-deep','s-remote','s-remote-child','s-third','s-hidden')`;
+    const config = sql.json({ schema_version:1, sync_enabled:true, poll_seconds:30 });
+    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type,scope_session_id)
+      VALUES ('reader','owner','work','Reader',${hash(credential('reader'))},${config},now()+interval '1 day','plugin',NULL),
+        ('manual','owner','manual','Manual',${hash(credential('manual'))},${config},now()+interval '1 day','manual','scoped')`;
+    await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
+      SELECT 'reader',id,'upload' FROM sessions WHERE id IN ('s-home','s-child','s-root','s-remote','s-cousin')`;
+    await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+      SELECT id,${run},CASE WHEN id='scoped' THEN 'plugin:manual' ELSE 'plugin:reader' END,now()+interval '5 minutes'
+      FROM sessions WHERE id IN ('s-home','s-child','s-root','s-remote','s-cousin','scoped')`;
+  });
+
+  function request(token: string, query = '') {
+    return new NextRequest('https://pcp.test/api/v1/agent/context' + query, { headers: { authorization: 'Bearer ' + token } });
+  }
+  async function issue(home = 's-home') {
+    const actor = await plugin.authenticatePlugin(request(credential(home === 'scoped' ? 'manual' : 'reader')));
+    return context.mintContextGrant(actor!, home, run);
+  }
+  async function token(home?: string) {
+    const grant = await issue(home);
+    if (!grant.enabled) throw Error('Expected an active context grant');
+    return grant.access_token;
+  }
+  async function read(reply: Promise<Response>) {
+    const response = await reply;
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    return response.json();
+  }
+  const page = (bearer: string, id: string, query = '') => history.GET(request(bearer, query), { params: { id } });
+  const list = (bearer: string, level: string, offset = 0) => listing.GET(request(bearer,'/tasks?level='+level+'&offset='+offset));
+  const task = (bearer: string, id: string, offset = 0) => detail.GET(request(bearer,'/tasks/'+id+'?offset='+offset),{params:{id}});
+  const find = (bearer: string, q: string) => search.GET(request(bearer, '?q=' + encodeURIComponent(q)));
+  async function bridge(body: object) {
+    const result = await links.POST(new NextRequest('https://pcp.test/api/v1/task-bridges', {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: '__Host-pcp_session=' + browser.sessionValue,
+        'x-pcp-csrf': browser.csrfValue }, body: JSON.stringify(body),
+    }));
+    expect(result.status).toBe(200);
+    return (await result.json()).bridge;
+  }
+  async function pair(reader_task_id: string, source_task_id: string) {
+    const id = randomUUID();
+    await bridge({ action:'request', id, reader_task_id, source_task_id });
+    await bridge({ action:'approve', id, revision:1 });
+    return id;
+  }
+
+  it('keeps L1 narrow, lists immediate L2 peers and exact approved shortcuts, including empty tasks', async () => {
+    await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES ('empty','No sessions','left','owner')`;
+    await pair('home','remote');
+    await pair('remote','third');
+    const access = await token();
+    const minimal = await read(index.GET(request(access,'?level=L1')));
+    expect(minimal.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['home']);
+    expect(minimal.sources.map((s:{id:string})=>s.id).sort()).toEqual(['s-home','scoped']);
+    expect(JSON.stringify(minimal)).not.toMatch(/Root brief|Left brief|Sibling|s-remote|Hidden summary/);
+    const peers = await read(list(access,'L2'));
+    expect(peers).toEqual({level:'L2',home_session_id:'s-home',task_id:'home',next_offset:null,tasks:[
+      {id:'empty',title:'No sessions',relation:'sibling',session_count:0},
+      {id:'left',title:'Left',relation:'parent',session_count:1},
+      {id:'remote',title:'Remote task',relation:'bridge',session_count:1},
+      {id:'sibling',title:'Sibling',relation:'sibling',session_count:1},
+    ]});
+    expect((await read(task(access,'empty'))).sessions).toEqual([]);
+    expect((await read(list(await token('s-root'),'L2'))).tasks).toEqual([]);
+    expect((await read(list(await token('s-child'),'L2'))).tasks).toEqual([
+      {id:'home',title:'Home',relation:'parent',session_count:2},
+    ]);
+    const tree = await read(list(access,'L3'));
+    expect(tree.tasks.map((t:{id:string})=>t.id).sort()).toEqual(
+      ['child','cousin','deep','empty','left','pinned','right','root','sibling']);
+    expect(tree.tasks.every((t:{relation:string})=>t.relation==='tree')).toBe(true);
+    for (const query of ['','?level=L1','?level=L2&level=L3','?level=L2&offset=-1','?level=L3&offset=1.5']) {
+      expect((await listing.GET(request(access,'/tasks'+query))).status).toBe(400);
+    }
+    expect((await task(access,'remote',-1)).status).toBe(400);
+  });
+
+  it('unions owned project membership across roots without disclosing unrelated or inaccessible tags', async () => {
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,archived) VALUES
+      ('a','a','A','owner',false),('b','b','B','owner',false),
+      ('unowned','x','X','other',false),('archived','z','Z','owner',true)`;
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES
+      ('home','a'),('deep','a'),('remote','a'),('third','b'),('remote','b'),
+      ('home','unowned'),('remote-child','unowned'),('home','archived'),('remote-child','archived'),
+      ('private','a')`;
+    await sql`UPDATE sessions SET project_id='b' WHERE id='s-home'`;
+    await sql`UPDATE sessions SET project_id='a' WHERE id IN ('s-outside','s-remote','s-foreign','s-hidden')`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,project_id,archived,class,mode) VALUES
+      ('bad1','Private','remote-child','owner','a',true,'trusted','wild'),
+      ('bad2','Private','remote-child','owner','a',false,'group','wild'),
+      ('bad3','Private','remote-child','other','a',false,'trusted','wild'),
+      ('bad4','Private','remote-child','owner','a',false,'trusted','locked')`;
+    const access = await token();
+    const result = await read(list(access,'L3'));
+    const ids = result.tasks.map((row:{id:string})=>row.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(result.tasks.filter((row:{relation:string})=>row.relation==='project')).toEqual([
+      {id:'outside',title:'Another root',relation:'project',session_count:1},
+      {id:'remote',title:'Remote task',relation:'project',session_count:1},
+      {id:'third',title:'Third root',relation:'project',session_count:1},
+    ]);
+    expect(result.tasks).toContainEqual({id:'deep',title:'Deep',relation:'tree',session_count:1});
+    expect(JSON.stringify(result)).not.toMatch(/Excluded brief|Hidden summary|Other assignment|Needle|remote-child|foreign|private/);
+    expect((await page(access,'s-remote')).status).toBe(404);
+    await sql`DELETE FROM task_projects WHERE task_id='home'`;
+    const refreshed = await read(list(access,'L3'));
+    expect(refreshed.tasks.map((t:{id:string})=>t.id)).not.toContain('outside');
+    expect(refreshed.tasks.map((t:{id:string})=>t.id)).toContain('third');
+  });
+
+  it('paginates task discovery and preserves exact IDs for tasks without sessions', async () => {
+    await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id)
+      SELECT 'peer-'||n,repeat('é',200),'left','owner' FROM generate_series(1,53) n`;
+    const access = await token();
+    const first = await read(list(access,'L2'));
+    expect(first.tasks).toHaveLength(50);
+    expect(first.next_offset).toBe(50);
+    const second = await read(list(access,'L2',first.next_offset));
+    expect(second.next_offset).toBeNull();
+    const all = [...first.tasks,...second.tasks];
+    expect(new Set(all.map(t=>t.id)).size).toBe(55);
+    expect(all.filter(t=>t.session_count===0 && t.title.length===180)).toHaveLength(53);
+  });
+
+  it('reads an eligible known task from another root on demand and logs sizes without its text', async () => {
+    await sql`UPDATE tasks SET description='Current task description' WHERE id='remote'`;
+    await sql`INSERT INTO task_versions(id,task_id,action,actor,after_snapshot_json)
+      VALUES ('prior','remote','task.created','former-user',
+        '{"owner_user_id":"other","title":"Former owner","description":"Private revision"}')`;
+    await sql`INSERT INTO sync_receipts(session_id,source_key,provider,state,last_error)
+      VALUES ('s-remote','private-key','test','queued','Internal details')`;
+    const access = await token();
+    const result = await read(task(access,'remote'));
+    expect(result).toMatchObject({home_session_id:'s-home',home_task_id:'home',task_id:'remote',
+      task:{id:'remote',title:'Remote task',description:'Current task description',description_truncated:false},
+      sessions:[{id:'s-remote',sync_state:'queued',confirmed_at:null,recent_truncated:true,
+        history_url:'/api/v1/agent/context/sources/s-remote/messages?task_id=remote'}],next_offset:null});
+    expect(result.task.revisions.map((v:{description:string})=>v.description))
+      .toEqual(['Current task description','Excluded brief']);
+    expect(result.sessions[0].recent.map((m:{role:string})=>m.role)).toEqual(['assistant','correction']);
+    expect(JSON.stringify(result)).not.toMatch(/Private|Former owner|Hidden summary|Other assignment|private-key|Internal details|rules|actor|snapshot_json/);
+    const direct = await read(page(access,'s-remote','?task_id=remote&limit=1'));
+    expect(direct.source.relation).toBe('direct');
+    expect(direct.next_after).toBe(2);
+    const older = await read(page(access,'s-remote','?task_id=remote&snapshot='+direct.snapshot+'&after='+direct.next_after));
+    expect(older.messages.map((m:{role:string})=>m.role)).toEqual(['assistant','correction']);
+    expect((await page(access,'s-remote')).status).toBe(404);
+    expect((await page(access,'s-remote','?task_id=outside')).status).toBe(404);
+    expect((await page(access,'s-remote','?task_id=remote&task_id=outside')).status).toBe(400);
+    expect((await page(access,'s-remote','?task_id=')).status).toBe(404);
+    const measurements = await sql`SELECT details_json FROM events WHERE session_id='s-home' AND action='context.usage'`;
+    expect(measurements).toHaveLength(3);
+    expect(measurements.map(row=>row.details_json)).toContainEqual(expect.objectContaining({
+      kind:'detail',level:'direct',task_id:'home',bytes:Buffer.byteLength(JSON.stringify(result)),
+    }));
+    expect(JSON.stringify(measurements)).not.toMatch(/s-remote|Remote task|Current task description|Needle|Documented/);
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('outside','owner',true,'["different"]')`;
+    expect((await task(access,'remote')).status).toBe(404);
+    expect((await page(access,'s-remote','?task_id=remote&snapshot='+direct.snapshot)).status).toBe(404);
+  });
+
+  it('checks both policies and source ownership even for known IDs', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,mode)
+      VALUES ('locked','Locked','remote','owner','locked')`;
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('left','owner',true,'["reader","manual"]'),('remote','owner',true,'["manual"]')`;
+    const access = await token();
+    for (const id of ['private','hidden','foreign','gap','unknown','remote','remote-child']) {
+      expect((await task(access,id)).status).toBe(404);
+    }
+    expect((await task(access,'pinned')).status).toBe(200);
+    expect((await page(access,'s-remote','?task_id=remote')).status).toBe(404);
+    await sql`UPDATE task_context_policies SET instance_ids='["reader","manual"]',revision=revision+1 WHERE task_id='remote'`;
+    expect((await read(task(access,'remote'))).sessions.map((s:{id:string})=>s.id)).toEqual(['s-remote']);
+    for (const [id,taskId] of [['remote-group','remote'],['remote-archive','remote'],['locked','remote'],
+        ['other-user','deep'],['import','deep'],['s-foreign','foreign'],['s-gap','gap'],['s-hidden','hidden']]) {
+      expect((await page(access,id,'?task_id='+taskId)).status).toBe(404);
+    }
+    const scoped = await token('scoped');
+    expect((await list(scoped,'L2')).status).toBe(403);
+    expect((await list(scoped,'L3')).status).toBe(403);
+    expect((await task(scoped,'remote')).status).toBe(403);
+    expect((await page(scoped,'s-remote','?task_id=remote')).status).toBe(403);
+    await sql`UPDATE task_context_policies SET enabled=false,revision=revision+1 WHERE task_id='left'`;
+    expect((await task(access,'remote')).status).toBe(403);
+    expect(await issue()).toEqual({enabled:false});
+  });
+
+  it('keeps direct transcripts conversation-only when another read shares their frozen snapshot', async () => {
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT 'legacy-'||ordinal,'s-left',ordinal,role,content,observed_at FROM messages WHERE session_id='s-remote'`;
+    for (const directFirst of [true,false]) {
+      const access = await token();
+      const direct = '?task_id=left';
+      const first = await read(page(access,'s-left',directFirst ? direct : ''));
+      const second = await read(page(access,'s-left',(directFirst ? '?' : direct+'&')+'snapshot='+first.snapshot));
+      expect(second.snapshot).toBe(first.snapshot);
+      expect((directFirst ? first : second).messages.map((m:{role:string})=>m.role)).toEqual(['user','assistant','correction']);
+      expect((directFirst ? second : first).messages.map((m:{role:string})=>m.role))
+        .toEqual(['system','user','tool','assistant','correction']);
+    }
+  });
+
+  it('bounds UTF-8 task history and resumes every session after shortening a full page', async () => {
+    for (let i=0; i<5; i++) await sql`UPDATE tasks SET description=repeat(chr(1),5000)||${i}::text WHERE id='third'`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
+      SELECT 'item-'||n,repeat('👍',250),'third','owner' FROM generate_series(1,12) n`;
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT id||n,id,n,'assistant',repeat(chr(1),1024),now() FROM sessions CROSS JOIN generate_series(1,3) n
+      WHERE task_id='third' AND id LIKE 'item-%'`;
+    const access = await token();
+    let offset = 0;
+    const seen = new Set<string>();
+    for (;;) {
+      const result = await read(task(access,'third',offset));
+      expect(Buffer.byteLength(JSON.stringify(result),'utf8')).toBeLessThanOrEqual(64*1024);
+      expect(result.task).toMatchObject({description_truncated:true,revisions_truncated:true});
+      expect(result.task.revisions).toHaveLength(4);
+      expect(result.sessions.length).toBeGreaterThan(0);
+      if (!offset) expect(result.sessions.length).toBeLessThan(10);
+      for (const session of result.sessions) {
+        expect(seen.has(session.id)).toBe(false);
+        seen.add(session.id);
+        if (session.id.startsWith('item-')) {
+          expect(session).toMatchObject({title_truncated:true,recent_truncated:true});
+          expect(session.recent[0].truncated).toBe(true);
+        }
+      }
+      if (result.next_offset===null) break;
+      expect(result.next_offset).toBe(seen.size);
+      offset=result.next_offset;
+    }
+    expect(seen.size).toBe(13);
+  });
+
+  it('keeps automatic briefs on the home path while allowing children, cousins and deeper history', async () => {
+    const access = await token();
+    const manifest = await read(index.GET(request(access)));
+    expect(manifest.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['root','left','home']);
+    expect(manifest.briefs.map((b:{description:string})=>b.description)).toEqual(['Root brief','Left brief','Home brief']);
+    expect(manifest.siblings.map((t:{id:string})=>t.id)).toEqual(['sibling']);
+    expect(manifest.sources.map((s:{id:string})=>s.id).sort()).toEqual([
+      's-child','s-cousin','s-deep','s-home','s-left','s-right','s-root','s-sibling','scoped',
+    ].sort());
+    expect(JSON.stringify(manifest)).not.toMatch(/Excluded brief|Hidden summary|Other assignment|Needle|Remote task/);
+    expect(manifest.sources).toContainEqual(expect.objectContaining({ id:'s-deep', relation:'tree' }));
+    expect(manifest.sources).toContainEqual(expect.objectContaining({ id:'s-sibling', relation:'sibling' }));
+    const first = await read(page(access,'s-deep','?limit=1'));
+    expect(first.next_after).toBe(2);
+    expect(first.messages[0].content).toBe('Needle in a conversation');
+    const next = await read(page(access,'s-deep','?after=2&snapshot='+first.snapshot));
+    expect(next.messages.map((m:{role:string})=>m.role)).toEqual(['assistant','correction']);
+    expect((await read(find(access,'needle'))).matches).toEqual([expect.objectContaining({session_id:'s-deep'})]);
+    expect(rank.mock.calls[0][1].sort()).toEqual(['s-home','s-left','s-root','s-sibling','scoped'].sort());
+    for (const q of ['Private','Hidden summary','Other assignment','%']) expect((await read(find(access,q))).matches).toEqual([]);
+    for (const id of ['archived','group','other-user','import','s-gap','s-private','s-hidden','s-pinned','s-remote','s-foreign']) {
+      expect((await page(access,id)).status).toBe(404);
+    }
+    expect((await page(await token('s-root'),'s-deep')).status).toBe(200);
+    expect((await page(await token('s-cousin'),'s-home')).status).toBe(200);
+  });
+
+  it('pages every eligible source and keeps history snapshots private to the latest grant', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
+      SELECT 'page-'||n,'Page '||n,'deep','owner' FROM generate_series(1,55) n`;
+    const access = await token();
+    const first = await read(index.GET(request(access)));
+    expect(first.sources).toHaveLength(50);
+    expect(first.next_offset).toBe(50);
+    const next = await read(index.GET(request(access,'?offset=50')));
+    expect(next.next_offset).toBeNull();
+    expect(new Set([...first.sources,...next.sources].map(s=>s.id)).size).toBe(64);
+    const { snapshot } = await read(page(access,'s-deep'));
+    const grants = await Promise.all([token(),token()]);
+    const status = await Promise.all(grants.map(t=>index.GET(request(t)).then(r=>r.status)));
+    expect(status.slice().sort()).toEqual([200,401]);
+    expect((await page(access,'s-deep')).status).toBe(401);
+    expect((await page(grants[status.indexOf(200)],'s-deep','?snapshot='+snapshot)).status).toBe(400);
+    expect(await sql`SELECT 1 FROM context_history_snapshots WHERE grant_hash=${hash(access)}`).toHaveLength(0);
+  });
+
+  it('rejects stale grants after adding a boundary and cannot restore them by removing it', async () => {
+    const before = await token();
+    await read(page(before,'s-deep'));
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('right','owner',true,'["reader"]')`;
+    expect((await page(before,'s-deep')).status).toBe(403);
+    const restricted = await token();
+    expect((await page(restricted,'s-deep')).status).toBe(404);
+    const inner = await token('s-cousin');
+    expect((await page(inner,'s-deep')).status).toBe(200);
+    expect((await page(inner,'s-home')).status).toBe(404);
+    const manifest = await read(index.GET(request(inner)));
+    expect(manifest.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['right','cousin']);
+    await sql`DELETE FROM task_context_policies WHERE task_id='right'`;
+    expect((await page(before,'s-deep')).status).toBe(401);
+    expect((await page(restricted,'s-deep')).status).toBe(403);
+    expect((await page(await token(),'s-deep')).status).toBe(200);
+  });
+
+  it('preserves scoped permissions and cuts off transferred policies, cycles and excessively deep branches', async () => {
+    expect(await issue('scoped')).toEqual({enabled:false});
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('root','owner',true,'["manual","reader"]')`;
+    const local = await token('scoped');
+    expect((await page(local,'s-sibling')).status).toBe(200);
+    for (const id of ['s-child','s-cousin','s-deep','s-remote']) expect((await page(local,id)).status).toBe(404);
+    await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id)
+      SELECT 'd-'||n,'Depth '||n,CASE WHEN n=1 THEN 'root' ELSE 'd-'||(n-1) END,'owner'
+      FROM generate_series(1,32) n`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES
+      ('at-limit','Allowed','d-31','owner'),('too-far','Too deep','d-32','owner')`;
+    const account = await token();
+    expect((await page(account,'at-limit')).status).toBe(200);
+    expect((await page(account,'too-far')).status).toBe(404);
+    await sql`UPDATE task_context_policies SET owner_user_id='other' WHERE task_id='root'`;
+    expect(await issue()).toEqual({enabled:false});
+    await sql`DELETE FROM task_context_policies WHERE task_id='root'`;
+    await sql`UPDATE tasks SET parent_id='home' WHERE id='root'`;
+    expect(await issue()).toEqual({enabled:false});
+  });
+
+  it('invalidates a historical child continuation after its source moves to another root', async () => {
+    await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES ('s-home','s-left','left','owner','win32')`;
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled) VALUES ('home','owner',false)`;
+    const access = await token();
+    const selected = await read(index.GET(request(access)));
+    expect(selected.continuation.source_id).toBe('s-left');
+    expect(selected.sources.map((s:{id:string})=>s.id)).toEqual(['s-left']);
+    expect((await list(access,'L2')).status).toBe(403);
+    expect((await task(access,'remote')).status).toBe(403);
+    expect((await page(access,'s-left','?task_id=left')).status).toBe(403);
+    await sql`UPDATE sessions SET task_id='outside' WHERE id='s-left'`;
+    expect((await page(access,'s-left')).status).toBe(401);
+    expect(await issue()).toEqual({enabled:false});
+    await sql`DELETE FROM task_context_policies WHERE task_id='home'`;
+    const fresh = await token();
+    expect((await read(index.GET(request(fresh)))).continuation).toBeUndefined();
+    expect((await page(fresh,'s-left')).status).toBe(404);
+  });
+
+  it('requires the exact approved pair for implicit cross-root reads and rechecks permission after search', async () => {
+    const access = await token();
+    const id = randomUUID();
+    const pending = await bridge({ action:'request', id, reader_task_id:'home', source_task_id:'remote' });
+    expect(pending.state).toBe('pending');
+    expect((await page(access,'s-remote')).status).toBe(404);
+    expect((await read(find(access,'needle'))).matches.map((s:{session_id:string})=>s.session_id)).toEqual(['s-deep']);
+    await bridge({ action:'approve', id, revision:1 });
+    expect((await page(access,'s-remote')).status).toBe(403);
+    await pair('remote','third');
+    const approved = await token();
+    const active = await read(index.GET(request(approved)));
+    expect(active.sources).toContainEqual(expect.objectContaining({id:'s-remote',task_id:'remote',relation:'bridge'}));
+    expect(JSON.stringify(active)).not.toMatch(/Remote task|Excluded brief|Hidden summary|Other assignment|s-outside|Needle/);
+    expect(active.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['root','left','home']);
+    const remote = await read(page(approved,'s-remote'));
+    expect(remote.messages.map((m:{role:string})=>m.role)).toEqual(['user','assistant','correction']);
+    for (const id of ['s-outside','s-remote-child','remote-group','remote-archive','s-third']) {
+      expect((await page(approved,id)).status).toBe(404);
+    }
+    expect((await page(await token('s-child'),'s-remote')).status).toBe(404);
+    expect((await page(await token('s-remote'),'s-home')).status).toBe(404);
+    const matches = await read(find(approved,'needle'));
+    expect(matches.matches.map((s:{session_id:string})=>s.session_id).sort()).toEqual(['s-deep','s-remote']);
+    expect((await read(find(approved,'Private system prompt'))).matches).toHaveLength(0);
+    rank.mockImplementationOnce(async () => {
+      await bridge({ action:'revoke', id, revision:2 });
+      return { ids:['s-remote'], semantic:false };
+    });
+    expect((await find(approved,'needle')).status).toBe(401);
+    expect((await page(approved,'s-remote','?snapshot='+remote.snapshot)).status).toBe(401);
+    expect((await page(await token(),'s-remote')).status).toBe(404);
+  });
+
+  it('never uses an approved link to override source device policy or a scoped connection', async () => {
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('remote','owner',true,'["different"]'), ('home','owner',true,'["reader","manual"]')`;
+    await pair('home','remote');
+    expect((await page(await token(),'s-remote')).status).toBe(404);
+    await sql`UPDATE task_context_policies SET instance_ids='["reader","manual"]',revision=revision+1 WHERE task_id='remote'`;
+    expect((await page(await token(),'s-remote')).status).toBe(404);
+    await pair('home','remote');
+    expect((await page(await token(),'s-remote')).status).toBe(200);
+    expect((await page(await token('scoped'),'s-remote')).status).toBe(404);
+  });
+});

@@ -1,0 +1,244 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import postgres from 'postgres';
+
+// Run from the verified release archive in the job-private Chromium container.
+// The existing synthetic reviewer is the only account with Rules delivery on.
+const host = 'http://127.0.0.1:3000';
+const {PCP_TEST_DATABASE_URL:database, PCP_UI_BASE, GIT_COMMIT, PCP_UI_SESSION, PCP_UI_CSRF} = process.env;
+const api = part => host+'/api/v1/'+part;
+const hash = value => createHash('sha256').update(value).digest('hex');
+const tag = randomUUID(), native = randomUUID(), runId = randomUUID(), requestId = randomUUID();
+const id = label => 'tsk_levels_'+tag+'_'+label;
+const [parent,home,sibling,child,linked,projectPeer,known] =
+  ['parent','home','sibling','child','linked','project','known'].map(id);
+const project = 'levels-'+tag, repository = 'git:example.test/owner/'+project;
+const rule = 'Use the synthetic project convention '+tag+'.';
+const [reader,source] = [randomUUID(),randomUUID()].map(i=>'ses_'+i);
+const deviceId = 'ci-levels-'+tag.slice(0,8), instanceId = 'levels-'+tag, externalKey = deviceId+':codex:'+native;
+const token = 'pcpi_'+randomBytes(32).toString('hex');
+const stateDir = '/tmp/context-levels-'+tag;
+const configFile = stateDir+'/instance.json';
+const cfg = {baseUrl:host,token,stateDir,configFile,deviceId,instanceId};
+let phase = 'isolated runtime and packaged plugin';
+
+async function seed(sql) {
+  await sql.begin(async tx => {
+    await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
+      VALUES (${project},${repository},'Context levels',${tx.json([repository.slice(4)])},'reviewer')`;
+    await tx`INSERT INTO tasks(id,title,parent_id,owner_user_id,description) VALUES
+      (${parent},'Parent',NULL,'reviewer','Private parent description'),
+      (${home},'Current task',${parent},'reviewer','Home task description'),
+      (${sibling},'Sibling',${parent},'reviewer','Private sibling description'),
+      (${child},'Child',${home},'reviewer',NULL),
+      (${linked},'Other root',NULL,'reviewer','Private linked description'),
+      (${projectPeer},'Shared project',NULL,'reviewer','Private project description'),
+      (${known},'Known task',NULL,'reviewer','Direct task description')`;
+    await tx`INSERT INTO task_projects(task_id,project_id,is_primary)
+      VALUES (${home},${project},true),(${projectPeer},${project},true)`;
+    const node = randomUUID();
+    await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+      VALUES (${node},'reviewer',${project},${repository},'addition')`;
+    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${hash(rule)},${rule})`;
+    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
+      VALUES ('reviewer',${node},1,'Context levels','published',${hash(rule)},'[]','Isolated CI rule')`;
+    await tx`INSERT INTO sessions(id,title,task_id,project_id,owner_user_id,class,agent_name,device_id,external_key)
+      VALUES (${reader},'Home session',${home},${project},'reviewer','trusted','codex',${deviceId},${externalKey}),
+        (${source},'Direct session',${known},NULL,'reviewer','trusted',NULL,NULL,NULL)`;
+    await tx`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT gen_random_uuid()::text,${source},n,
+        CASE n WHEN 1 THEN 'system' WHEN 2 THEN 'tool' WHEN 23 THEN 'correction' ELSE 'user' END,
+        CASE WHEN n<3 THEN 'Private tool metadata' ELSE 'Direct message '||n||' '||repeat('x',2100) END,now()
+      FROM generate_series(1,23) AS series(n)`;
+    await tx`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type)
+      VALUES (${instanceId},'reviewer',${deviceId},'Isolated plugin',${hash(token)},
+        '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '15 minutes','plugin')`;
+    await tx`INSERT INTO connection_sessions(instance_id,session_id,purpose,local_key)
+      VALUES (${instanceId},${reader},'upload',${externalKey})`;
+    await tx`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+      VALUES (${reader},${runId},${'plugin:'+instanceId},now()+interval '15 minutes')`;
+  });
+}
+
+async function writeState() {
+  await mkdir(stateDir+'/lifecycle',{recursive:true,mode:0o700});
+  const write = (name,data) => writeFile(stateDir+'/'+name,JSON.stringify(data),{mode:0o600});
+  await write('instance.json',{baseUrl:host,token,stateDir});
+  await write('settings.json',{instance_id:instanceId,device_id:deviceId,config:{sync_enabled:true}});
+  await write('lifecycle/'+native+'.json',{baseUrl:host,instanceId,remoteId:reader,taskId:home,runId,externalKey,status:'active'});
+}
+
+async function bridge(action,fields) {
+  const response = await fetch(api('task-bridges'),{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
+    headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION,'x-pcp-csrf':PCP_UI_CSRF,'content-type':'application/json'},
+    body:JSON.stringify({id:requestId,action,...fields})});
+  assert.equal(response.status,200);
+  return (await response.json()).bridge;
+}
+
+async function usage() {
+  const response = await fetch(api('stats/context-usage?session_id='+reader),{redirect:'error',signal:AbortSignal.timeout(10000),
+    headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION}});
+  assert.equal(response.status,200);
+  const text = await response.text();
+  assert.doesNotMatch(text,/Private|Direct message|Home session|pcpc_|pcpi_/);
+  assert.ok(!text.includes(source) && !text.includes(known));
+  return JSON.parse(text);
+}
+
+function cli(args,denied=false) {
+  const child = spawnSync(process.execPath,['adapters/codex/bin/pcp-context.mjs',native,...args],{
+    timeout:20000,encoding:'utf8',stdio:['ignore','pipe','pipe'],
+    env:{HOME:'/tmp',PATH:process.env.PATH,PCP_INSTANCE_CONFIG:configFile,CODEX_THREAD_ID:native},
+  });
+  assert.equal(child.status,denied ? 1 : 0);
+  if (denied) {
+    assert.equal(child.stdout,'');
+    assert.match(child.stderr,/Unable to read this source/);
+    return;
+  }
+  assert.doesNotMatch(child.stdout,/Private tool metadata|pcpc_|pcpi_/);
+  return JSON.parse(child.stdout);
+}
+
+async function verify() {
+  const {refreshContext,hookContext} = await import(pathToFileURL(resolve('adapters/codex/lib/context.mjs')));
+  const headers = [];
+  async function request(url,options) {
+    assert.equal(new URL(url).origin,host);
+    if (url===api('agent/context')) {
+      const h = new Headers(options.headers);
+      headers.push(['x-pcp-context-level','x-pcp-l1-revision','x-pcp-rules-revision'].map(key=>h.get(key)));
+    }
+    return fetch(url,options);
+  }
+  phase = 'approved one-way L2 shortcut';
+  assert.equal((await bridge('request',{reader_task_id:home,source_task_id:linked})).state,'pending');
+  assert.equal((await bridge('approve',{revision:1})).state,'approved');
+
+  phase = 'automatic L1 home-only delivery and published Rules';
+  const first = await refreshContext(cfg,native,request);
+  assert.equal(first.level,'L1');
+  assert.equal(first.unchanged,false);
+  assert.equal(first.rules_unchanged,false);
+  assert.equal(first.rules?.status,'ready');
+  assert.ok(first.rules.text.includes(rule));
+  assert.deepEqual(first.briefs.map(x=>x.task_id),[home]);
+  assert.deepEqual(first.sources.map(x=>x.id),[reader]);
+  assert.deepEqual(first.siblings,[]);
+  const message = hookContext('SessionStart',native,first).hookSpecificOutput.additionalContext;
+  assert.ok(message.includes(rule) && message.includes('Home task description'));
+  assert.doesNotMatch(message,/Private|Direct message|Direct task description/);
+  assert.deepEqual(headers,[['L1',null,null]]);
+
+  phase = 'same run, unchanged revisions and zero repeated injection';
+  const before = await usage();
+  assert.equal(before.requests,1);
+  const next = await refreshContext(cfg,native,request);
+  assert.deepEqual(headers[1],['L1',first.revision,first.rules_revision]);
+  assert.equal(next.unchanged,true);
+  assert.equal(next.rules_unchanged,true);
+  assert.equal(next.rules,undefined);
+  for (const key of ['briefs','history','siblings','sources']) assert.deepEqual(next[key],[]);
+  assert.equal(hookContext('UserPromptSubmit',native,next),undefined);
+  assert.deepEqual(await usage(),before);
+
+  phase = 'explicit L1 lookup and compact L2 and L3 discovery';
+  const explicit = cli(['--level','L1']);
+  assert.equal(explicit.level,'L1');
+  assert.deepEqual(explicit.briefs.map(x=>x.task_id),[home]);
+  const near = cli(['--level','L2']), tree = cli(['--level','L3']);
+  for (const [result,level] of [[near,'L2'],[tree,'L3']]) {
+    assert.equal(result.level,level);
+    assert.equal(result.task_id,home);
+    assert.equal(result.home_session_id,reader);
+    assert.equal(result.next_offset,null);
+    for (const task of result.tasks) assert.deepEqual(Object.keys(task).sort(),['id','relation','session_count','title']);
+    assert.doesNotMatch(JSON.stringify(result),/description|Direct message|Direct session|Private/);
+  }
+  const relations = data => Object.fromEntries(data.tasks.map(t=>[t.id,t.relation]));
+  assert.deepEqual(relations(near),{[parent]:'parent',[sibling]:'sibling',[linked]:'bridge'});
+  assert.deepEqual(relations(tree),{[parent]:'tree',[sibling]:'tree',[child]:'tree',[projectPeer]:'project'});
+  assert.deepEqual(cli(['--level','L2','--offset','1']).tasks,near.tasks.slice(1));
+
+  phase = 'explicit eligible task outside all discovery lists';
+  const detail = cli(['--task',known,'--offset','0']);
+  assert.equal(detail.task_id,known);
+  assert.equal(detail.home_task_id,home);
+  assert.equal(detail.task.description,'Direct task description');
+  assert.deepEqual(detail.sessions.map(s=>s.id),[source]);
+  assert.deepEqual(detail.sessions[0].recent.map(turn=>turn.ordinal),[22,23]);
+  assert.equal(detail.sessions[0].recent_truncated,true);
+  assert.ok(detail.sessions[0].recent.every(turn=>turn.truncated && turn.content.length===768));
+  assert.ok(detail.sessions[0].history_url.endsWith('?task_id='+known));
+  assert.ok(!JSON.stringify(detail).includes(rule));
+
+  phase = 'task and source must match, then paged direct conversation';
+  cli([source,'--task',sibling],true);
+  const page = cli([source,'--task',known]);
+  assert.equal(page.source.relation,'direct');
+  assert.equal(page.source.session_id,source);
+  assert.equal(page.source.task_id,known);
+  assert.equal(page.messages.length,20);
+  assert.equal(page.messages[0].ordinal,3);
+  assert.equal(page.next_after,22);
+  const tail = cli([source,String(page.next_after),page.snapshot,'--task',known]);
+  assert.equal(tail.snapshot,page.snapshot);
+  assert.equal(tail.next_after,null);
+  assert.deepEqual(tail.messages.map(m=>m.role),['correction']);
+
+  phase = 'PCP core usage evidence for packaged reads';
+  const measured = await usage();
+  assert.equal(measured.status,'warning');
+  assert.ok(measured.reasons.includes('breadth'));
+  assert.ok(measured.other_task_bytes>32768 && measured.other_session_bytes>32768);
+  assert.equal(measured.other_tasks,6);
+  assert.deepEqual(Object.fromEntries(measured.by_level.map(row=>[row.level,row.requests])),{L1:2,L2:2,L3:1,direct:3});
+  assert.equal(measured.by_kind.find(row=>row.kind==='history').requests,2);
+  assert.equal(measured.requests,8);
+}
+
+async function cleanup(sql) {
+  await sql.begin(async tx => {
+    await tx`DELETE FROM events WHERE session_id IN (${reader},${source}) OR
+      (action LIKE 'context.bridge_%' AND details_json->>'bridge_id'=${requestId})`;
+    await tx`DELETE FROM task_bridges WHERE owner_id='reviewer' AND id=${requestId}`;
+    await tx`DELETE FROM task_context_grants WHERE session_id=${reader} AND instance_id=${instanceId}`;
+    await tx`DELETE FROM plugin_instances WHERE id=${instanceId} AND owner_user_id='reviewer'`;
+    await tx`DELETE FROM messages WHERE session_id=${source}`;
+    await tx`DELETE FROM sessions WHERE id IN (${reader},${source}) AND owner_user_id='reviewer'`;
+    await tx`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
+    await tx`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest=${hash(rule)}`;
+    await tx`DELETE FROM tasks WHERE id IN (${parent},${linked},${projectPeer},${known}) AND owner_user_id='reviewer'`;
+  });
+}
+
+async function main() {
+  assert.match(database ?? '',/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
+  assert.ok(PCP_UI_SESSION && PCP_UI_CSRF && GIT_COMMIT && PCP_UI_BASE===host);
+  const health = await (await fetch(api('health'),{redirect:'error',signal:AbortSignal.timeout(7000)})).json();
+  assert.equal(health.build.target,'jenkins-ci');
+  assert.equal(health.build.commit,GIT_COMMIT);
+  const sql = postgres(database,{max:1,connect_timeout:5,onnotice() {}});
+  let seeded=false;
+  try {
+    phase='isolated writer and context fixtures';
+    await seed(sql);
+    seeded=true;
+    await writeState();
+    await verify();
+    console.log('Verified packaged Codex L1 receipts, suppression, L2 and L3 discovery, direct paged reads and drift evidence.');
+  } finally {
+    try { if (seeded) await cleanup(sql); }
+    finally { await sql.end({timeout:3}); }
+  }
+}
+
+main().catch(error=>{
+  console.error('Packaged context verification failed during '+phase+' ('+error.name+').');
+  process.exitCode=1;
+});

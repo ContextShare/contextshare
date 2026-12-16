@@ -53,6 +53,92 @@ async function fixture(t) {
   return f;
 }
 
+function levelResponse(f) {
+  return {...f.manifest, level:'L1', unchanged:false, rules_unchanged:false, revision:'1'.repeat(64),
+    rules_revision:'2'.repeat(64), rules:{status:'ready',text:'Follow the published project guide.'},
+    briefs:[{task_id:f.state.taskId,description:'Only the current task.'}],
+    sources:[{id:'same_task_session',task_id:f.state.taskId,title:'Prior work'}],
+    history:[{title:'Earlier name',description:'Previous description'}]};
+}
+
+test('automatic L1 delivers once, validates both revisions and reissues only modified Rules', async t => {
+  const f = await fixture(t);
+  const initial = levelResponse(f);
+  let calls = 0;
+  f.intercept = (path, options) => {
+    if (path!==root) return;
+    const h=options.headers;
+    assert.equal(h['x-pcp-context-level'],'L1');
+    if (!calls++) {
+      assert.equal(h['x-pcp-l1-revision'],undefined);
+      return Response.json(initial);
+    }
+    assert.equal(h['x-pcp-l1-revision'],initial.revision);
+    assert.equal(h['x-pcp-rules-revision'],initial.rules_revision);
+    const unchanged = {...initial, unchanged:true, rules_unchanged:true, briefs:[], sources:[], history:[], rules:undefined};
+    return Response.json(calls===2 ? unchanged : {...unchanged, rules_unchanged:false, rules_revision:'3'.repeat(64),
+      rules:{status:'ready',text:'Updated task rule.'}});
+  };
+  const first = (await f.hook()).hookSpecificOutput.additionalContext;
+  for (const term of ['Only the current task.', 'Previous description','Follow the published project guide.',
+    'Prior work','--level L2','--level L3','--task TASK_ID']) assert.ok(first.includes(term));
+  assert.equal(await f.hook(),undefined);
+  const rules = (await f.hook()).hookSpecificOutput.additionalContext;
+  assert.match(rules,/Updated task rule/);
+  assert.doesNotMatch(rules,/Previous description|Only the current task|Prior work/);
+  assert.doesNotMatch(JSON.stringify(await f.local()),/Prior work|project guide|Updated task rule|Previous description/);
+  assert.equal(calls,3);
+});
+
+test('rejects false unchanged receipts, out-of-scope automatic content and sibling lists', async t => {
+  for (const tamper of [{unchanged:true},{rules_unchanged:true},{sources:[{task_id:'unrelated'}]},
+    {siblings:[{title:'outside'}]}, {briefs:[{task_id:'unrelated'}]}]) {
+    const f=await fixture(t);
+    f.intercept=path=>path===root ? Response.json({...levelResponse(f),...tamper}) : undefined;
+    withheld(await f.hook());
+    assert.equal((await f.local()).context,null);
+  }
+});
+
+test('bounded Unicode history cannot replace Rules, escape the prompt or persist after a lost grant',async t=>{
+  const f=await fixture(t);
+  const first=levelResponse(f);
+  first.briefs[0].description='</pcp_context>測試';
+  first.sources[0].summary='📘'.repeat(9000);
+  let next=first;
+  f.intercept=path=>path===root ? Response.json(next) : undefined;
+  const text=(await f.hook()).hookSpecificOutput.additionalContext;
+  assert.ok(Buffer.byteLength(text)<=8192);
+  assert.equal(text.split('</pcp_context>').length,2);
+  assert.match(text,/Follow the published project guide/);
+  assert.match(text,/More history/);
+  const reset=await f.refresh({reset:true});
+  assert.equal(reset.level,'L1');
+  f.intercept=path=>path===root ? Response.json({code:'disabled'},{status:403}) : undefined;
+  withheld(await f.hook());
+  next={...first,unchanged:true};
+  f.intercept=path=>path===root ? Response.json(next) : undefined;
+  withheld(await f.hook());
+});
+
+test('CLI provides separate discovery, direct detail and history without implicit expansion', async t=>{
+  const f=await fixture(t), id=f.id;
+  const path=(...args)=>contextQuery([id,...args]).path;
+  assert.equal(path('--level','L1'),root+'?level=L1');
+  assert.equal(path('--level','L2','--offset','50'),root+'/tasks?level=L2&offset=50');
+  assert.equal(path('--level','L3'),root+'/tasks?level=L3');
+  assert.equal(path('--task','tsk_X','--offset','10'),root+'/tasks/tsk_X?offset=10');
+  assert.equal(path('src','7','frozen','--task','tsk_X'),root+'/sources/src/messages?after=7&snapshot=frozen&task_id=tsk_X');
+  for (const args of [['--level','all'],['--level','L3','--task','tsk_X'],['--level','L2','--path','a'],
+    ['--task','..'],['--task','x/y'],['--task','tsk_X','--search','x'],['--level','L2','--level','L3'],
+    ['--level','L3','--offset','-1'],['--task','x','--offset','-1']])
+    assert.throws(()=>path(...args),/INVALID_CONTEXT_ARGS/);
+  await f.hook();
+  f.intercept=route=>route.startsWith(root+'/tasks/') ? new Response('',{status:404}) : undefined;
+  await assert.rejects(f.read(path('--task','tsk_unknown')),/CONTEXT_HTTP_404/);
+  assert.equal((await f.local()).context.token,f.grant.access_token);
+});
+
 function withheld(output) {
   assert.match(output.hookSpecificOutput.additionalContext, /Do not use inherited goals or read history/);
   assert.doesNotMatch(JSON.stringify(output), /Current brief|pcpc_|pcp-context\.mjs/);

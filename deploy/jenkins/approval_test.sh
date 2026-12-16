@@ -177,7 +177,9 @@ DO \$\$ BEGIN
                       AND column_name='action' AND is_nullable='YES')
       OR NOT EXISTS (SELECT FROM users WHERE id='reviewer' AND component_preferences='{}'::jsonb)
       OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences', '048_session_stats_timing',
-        '049_session_health', '050_task_assets', '051_conditional_rules','052_notification_providers')) <> 7
+        '049_session_health', '050_task_assets', '051_conditional_rules', '052_notification_providers',
+        '053_task_bridges')) <> 8
+      OR to_regclass('public.task_bridges') IS NULL
   THEN RAISE EXCEPTION 'Component migrations did not preserve the fixture'; END IF;
 END \$\$;
 INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('other','https://id.test','other','Other reviewer');
@@ -255,7 +257,7 @@ run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_U
 run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
   -e PCP_TEST_BLOB_HASH -e PCP_TEST_BLOB_BYTES -e GIT_COMMIT
-for component in rules forest search task_checklist; do
+for component in rules forest search task_checklist bridge context_usage context_levels; do
   run_check "deploy/jenkins/${component}_browser.mjs" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
     -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT
