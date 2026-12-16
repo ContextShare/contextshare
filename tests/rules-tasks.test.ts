@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { taskForest, type RuleTask, type TaskNode } from '../src/lib/rules/task-forest';
+import { assemblePrompt, type PromptRow } from '../src/lib/rules/task-prompts';
+
+function task(id: string, parentId: string | null = null): RuleTask {
+  return { id, title: 'Task ' + id, parentId, completed: false };
+}
+
+function selectable(nodes: TaskNode[]): string[] {
+  return nodes.flatMap(node => [...(node.matches ? [node.task.id] : []), ...selectable(node.children)]);
+}
+
+describe('Rules task hierarchy', () => {
+  it('keeps a separate selection for every ancestor and every sibling beyond the first 40', () => {
+    const tasks = [task('root'), task('branch', 'root'),
+      ...Array.from({ length: 65 }, (_, i) => task('child-' + i, 'branch'))];
+    const all = taskForest(tasks, '');
+    expect(selectable(all)).toEqual(tasks.map(t => t.id));
+    const filtered = taskForest(tasks, 'CHILD-64');
+    expect(filtered[0].task.id).toBe('root');
+    expect(filtered[0].children[0].task.id).toBe('branch');
+    expect(selectable(filtered)).toEqual(['child-64']);
+    expect(taskForest(tasks, 'no results')).toEqual([]);
+  });
+
+  it('makes all visible roots reachable even if the parent chain is incomplete or corrupt', () => {
+    const tasks = [task('alone', 'missing'), task('loop', 'loop'), task('a', 'b'), task('b', 'a')];
+    expect(selectable(taskForest(tasks, ''))).toEqual(['alone', 'loop', 'a', 'b']);
+    expect(selectable(taskForest(tasks, 'task a'))).toEqual(['alone', 'a']);
+    expect(taskForest([], '')).toEqual([]);
+  });
+});
+
+function row(id: string, overrides: Partial<PromptRow> = {}): PromptRow {
+  return {
+    id, title: 'Task ' + id, revision: '17', description: 'Description ' + id, generated: false,
+    publication: null, goal: null, constraints: null, acceptance: null,
+    policy_revision: null, sharing: null, repository_bound: false, ...overrides,
+  };
+}
+
+describe('Rules task prompt', () => {
+  it('renders full ordered owner briefs without fallback descriptions, truncation or evaluation', () => {
+    const root = row('root', { publication: 3, goal: 'Ship a cart', constraints: 'No real payments',
+      acceptance: 'A receipt appears', description: 'Replaced text' });
+    const summary = row('child', { generated: true, description: '<em>Literal reference</em>\n' + 'x'.repeat(8_000) });
+    const leaf = row('leaf', { description: 'Use the sample order.' });
+    const prompt = assemblePrompt([leaf, summary, root]);
+    expect(prompt?.scope).toBe('account');
+    expect(prompt?.sources.map(s => [s.id, s.kind, s.revision])).toEqual([
+      ['root', 'published', '3'], ['child', 'generated', '17'], ['leaf', 'description', '17'],
+    ]);
+    const text = prompt!.text!;
+    expect(text).not.toContain('Replaced text');
+    const lines = [root.goal!, root.constraints!, root.acceptance!, 'Generated summary · reference only',
+      summary.description!, leaf.description!];
+    const offsets = lines.map(line => text.indexOf(line));
+    expect(offsets.every(i => i >= 0)).toBe(true);
+    expect(offsets).toEqual([...offsets].sort((a, b) => a - b));
+    expect(assemblePrompt([leaf, summary, root])).toEqual(prompt);
+  });
+
+  it('honors only the nearest explicit policy, with no parent leakage or made-up goal', () => {
+    const upper = row('outside', { policy_revision: 50, sharing: false });
+    const boundary = row('boundary', { policy_revision: 4, sharing: true, repository_bound: true });
+    const leaf = row('leaf', { description: null });
+    const prompt = assemblePrompt([leaf, boundary, upper]);
+    expect(prompt).toMatchObject({ scope: 'restricted', policy: { revision: 4, repositoryBound: true } });
+    expect(prompt?.sources.at(-1)?.kind).toBe('title');
+    expect(JSON.stringify(prompt)).not.toContain('outside');
+    expect(assemblePrompt([leaf, { ...boundary, sharing: false }, upper])).toEqual({
+      taskId: leaf.id, scope: 'disabled', sources: [], text: null,
+    });
+  });
+
+  it('withholds the entire prompt on an inaccessible, ambiguous or excessive chain', () => {
+    expect(assemblePrompt([])).toBeNull();
+    expect(assemblePrompt([row('one'), row('one')])).toMatchObject({ scope: 'invalid', text: null, sources: [] });
+    expect(assemblePrompt([row('one', { publication: 1 })])?.text).toBeNull();
+    const chain = Array.from({ length: 33 }, (_, i) => row(String(i)));
+    expect(assemblePrompt(chain)?.scope).toBe('invalid');
+    expect(assemblePrompt(chain.slice(0, 32))?.sources.length).toBe(32);
+  });
+});
