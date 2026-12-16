@@ -3,7 +3,7 @@ import { join, relative, basename, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { redactSecrets } from './redact.mjs';
 import { atomic, call, diagnostic, locked, json } from './instance.mjs';
-import { sessionEvents } from './session-stats.mjs';
+import { sessionEvents, timedEvents } from './session-stats.mjs';
 import { statsBudgetMs, statsScope, uploadSessionStats } from './stats-sync.mjs';
 
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -61,7 +61,14 @@ export function parseRollout(text, id, { stats = false } = {}) {
   const rollout = {messages, parent, nickname: meta.agent_nickname || meta.source?.subagent?.thread_spawn?.agent_nickname};
   if (stats) {
     // Optional metadata must never break the ordinary message parser.
-    try { rollout.events = sessionEvents(id, records, visible, start); }
+    try {
+      const timing = {actions: new Map(), extra: []};
+      rollout.events = sessionEvents(id, records, visible, start, timing);
+      // The server confirms capabilities after transcript verification. Keep
+      // both projections free of raw data without parsing the source twice.
+      const enhanced = timedEvents(rollout.events, timing);
+      if (enhanced !== rollout.events) rollout.timedEvents = enhanced;
+    }
     catch { /* Retry projection from the same verified source on the next poll. */ }
   }
   return rollout;
@@ -94,17 +101,26 @@ async function verifySnapshot(cfg, base, lease, messages, request, scope, timeou
   }
   return { fingerprint: base.fingerprint, baseUrl: cfg.baseUrl, instance_id: cfg.instanceId, session_id: checked.session_id,
     turns: messages.length, verified_at: Date.now(), ...(lease && { run_id: lease.runId }),
-    ...(scope && { stats_revision: scope.revision }), ...(checked.stats_version === 1 && { stats_version: 1 }) };
+    ...(scope && { stats_revision: scope.revision }), ...(checked.stats_version === 1 && { stats_version: 1 }),
+    ...(scope && checked.stats_version === 1 && checked.stats_timing_version === 1 && { stats_timing_version: 1 }) };
 }
 
 async function reportStats(cfg, id, lease, receipt, collect, request, deadline) {
   try {
     await uploadSessionStats(cfg, id, lease, receipt, collect, request, deadline);
   } catch (error) {
+    // A server rollback can invalidate a cached timing capability. Reuse the
+    // verified base report on the next retry, without resending any messages.
+    if (receipt.stats_timing_version === 1 && error?.code === 'INVALID_SESSION_STATS') {
+      delete receipt.stats_timing_version;
+      await atomic(receiptPath(cfg, id), JSON.stringify(receipt)).catch(() => {});
+      return;
+    }
     // A preference can change after verification. Forget just the capability.
     // A missing run receipt needs another proof on the next active hook.
     if (!['STATS_DISABLED', 'STATS_UNVERIFIED'].includes(error?.code)) return;
     delete receipt.stats_version;
+    delete receipt.stats_timing_version;
     if (error.code === 'STATS_UNVERIFIED') delete receipt.stats_revision;
     await atomic(receiptPath(cfg, id), JSON.stringify(receipt)).catch(() => {});
   }
@@ -129,7 +145,7 @@ async function retryStats(cfg, id, lease, receipt, file, text, request) {
     receipt = next;
   }
   await reportStats(cfg, id, lease, receipt,
-    () => (rollout ?? parseRollout(text, id, { stats: true })).events, request, deadline);
+    () => rollout ?? parseRollout(text, id, { stats: true }), request, deadline);
   return receipt;
 }
 export async function receiptMatches(cfg, hook, remoteId, retry) {
@@ -155,7 +171,8 @@ export async function syncTranscript(cfg, hook, request = fetch, lease) {
       }
       const scope = await statsScope(cfg, hook.session_id, lease).catch(() => undefined);
       const started = Date.now();
-      const { messages, events } = parseRollout(text, hook.session_id, { stats: !!scope });
+      const rollout = parseRollout(text, hook.session_id, { stats: !!scope });
+      const { messages } = rollout;
       const preparation = Date.now() - started;
       if (!messages.length && !lease) return;
       const base = { native_id: hook.session_id, fingerprint, ...(lease ? {run_id:lease.runId} : {}) };
@@ -179,7 +196,7 @@ export async function syncTranscript(cfg, hook, request = fetch, lease) {
       await atomic(receiptFile, JSON.stringify(receipt));
       await diagnostic(cfg, 'SYNC_CONFIRMED', hook.session_id);
       if (scope && preparation < statsBudgetMs) {
-        await reportStats(cfg, hook.session_id, statsLease, receipt, () => events, request,
+        await reportStats(cfg, hook.session_id, statsLease, receipt, () => rollout, request,
           Date.now() + statsBudgetMs - preparation);
       }
       return receipt;

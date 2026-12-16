@@ -54,7 +54,9 @@ export async function statsScope(cfg, id, lease) {
   const local = await consent(target.flag);
   if (!local) return;
   return { directory: target.directory,
-    revision: statsHash([target.directory, target.settings.revision, local.revision]) };
+    // An opted-in installation upgrading from plain v1 must negotiate once,
+    // even if the transcript and device settings have not changed.
+    revision: statsHash([target.directory, target.settings.revision, local.revision, 'stats_timing_v1']) };
 }
 
 const batchSize = 200;
@@ -74,9 +76,12 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
     if (error instanceof SyntaxError) return null;
     throw error;
   });
-  if (prior?.complete === true && prior.fingerprint === receipt.fingerprint) return;
+  const timing = receipt.stats_timing_version === 1;
+  if (prior?.complete === true && prior.fingerprint === receipt.fingerprint &&
+      (!timing || prior.stats_timing_version === 1)) return;
 
-  const events = collect();
+  const rollout = collect();
+  const events = timing && rollout.timedEvents ? rollout.timedEvents : rollout.events;
   if (!events || events.length > maxStatsEvents) return;
   const accepted = new Set(Array.isArray(prior?.accepted) ? prior.accepted : []);
   const hashes = events.map(statsHash);
@@ -102,6 +107,7 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
     }
   } finally {
     const saved = hashes.filter(hash => accepted.has(hash));
-    await atomic(file, JSON.stringify({ fingerprint: receipt.fingerprint, complete: saved.length === hashes.length, accepted: saved }));
+    await atomic(file, JSON.stringify({ fingerprint: receipt.fingerprint, complete: saved.length === hashes.length,
+      ...(timing && {stats_timing_version: 1}), accepted: saved }));
   }
 }

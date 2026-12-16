@@ -74,16 +74,49 @@ const nativeTools = new Map([
 ]);
 const nativeEnds = new Set(['exec_command_end', 'patch_apply_end', 'web_search_end', 'mcp_tool_call_end']);
 
+// Only the tool identity and the recorded boundaries are used. In particular,
+// write_stdin can send input or poll. Neither its name nor its length proves a wait.
+function toolAction({name, namespace}) {
+  if (!scalar(name)) return;
+  if (namespace != null && (!scalar(namespace) || name.includes('.'))) return;
+  const qualified = namespace == null ? name : namespace + '.' + name;
+  if (['wait_agent', 'functions.wait_agent', 'collaboration.wait_agent', 'multi_agent_v1.wait_agent'].includes(qualified)) {
+    return {tool: 'agent', action: 'agent_wait'};
+  }
+  if (['request_user_input', 'functions.request_user_input', 'message_user.request_user_input'].includes(qualified)) {
+    return {tool: 'approval', action: 'user_wait'};
+  }
+  if (qualified === 'clock.sleep') return {tool: 'other', action: 'sleep'};
+}
+
+// Codex TurnCompleteEvent reports time from TURN start to the first model
+// token. This includes startup work and is not per-request provider latency.
+function firstTokenInterval(round, payload, startedAt) {
+  const duration = payload.time_to_first_token_ms;
+  if (!validDuration(duration) || (payload.duration_ms != null &&
+      (!validDuration(payload.duration_ms) || duration > payload.duration_ms))) return;
+  const seconds = payload.started_at ?? startedAt;
+  const start = round.start_ms ?? (Number.isInteger(seconds) ? seconds * 1000 : undefined);
+  if (!validTime(start) || !validTime(start + duration)) return;
+  if (round.end_ms !== undefined && start + duration > round.end_ms) return;
+  return {start_ms: start, end_ms: start + duration};
+}
+
 // Visibility and stable external IDs come from the transcript parser itself.
 // Record ordinals are local to the rollout and never used as message IDs.
-export function sessionEvents(id, records, visible, from) {
+export function sessionEvents(id, records, visible, from, timing) {
   const events = [];
   const calls = new Map(), messages = new Map(), measuredResponses = new Set();
-  let round, turn, anchor, cumulative;
+  let round, turn, anchor, cumulative, startedAt;
   function event(kind, sequence, source, messageKey) {
     const key = statsHash(['codex-stats-v1', id, kind, source]);
     return { key, kind, state: 'running', sequence, message_key: messageKey,
       ...(kind === 'round' ? { round_key: key } : round && { round_key: round.key }) };
+  }
+  function timingEvent(action, sequence, messageKey, times) {
+    if (!timing || !messageKey || !times || timing.extra.length >= maxStatsEvents) return;
+    const row = event('model', sequence, [action, sequence, round.key], messageKey);
+    timing.extra.push({...row, state: 'complete', action, ...times});
   }
   for (let sequence = from; sequence < records.length; sequence++) {
     if (events.length > maxStatsEvents) return;
@@ -95,6 +128,7 @@ export function sessionEvents(id, records, visible, from) {
       if (round && turn && turn === p.turn_id) continue;
       turn = scalar(p.turn_id) ? p.turn_id : undefined;
       round = event('round', sequence, [sequence, turn]);
+      startedAt = p.started_at;
       begin(round, record);
       anchor = undefined;
       calls.clear();
@@ -103,8 +137,13 @@ export function sessionEvents(id, records, visible, from) {
       continue;
     }
     if (turn && p.turn_id != null && turn !== p.turn_id) continue;
-    if (marker && ['task_complete', 'turn_completed', 'turn_aborted'].includes(p.type)) {
-      if (round) finish(round, record, p.type === 'turn_aborted' ? 'cancelled' : 'complete');
+    if (marker && ['task_complete', 'turn_complete', 'turn_completed', 'turn_aborted'].includes(p.type)) {
+      if (round) {
+        finish(round, record, p.type === 'turn_aborted' ? 'cancelled' : 'complete');
+        if (timing && turn && p.turn_id === turn && p.type !== 'turn_aborted') {
+          timingEvent('turn_ttft', sequence, round.message_key, firstTokenInterval(round, p, startedAt));
+        }
+      }
       round = turn = anchor = undefined;
       calls.clear();
       messages.clear();
@@ -157,6 +196,13 @@ export function sessionEvents(id, records, visible, from) {
       continue;
     }
     if (!round || !anchor) continue;
+    // RolloutItem::Compacted is the durable completion marker. The optional
+    // legacy context_compacted notification can refer to the same operation.
+    if (record.type === 'compacted') {
+      const end = timestamp(record);
+      if (end !== undefined) timingEvent('compaction', sequence, anchor, {end_ms: end});
+      continue;
+    }
     const target = messages.get(p.message_id)?.message_key ?? anchor;
     if (item && p.type === 'web_search_call') {
       const row = event('tool', sequence, sequence, target);
@@ -173,13 +219,38 @@ export function sessionEvents(id, records, visible, from) {
       const row = event('tool', sequence, [sequence, p.call_id], target);
       row.tool = nativeTool || toolName(p.name);
       begin(row, record);
+      if (timing && item && p.type === 'function_call') {
+        const action = toolAction(p);
+        if (action && (action.action !== 'sleep' || row.start_ms !== undefined)) timing.actions.set(row.key, action);
+      }
       calls.set(p.call_id, row);
       events.push(row);
     } else if ((marker && nativeEnds.has(p.type)) ||
         (item && ['function_call_output', 'custom_tool_call_output'].includes(p.type))) {
       const row = calls.get(p.call_id);
-      if (row?.state === 'running') finish(row, record);
+      if (row?.state === 'running') {
+        finish(row, record);
+        // A requested sleep may be interrupted. Use only a paired return
+        // from this call, never the requested duration or the output text.
+        if (timing?.actions.get(row.key)?.action === 'sleep' &&
+            (!item || p.type !== 'function_call_output' || row.state !== 'complete' || row.end_ms === undefined)) {
+          timing.actions.delete(row.key);
+        }
+      }
     }
   }
   return events;
+}
+
+// A v1-only server must see the original event keys and original tool labels.
+// Produce upgrades after pairing so unfinished timers stay generic.
+export function timedEvents(events, timing) {
+  if (!events || (!timing.actions.size && !timing.extra.length)) return events;
+  const result = events.map(row => {
+    const action = timing.actions.get(row.key);
+    if (!action || (action.action === 'sleep' && row.state !== 'complete')) return row;
+    return {...row, ...action};
+  });
+  if (result.length < maxStatsEvents) result.push(...timing.extra.slice(0, maxStatsEvents - result.length));
+  return result;
 }
