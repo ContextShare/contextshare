@@ -1,0 +1,124 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { StatsOverview } from '../src/lib/stats-overview';
+import { Overview } from '../src/components/stats/overview';
+import { checkOverview, firstPage, overviewPath } from '../src/components/stats/query';
+import { axisStep, linePath, projectLines, sectors, share, sumMeasured, utcDays } from '../src/components/stats/chart-data';
+
+const usage = { total: 100, input: 75, cached: 60, output: 25, reasoning: 10 };
+const missing = { total: null, input: null, cached: null, output: null, reasoning: null };
+
+function sample(): StatsOverview {
+  return {
+    ...firstPage, days: 7, total: 11, page: 2, has_more: false,
+    sessions: [{
+      id: 'session/example', title: 'A <draft>', project_name: 'Example project', last_active: '2026-01-01T10:00:00Z',
+      elapsed_ms: 250, timed_ms: 200, wait_ms: null, unmeasured_ms: 50, tools: 1, failures: 0, retries: null, usage: missing,
+    }],
+    summary: {
+      usage, timed_ms: 1200, wait_ms: 1000, paired: { count: 1, timed_ms: 1000, wait_ms: 1000 },
+      coverage: { timed: 2, waiting: 1, total: 1, input: 1, output: 1, cached: 1, reasoning: 1 },
+    },
+    actions: [
+      { lane: 'command', count: 2, timed: 2, duration_ms: 1000 },
+      { lane: 'agent_wait', count: 1, timed: 1, duration_ms: 1000 },
+      { lane: 'messages', count: 1, timed: 0, duration_ms: null },
+    ],
+    trend: {
+      start_day: '2025-12-29', end_day: '2026-01-04',
+      projects: [
+        { id: null, name: 'Unassigned', days: [{ day: '2026-01-01', usage: { ...missing, total: 0 } }] },
+        { id: 'private-reference', name: '<New>', days: [{ day: '2025-12-31', usage }] },
+      ],
+    },
+  };
+}
+
+describe('Stats overview projections', () => {
+  it('uses the displayed spans as denominator and renders single, missing, zero and very small shares honestly', () => {
+    const result = sectors([1000, 1000, null, 0]);
+    expect(result.total).toBe(2000);
+    expect(share(1000, result.total)).toBe('50%');
+    expect(result.paths.slice(-2)).toEqual([null, null]);
+    expect(result.paths[0]).not.toEqual(result.paths[1]);
+    expect(sectors([null, 0]).total).toBe(0);
+    expect(sectors([null, null]).total).toBeNull();
+    expect(sectors([5]).paths[0]?.match(/A91/g)).toHaveLength(2);
+    expect(share(0, 50)).toBe('0%');
+    expect(share(null, 50)).toBeNull();
+    expect(share(1, 5000)).toBe('<0.1%');
+    expect(share(4999, 5000)).toBe('>99.9%');
+    expect(share(0, 0)).toBeNull();
+  });
+
+  it('keeps UTC dates aligned across year boundaries and never draws a line across a missing day', () => {
+    const { trend, days } = sample();
+    const dates = utcDays(trend, days);
+    expect(dates).toEqual(['2025-12-29', '2025-12-30', '2025-12-31', '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04']);
+    const lines = projectLines(trend, dates, 'total');
+    expect(lines.map(line => line.name)).toEqual(['<New>', 'Unassigned']);
+    expect(lines[0].values).toEqual([null, null, 100, null, null, null, null]);
+    expect(lines[1].values[3]).toBe(0);
+    expect(lines[1].total).toBe(0);
+    expect(projectLines(trend, dates, 'cached').map(line => line.total)).toEqual([60, null]);
+    expect(sumMeasured([null])).toBeNull();
+    expect(linePath([null, 1, 0, null, 3], i => i * 20, v => 100 - v)).toBe('M20 99L40 100M80 97');
+    for (const max of [0, 1, 4, 576, 10000, 1000000000]) {
+      expect(axisStep(max)).toBeGreaterThan(0);
+      expect(axisStep(max) * 4).toBeGreaterThanOrEqual(max);
+    }
+  });
+
+  it('sends sort and pagination to the server and accepts an enforced last page after a session disappears', () => {
+    expect(overviewPath(7, firstPage)).toBe('/api/v1/stats?days=7');
+    expect(overviewPath(90, { sort: 'tokens', order: 'asc', page: 3, limit: 25 }))
+      .toBe('/api/v1/stats?days=90&page=3&limit=25&sort=tokens&order=asc');
+    const data = sample();
+    const query = { ...firstPage, page: 3 };
+    expect(() => checkOverview(data, 7, query)).not.toThrow();
+    expect(() => checkOverview({ ...data, page: 1 }, 7, query)).toThrow();
+    expect(() => checkOverview(data, 30, query)).toThrow();
+    expect(() => checkOverview(data, 7, { ...query, sort: 'timed' })).toThrow();
+    data.trend.projects[0].days[0].day = '2025-11-30';
+    expect(() => checkOverview(data, 7, query)).toThrow();
+  });
+});
+
+describe('Stats overview markup', () => {
+  beforeAll(() => { vi.stubGlobal('React', React); });
+  afterAll(() => { vi.unstubAllGlobals(); });
+  const render = (data: StatsOverview) =>
+    renderToStaticMarkup(React.createElement(Overview, { data, pending: false, change: vi.fn() }));
+
+  it('presents full-window totals, pie controls and links while displaying a later table page', () => {
+    const html = render(sample());
+    expect(html).toContain('11–11 of 11 sessions');
+    expect(html).toContain('1 of 11 sessions');
+    expect(html).toContain('Commands · 1 s · 50%');
+    expect(html).toContain('Input · 75 · 75%');
+    expect(html.match(/data-slice=/g)).toHaveLength(4);
+    expect(html).toContain('Cached input · 60');
+    expect(html).toContain('aria-label="Inspect token day"');
+    expect(html).toContain('aria-sort="descending"');
+    expect(html).toContain('href="/dashboard?session=session%2Fexample&amp;stats=1"');
+    expect(html).toContain('A &lt;draft&gt;');
+    expect(html).toContain('&lt;New&gt;');
+    expect(html).not.toContain('private-reference');
+  });
+
+  it('keeps unmeasured days, token categories and actions distinct from an empty session window', () => {
+    const data = sample();
+    data.trend.projects = [];
+    data.actions = [];
+    data.summary.usage = missing;
+    const html = render(data);
+    expect(html).toContain('No dated measurements');
+    expect(html).toContain('No actions recorded.');
+    expect(html).toContain('Unmeasured');
+    expect(html).not.toContain('data-slice=');
+    const empty = render({ ...data, page: 1, sessions: [], total: 0 });
+    expect(empty).toContain('No recent personal sessions');
+    expect(empty).not.toContain('View timeline');
+  });
+});

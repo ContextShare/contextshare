@@ -97,10 +97,13 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
     try { await read(adminToken, '', 403); }
     finally { vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0'); }
-    for (const query of ['?days=', '?days=07', '?days=8', '?days=30&days=30', '?days=90&x=1', '?user_id=other']) {
+    for (const query of ['?days=', '?days=07', '?days=8', '?days=30&days=30', '?days=90&x=1', '?user_id=other',
+      '?limit=20', '?page=0', '?page=001', '?page=1000000000', '?sort=tool', '?order=DESC', '?page=1&page=2']) {
       await read(user, query, 400);
     }
-    expect(await read(user)).toEqual({days: 30, limit: 40, has_more: false, sessions: [], actions: []});
+    expect(await read(user)).toMatchObject({days: 30, page: 1, limit: 10, total: 0, has_more: false,
+      sort: 'recent', order: 'desc', sessions: [], actions: [], trend: {projects: []},
+      summary: {timed_ms: null, wait_ms: null, usage: unknown, coverage: {timed: 0, total: 0}}});
     await raw`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id=${user.id}`;
     expect(await read(user)).toEqual({disabled: true});
     await raw`UPDATE users SET component_preferences='{}' WHERE id=${user.id}`;
@@ -128,7 +131,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
       await raw`UPDATE users SET is_admin=${admin} WHERE id=${user.id}`;
       const overview = await load(user);
       expect(overview.sessions).toEqual([{
-        id: 'blank', title: 'Title blank', last_active: expect.any(String),
+        id: 'blank', title: 'Title blank', project_name: null, last_active: expect.any(String),
         elapsed_ms: null, timed_ms: null, wait_ms: null, unmeasured_ms: null,
         usage: unknown, tools: null, failures: null, retries: null,
       }]);
@@ -139,7 +142,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     expect((await load(user)).sessions).toEqual([]);
   });
 
-  it('selects by latest activity, keeps stable ties, and never mixes totals from the overflow row', async () => {
+  it('pages by latest activity with stable ties and full-cohort chart totals across pages', async () => {
     const user = await account('dates');
     await raw`INSERT INTO sessions(id,title,owner_user_id,created_at,last_message_at) VALUES
       ('active','Active',${user.id},now()-interval '120 days',now()-interval '1 hour'),
@@ -154,11 +157,52 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     await session(user, 'overflow', [{kind: 'message', total: 99}]);
     await raw`UPDATE sessions SET created_at=now()-interval '5 minutes',last_message_at=NULL WHERE id='overflow'`;
     await raw`INSERT INTO sessions(id,title,owner_user_id)
-      SELECT 'recent-'||lpad(i::text,2,'0'), 'Recent', ${user.id} FROM generate_series(1,40) t(i)`;
+      SELECT 'recent-'||lpad(i::text,3,'0'), 'Recent', ${user.id} FROM generate_series(1,200) t(i)`;
     const overview = await load(user);
-    expect(overview.has_more).toBe(true);
-    expect(overview.sessions.map(s => s.id)).toEqual(Array.from({length: 40}, (_,i) => 'recent-' + String(i+1).padStart(2,'0')));
-    expect(overview.actions).toEqual([]);
+    expect(overview).toMatchObject({total: 204, has_more: true, page: 1, limit: 10,
+      summary: {usage: {total: 99}, coverage: {total: 1}}});
+    expect(overview.sessions.map(s => s.id)).toEqual(Array.from({length: 10}, (_,i) => 'recent-' + String(i+1).padStart(3,'0')));
+    expect(overview.actions).toEqual([{lane: 'messages', count: 1, timed: 0, duration_ms: null}]);
+    const next = await load(user, '?page=2&limit=25');
+    expect(next.sessions).toHaveLength(25);
+    expect(next.sessions[0].id).toBe('recent-026');
+    const last = await load(user, '?page=999999999&limit=50');
+    expect(last).toMatchObject({page: 5, total: 204, has_more: false, summary: overview.summary, actions: overview.actions});
+    expect(last.sessions.map(s => s.id)).toEqual(['overflow','active','created','month']);
+    expect((await ids('?sort=tokens&order=asc'))[0]).toBe('overflow');
+    expect((await ids('?sort=tokens&order=desc'))[0]).toBe('overflow');
+    expect((await ids('?sort=title&order=asc'))[0]).toBe('active');
+  });
+
+  it('groups dated events by project in UTC, keeping unknown dates and future samples out of the trend', async () => {
+    const user = await account('trend');
+    const [{day}] = await raw`SELECT (now() AT TIME ZONE 'UTC')::date::text AS day`;
+    const midnight = Date.parse(day + 'T00:00:00Z');
+    const ago = (n: number) => midnight - n * 86400000 - epoch;
+    const iso = (n: number) => new Date(epoch + ago(n)).toISOString().slice(0,10);
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES ('p-trend','key-trend','Daily project',${user.id}),('p-hidden','key-hidden','Old name',${user.id})`;
+    await session(user, 'trend1', [
+      {kind: 'message', input: 3, output: 4, cached: 1, reasoning: 2, start: ago(3)-1, end: ago(3)},
+      {kind: 'message', input: 8, start: ago(6)}, {kind: 'message', total: 71},
+      {kind: 'model', total: 12, start: ago(6)-1}, {kind: 'message', total: 77, end: ago(-1)},
+    ]);
+    await session(user, 'trend2', [{kind: 'model', total: 5, end: ago(3)}]);
+    await session(user, 'trend3', [{kind: 'message', total: 0, start: ago(1)}]);
+    await raw`UPDATE sessions SET project_id='p-trend' WHERE id IN ('trend1','trend2')`;
+    await raw`UPDATE sessions SET project_id='p-hidden' WHERE id='trend3'`;
+    await raw`UPDATE projects SET archived=true WHERE id='p-hidden'`;
+    const overview = await load(user, '?days=7&sort=tokens');
+    expect(overview.sessions.map(r => r.project_name)).toEqual(['Daily project','Daily project',null]);
+    expect(overview.summary).toMatchObject({usage: {total: 172, input: 11}, coverage: {total: 3, input: 1}});
+    expect(overview.trend).toEqual({start_day: iso(6), end_day: day, projects: [
+      {id:'p-trend', name:'Daily project', days: [
+        {day: iso(6), usage: {...unknown, input: 8}},
+        {day: iso(3), usage: {input: 3, output: 4, cached: 1, reasoning: 2, total: 12}},
+      ]},
+      {id: null, name:'Unassigned', days: [{day: iso(1), usage: {...unknown, total: 0}}]},
+    ]});
+    expect(JSON.stringify(overview)).not.toContain('Old name');
   });
 
   it('unions recorded intervals within a session and lane, excluding turns, while preserving token subsets', async () => {

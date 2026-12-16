@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
+import postgres from 'postgres';
 
 // This container shares the test app's loopback interface. Never use a
 // configurable host, a developer profile or a production device here.
@@ -301,6 +302,132 @@ async function timeline(page, phone) {
   console.log('Verified ' + (phone?'dark phone':'desktop') + ' action rows, unmeasured time, drag, scoped event list, back, zoom, tokens, refresh and both navigation directions.');
 }
 
+// Run after the independent Approval fixture checks. Only the disposable
+// Jenkins database can receive these additional sessions and dated events.
+async function comparisonFixtures() {
+  const database = process.env.PCP_TEST_DATABASE_URL;
+  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database),
+    'Stats comparison requires the disposable Jenkins database');
+  const sql = postgres(database, { max: 1, connect_timeout: 5 });
+  try {
+    await sql.begin(async tx => {
+      await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+        ('stats-iris','name:stats-iris','Iris','reviewer'),
+        ('stats-cedar','name:stats-cedar','Cedar','reviewer')`;
+      await tx`INSERT INTO sessions(id,title,owner_user_id,project_id,created_at)
+        SELECT 'stats-extra-' || n, 'Comparison ' || n, 'reviewer',
+          CASE WHEN n = 1 THEN 'stats-iris' WHEN n IN (2,12) THEN 'stats-cedar' END,
+          now() - n * interval '1 day' FROM generate_series(1,12) AS fixture(n)`;
+      await tx`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
+        SELECT 'stats-message-' || n, 'stats-extra-' || n, 1, 'assistant', 'omit-chart-content',
+          repeat('a',64) || ':' || n, now() - n * interval '1 day'
+        FROM (VALUES (1),(2),(12)) AS fixture(n)`;
+      await tx`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,
+          end_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens)
+        SELECT 'stats-extra-' || n, lpad(seq::text,64,'0'), 'stats-message-' || n,
+          repeat('a',64) || ':' || n, 'model', 'complete', seq,
+          floor(extract(epoch FROM now() - ago * interval '24 hours') * 1000)::bigint,
+          inp, outp, inp / 2, outp / 2, inp + outp
+        FROM (VALUES (1,1,4,120,20),(1,2,3,24,16),(1,3,1,10,30),
+          (2,1,4,0,0),(2,2,3,4,1),(2,3,1,40,20),(12,1,12,900,60)) AS fixture(n,seq,ago,inp,outp)`;
+    });
+  } finally { await sql.end({ timeout: 3 }); }
+}
+
+async function charts(page, phone, data) {
+  const projects = role(page, 'region', 'Tokens by project');
+  const day = role(projects, 'slider', 'Inspect token day');
+  const details = role(projects, 'region', 'Daily token details');
+  const iris = details.getByRole('row').filter({ hasText: 'Iris' });
+  const cedar = details.getByRole('row').filter({ hasText: 'Cedar' });
+  await iris.waitFor();
+  await cedar.waitFor();
+  await projects.locator('summary').click();
+  const search = role(projects, 'searchbox', 'Find a project');
+  await search.fill('iris');
+  await role(projects, 'checkbox', 'Iris').waitFor();
+  assert.equal(await projects.getByRole('checkbox').count(), 1);
+  await button(projects, 'Show only Iris').click();
+  await cedar.waitFor({ state: 'hidden' });
+  await projects.locator('summary').click();
+  assert.equal(await projects.locator('[data-series]').count(), 1);
+  const path = await projects.locator('[data-series]').getAttribute('d');
+  assert.equal((path.match(/M/g) || []).length, 2, 'Unmeasured days must interrupt the line');
+  assert.equal((path.match(/L/g) || []).length, 1, 'Adjacent measured days must be connected');
+  await role(iris, 'cell', '40').waitFor();
+  await role(iris, 'cell', '220').waitFor();
+  if (phone) await button(details, 'Previous day').tap(); else await day.press('ArrowLeft');
+  await iris.getByText('Unmeasured', { exact: true }).waitFor();
+  assert.match(await day.getAttribute('aria-valuetext'), /Iris Unmeasured/);
+  await day.press('ArrowLeft');
+  await iris.getByText('40', { exact: true }).waitFor();
+  await role(projects, 'combobox', 'Token measure').selectOption('input');
+  await iris.getByText('10', { exact: true }).waitFor();
+  await day.press('Home');
+  assert.equal(await day.getAttribute('aria-valuenow'), '1');
+  await day.press('End');
+  assert.equal(await day.getAttribute('aria-valuenow'), String(data.days));
+  await role(projects, 'combobox', 'Token measure').selectOption('total');
+  await projects.locator('summary').click();
+  await button(projects, 'Reset projects').click();
+  await projects.locator('summary').click();
+  await cedar.waitFor();
+
+  const actions = role(page, 'region', 'Time by action');
+  const actionPie = role(actions, 'group', 'Time by action pie chart');
+  const commands = actionPie.getByRole('button').filter({ hasText: 'Commands' });
+  await commands.press('Enter');
+  assert.equal(await commands.getAttribute('aria-pressed'), 'true');
+  const sum = data.actions.reduce((n, row) => n + (row.duration_ms ?? 0), 0);
+  const share = (750 / sum).toLocaleString('en-US', { style: 'percent', maximumFractionDigits: 1 });
+  await role(actions, 'region', 'Time by action details').getByText('Commands · 750 ms · ' + share, { exact: true }).waitFor();
+  const pie = role(page, 'group', 'Token use pie chart');
+  assert.equal(await pie.locator('path[data-slice]').count(), 2, 'Token subsets must not become additional slices');
+  const output = pie.getByRole('button').filter({ hasText: 'Output' });
+  if (phone) {
+    const svg = pie.locator('svg[viewBox="0 0 200 200"]');
+    await svg.scrollIntoViewIfNeeded();
+    const { x, y } = await svg.evaluate((node, { input, output }) => {
+      const angle = -Math.PI / 2 - Math.PI * output / (input + output);
+      const point = new DOMPoint(100 + 55 * Math.cos(angle), 100 + 55 * Math.sin(angle)).matrixTransform(node.getScreenCTM());
+      return { x: point.x, y: point.y };
+    }, data.summary.usage);
+    await page.touchscreen.tap(x, y);
+  } else await output.press('Space');
+  await role(page, 'region', 'Token use details').getByText(/^Reasoning output ·/).waitFor();
+  assert.equal(await output.getAttribute('aria-pressed'), 'true');
+}
+
+async function pages(page, phone, report, initial) {
+  const table = role(report, 'table', 'Session comparison');
+  const sort = role(report, 'combobox', 'Sort sessions');
+  const limit = role(report, 'combobox', 'Sessions per page');
+  async function update(action, expected) {
+    const [response] = await Promise.all([page.waitForResponse(r => r.url().startsWith(api('stats?'))), action()]);
+    assert.equal(response.status(), 200);
+    const data = await response.json();
+    for (const [key, value] of Object.entries(expected)) assert.equal(data[key], value, key);
+    assert.equal(data.total, initial.total);
+    assert.deepEqual(data.summary, initial.summary, 'Paging must not change summary coverage or totals');
+    await report.locator('table[aria-busy=false]').waitFor();
+    await table.locator('tbody tr').first().getByRole('heading', { name: data.sessions[0].title, exact: true }).waitFor();
+    assert.equal(await table.getByRole('link', { name: 'View timeline' }).count(), data.sessions.length);
+    return data;
+  }
+  assert.ok(initial.has_more && !initial.sessions.some(row => row.id === 'stats-extra-12'));
+  await update(() => button(report, 'Next page').click(), { page: 2, sort: 'recent' });
+  await role(table, 'heading', 'Comparison 12').waitFor();
+  const descending = await update(() => phone ? sort.selectOption('tokens') : button(report, 'Sort by tokens').press('Enter'),
+    { page: 1, sort: 'tokens', order: 'desc' });
+  assert.equal(descending.sessions[0].id, 'stats-extra-12', 'Sort must include older pages');
+  const ascending = await update(() => button(report, 'Sort ascending').click(), { page: 1, sort: 'tokens', order: 'asc' });
+  assert.notEqual(ascending.sessions[0].id, descending.sessions[0].id);
+  assert.equal(ascending.sessions.at(-1).usage.total, null);
+  await update(() => limit.selectOption('25'), { limit: 25, has_more: false });
+  assert.equal(await button(report, 'Next page').isDisabled(), true);
+  await update(() => sort.selectOption('waiting'), { sort: 'waiting', order: 'desc' });
+}
+
 async function personalStats(page, phone, session) {
   await page.bringToFront();
   if (phone) await page.setViewportSize({ width: 320, height: 680 });
@@ -308,41 +435,48 @@ async function personalStats(page, phone, session) {
   const actions = role(page, 'region', 'Time by action');
   const ranges = role(page, 'group', 'Session activity window');
   const timeline = 'a[href="/dashboard?session=' + sid + '&stats=1"]';
-  const row = report.getByRole('listitem').filter({ has: page.locator(timeline) });
+  const row = report.getByRole('row').filter({ has: page.locator(timeline) });
   const open = role(row, 'link', 'View timeline');
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
   let reads = 0;
-  const countReads = request => { if (request.url() === statsApi) reads++; };
+  const countReads = request => { if (/\/api\/v1\/sessions\/[^/]+\/stats(?:\?|$)/.test(request.url())) reads++; };
   page.on('request', countReads);
   await page.goto(host + '/stats');
   await role(page, 'heading', 'Stats').waitFor();
   await open.waitFor();
   assert.equal(await button(ranges, '30 days').getAttribute('aria-pressed'), 'true');
   assert.equal(await role(page, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
-  for (const days of [7, 30]) {
+  let snapshot;
+  for (const days of [7, 90, 30]) {
     const changed = page.waitForResponse(response => response.url() === api('stats?days=' + days));
     const option = button(ranges, days + ' days');
     if (phone) await option.tap(); else await option.press('Enter');
     const response = await changed;
     assert.equal(response.status(), 200);
     assert.match(response.headers()['cache-control'] || '', /\bno-store\b/i);
-    assert.equal((await response.json()).days, days);
+    snapshot = await response.json();
+    assert.equal(snapshot.days, days);
     await open.waitFor();
     assert.equal(await option.getAttribute('aria-pressed'), 'true');
   }
   await actions.getByText('Commands', { exact: true }).waitFor();
   await actions.getByText('Editing files', { exact: true }).waitFor();
+  await charts(page, phone, snapshot);
   await button(actions, 'Waits only').click();
   await actions.getByText('Subagent wait', { exact: true }).waitFor();
   assert.equal(await actions.getByText('Commands', { exact: true }).count(), 0);
   await button(actions, 'Waits only').click();
-  await role(report, 'combobox', 'Sort sessions').selectOption('waiting');
+  await pages(page, phone, report, snapshot);
   await role(row, 'heading', session.title).waitFor();
   await row.getByText('76', { exact: true }).waitFor();
-  await row.getByText('1 failure · Retries unmeasured', { exact: true }).waitFor();
+  await row.locator('[data-metric="failures"]').getByText('1', { exact: true }).waitFor();
+  await row.locator('[data-metric="retries"]').getByText('Unmeasured', { exact: true }).waitFor();
   await button(row, 'Details').click();
+  const details = role(report, 'region', session.title);
+  await details.waitFor();
+  assert.equal(await report.locator('tbody [aria-expanded=true]').count(), 1);
   for (const [name, value] of [['Input', 60], ['Cached input', 24], ['Output', 16], ['Reasoning output', 6]]) {
-    const pair = row.locator('dl > div').filter({ has: page.getByText(name, { exact: true }) });
+    const pair = details.locator('dl > div').filter({ has: page.getByText(name, { exact: true }) });
     assert.equal(await pair.locator('dd').innerText(), String(value));
   }
   assert.ok(await fits(), 'Session comparison overflows the viewport');
@@ -393,10 +527,12 @@ async function approvalRefresh(page, data) {
   }
   await page.goto(host + '/stats');
   const actions = role(page, 'region', 'Time by action');
-  const comparison = role(page, 'region', 'Compare sessions').getByRole('listitem').filter({
+  const comparison = role(page, 'region', 'Compare sessions').getByRole('row').filter({
     has: page.locator('a[href="/dashboard?session=' + session.id + '&stats=1"]'),
   });
-  await comparison.getByText('Failures and retries · Unmeasured', { exact: true }).waitFor();
+  for (const metric of ['failures', 'retries', 'tools']) {
+    await comparison.locator('[data-metric="' + metric + '"]').getByText('Unmeasured', { exact: true }).waitFor();
+  }
   const decision = actions.getByText('PCP decision', { exact: true });
   await button(actions, 'Waits only').click();
   await decision.waitFor();
@@ -436,7 +572,8 @@ async function preferences(page) {
   assert.ok(!other.sessions.some(row => row.id === sid));
   const data = await overview(owner);
   assert.equal(data.days, 30);
-  assert.ok(data.sessions.length <= 40);
+  assert.equal(data.limit, 10);
+  assert.ok(data.sessions.length <= data.limit);
   const session = data.sessions.find(row => row.id === sid);
   assert.equal(session?.usage.total, 76);
   assert.equal(session.failures, 1);
@@ -444,6 +581,8 @@ async function preferences(page) {
   assert.ok(data.actions.some(row => row.lane === 'agent_wait' && row.duration_ms > 0));
   await page.bringToFront();
   await approvalRefresh(page, data);
+  await comparisonFixtures();
+  assert.ok(!(await overview(process.env.PCP_OTHER_SESSION)).trend.projects.length);
   await page.goto(host + '/profile');
   await role(page, 'heading', 'Personal sessions').waitFor();
   assert.equal(await page.locator('main a[href*="stats=1"]').count(), 0);
