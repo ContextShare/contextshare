@@ -193,6 +193,20 @@ flush, while background activity cannot keep the lease alive indefinitely.
 Disabled sync, revoked credentials, missing source files or network failures may
 prevent the final flush/release; the lease expires and diagnostics remain pending.
 
+## Windows activity indicator
+
+On Windows the Codex plugin cannot check a Linux process descriptor.
+An enrolled prompt starts a short activity window once its local thread,
+connection and writer match. The watcher checks for fresh turn events or
+a verified Approval wait every five seconds. The session and its parent
+tasks can lose the highlight after 45 seconds without evidence. A new
+event on that same turn can restore it after a quiet interval of up to
+24 hours, subject to writer verification. Stop or turn completion ends
+the highlight. An activity report cannot grant access or renew the writer.
+
+**Working** describes recent activity. A separate verified receipt shows
+whether PCP has the latest transcript. Activity can outpace a sync.
+
 ## Read access and freshness
 
 A separate `pcpc_` credential is bound to connection, home session, run, policy,

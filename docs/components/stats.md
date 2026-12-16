@@ -66,9 +66,9 @@ does not infer a message link or disclose question and answer content.
 
 ## Task forest
 
-**Planned extension to personal statistics.** The profile already reports
-task and session totals. The forest should answer three questions for a
-selected task: what led here, what is active, and what comes next?
+**Planned extension to Stats.** Profile shows basic session counts.
+The proposed forest would help readers see what led to a task, what is
+active and what comes next.
 
 ```text
        Planned branches        path conditions       review UI
