@@ -59,8 +59,8 @@ call need not be a board request.
 ## Proposed owner review mark
 
 This proposal adds no live behavior. Let an authorized owner mark a
-specific result **Ready for review**, **Accepted** or **Needs changes**,
-with an optional reference to a failed check. Keep the task completion
+specific result **Ready for review**, **Done** or **Terminated**.
+Keep the task completion
 control independent. Record an append-only revision with actor and server
 time, task and session IDs, result reference, verified transcript digest
 and the applicable brief and policy revisions. Where work produces an

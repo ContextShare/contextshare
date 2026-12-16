@@ -7,9 +7,9 @@ completed work, above the [session report](#personal-analytics). Its scope
 is independent of the session date selector. **Session analytics** jumps
 directly to the charts and comparison table.
 
-Read from the central row of root tasks. Unfinished descendants appear
+Read from the blue baseline of root tasks. Unfinished descendants appear
 above their root and completed descendants appear below in grey. The
-distance from the center reflects the depth in the task tree. Reopening
+distance from the baseline reflects the depth in the task tree. Reopening
 a task moves it above the root on **Refresh forest**. Its parent stays
 the same. A finished root remains in the center with a grey check.
 Archived sessions are excluded from the session count. PCP uses
@@ -31,6 +31,8 @@ read. A similar title or a common repository creates no connection.
 - Drag the background to pan. Pinch or use Ctrl with the scroll wheel
   to zoom. **Fit forest** shows the entire selection. For a large forest
   the initial view favors a readable location near recent unfinished work.
+  When hundreds of tasks fit at once, the overview uses colored markers.
+  Choose one to zoom in or use the task list to find it by name.
 - Choose a project to keep its tasks and their ancestors. Search by title
   or ID and choose a match to locate it. Turn off **Shared context** to
   inspect the solid hierarchy alone.
@@ -72,7 +74,10 @@ Use **Waits only** to isolate measured delays. Compare by time, waits,
 tokens, retries or failures. **Details** shows token subsets for a session.
 **View timeline** opens the session with the bottom panel expanded.
 Missing measurements stay **Unmeasured**. Cached input and reasoning
-output are already included in reported totals.
+output are subsets. PCP never adds them to the total again. Adapters
+can report a subset without its parent count. **Partial token coverage**
+explains missing counts per event, even if the aggregate appears balanced.
+Your current page, sort and page size survive a refresh or tab switch.
 The failure count covers recorded tool and model operations. A session
 without these records has no failure count. Tool calls and API retries
 need their own events. Missing retry reports leave the count unmeasured.

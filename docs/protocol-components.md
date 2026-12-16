@@ -48,6 +48,17 @@ completion flags and visible parent IDs. Add `?task_id=...` for the
 A disabled sharing policy or invalid ancestry returns no prompt text.
 Unknown and foreign tasks both return 404.
 
+The owner settings use `GET` and `PUT /api/v1/tasks/:id/brief` and
+`GET` and `PUT /api/v1/tasks/:id/context-policy`. They require current
+personal account access and CSRF on writes independently of the preview
+switch. The brief editor sees the owner's latest publication and only
+citations still visible on this task. Compare against that revision on
+save. The new revision advances the task-wide sequence, so it can skip
+numbers following an ownership change. An inherited sharing policy has
+revision zero. The list of connections reflects eligible owner uploads.
+A policy belonging to another account cannot be edited or used to preview
+the prompt.
+
 `POST /api/v1/rules/preview` checks browser authorization, CSRF and the
 Conditional Rules switch. It accepts `paths` (null or a subset of the four
 example paths displayed on `/rules`) and `maxBytes` (integer 0–512). The
@@ -86,6 +97,11 @@ independently. Both start at 1 and clamp to the final page. Set `session`
 to a session ID, `q` to a literal filename or session title substring
 (up to 160 characters) and `order` to `recent`, `name` or `size`. Invalid or
 repeated parameters return 400. A disabled component returns 403.
+
+`selected_folder` returns the currently authorized session folder or
+null independently of the folder page and filename filter. The underlying
+session attachment APIs retain their access checks with the explorer
+disabled.
 
 `total` counts filtered files. `sessions`, `references`, `bytes` and
 `objects` count all visible attachment sessions, references, logical
@@ -134,6 +150,14 @@ do not expand the set. The later of creation and last message determines
 activity. All valid events from each selected session contribute to its
 totals. `summary.coverage` counts sessions reporting each measurement.
 `summary.paired` restricts the wait ratio to sessions reporting both times.
+
+`summary.partial` and each session's `partial` count usage events with
+incomplete counters. `missing_total` counts events without either a
+reported total or a complete input and output pair. `total_without_pair`,
+`input_without_output`, `output_without_input`, `cached_without_input`
+and `reasoning_without_output` count events with the named omissions.
+An event can contribute to multiple counts. A reported zero is present.
+Subset totals can cover different events from their parent counters.
 
 `trend` groups dated usage by the session’s current visible project on
 UTC calendar dates from `start_day` through `end_day`, including today.
