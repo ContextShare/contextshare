@@ -704,6 +704,7 @@ async function preferences(page) {
   await role(menu, 'link', 'Conditional Rules').click();
   await page.waitForURL('**/rules');
   await role(page, 'heading', 'Conditional Rules').waitFor();
+  await button(page, 'Path and budget example').click();
   await page.getByText('Preview ready', { exact: true }).waitFor();
   await role(page, 'spinbutton', 'Byte budget').fill('0');
   await page.getByText('Preview blocked', { exact: true }).waitFor();

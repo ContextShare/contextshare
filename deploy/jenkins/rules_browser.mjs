@@ -350,6 +350,8 @@ async function verify(browser, sql) {
   assert.deepEqual(restricted.sources.map(s => s.id), [branch, leaf]);
   assert.ok(!restricted.text.includes(goal));
   assert.equal(await prompt(page).textContent(), restricted.text);
+  assert.equal(await page.getByText('Preview ready', { exact: true }).count(), 0);
+  await button(page, 'Path and budget example').click();
   await page.getByText('Preview ready', { exact: true }).waitFor();
   await revisionChecks(page, active);
   await page.context().close();

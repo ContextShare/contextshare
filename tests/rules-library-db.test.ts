@@ -140,6 +140,8 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(run(renamed,plan.fingerprint)).toMatchObject({projectsToCreate:0,revisionsToAdd:1});
     expect(run(renamed)).toMatchObject({unchanged:1});
     expect(await sql`SELECT 1 FROM projects WHERE canonical_key=${current}`).toHaveLength(0);
+    const catalog = await http(owner,'GET',200);
+    expect(catalog.projects.find((p:{id:string})=>p.id==='redirected')).toMatchObject({repository:old,sourceRepository:current});
     const body = await http(owner,'POST',200,{projectId:'redirected',taskId:null,paths:[]});
     expect(body.rules[0].active.source).toMatchObject({repository:current,githubId:'12345'});
   }, 30000);
