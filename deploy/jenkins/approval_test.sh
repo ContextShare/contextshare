@@ -36,8 +36,9 @@ DB="$ID-db"
 SEARCH="$ID-search"
 APP="$ID-app"
 PW="$ID-browser"
+WORKER="$ID-notifications"
 cleanup() {
-  docker rm -fv "$APP" "$DB" "$PW" "$SEARCH" >/dev/null 2>&1 || true
+  docker rm -fv "$APP" "$DB" "$PW" "$SEARCH" "$WORKER" >/dev/null 2>&1 || true
   docker network rm "$ID" >/dev/null 2>&1 || true
   docker image rm "$ID:browser" >/dev/null 2>&1 || true
   rm -rf -- "$ROOT"
@@ -79,7 +80,7 @@ done
 docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test
 docker exec "$DB" createdb -U postgres before_approval
 export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/pcp_test"
-docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
+docker run -d --name "$APP" --network "$ID" --network-alias app --memory=1536m --cpus=2 \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
   --mount "type=bind,src=$ROOT/blobs,dst=/app/blobs" \
   --mount "type=bind,src=$ROOT/task-assets,dst=/app/task-assets" \
@@ -218,6 +219,21 @@ run_check deploy/jenkins/approval_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
   -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium and real CLI)"
+
+# Use only the job-private app, empty delivery queue and random fixture key.
+# Exercise the actual service name, request signature and loopback probe.
+[[ $(docker exec "$DB" psql -XqAtw -U postgres -d pcp_test -v ON_ERROR_STOP=1 \
+  -c 'SELECT count(*) FROM notification_deliveries') == 0 ]]
+docker run -d --name "$WORKER" --network "$ID" --memory=256m --cpus=1 \
+  -e PCP_INSTANCE_SECRET -e PCP_NOTIFICATION_APP_URL=http://app:3000 \
+  "$IMAGE" node scripts/notification-worker.js --compose >/dev/null
+for _ in {1..15}; do
+  if docker exec "$WORKER" node scripts/notification-worker.js --healthcheck; then break; fi
+  sleep 1
+done
+docker exec "$WORKER" node scripts/notification-worker.js --healthcheck
+docker rm -f "$WORKER" >/dev/null
+echo "Verified the isolated notification worker authenticated to the app before reporting ready."
 run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT -e PCP_TEST_DATABASE_URL
 echo "Stats and Components CI passed for $GIT_COMMIT (synthetic turns and packaged CLI)"

@@ -74,6 +74,13 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
     raw = postgres(url.toString(), {onnotice: () => {}});
     const env = {...process.env, PCP_ADMIN_TOKEN: randomBytes(32).toString('hex')};
     execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
+    const {runtimeDatabaseReady} = createRequire(import.meta.url)('../deploy/jenkins/verify_runtime.js');
+    const version = readFileSync('VERSION', 'utf8').trim();
+    // A fresh build/preflight initializes the schema but has never started.
+    expect(await raw`SELECT version FROM notification_runtime`).toHaveLength(0);
+    expect(await runtimeDatabaseReady(raw, version)).toBe(false);
+    execFileSync(process.execPath, ['scripts/deploy-init.js', '--startup'], {env, stdio: 'pipe', timeout: 20000});
+    expect(await runtimeDatabaseReady(raw, version)).toBe(true);
     expect(await raw`SELECT to_regclass('session_stats') AS relation`).toMatchObject([{relation: 'session_stats'}]);
     // Verify both initializers and a replay against the pre-existing table.
     expect(await raw`SELECT 1 FROM schema_migrations WHERE version='048_session_stats_timing'`).toHaveLength(1);
@@ -169,6 +176,26 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
       throw rollback;
     })).rejects.toBe(rollback);
     expect(await runtimeDatabaseReady(raw, version)).toBe(true);
+  });
+
+  it('requires a valid startup marker and preserves a newer one after rollback', async () => {
+    const {runtimeDatabaseReady} = createRequire(import.meta.url)('../deploy/jenkins/verify_runtime.js');
+    const version = readFileSync('VERSION', 'utf8').trim();
+    const rollback = new Error('Roll back synthetic startup markers');
+    await expect(raw.begin(async tx => {
+      await tx`DELETE FROM notification_runtime`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      for (const [marker, expected] of [['invalid', false], ['0.0.1', false], [version, true], ['999.0.0', true]] as const) {
+        await tx`INSERT INTO notification_runtime(id,version) VALUES ('instance_1',${marker})
+          ON CONFLICT(id) DO UPDATE SET version=EXCLUDED.version`;
+        expect(await runtimeDatabaseReady(tx, version)).toBe(expected);
+        expect(await tx`SELECT version FROM notification_runtime`).toEqual([{version:marker}]);
+      }
+      await tx`UPDATE app_instance SET initialized_at=NULL WHERE id='instance_1'`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      throw rollback;
+    })).rejects.toBe(rollback);
+    expect(await raw`SELECT version FROM notification_runtime`).toEqual([{version}]);
   });
 
   it('recognizes only the enrolled writer and a human reviewer of the same session', async () => {
