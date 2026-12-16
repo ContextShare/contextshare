@@ -50,6 +50,25 @@ release. Task context arrives by default through startup/prompt hooks; the
 injected `bin/pcp-context.mjs` commands read parent/sibling history using separate
 private read credentials. See [lifecycle setup](../../docs/session-lifecycle.md).
 
+When an authorized manifest reports `rules.status = paths_required`, use
+the injected command with one `--path` per intended file. For example,
+from the installed adapter directory, replace `NATIVE_ID` with the current
+thread ID and run the following command.
+
+```sh
+node bin/pcp-context.mjs NATIVE_ID --path src/main.ts --path 'docs/release notes.md'
+```
+
+Use up to 256 distinct repository-relative names of at most 512 characters
+each, with forward slashes and no wildcards, empty segments, `.` or `..`.
+Repeat the selection with `--offset` for later pages. Search and source
+history do not accept paths. The adapter sends the names as URL query
+parameters to the bound PCP server without inspecting files or saving
+the selection. Shell history and upstream access logs may retain names.
+Keep secrets out of file names and use a shorter selection if a URL exceeds
+the server limit. A ready manifest includes applicable rules in the last
+brief. If blocked, check the issues in the manifest and the Rules preview.
+
 ## Optional session stats
 
 Session stats start disabled on each device enrollment. After binding an upload

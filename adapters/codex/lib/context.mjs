@@ -1,10 +1,48 @@
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { atomic, call, json, load, locked, origin } from './instance.mjs';
 import { lifecycleFile } from './lifecycle.mjs';
 import { join } from 'node:path';
 
 const root = '/api/v1/agent/context';
+
+// The installed plugin is standalone. Match src/lib/rules/guard.mjs
+// validFile(value) without reading, normalizing or expanding a local path.
+function validFile(value) {
+  return typeof value === 'string' && value.length <= 512 && value.trim() === value &&
+    !/[\u0000-\u001f\u007f\ud800-\udfff\\:*?\[\]{}]/u.test(value) &&
+    value.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+export function contextQuery(args) {
+  // parseArgs diagnostics can contain the actual file name. Never forward
+  // an argument or query in errors or store it in the lifecycle record.
+  let parsed;
+  try {
+    parsed = parseArgs({args,allowPositionals:true,options:{
+      offset:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
+    }});
+  } catch { throw Error('INVALID_CONTEXT_ARGS'); }
+  const {positionals,values} = parsed;
+  const [id,source,after='0',snapshot] = positionals;
+  const paths = values.path ?? [];
+  if (paths.length && (positionals.length !== 1 || values.search !== undefined ||
+      paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
+    throw Error('INVALID_CONTEXT_ARGS');
+  }
+  if (values.search) return {id, path:root + '/search?q=' + encodeURIComponent(values.search)};
+  if (source) return {id, path:`${root}/sources/${encodeURIComponent(source)}/messages?after=${encodeURIComponent(after)}` +
+    (snapshot ? '&snapshot=' + encodeURIComponent(snapshot) : '')};
+  const query = new URLSearchParams();
+  if (values.offset !== undefined) {
+    if (!/^\d+$/.test(values.offset) || !Number.isSafeInteger(Number(values.offset))) throw Error('INVALID_CONTEXT_ARGS');
+    query.set('offset',values.offset);
+  }
+  for (const file of paths) query.append('path',file);
+  return {id, path:root + (query.toString() ? '?' + query : '')};
+}
+
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const validGrant = grant => /^pcpc_[a-f0-9]{64}$/.test(grant?.token) && Date.parse(grant.expires_at) > Date.now();
 const binding = state => createHash('sha256').update(JSON.stringify([
@@ -110,7 +148,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled }) {
     } catch (error) {
       // A bad cursor or a missing source does not revoke an otherwise valid grant.
       if (path && (reuse || manifest) &&
-        ([400, 413].includes(error.status) || (error.status === 404 && path.startsWith(root + '/sources/')))) throw error;
+        ([400, 413, 414, 431].includes(error.status) || (error.status === 404 && path.startsWith(root + '/sources/')))) throw error;
       const denied = [401, 403, 404].includes(error.status) || error.message === 'INSTANCE_CREDENTIAL_REJECTED';
       const temporary = !(error instanceof SyntaxError) && (!error.status || [408, 429].includes(error.status) || error.status >= 500);
       return unavailable(denied ? 'denied' : temporary ? 'temporary' : 'invalid');
@@ -169,6 +207,11 @@ export function hookContext(event,id,manifest) {
     `Search authorized sources: node ${shell(cli)} ${shell(id)} --search 'query'`,
     `Read source history: node ${shell(cli)} ${shell(id)} SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID]`,
   ];
+  if (manifest.rules?.status === 'paths_required') {
+    lines.push('Conditional Rules need file paths. Add --path REPO_RELATIVE_FILE to the manifest command once per intended file, using forward slashes.');
+  } else if (manifest.rules?.status === 'blocked') {
+    lines.push('Conditional Rules are blocked. Check manifest issues before relying on project rules. Discard any earlier selection.');
+  }
   const source=manifest.continuation;
   const warnings=[];
   if(source){
