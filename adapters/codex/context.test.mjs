@@ -147,6 +147,23 @@ test('bounded Unicode history cannot replace Rules, escape the prompt or persist
   withheld(await f.hook());
 });
 
+test('explicit task and discovery cursors cannot be mixed with offsets, L1 or snapshots',()=>{
+  const get=(...args)=>contextQuery(['writer',...args]).path;
+  const cursor='-start_'+'a'.repeat(24);
+  const flag='--cursor='+cursor;
+  for (const level of ['L2','L3']) {
+    assert.equal(get('--level',level,flag),root+'/tasks?level='+level+'&cursor='+cursor);
+  }
+  assert.equal(get('--task','t',flag),root+'/tasks/t?cursor='+cursor);
+  assert.equal(get('--task','t','--versions',flag),root+'/tasks/t?versions=1&cursor='+cursor);
+  assert.equal(get('--task','t','--revision','current',flag),root+'/tasks/t?revision=current&cursor='+cursor);
+  for (const args of [[flag],['--level','L1',flag],['--search','s',flag],['--task','t',flag,flag],
+    ['--level','L2','--offset','0',flag],['--task','t','--offset','1',flag],['s','--task','t',flag],
+    ['--task','t','--cursor=short'],['--level','L2',flag+'&other=1'],['--level','L3',flag+'x'.repeat(2048)]]) {
+    assert.throws(()=>get(...args),/INVALID_CONTEXT_ARGS/);
+  }
+});
+
 test('CLI provides separate discovery, direct detail and history without implicit expansion', async t=>{
   const f=await fixture(t), id=f.id;
   const path=(...args)=>contextQuery([id,...args]).path;

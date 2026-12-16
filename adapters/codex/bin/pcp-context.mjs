@@ -19,7 +19,10 @@ the next agent only the task ID. All reads require the active writer.
   SESSION_ID [AFTER] [SNAPSHOT] [--task TASK_ID]
   SESSION_ID --snapshot UUID --ordinal N --offset OFFSET [--task TASK_ID]
 
-Use --offset NEXT_OFFSET for another page. Repeat --path for affected
+Continue lists, task details and revisions with --cursor=NEXT_CURSOR
+when supplied. Otherwise use --offset NEXT_OFFSET. For a partial task
+description use --revision current --cursor=DESCRIPTION_CURSOR along
+with --task TASK_ID. Repeat --path for affected
 repository-relative files. For an unassigned session, omit --task.
 Only Rules from your current task path supply inherited instructions.`);
 } else try {
@@ -36,6 +39,8 @@ Only Rules from your current task path supply inherited instructions.`);
     ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. For a long turn use SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset OFFSET. Shorten large selections.'
     : error.message === 'CONTEXT_DISCOVERY_UNAVAILABLE'
     ? 'This PCP server does not provide L2 or L3 discovery. Run the manifest command without --level to list available sources.'
+    : error.message === 'CONTEXT_DESCRIPTION_CHANGED'
+    ? 'The task description changed. Request the first page again or open a specific revision.'
     : error.message === 'CONTEXT_SNAPSHOT_CHANGED'
     ? 'The source history changed. Start a new history read from the first page without a snapshot ID.'
     : error.message === 'CONTEXT_SNAPSHOT_EXPIRED'

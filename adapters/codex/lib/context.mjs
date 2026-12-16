@@ -23,7 +23,7 @@ export function contextQuery(args) {
   let parsed;
   try {
     parsed = parseArgs({args,allowPositionals:true,options:{
-      level:{type:'string'},task:{type:'string'},offset:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
+      level:{type:'string'},task:{type:'string'},offset:{type:'string'},cursor:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
       versions:{type:'boolean'},revision:{type:'string'},ordinal:{type:'string'},snapshot:{type:'string'},
     }});
   } catch { throw Error('INVALID_CONTEXT_ARGS'); }
@@ -34,10 +34,10 @@ export function contextQuery(args) {
       paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
     throw Error('INVALID_CONTEXT_ARGS');
   }
-  const {level,task,offset,versions,revision,ordinal} = values;
+  const {level,task,offset,cursor,versions,revision,ordinal} = values;
   const single = (key) => args.filter(arg => arg==='--'+key || arg.startsWith('--'+key+'=')).length<=1;
   const identifier = value => /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) && !['.','..'].includes(value);
-  if (positionals.length>4 || !['level','task','offset','search','versions','revision','ordinal','snapshot'].every(single) ||
+  if (positionals.length>4 || !['level','task','offset','cursor','search','versions','revision','ordinal','snapshot'].every(single) ||
       (level!==undefined && (!['L1','L2','L3'].includes(level) || source!==undefined || task!==undefined ||
         values.search!==undefined || (level!=='L1' && paths.length))) ||
       (task!==undefined && (!identifier(task) || values.search!==undefined || paths.length)) ||
@@ -45,14 +45,17 @@ export function contextQuery(args) {
       (revision!==undefined && (versions || !identifier(revision) || revision==='before:')) ||
       ((ordinal!==undefined || values.snapshot!==undefined) && (positionals.length!==2 || !source ||
         !uuid.test(values.snapshot ?? '') || !/^[1-9]\d*$/.test(ordinal ?? '') || Number(ordinal)>2147483647)) ||
+      (cursor!==undefined && (offset!==undefined || source!==undefined || (!task && level!=='L2' && level!=='L3') ||
+        !/^[A-Za-z0-9_-]{24,2048}$/.test(cursor))) ||
       (offset!==undefined && ((source!==undefined && ordinal===undefined) || values.search!==undefined ||
         !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
       (values.search!==undefined && (!values.search.trim() || source!==undefined))) throw Error('INVALID_CONTEXT_ARGS');
-  if (level==='L2' || level==='L3') return {id, path:root+'/tasks?level='+level+(offset!==undefined?'&offset='+offset:'')};
+  if (level==='L2' || level==='L3') return {id, path:root+'/tasks?level='+level+(cursor?'&cursor='+cursor:offset!==undefined?'&offset='+offset:'')};
   if (task && !source) {
     const query = new URLSearchParams();
     if (versions) query.set('versions','1');
     if (revision) query.set('revision',revision);
+    if (cursor) query.set('cursor',cursor);
     if (offset!==undefined) query.set('offset',offset);
     return {id,path:root+'/tasks/'+encodeURIComponent(task)+(query.size?'?'+query:'')};
   }
@@ -211,6 +214,9 @@ function matches(manifest, state) {
 
 function queryError(path, error) {
   if (!path) return;
+  if (path.startsWith(root + '/tasks/') && error.code==='CONTEXT_DESCRIPTION_CHANGED') {
+    return Error('CONTEXT_DESCRIPTION_CHANGED');
+  }
   if (path.startsWith(root + '/sources/')) {
     if (error.code === 'CONTEXT_SNAPSHOT_CHANGED') return Error('CONTEXT_SNAPSHOT_CHANGED');
     if (error.code === 'INVALID_CONTEXT_SNAPSHOT') return Error('CONTEXT_SNAPSHOT_EXPIRED');

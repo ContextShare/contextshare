@@ -65,7 +65,8 @@ L2 and L3 list up to 50 entries per page. Tasks come first. Eligible
 sessions in a shared project without an assigned task follow in L3's
 `project_sessions` array. Open them using the session ID alone. Every
 read rechecks project membership and returns only conversational turns. A task with zero eligible
-sessions can still have a useful description. Use the returned `next_offset`.
+sessions can still have a useful description. Use the returned `next_cursor` when available. An older client can use
+`next_offset`.
 A task detail page contains up to ten sessions and at most 64 KiB of JSON.
 Use a session's `history_url` to read earlier conversational turns. Parent,
 sibling and project histories stay out of automatic L1 delivery.
@@ -125,7 +126,8 @@ sample IDs below. Use the returned cursor verbatim for another page.
 ```sh
 node pcp-context.mjs THREAD_ID --level L1
 node pcp-context.mjs THREAD_ID --level L2
-node pcp-context.mjs THREAD_ID --level L3 --offset 50
+node pcp-context.mjs THREAD_ID --level L3 --cursor=NEXT_CURSOR
+node pcp-context.mjs THREAD_ID --task TASK_ID --revision current --cursor=DESCRIPTION_CURSOR
 node pcp-context.mjs THREAD_ID --task TASK_ID
 node pcp-context.mjs THREAD_ID --task TASK_ID --versions
 node pcp-context.mjs THREAD_ID --task TASK_ID --revision REVISION_ID
@@ -134,9 +136,17 @@ node pcp-context.mjs THREAD_ID SESSION_ID 20 SNAPSHOT_ID --task TASK_ID
 node pcp-context.mjs THREAD_ID SESSION_ID --snapshot SNAPSHOT_ID --ordinal 21 --offset 32768 --task TASK_ID
 ```
 
+Repeat the same query with `--cursor=NEXT_CURSOR` for a stable position on
+discovery, session-list, version-list or description pages. Use the exact
+value from PCP and omit the numeric offset. A partial description can be
+continued from `task.description_cursor`. Restart the description or select
+an immutable revision if PCP reports that it changed. L1 and individual
+transcripts keep their existing numeric offsets and snapshot parameters.
+
 The optional Claude Code and OpenCode commands accept `level L2`,
 `level L3`, `task TASK_ID`, `versions TASK_ID`, `revision TASK_ID REVISION_ID`
-and `history SESSION_ID --task TASK_ID`. Add the returned offset after
+and `history SESSION_ID --task TASK_ID`. Append `--cursor=NEXT_CURSOR` to
+list and detail commands when available. Otherwise add the returned offset after
 the task or revision for another page. Use `level L1 --path docs/guide.md`
 for a conditional selection. To continue a long turn use
 `message SESSION_ID SNAPSHOT_ID ORDINAL OFFSET [--task TASK_ID]`.

@@ -32,12 +32,15 @@ function history(id, args, single) {
 }
 
 function listing(id,action,args) {
-  const {positionals,values} = parseArgs({args,allowPositionals:true,options:{path:{type:'string',multiple:true}}});
+  const {positionals,values} = parseArgs({args,allowPositionals:true,options:{path:{type:'string',multiple:true},cursor:{type:'string',multiple:true}}});
   const level=action==='level' ? positionals.shift() : undefined;
   if ((action==='level' && !level) || positionals.length>1) throw Error('INVALID_ARGS');
   // Share the exact path, count and duplicate checks with the Codex client.
   // No local file is opened and only the requested paths go on the wire.
-  const query=contextQuery([id,...(level ? ['--level',level] : []),'--offset',offset(positionals[0]),
+  const cursors=values.cursor ?? [];
+  if (cursors.length && positionals.length) throw Error('INVALID_CURSOR');
+  const query=contextQuery([id,...(level ? ['--level',level] : []),
+    ...(cursors.length ? cursors.map(v=>'--cursor='+v) : ['--offset',offset(positionals[0])]),
     ...(values.path ?? []).map(file=>'--path='+file)]);
   return query.path.slice(contextRoot.length);
 }
@@ -46,6 +49,15 @@ function command(id,action,args) {
   const [value,parameter,start] = args;
   if (action==='history' || action==='message') return {path:history(id,args,action==='message')};
   if (action==='level' || action==='manifest') return {path:listing(id,action,args)};
+  if (['task','versions','revision'].includes(action)) {
+    const {positionals,values}=parseArgs({args,allowPositionals:true,options:{cursor:{type:'string',multiple:true}}});
+    if (values.cursor?.length) {
+      if (positionals.length!==(action==='revision' ? 2 : 1)) throw Error('INVALID_CURSOR');
+      const query=contextQuery([id,'--task',positionals[0],...(action==='versions' ? ['--versions'] :
+        action==='revision' ? ['--revision',positionals[1]] : []),...values.cursor.map(v=>'--cursor='+v)]);
+      return {path:query.path.slice(contextRoot.length)};
+    }
+  }
   const max = action==='revision' ? 3 : ['task','versions'].includes(action) ? 2 : 1;
   if (args.length > max) throw Error('INVALID_ARGS');
   switch (action) {
@@ -69,6 +81,8 @@ try {
   // Argument parser errors can echo identifiers or search text. Never print them.
   console.error(error.message==='CONTEXT_BUSY'
     ? 'PCP is refreshing context. Retry the command shortly.'
+    : error.code==='CONTEXT_DESCRIPTION_CHANGED'
+    ? 'The task description changed. Request the first page again or open a specific revision.'
     : error.message==='CONTEXT_SNAPSHOT_EXPIRED'
     ? 'This transcript snapshot has expired. Request the first page again.'
     : 'Unable to read task context. Check the native ID, arguments, connection and run.');

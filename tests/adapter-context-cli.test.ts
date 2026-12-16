@@ -422,9 +422,22 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(await request('revision','target','before:tver_abc','4096')).toBe(base+'/tasks/target?revision=before%3Atver_abc&offset=4096');
   },15_000);
 
+  it('uses stable cursors for list and detail pages without a numeric offset',async()=>{
+    const cursor='-a_b'+'a'.repeat(24);
+    for(const [command,path] of [
+      [['level','L2'],'?level=L2&'],[['level','L3'],'?level=L3&'],[['task','target'],'/target?'],
+      [['versions','target'],'/target?versions=1&'],[['revision','target','current'],'/target?revision=current&'],
+    ] as const) {
+      const {url}=JSON.parse(await cli('claude',...command,'--cursor='+cursor));
+      expect(url).toBe(base+'/tasks'+path+'cursor='+cursor);
+    }
+  },15_000);
+
   it('refuses ambiguous task selectors and invalid offsets before contacting PCP',async()=>{
     for (const args of [
       ['history','sid','--task','a','--task','b'], ['history','sid','0','snap','c','--task','d'],
+      ['level','L3','50','--cursor='+'x'.repeat(24)],['task','target','12','--cursor='+'y'.repeat(24)],
+      ['revision','target','current','--cursor=short'],['level','L1','--cursor='+'a'.repeat(30)],
       ['history','sid','--task'], ['versions','target','-1'], ['revision','target'], ['revision','target','current','1.1'], ['title'],
     ]) await expect(cli('claude',...args)).rejects.toMatchObject({code:1});
     expect(reads).toHaveLength(0);

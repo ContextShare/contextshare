@@ -10,8 +10,8 @@ export function formatLevelOne(event, manifest, command, commands) {
   const hints = commands ?? [
     'Run '+command+' with these options only when needed.',
     '--level L1 for this task, --level L2 for parent, siblings and approved bridges, --level L3 for the root or a shared project.',
-    '--task TASK_ID for an eligible task by ID. Add --offset NEXT_OFFSET to page a list or detail.',
-    'With --task TASK_ID, use --versions or --revision REVISION_ID. Use current for the full description or before:ID for a previous edit. Both support --offset NEXT_OFFSET.',
+    '--task TASK_ID for an eligible task by ID. Page with --cursor=NEXT_CURSOR when available, else --offset NEXT_OFFSET.',
+    'With --task TASK_ID, use --versions or --revision REVISION_ID. Use current for the full description or before:ID for a previous edit.',
     'SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] [--task TASK_ID] for history. Omit --task for a project session without a task.',
     'For a truncated turn use SOURCE_SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset 32768 [--task TASK_ID]. Use --search QUERY to find sources.',
   ];

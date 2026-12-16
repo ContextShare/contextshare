@@ -151,7 +151,7 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
         seen=bootstrapReceipt(result,previous);
         output=formatLevelOne('UserPromptSubmit',result,cli,[
           'Run '+cli+' with level L1|L2|L3 [offset], task TASK_ID [offset], versions TASK_ID [offset] or revision TASK_ID REVISION_ID [offset].',
-          'Use current for the full description or before:ID for a previous edit. Continue from next_offset when present.',
+          'Use current for the full description or before:ID for a previous edit. Use --cursor=NEXT_CURSOR when supplied or continue from next_offset.',
           'Read history SESSION_ID [after] [snapshot] with --task TASK_ID for a known task. Omit --task for linked or unassigned project sessions.',
           'For a truncated turn use message SESSION_ID SNAPSHOT_ID ORDINAL [offset] [--task TASK_ID] with the same snapshot and task selection.',
           ...(result.rules?.status==='paths_required' ? ['Use level L1 [offset] --path REPO_RELATIVE_FILE. Repeat --path for each affected file.'] : []),
