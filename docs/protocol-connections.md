@@ -255,7 +255,21 @@ See [the lifecycle contract](session-lifecycle.md) for bodies, permissions and e
 - `POST /api/v1/plugin/sync`: `run_id` is required after lifecycle management begins.
 - `GET /api/v1/tasks/:id/context-policy`, `PUT /api/v1/tasks/:id/context-policy`: optional owner-only subtree override. Inherited settings have revision 0 and default to all account devices when no ancestor override exists. Writes require the expected revision and CSRF.
 - `POST /api/v1/plugin/context-grants`: separate short-lived read grant for an authorized active run.
-- `GET /api/v1/agent/context`: paginated ancestor/sibling manifest, `offset`.
+- `GET /api/v1/agent/context?level=L1` returns the home task, its recent changes
+  and up to 12 same-task session summaries. Hooks can also set
+  `X-PCP-Context-Level: L1`. Include `X-PCP-L1-Revision` and
+  `X-PCP-Rules-Revision` to omit unchanged parts independently. Omit the
+  level for the compatibility manifest.
+- `GET /api/v1/agent/context/tasks?level=L2` lists up to 50 task IDs, titles,
+  relationships and eligible session counts. L2 includes the parent, immediate
+  siblings and approved bridges. Use `level=L3` for all other tasks in this
+  root or a shared owned project. Supply `offset` from `next_offset`.
+- `GET /api/v1/agent/context/tasks/:id` retrieves an eligible task by ID
+  across the owner's account. The response includes its description, recent
+  edits, up to ten session previews and a continuation offset. Use
+  `task_id` on source reads to verify task membership. Explicitly addressed
+  history excludes system and tool turns. The detail response is capped at
+  64 KiB. Each call rechecks the owner and applicable device policies.
 - `GET /api/v1/agent/context/sources/:id/messages`: scoped history, `after`, `limit`, `snapshot`.
 
 Read credentials cannot upload, resume, edit tasks, or access topics. Lifecycle

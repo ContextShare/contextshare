@@ -243,3 +243,21 @@ session and task ownership. No device file API is exposed.
 [Session outcomes](session-health.md) use GET and PUT on
 `/api/v1/sessions/:id/health`, with a revision required for owner changes.
 The read-only batch route `/api/v1/sessions/health` accepts up to 50 IDs.
+
+## Context use and task bridges
+
+`GET /api/v1/stats/context-usage` shows a personal account overview or
+one `session_id` or `task_id`. The optional `days` filter accepts 1 to 365
+and defaults to 30. Core records retrieval bytes, source breadth, levels,
+operations and shares. A low-evidence session can remain unmeasured.
+Warnings are advisory and leave all discovery routes available.
+
+`GET /api/v1/task-bridges` returns the signed-in owner's tasks, approval
+availability and bridge states. `POST /api/v1/task-bridges` requires that
+owner's session and CSRF header. A request supplies `action=request`,
+a fresh UUID `id`, `reader_task_id` and `source_task_id`. To decide or
+withdraw, send `approve`, `deny` or `revoke` as the action with the ID
+and current revision. Refresh after a 409. Each approval adds a single
+directed L2 shortcut. Revoking removes that shortcut. Shared project
+discovery and known-ID lookup are independently available. No decision
+grants a write, changes parentage or exposes another owner's records.
