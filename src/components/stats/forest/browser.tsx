@@ -17,9 +17,9 @@ export function ForestBrowser({data}: {data: StatsForest}) {
   const choices = useMemo(() => projectsOf(data.tasks),[data]);
   const filter = choices.some(([id]) => id === project) ? project : '';
   const model = useMemo(() => {
-    try { return makeModel(data,filter); }
+    try { return makeModel(data,filter,selected); }
     catch { return null; }
-  },[data,filter]);
+  },[data,filter,selected]);
   if (!model) return <p role="alert" className="p-4 text-sm">A task relationship is invalid. Refresh the forest or check the parent links in Projects.</p>;
   if (!model.nodes.length) return <p className={quiet+' px-4 pb-5 text-sm'}>No tasks to display. Tasks you own will appear here.</p>;
 
@@ -70,7 +70,8 @@ export function ForestBrowser({data}: {data: StatsForest}) {
         (current ? 'xl:grid-cols-[minmax(0,1fr)_19rem]' : 'grid-cols-1')}>
       {list
         ? <TaskList key={filter+':'+(target?.id ?? '')} model={model} selected={current?.task.id} inspect={inspect} />
-        : <Graph key={filter} model={model} selected={current?.task.id} target={target} context={context} inspect={inspect} />}
+        : <Graph key={filter} model={model} selected={current?.task.id} target={target} context={context}
+          inspect={id => id===selected ? close() : inspect(id)} />}
       {current && <Details node={current} model={model} close={close} jump={jump} />}
     </div>
   </div>;

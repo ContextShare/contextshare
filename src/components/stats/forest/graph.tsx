@@ -1,7 +1,8 @@
-import { useId, useMemo, useRef, type KeyboardEvent } from 'react';
-import { CheckCircle2, Circle, GitFork, Maximize2, Minus, Plus } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Maximize2, Minus, Plus } from 'lucide-react';
 import { control, quiet } from '../display';
-import { card, type Model, type Node } from './model';
+import type { Model, Node } from './model';
+import { Marker, Preview } from './marker';
 import { useCamera } from './use-camera';
 import { hitTask, sceneFor, wireIndices } from './scene';
 import { OverviewMap } from './overview-map';
@@ -14,33 +15,6 @@ type Props = {
   context: boolean;
   inspect: (id: string) => void;
 };
-
-function NodeButton({node, active, linked, compact, tab, inspect}: {
-  node: Node; active: boolean; linked: boolean; compact: boolean; tab: boolean; inspect: (id: string) => void;
-}) {
-  const {id,title,completed} = node.task;
-  const root = node.depth === 0;
-  const Icon = completed ? CheckCircle2 : root ? GitFork : Circle;
-  const style = completed
-    ? 'border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-400'
-    : root ? 'border-sky-800 bg-sky-800 text-white dark:border-sky-600 dark:bg-sky-700'
-    : 'border-sky-300 bg-white text-slate-950 dark:border-sky-700 dark:bg-slate-900 dark:text-slate-100';
-  return <button type="button" aria-label={'Inspect '+title} data-task-id={id} data-completed={completed}
-    aria-pressed={active} title={title} tabIndex={tab ? 0 : -1}
-    style={{width:card.width,height:card.height,left:node.x-card.width/2,top:node.y-card.height/2}}
-    onClick={() => inspect(id)}
-    className={'absolute flex cursor-pointer flex-col justify-center overflow-hidden rounded-xl border px-3 text-left shadow-sm ' +
-      'hover:ring-2 hover:ring-sky-400 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-4 focus-visible:outline-sky-600 ' +
-      (active ? 'ring-[3px] ring-sky-500 ring-offset-2 dark:ring-offset-slate-950 ' : linked ? 'ring-2 ring-slate-400 ' : '') + style}>
-    <span className={'flex w-full items-center gap-1.5 font-medium ' + (compact ? 'text-base' : 'text-[11px]') +
-      (completed || root ? '' : ' text-sky-700 dark:text-sky-300')}>
-      <Icon size={compact ? 20 : 12} aria-hidden />
-      {root ? (completed ? 'Root · Completed' : 'Root task') : completed ? 'Completed' : 'Unfinished'}
-    </span>
-    <span className={'mt-1 w-full font-semibold [overflow-wrap:anywhere] ' +
-      (compact ? 'truncate text-lg' : 'line-clamp-2 text-sm leading-[17px]')}>{title}</span>
-  </button>;
-}
 
 export function Graph({model, target, selected, inspect, context}: Props) {
   const {screen,camera,size,gestures,moving,pan,change,zoom,reset,isTap} = useCamera(model,target,selected);
@@ -57,12 +31,39 @@ export function Graph({model, target, selected, inspect, context}: Props) {
     return linked;
   },[model,selected,context]);
   const focus = useRef<string>();
-  const {near,visible,ids,overview} = sceneFor(model,camera,size);
+  const [hovered, setHovered] = useState<string>();
+  const [focused, setFocused] = useState<string>();
+  const {near,visible,ids,overview} = useMemo(() => sceneFor(model,camera,size),[model,camera,size]);
   const tabbable = [selected,focus.current,model.first?.task.id].find(key => key && ids.has(key)) ?? visible[0]?.task.id;
   const buttons = overview ? visible.filter(n=>n.task.id===tabbable || n.task.id===selected) : near;
   const indices = overview ? [] : Array.from(wireIndices(model,near));
+  const preview = [hovered,focused].find(key => key && key!==selected && ids.has(key));
+  const shown = !moving && preview ? model.byId.get(preview) : undefined;
+  function clearPreview() {
+    setHovered(undefined);
+    setFocused(undefined);
+  }
+  useEffect(() => {
+    if (!shown) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        clearPreview();
+      }
+    };
+    document.addEventListener('keydown',dismiss,true);
+    return () => document.removeEventListener('keydown',dismiss,true);
+  },[shown]);
+  function at(x:number,y:number) {
+    const box = screen.current?.getBoundingClientRect();
+    if (box) return hitTask(near,camera,size,{x:x-box.left,y:y-box.top},selected);
+  }
+  function activate(taskId:string) {
+    clearPreview();
+    inspect(taskId);
+  }
 
-  function keydown(e: KeyboardEvent<HTMLDivElement>) {
+  function keydown(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const directions: Record<string, [number,number]> = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
     if (e.key==='+' || e.key==='=') zoom(1.25);
@@ -83,6 +84,7 @@ export function Graph({model, target, selected, inspect, context}: Props) {
         }
         if (nearest) {
           const key = nearest.task.id;
+          setHovered(undefined);
           focus.current = key;
           change({x:nearest.x,y:nearest.y,zoom:Math.max(k,.85)});
           requestAnimationFrame(() => Array.from(screen.current?.querySelectorAll<HTMLButtonElement>('[data-task-id]') ?? [])
@@ -96,11 +98,26 @@ export function Graph({model, target, selected, inspect, context}: Props) {
   return <div className="min-w-0">
     <div role="group" aria-label="Task dependency graph" aria-describedby={id+'-tips'} ref={screen} tabIndex={0}
       onKeyDown={keydown} {...gestures}
+      onPointerDownCapture={clearPreview} onPointerLeave={() => setHovered(undefined)}
+      onPointerMove={event => {
+        gestures.onPointerMove(event);
+        if (event.buttons || event.pointerType === 'touch') return;
+        const button = (event.target as Element).closest<HTMLElement>('[data-task-id]');
+        setHovered(button?.dataset.taskId ?? (overview ? at(event.clientX,event.clientY)?.task.id : undefined));
+      }}
+      onFocus={event => {
+        const marker = (event.target as HTMLElement).closest<HTMLElement>('[data-task-id]');
+        const taskId = marker?.dataset.taskId;
+        if (taskId && marker?.matches(':focus-visible')) {
+          focus.current = taskId;
+          setFocused(taskId);
+        }
+      }}
+      onBlur={clearPreview}
       onClick={event => {
         if (!overview || !isTap() || (event.target as Element).closest('button')) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        const node = hitTask(near,camera,size,{x:event.clientX-rect.left,y:event.clientY-rect.top});
-        if (node) {change({x:node.x,y:node.y,zoom:1}); inspect(node.task.id);}
+        const node = at(event.clientX,event.clientY);
+        if (node) {change({x:node.x,y:node.y,zoom:1}); activate(node.task.id);}
       }}
       className={`relative isolate h-[clamp(350px,52svh,560px)] touch-none select-none overflow-clip bg-slate-50 text-slate-200 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-sky-600 dark:bg-slate-950 dark:text-slate-800 ${moving ? 'cursor-grabbing' : 'cursor-grab'}`}
       style={{backgroundImage:'radial-gradient(currentColor 1px, transparent 1px)',backgroundSize:'18px 18px'}}>
@@ -126,9 +143,11 @@ export function Graph({model, target, selected, inspect, context}: Props) {
               markerEnd={reference && !neutral ? 'url(#'+id+'-arrow)' : undefined} />;
           })}
         </svg>
-        {buttons.map(node => <NodeButton key={node.task.id} node={node} active={node.task.id===selected}
-          linked={linked.has(node.task.id)} compact={k<.59} tab={tabbable===node.task.id} inspect={inspect} />)}
+        {buttons.map(node => <Marker key={node.task.id} node={node} active={node.task.id===selected}
+          previewId={node===shown ? id+'-preview' : undefined}
+          linked={linked.has(node.task.id)} zoom={k} tab={tabbable===node.task.id} inspect={activate} />)}
       </div>
+      {shown && <Preview id={id+'-preview'} node={shown} model={model} size={size} camera={camera} />}
     </div>
     <Navigator model={model} camera={camera} size={size} change={change} />
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 dark:border-slate-700">
@@ -146,7 +165,7 @@ export function Graph({model, target, selected, inspect, context}: Props) {
         </span>}
       </div>
       <p id={id+'-tips'} className={quiet+' max-w-md text-xs leading-5'}>
-        {overview ? 'Select a marker to zoom in or use Task list to browse by name. ' : 'Use arrow keys between tasks and Enter to inspect. '}
+        {overview ? 'Select a point to zoom in or use Task list to browse by name. ' : 'Use arrow keys to preview and Enter to expand or collapse. '}
         Drag to pan. Pinch or use Ctrl + scroll to zoom.</p>
     </div>
   </div>;

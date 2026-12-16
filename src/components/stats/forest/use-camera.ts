@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { card, clampCamera, fit, scaleAt, type Camera, type Model, type Point } from './model';
 
 const zero = {x: 0, y: 0};
@@ -12,7 +12,8 @@ export function useCamera(model: Model, target: {id: string} | null, selected?: 
   const [moving,setMoving] = useState(false);
   const pointers = useRef(new Map<number,Point>());
   const tap = useRef<Point>();
-  const camera = typeof view === 'object' ? clampCamera(view,model) : fit(model,size,view !== 'fit');
+  const camera = useMemo(() => typeof view === 'object' ? clampCamera(view,model) : fit(model,size,view !== 'fit'),
+    [model,view,size]);
   const minimum = fit(model,size).zoom;
   const latest = useRef(camera);
   latest.current = camera;

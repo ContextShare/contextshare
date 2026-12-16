@@ -21,6 +21,13 @@ Archived sessions are excluded from the session count. PCP uses
 | Translucent grey dashes and arrow | Available inherited publication, task description or verified prior session continuation, from source task to recipient. |
 | Grey dots | Explicitly linked sessions under two tasks. These links are undirected. |
 
+Only root tasks display their names by default. Other tasks appear as
+blue points or grey checkmarks. Hover over a point or focus it with the
+keyboard to preview the title, status, depth and session and child
+counts. Click, tap or press Enter to expand one point. Selecting a new
+task closes the previous card. Select the expanded card again or close
+the details panel to return to the compact tree.
+
 Choose a task to see its parent, children, source and recipient tasks,
 publication revisions and visible projects. Select a related task to move
 to it or **View task prompt** to open [Conditional Rules](rules.md) on
@@ -31,8 +38,9 @@ read. A similar title or a common repository creates no connection.
 - Drag the background to pan. Pinch or use Ctrl with the scroll wheel
   to zoom. **Fit forest** shows the entire selection. For a large forest
   the initial view favors a readable location near recent unfinished work.
-  When hundreds of tasks fit at once, the overview uses colored markers.
-  Choose one to zoom in or use the task list to find it by name.
+  When hundreds of tasks fit at once, the overview uses rectangular
+  root markers and circular points. Hover for a preview, select one to
+  zoom in or use the task list to find it by name.
 - A wide forest has a navigator below the graph. Drag along it to move
   between trees or use the previous and next root buttons. The rectangle
   shows the current view. Home and End take you to the outermost roots.

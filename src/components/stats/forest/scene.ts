@@ -1,4 +1,4 @@
-import { card, type Camera, type Model, type Node, type Point, type Size } from './model';
+import { card, markerSize, type Camera, type Model, type Node, type Point, type Size } from './model';
 
 export function sceneFor(model: Model, camera: Camera, size: Size) {
   const width = size.width/(2*camera.zoom);
@@ -25,14 +25,15 @@ export function wireIndices(model: Model, nodes: Node[]) {
   return seen.values();
 }
 
-export function hitTask(nodes: Node[], camera: Camera, size: Size, point: Point) {
+export function hitTask(nodes: Node[], camera: Camera, size: Size, point: Point, selected?: string) {
   const x = camera.x + (point.x - size.width/2)/camera.zoom;
   const y = camera.y + (point.y - size.height/2)/camera.zoom;
   let nearest: Node | undefined;
   let best = Infinity;
   for (const n of nodes) {
     const dx = Math.abs(n.x-x), dy = Math.abs(n.y-y);
-    if (dx > Math.max(card.width/2,8/camera.zoom) || dy > Math.max(card.height/2,8/camera.zoom)) continue;
+    const shape = markerSize(n,selected);
+    if (dx > Math.max(shape.width/2,8/camera.zoom) || dy > Math.max(shape.height/2,8/camera.zoom)) continue;
     const distance = dx*dx + dy*dy;
     if (distance < best) {best = distance; nearest = n;}
   }

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { card, type Camera, type Model, type Node, type Size } from './model';
+import { card, point, type Camera, type Model, type Node, type Size } from './model';
 import { wireIndices } from './scene';
 
 type Props = {
@@ -11,7 +11,7 @@ type Props = {
   selected?: string;
 };
 
-// At the scale where hundreds of cards fit in one viewport, thousands of
+// At the scale where hundreds of tasks fit in one viewport, thousands of
 // tiny HTML buttons and SVG paths would make the graph hard to move. Draw
 // the overview in screen space. Zooming in restores the detailed controls.
 export function OverviewMap({model, nodes, camera, size, context, selected}: Props) {
@@ -60,9 +60,15 @@ export function OverviewMap({model, nodes, camera, size, context, selected}: Pro
         g.stroke(links);
         g.setLineDash([]);
       }
+      const radius = Math.max(1.5,point.width*k/2);
       for (const n of nodes) {
         g.fillStyle = n.task.completed ? '#94a3b8' : n.depth ? '#38bdf8' : '#075985';
-        g.fillRect(x(n)-width/2,y(n)-height/2,width,height);
+        if (!n.depth || n.task.id===selected) g.fillRect(x(n)-width/2,y(n)-height/2,width,height);
+        else {
+          g.beginPath();
+          g.arc(x(n),y(n),radius,0,2*Math.PI);
+          g.fill();
+        }
       }
     });
     return () => cancelAnimationFrame(frame);

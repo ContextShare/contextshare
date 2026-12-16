@@ -2,11 +2,15 @@ import { layoutBranches } from '@/lib/stats/branches.mjs';
 import type { ForestReference, ForestTask, StatsForest } from '@/lib/stats-forest';
 
 export const card = {width: 196, height: 72};
-export const pitch = {x: 244, y: 126};
+export const point = {width: 24, height: 24};
+export const pitch = {x: 148, y: 104};
 export type Point = {x: number; y: number};
 export type Size = {width: number; height: number};
 export type Camera = Point & {zoom: number};
 export type Node = Point & {task: ForestTask; depth: number};
+export function markerSize(node: Node, selected?: string) {
+  return !node.depth || node.task.id===selected ? card : point;
+}
 export type Wire = {from: string; to: string; path: string; reference?: ForestReference};
 export const referenceName: Record<ForestReference['type'], string> = {
   inherited_brief: 'Inherited brief',
@@ -39,76 +43,80 @@ export function inProject(tasks: ForestTask[], project: string) {
   return tasks.filter(t => keep.has(t.id));
 }
 
-function pathsBetween(nodes: Node[], minX: number, maxX: number) {
-  // Each row is on a half-pitch grid. Card centers in one row are at
-  // least one pitch apart, so a free half-step is always a clear lane.
-  const occupied = new Map<number,Set<number>>();
+function pathsBetween(nodes: Node[], minX: number, maxX: number, selected?: string) {
+  // The layout uses a half-column grid. One row contains all the root
+  // cards, and at most one other row has an expanded card.
+  const occupied = new Map<number, Set<number>>();
+  const cards = new Map<number, Set<number>>();
   for (const node of nodes) {
-    const row = occupied.get(node.y) ?? new Set<number>();
+    const group = markerSize(node,selected) === card ? cards : occupied;
+    const row = group.get(node.y) ?? new Set<number>();
     row.add(node.x);
-    occupied.set(node.y,row);
+    group.set(node.y,row);
   }
-
-  return function pathFor(start: Point, end: Point, kind?: ForestReference['type']) {
-    const half = card.height / 2;
+  const grid = pitch.x/2;
+  const clearance = card.width/2 + 18;
+  function laneFor(x: number, y: number, side: number) {
+    if (occupied.get(y)?.has(x)) x += side*grid;
+    const row = cards.get(y);
+    if (row) {
+      if (row.has(x)) return x + side*clearance;
+      if (row.has(x-grid)) return x-grid+clearance;
+      if (row.has(x+grid)) return x+grid-clearance;
+    }
+    return x;
+  }
+  return function pathFor(start: Node, end: Node, kind?: ForestReference['type']) {
+    const half = card.height/2;
+    const a = markerSize(start,selected).height/2;
+    const b = markerSize(end,selected).height/2;
     const sign = Math.sign(end.y-start.y);
-    const steps = Math.abs(end.y-start.y) / pitch.y;
+    const steps = Math.abs(end.y-start.y)/pitch.y;
     const linked = kind === 'linked_session';
-    const shift = linked ? 10 : kind === 'source_session' ? -10 : 0;
+    const source = kind === 'source_session';
     if (!sign) {
       const direction = linked ? -1 : 1;
-      const y = start.y + direction * half;
-      const bend = y + direction * 39;
-      return `M${start.x} ${y} C${start.x} ${bend} ${end.x} ${bend} ${end.x} ${y}`;
+      const y = start.y + direction*half;
+      const bend = y + direction*30;
+      return 'M'+start.x+' '+(start.y+direction*a)+' V'+y+' C'+start.x+' '+bend+' '+end.x+' '+bend+
+        ' '+end.x+' '+y+' V'+(end.y+direction*b);
     }
-    const fromY = start.y + half * sign;
-    const same = start.x === end.x;
-    const side = same ? (kind === 'source_session' || (kind === 'inherited_brief' && steps>1) ? -1 : 1)
-      : Math.sign(end.x-start.x);
-    if (steps===1 && kind && same) {
-      const x = start.x+side*card.width/2;
-      const lane = x+side*(linked ? 25 : 36);
-      return `M${x} ${start.y+shift} C${lane} ${start.y+shift} ${lane} ${end.y+shift} ${x} ${end.y+shift}`;
-    }
-
-    // Short context links use their own ports on the top and bottom of
-    // a card. In particular, a half-column step must never turn back on
-    // itself. Longer links cross the intervening rows in free lanes.
-    const offset = !kind ? 0 : side*(linked ? 72 : kind === 'source_session' ? 51 : steps>1 ? 44 : 26);
-    const port = end.x + offset;
-    let x = start.x + offset;
-    let path = `M${x} ${fromY}`;
+    const side = Math.sign(end.x-start.x) || (source || (kind === 'inherited_brief' && steps>1) ? -1 : 1);
+    const port = (height: number) => !kind ? 0 : side * (height === half
+      ? linked ? 72 : source ? 51 : 26
+      : linked ? 5 : source ? 4 : 2);
+    let x = start.x+port(a);
+    let path = 'M'+x+' '+(start.y+sign*a)+' V'+(start.y+sign*half);
+    // Keep each turn between the rows, with a separate lane for context.
     function cross(next: number, y: number) {
       const mid = y - sign*pitch.y/2;
-      path += ` C${x} ${mid} ${next} ${mid} ${next} ${y-sign*half}`;
+      path += ' C'+x+' '+mid+' '+next+' '+mid+' '+next+' '+(y-sign*half);
       x = next;
     }
     if (steps>1) {
-      // A corrupt or imported hierarchy can exceed the normal grant
-      // depth. Route the occasional very long jump outside the grid.
-      const outside = side>0 ? maxX + pitch.x/2 : minX - pitch.x/2;
-      const anchor = same ? start.x+side*pitch.x/2 : end.x-side*pitch.x/2;
-      const notch = kind ? shift*.8+side*5 : -side*9;
+      const outside = side>0 ? maxX+clearance : minX-clearance;
+      const anchor = start.x===end.x ? start.x+side*grid : end.x-side*grid;
+      const shift = !kind ? -side*6 : linked ? 7 : source ? -4 : side*3;
       let lane: number | undefined;
       for (let step=1; step<steps; step++) {
-        const y = start.y + step*sign*pitch.y;
-        const center = steps > 64 ? outside :
-          occupied.get(y)?.has(anchor) ? anchor+side*pitch.x/2 : anchor;
+        const y = start.y+step*sign*pitch.y;
+        // Bound routing work on unusually long imported branches.
+        const center = steps>64 ? outside : laneFor(anchor,y,side);
         if (center!==lane) {
-          if (lane!==undefined) path += ` V${y-sign*(pitch.y-half)}`;
-          cross(center+notch,y);
+          if (lane!==undefined) path += ' V'+(y-sign*(pitch.y-half));
+          cross(center+shift,y);
           lane = center;
         }
         if (steps>64) break;
       }
-      path += ` V${end.y-sign*(pitch.y-half)}`;
+      path += ' V'+(end.y-sign*(pitch.y-half));
     }
-    cross(port,end.y);
-    return path;
+    cross(end.x+port(b),end.y);
+    return path+' V'+(end.y-sign*b);
   };
 }
 
-export function makeModel(data: StatsForest, project: string) {
+export function makeModel(data: StatsForest, project: string, selected?: string) {
   const rows = inProject(data.tasks, project);
   const tasks = new Map(rows.map(t => [t.id, t]));
   const layout = layoutBranches(rows, data.references);
@@ -129,7 +137,7 @@ export function makeModel(data: StatsForest, project: string) {
   const byId = new Map(nodes.map(n => [n.task.id,n]));
   const children = new Map<string, string[]>();
   const links = new Map<string, ForestReference[]>();
-  const pathFor = pathsBetween(nodes,minX,maxX);
+  const pathFor = pathsBetween(nodes,minX,maxX,selected);
   const wires: Wire[] = [];
   const incident = new Map<string, number[]>();
   function connect(from: string, to: string, reference?: ForestReference) {

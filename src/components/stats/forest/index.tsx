@@ -53,7 +53,7 @@ export function TaskForest() {
           </span>}
         </h2>
         <p className={'mt-1 text-sm leading-5 '+quiet}>
-          Unfinished branches grow above the root. Completed branches sit below. Select a task to inspect its links.
+          Unfinished tasks sit above each root and completed tasks below. Hover over a point to preview it. Select it to expand or collapse.
         </p>
       </div>
       <button type="button" aria-label="Refresh forest" title="Refresh forest" className={control} disabled={busy}
