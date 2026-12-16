@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     const l1=levels[0]==='L1' || requested==='L1';
     const offset=Number(request.nextUrl.searchParams.get('offset') ?? 0);
     if(!Number.isSafeInteger(offset) || offset<0) throw new LifecycleError('INVALID_CONTEXT_CURSOR',400);
-    const scope=await resolveContextGrant(token);
+    const scope=await resolveContextGrant(token,l1?'L1':'all');
     const paths=request.nextUrl.searchParams.getAll('path');
     if(paths.length>256 || new Set(paths).size!==paths.length || !paths.every(p=>validFile(p))) {
       throw new LifecycleError('INVALID_RULE_PATHS',400);
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
     ]);
     // Finish context, continuation and event reads first. Resolve the editor's
     // current publication against a fresh grant as the final database operation.
-    const current=await resolveContextGrant(token);
+    const current=await resolveContextGrant(token,'membership');
     const reader=current.ruleReader ? {
       owner:current.ruleReader, tokenHash:contextHash(token), scopeHash:current.scopeHash,
       policy:current.policy ? { id:current.policy.task_id,revision:current.policy.revision } : null,

@@ -4,6 +4,19 @@
 
 Personal Context Protocol uses PostgreSQL via Neon. This document describes the schema, relationships, and constraints.
 
+## Context delivery and measurement
+
+A `context_history_snapshots` row belongs to one grant and source. Its
+`rows_json` holds frozen messages or an index of row identities for large
+transcripts. Grant deletion removes both formats. An index stores the
+message ID, ordinal, role and row version. Reading a changed indexed row
+requires a fresh snapshot.
+
+The core event ledger stores `context.usage` measurements. Version 2 adds
+L1 response sizes, equivalent sizes without validators and the union of
+external content bytes. Text, search terms and credentials stay out of
+these measurements. Stats summarizes them without a component data store.
+
 ## Design principles
 
 1. **Immutable messages**: Messages are never updated or deleted

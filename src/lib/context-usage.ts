@@ -15,7 +15,14 @@ type Retrieval = {
   kind: ContextKind;
   level: ContextLevel;
   response: unknown;
-  references: ReadonlyArray<{taskId: string | null; sessionId?: string | null; value: unknown}>;
+  references: ReadonlyArray<{
+    taskId: string | null;
+    sessionId?: string | null;
+    value: unknown;
+    // Only descriptions and message bodies present in this reference.
+    content?: ReadonlyArray<string | null>;
+  }>;
+  l1?: {full: unknown; withRules: unknown; result: 'history' | 'rules_only' | 'unchanged'};
 };
 
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
@@ -39,19 +46,41 @@ export async function recordContextUsage(input: Retrieval) {
     const {ownerId, sessionId, taskId, kind, level, response, references} = input;
     if (!ownerId || !sessionId || !taskId || !contextKinds.includes(kind) || !contextLevels.includes(level)) return;
     const tasks = new Set<string>(), sessions = new Set<string>();
+    const readTasks = new Set<string>(), readSessions = new Set<string>();
     const bytes = size(response);
     let otherTaskBytes = 0, otherSessionBytes = 0;
+    let contentBytes = 0, externalContentBytes = 0;
     for (const ref of references) {
       const task = ref.taskId && ref.taskId !== taskId ? ref.taskId : null;
       const session = ref.sessionId && ref.sessionId !== sessionId ? ref.sessionId : null;
+      const text = (kind === 'detail' || kind === 'history') && ref.content
+        ? ref.content.reduce((n, value) => value?.trim() ? n + Buffer.byteLength(value, 'utf8') : n, 0)
+        : 0;
+      contentBytes += text;
       if (!task && !session) continue;
+      // An external transcript can belong to both another session and
+      // another task. Count the text just once, including in mixed reads.
+      externalContentBytes += text;
+      if (text && task) readTasks.add(task);
+      if (text && session) readSessions.add(session);
       const length = ref.value === response ? bytes : size(ref.value);
       if (task) { tasks.add(task); otherTaskBytes += length; }
       if (session) { sessions.add(session); otherSessionBytes += length; }
     }
-    if (otherTaskBytes > bytes || otherSessionBytes > bytes) throw new Error('Overlapping context references');
+    if (Math.max(otherTaskBytes, otherSessionBytes, contentBytes) > bytes) throw new Error('Overlapping context references');
+    let l1;
+    if (kind === 'L1' && input.l1) {
+      const {full, withRules, result} = input.l1;
+      const withRulesBytes = withRules === response ? bytes : size(withRules);
+      const fullBytes = full === withRules ? withRulesBytes : size(full);
+      l1 = {result, full_bytes:fullBytes, history_saved_bytes:fullBytes-withRulesBytes,
+        rules_saved_bytes:withRulesBytes-bytes};
+    }
     const details = {
-      v: 1, task_id: taskId, kind, level, bytes,
+      v: 2, task_id: taskId, kind, level, bytes, l1,
+      content_bytes:contentBytes, external_content_bytes:externalContentBytes,
+      read_tasks:Array.from(readTasks, id => sourceKey(ownerId, 'task', id)),
+      read_sessions:Array.from(readSessions, id => sourceKey(ownerId, 'session', id)),
       other_task_bytes: otherTaskBytes, other_session_bytes: otherSessionBytes,
       other_tasks: Array.from(tasks, id => sourceKey(ownerId, 'task', id)),
       other_sessions: Array.from(sessions, id => sourceKey(ownerId, 'session', id)),
@@ -102,14 +131,14 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
     // event format before casting to ignore legacy or partial measurements.
     const [result] = await tx.execute<{report: Aggregate}>(sql`
       WITH raw AS MATERIALIZED (
-        SELECT e.session_id, e.details_json AS d
+        SELECT e.session_id, e.created_at, e.details_json AS d
         FROM events e JOIN sessions s ON s.id=e.session_id
         JOIN tasks home ON home.id=e.details_json->>'task_id' AND home.owner_user_id=${ownerId}
         WHERE ${eligible} AND e.action='context.usage' AND e.actor=${'user:'+ownerId}
           AND e.created_at BETWEEN now()-${days}::int*interval '24 hours' AND now()
           ${sessionId ? sql`AND e.session_id=${sessionId}` : sql``}
           ${taskId ? sql`AND home.id=${taskId}` : sql``}
-          AND e.details_json->'v'='1'::jsonb
+          AND e.details_json->'v' IN ('1'::jsonb,'2'::jsonb)
           AND e.details_json->>'kind' IN ('L1','list','detail','history','search')
           AND e.details_json->>'level' IN ('L1','L2','L3','direct')
           AND jsonb_typeof(e.details_json->'bytes')='number' AND e.details_json->>'bytes' ~ '^[1-9][0-9]{0,11}$'
@@ -119,42 +148,78 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
           AND e.details_json->>'other_session_bytes' ~ '^[0-9]{1,12}$'
           AND jsonb_typeof(e.details_json->'other_tasks')='array'
           AND jsonb_typeof(e.details_json->'other_sessions')='array'
-      ), measured AS MATERIALIZED (
-        SELECT session_id,d->>'kind' AS kind,d->>'level' AS level,
+      ), valid AS MATERIALIZED (
+        -- Earlier events measured response fragments. Keep this traffic
+        -- visible without inferring content or savings from metadata.
+        SELECT session_id,created_at,d,d->'v'='1'::jsonb AS legacy FROM raw
+        WHERE d->'v'='1'::jsonb OR (
+          jsonb_typeof(d->'content_bytes')='number' AND d->>'content_bytes' ~ '^[0-9]{1,12}$'
+          AND jsonb_typeof(d->'external_content_bytes')='number' AND d->>'external_content_bytes' ~ '^[0-9]{1,12}$'
+          AND jsonb_typeof(d->'read_tasks')='array' AND jsonb_typeof(d->'read_sessions')='array'
+          AND (NOT (d ? 'l1') OR (
+            d->>'kind'='L1' AND d->>'level'='L1'
+            AND d->'l1'->>'result' IN ('history','rules_only','unchanged')
+            AND jsonb_typeof(d->'l1'->'full_bytes')='number' AND d->'l1'->>'full_bytes' ~ '^[1-9][0-9]{0,11}$'
+            AND jsonb_typeof(d->'l1'->'history_saved_bytes')='number' AND d->'l1'->>'history_saved_bytes' ~ '^[0-9]{1,12}$'
+            AND jsonb_typeof(d->'l1'->'rules_saved_bytes')='number' AND d->'l1'->>'rules_saved_bytes' ~ '^[0-9]{1,12}$'
+          ))
+        )
+      ), parsed AS (
+        SELECT session_id,created_at,d->>'kind' AS kind,d->>'level' AS level,
           (d->>'bytes')::bigint AS bytes,(d->>'other_task_bytes')::bigint AS task_bytes,
           (d->>'other_session_bytes')::bigint AS session_bytes,
+          legacy,
+          CASE WHEN NOT legacy THEN d->'l1' END AS bootstrap,
+          CASE WHEN NOT legacy THEN (d->>'content_bytes')::bigint ELSE 0 END AS content_bytes,
+          CASE WHEN NOT legacy THEN (d->>'external_content_bytes')::bigint ELSE 0 END AS external_bytes,
+          CASE WHEN NOT legacy THEN d->'read_tasks' ELSE '[]'::jsonb END AS read_tasks,
+          CASE WHEN NOT legacy THEN d->'read_sessions' ELSE '[]'::jsonb END AS read_sessions,
           d->'other_tasks' AS other_tasks,d->'other_sessions' AS other_sessions
-        FROM raw WHERE (d->>'other_task_bytes')::bigint <= (d->>'bytes')::bigint
-          AND (d->>'other_session_bytes')::bigint <= (d->>'bytes')::bigint
+        FROM valid
+      ), measured AS MATERIALIZED (
+        SELECT * FROM parsed WHERE task_bytes <= bytes AND session_bytes <= bytes
+          AND content_bytes <= bytes AND external_bytes <= content_bytes
+          AND (kind IN ('detail','history') OR content_bytes=0)
+          AND (bootstrap IS NULL OR (bootstrap->>'full_bytes')::bigint
+            = bytes+(bootstrap->>'history_saved_bytes')::bigint+(bootstrap->>'rules_saved_bytes')::bigint)
           AND NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements((d->'other_tasks')||(d->'other_sessions')) ref
+            SELECT 1 FROM jsonb_array_elements(other_tasks || other_sessions || read_tasks || read_sessions) ref
             WHERE jsonb_typeof(ref.value)<>'string' OR ref.value='""'::jsonb
           )
+      ), l1 AS (
+        SELECT count(*) AS requests,sum(bytes) AS bytes,
+          count(*) FILTER (WHERE bootstrap->>'result'='history') AS history,
+          max(created_at) FILTER (WHERE bootstrap->>'result'='history') AS last_history_at,
+          count(*) FILTER (WHERE bootstrap->>'result'='rules_only') AS rules_only,
+          count(*) FILTER (WHERE bootstrap->>'result'='unchanged') AS unchanged,
+          sum((bootstrap->>'full_bytes')::bigint) AS full_bytes,
+          sum((bootstrap->>'history_saved_bytes')::bigint) AS history_saved_bytes,
+          sum((bootstrap->>'rules_saved_bytes')::bigint) AS rules_saved_bytes
+        FROM measured WHERE bootstrap IS NOT NULL HAVING count(*)>0
       ), targets AS (
         SELECT DISTINCT session_id,t.id
         FROM measured CROSS JOIN LATERAL jsonb_array_elements_text(other_tasks) t(id)
       ), reads AS (
-        -- Discovery contributes to bandwidth, but titles alone cannot signal
-        -- drift. Count the two dimensions independently to avoid overlap.
-        SELECT * FROM measured WHERE kind IN ('detail','history')
+        SELECT * FROM measured WHERE external_bytes>0
       ), widths AS (
         SELECT session_id, bool_or(wide) AS breadth FROM (
           SELECT session_id, count(DISTINCT t.id)>=${thresholds.otherTasks} AS wide
-            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(other_tasks) t(id) GROUP BY session_id
+            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(read_tasks) t(id) GROUP BY session_id
           UNION ALL
           SELECT session_id, count(DISTINCT s.id)>=${thresholds.otherSessions} AS wide
-            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(other_sessions) s(id) GROUP BY session_id
+            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(read_sessions) s(id) GROUP BY session_id
         ) dimensions GROUP BY session_id
       ), totals AS (
         SELECT session_id,count(*) AS requests,sum(bytes) AS bytes,
           sum(task_bytes) AS task_bytes,sum(session_bytes) AS session_bytes,
-          greatest(sum(task_bytes) FILTER (WHERE kind IN ('detail','history')),
-            sum(session_bytes) FILTER (WHERE kind IN ('detail','history'))) AS external_bytes
+          count(*) FILTER (WHERE legacy) AS legacy_requests,
+          count(*) FILTER (WHERE content_bytes>0) AS content_reads,
+          sum(content_bytes) AS content_bytes, sum(external_bytes) AS external_bytes
         FROM measured GROUP BY session_id
       ), signals AS (
         SELECT totals.*,coalesce(widths.breadth,false) AS breadth,
-          coalesce(external_bytes,0)>=${thresholds.otherTaskBytes} AS volume,
-          bytes>=${thresholds.shareMinimumBytes} AND coalesce(external_bytes,0)*100>=bytes*${thresholds.sharePercent} AS share
+          external_bytes>=${thresholds.otherTaskBytes} AS volume,
+          content_bytes>=${thresholds.shareMinimumBytes} AND external_bytes*100>=content_bytes*${thresholds.sharePercent} AS share
         FROM totals LEFT JOIN widths USING (session_id)
       ), kinds AS (
         SELECT kind,count(*) AS requests,sum(bytes) AS bytes FROM measured GROUP BY kind
@@ -163,6 +228,10 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
       )
       SELECT jsonb_build_object(
         'requests',coalesce(sum(requests),0),'bytes',coalesce(sum(bytes),0),
+        'legacy_requests',coalesce(sum(legacy_requests),0),'l1',(SELECT to_jsonb(l1) FROM l1),
+        'content_sessions',count(*) FILTER (WHERE content_reads>0),
+        'content_reads',coalesce(sum(content_reads),0),'content_bytes',coalesce(sum(content_bytes),0),
+        'external_content_bytes',coalesce(sum(external_bytes),0),
         'other_task_bytes',coalesce(sum(task_bytes),0),'other_session_bytes',coalesce(sum(session_bytes),0),
         'other_tasks',(SELECT count(DISTINCT id) FROM targets),
         'other_sessions',(SELECT count(DISTINCT i.id) FROM measured

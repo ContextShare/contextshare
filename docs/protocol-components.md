@@ -252,6 +252,15 @@ and defaults to 30. Core records retrieval bytes, source breadth, levels,
 operations and shares. A low-evidence session can remain unmeasured.
 Warnings are advisory and leave all discovery routes available.
 
+`bytes` counts returned UTF-8 JSON, including validation responses.
+`l1` reports history deliveries, Rules-only changes and unchanged checks.
+`full_bytes` is the equivalent L1 traffic without validators.
+`history_saved_bytes` and `rules_saved_bytes` split the difference.
+`content_reads`, `content_bytes` and `external_content_bytes` cover
+substantive detail and transcript text. Overlapping task and session
+references count once toward the external total. `legacy_requests`
+reports earlier records without the full breakdown.
+
 `GET /api/v1/task-bridges` returns the signed-in owner's tasks, approval
 availability and bridge states. `POST /api/v1/task-bridges` requires that
 owner's session and CSRF header. A request supplies `action=request`,

@@ -63,6 +63,18 @@ sessions can still have a useful description. Use the returned `next_offset`.
 A task detail page contains up to ten sessions and at most 64 KiB of JSON.
 Use a session's `history_url` to read earlier conversational turns. Parent,
 sibling and project histories stay out of automatic L1 delivery.
+The first L1 page keeps the current session first, then lists newest sessions
+by creation time. Editing an older session on a later page leaves the first
+page unchanged. Use the returned offset to see that edit.
+
+Only the first task detail page includes the description and four recent
+version previews. Continue the session list using its own offset. To read
+earlier edits, use `?versions=1` with a separate offset for pages of 12.
+Select `?revision=ID` for the text after that change, `?revision=before:ID`
+for an L1 edit's prior text, or `?revision=current` for the live description.
+Long descriptions have their own `next_offset` in characters, up to 8,192
+per response. An immutable revision ID keeps pages consistent while the
+owner edits the current description.
 
 ### Task bridges
 
@@ -85,9 +97,16 @@ node pcp-context.mjs THREAD_ID --level L1
 node pcp-context.mjs THREAD_ID --level L2
 node pcp-context.mjs THREAD_ID --level L3 --offset 50
 node pcp-context.mjs THREAD_ID --task TASK_ID
+node pcp-context.mjs THREAD_ID --task TASK_ID --versions
+node pcp-context.mjs THREAD_ID --task TASK_ID --revision REVISION_ID
 node pcp-context.mjs THREAD_ID SESSION_ID --task TASK_ID
 node pcp-context.mjs THREAD_ID SESSION_ID 20 SNAPSHOT_ID --task TASK_ID
 ```
+
+The optional Claude Code and OpenCode commands accept `level L2`,
+`level L3`, `task TASK_ID`, `versions TASK_ID`, `revision TASK_ID REVISION_ID`
+and `history SESSION_ID --task TASK_ID`. Add the returned offset after
+the task or revision for another page.
 
 ## Authorization and lifecycle
 
@@ -189,7 +208,10 @@ a context grant; subsequent context reads require that separate credential.
 1. Resolve the existing native external key to its canonical PCP session. Use
    the server's session-to-task link. For new work, a trusted launch/assignment
    flow selects the child task once and binds the new session atomically.
-2. Validate the owner policy, connection and run; create the read grant.
+2. Validate the owner policy, connection and run. Create a read grant.
+   Its `binding` names the home session, task and optional continuation.
+   Match those IDs to the writer before a manual read. This saves an entire
+   L1 request on a fresh grant.
 3. Request L1 by query parameter or `X-PCP-Context-Level: L1`.
    The hook remembers two opaque digests alongside the private grant.
 4. Request L2, L3, task detail, search or transcript pages when needed.
@@ -221,8 +243,12 @@ continue only where it does not depend on the missing context.
 ## Snapshot lifetime
 
 The first history page freezes a source for the current grant. Pass its UUID
-and the returned ordinal to continue after a human edit. Revoking or refreshing
-the grant prevents further reads of that snapshot.
+and the returned ordinal to continue. For up to 20,000 rows and 32 MiB the
+snapshot contains frozen message text, truncated at 32,768 characters per
+message. Larger sources up to 100,000 rows use a compact index. Appends stay
+outside the snapshot. Reading a changed or deleted indexed row returns
+`409 CONTEXT_SNAPSHOT_CHANGED`. Start a fresh grant and read the first page
+again. Revocation and grant rotation invalidate both kinds of snapshot.
 
 ## Related implemented documentation
 

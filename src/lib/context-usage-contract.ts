@@ -15,10 +15,25 @@ export const contextThresholds = {
 } as const;
 
 type Count = {requests: number; bytes: number};
+export type BootstrapUsage = Count & {
+  history: number;
+  last_history_at: string | null;
+  rules_only: number;
+  unchanged: number;
+  full_bytes: number;
+  history_saved_bytes: number;
+  rules_saved_bytes: number;
+};
 export type ContextUsage = Count & {
   days: number;
   status: 'unmeasured' | 'measured' | 'warning';
   reasons: ContextWarning[];
+  legacy_requests: number;
+  l1: BootstrapUsage | null;
+  content_reads: number;
+  content_sessions: number;
+  content_bytes: number;
+  external_content_bytes: number;
   other_task_bytes: number;
   other_session_bytes: number;
   other_tasks: number;

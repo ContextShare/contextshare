@@ -43,14 +43,20 @@ function historyTree(
   return seen;
 }
 
+// Authenticate against the same membership in every mode. Only load text
+// when the caller will actually deliver it.
+type ScopeView = 'all' | 'L1' | 'membership';
+
 /** Account devices inherit owned task context unless a nearer policy restricts it. */
-export async function contextScope(instance: Connection, homeId: string, run: string) {
+export async function contextScope(instance: Connection, homeId: string, run: string, view: ScopeView = 'all') {
   if(!pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) throw new LifecycleError('SYNC_DISABLED',403);
   const [home]=await db.select().from(sessions).where(eq(sessions.id,homeId));
   if(!home || home.mode==='locked' || !await authorizeConnectionSession(instance,home,'upload') || !home.taskId) throw new LifecycleError('CONTEXT_NOT_ACCESSIBLE',404);
   const [lease]=await db.select().from(sessionWriterLocks).where(and(eq(sessionWriterLocks.sessionId,homeId),eq(sessionWriterLocks.runId,run),eq(sessionWriterLocks.ownerKey,`plugin:${instance.id}`),sql`${sessionWriterLocks.expiresAt} > clock_timestamp()`));
   if(!lease) throw new LifecycleError('CONTEXT_RUN_EXPIRED',403);
-  const owned=await db.select({id:tasks.id,parentId:tasks.parentId,title:tasks.title,completed:tasks.completed})
+  const owned=await db.select({id:tasks.id,parentId:tasks.parentId,
+    title:view==='all' ? tasks.title : sql<string>`CASE WHEN ${tasks.id}=${home.taskId} THEN ${tasks.title} ELSE '' END`,
+    completed:tasks.completed})
     .from(tasks).where(eq(tasks.ownerUserId,instance.ownerUserId));
   const byId=new Map(owned.map(t=>[t.id,t]));
   const lineage: typeof owned=[];const seen=new Set<string>();let current: string|null=home.taskId;
@@ -107,10 +113,13 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   }
   const lineageIds = ancestors.map(t => t.id);
   const taskIds = new Set([...readable.keys(), ...lineageIds]);
-  const candidates=await db.select({id:sessions.id,task_id:sessions.taskId,title:sessions.title,
-    summary:sql<string | null>`CASE WHEN ${inArray(sessions.taskId,lineageIds)} THEN left(${sessions.contextSummary},1000) END`,
+  const metadata = view==='membership' ? sql`false` : view==='L1' ? sql`${sessions.taskId}=${home.taskId}` : sql`true`;
+  const candidates=await db.select({id:sessions.id,task_id:sessions.taskId,
+    title:sql<string>`CASE WHEN ${metadata} THEN ${sessions.title} ELSE '' END`,
+    created:sessions.createdAt,
+    summary:sql<string | null>`CASE WHEN ${metadata} AND ${inArray(sessions.taskId,lineageIds)} THEN left(${sessions.contextSummary},1000) END`,
     updated_at:sessions.updatedAt,
-    state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt}).from(sessions).leftJoin(syncReceipts,eq(syncReceipts.sessionId,sessions.id))
+    state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt}).from(sessions).leftJoin(syncReceipts,and(metadata,eq(syncReceipts.sessionId,sessions.id)))
     .where(and(sql`${sessions.taskId} IN (SELECT jsonb_array_elements_text(${JSON.stringify([...taskIds])}::text::jsonb))`,
       eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),ne(sessions.sessionClass,'group'))).orderBy(sessions.id);
   const sources = candidates.flatMap(s => {
@@ -126,7 +135,7 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   return {home,policy,resume,ancestors,siblings,sources,readableTasks:readable,scopeHash,ruleReader:shared ? instance.ownerUserId : null,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
 }
 export async function mintContextGrant(instance: Connection, homeId: string, run: string) {
-  const scope=await contextScope(instance,homeId,run);
+  const scope=await contextScope(instance,homeId,run,'membership');
   return db.transaction(async tx=>{
     // Lock in the same order as writer acquisition and transcript append.
     // A disabled refresh retires the previous grant and its frozen pages too.
@@ -143,10 +152,12 @@ export async function mintContextGrant(instance: Connection, homeId: string, run
     const token='pcpc_'+randomBytes(32).toString('hex');
     await tx.execute(sql`INSERT INTO task_context_grants(token_hash,instance_id,session_id,run_id,policy_task_id,scope_hash,expires_at)
       VALUES(${contextHash(token)},${instance.id},${homeId},${run},${scope.policy?.task_id ?? null},${scope.scopeHash},${scope.expiresAt.toISOString()}::timestamptz)`);
-    return {enabled:true as const,access_token:token,expires_at:scope.expiresAt};
+    return {enabled:true as const,access_token:token,expires_at:scope.expiresAt,
+      binding:{home_session_id:scope.home.id, task_id:scope.home.taskId,
+        continuation:scope.resume ? {source_id:scope.resume.id,parent_id:scope.resume.task_id} : null}};
   });
 }
-export async function resolveContextGrant(token: string) {
+export async function resolveContextGrant(token: string, view: ScopeView = 'all') {
   if(!/^pcpc_[a-f0-9]{64}$/.test(token)) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
   const [grant]=await db.execute<{instance_id:string;session_id:string;run_id:string;scope_hash:string}>(sql`SELECT * FROM task_context_grants WHERE token_hash=${contextHash(token)} AND expires_at > clock_timestamp()`);
   if(!grant) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
@@ -154,7 +165,7 @@ export async function resolveContextGrant(token: string) {
   if(!instance) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
   const [account]=await db.execute<{is_admin:boolean;groups_json:string[]}>(sql`SELECT is_admin,groups_json FROM users WHERE id=${instance.ownerUserId}`);
   if(!account || (process.env.PCP_OIDC_REQUIRED_GROUP && !account.is_admin && !(Array.isArray(account.groups_json) && account.groups_json.includes(process.env.PCP_OIDC_REQUIRED_GROUP)))) throw new LifecycleError('CONTEXT_ACCOUNT_REJECTED',403);
-  const scope=await contextScope(instance,grant.session_id,grant.run_id);
+  const scope=await contextScope(instance,grant.session_id,grant.run_id,view);
   if(!scope || scope.scopeHash!==grant.scope_hash) {
     await db.execute(sql`DELETE FROM task_context_grants WHERE token_hash=${contextHash(token)}`);
     throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
@@ -169,7 +180,11 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
   // in the caller for independent Rules selection, never for L1 discovery.
   if (level === 'L1') {
     scope = {...scope, ancestors: scope.ancestors.slice(0,1), siblings: [],
-      sources: scope.sources.filter(s => s.task_id === scope.home.taskId)};
+      // Keep the current session on page one. Sort the rest by creation,
+      // so a heartbeat or title edit cannot reshuffle earlier pages.
+      sources: scope.sources.filter(s => s.task_id === scope.home.taskId)
+        .sort((a,b) => Number(b.id===scope.home.id)-Number(a.id===scope.home.id) ||
+          b.created.getTime()-a.created.getTime() || a.id.localeCompare(b.id))};
   }
   const ids=scope.ancestors.map(t=>t.id);
   const list=sql`(${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`;
@@ -192,7 +207,7 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
   });
   const revision=contextHash(JSON.stringify(ordered));
   const limit=level==='L1' ? 12 : 50;
-  const sources=scope.sources.slice(offset,offset+limit).map(s=>({...s,
+  const sources=scope.sources.slice(offset,offset+limit).map(({created:_,...s})=>({...s,
     title:level==='L1' ? s.title.slice(0,180) : s.title,
     summary:s.summary?.slice(0,level==='L1' ? 240 : 1000),history_url:`/api/v1/agent/context/sources/${encodeURIComponent(s.id)}/messages`}));
   if (!level) await db.insert(events).values({id:createId('evt'),sessionId:scope.home.id,action:'context.delivered',actor:'context-reader',detailsJson:{revision,source_ids:sources.map(s=>s.id)}});

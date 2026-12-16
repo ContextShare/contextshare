@@ -3,6 +3,21 @@
 PCP limits what an AI session token can do, and (since v0.2.0) which human
 can see which session.
 
+## Discovering task history
+
+[Retrieval levels](task-context.md#retrieval-levels) control the size and
+relevance of the initial response. A known task ID can reach any eligible
+task of the same owner. A reviewed bridge adds one direction of discovery
+to L2. Its removal leaves independent same-project and task-ID access intact.
+Every read rechecks the active writer, credential, device and applicable
+policies. Changes to membership invalidate the grant. A manual lookup can
+retry once after reauthorization unless it carries a frozen snapshot.
+
+A direct transcript contains conversation turns only. Historical descriptions
+are limited to owner-attributed versions. Reading a task never changes the
+active Rules path. The usage ledger records counts and byte sizes, with
+source identifiers hashed separately for each owner.
+
 ## Component data
 
 Server switches bound account preferences. Enabling a component grants no

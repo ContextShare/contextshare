@@ -7,6 +7,11 @@ session timing, personal analytics, task prompts, rules and index status.
 See the [connection and file APIs](protocol-connections.md) for session
 files, resume and sharing.
 
+[Task context](task-context.md#retrieval-levels) covers L1 validators,
+L2 and L3 discovery, direct history and independent description cursors.
+A fresh read grant includes a small binding to the active session and
+task so explicit reads can skip L1.
+
 ## Authentication
 
 See [account resume](protocol-connections.md#account-resume) for child launches

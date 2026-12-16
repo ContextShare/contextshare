@@ -79,7 +79,7 @@ function discovery(scope: Grant, level: Level) {
 }
 
 export async function listContextTasks(token: string, level: Level, offset: number) {
-  const scope = await resolveContextGrant(token);
+  const scope = await resolveContextGrant(token,'membership');
   const ownerId = account(scope);
   const {cte, relation, filter} = discovery(scope, level);
   const found = await db.execute<Row>(sql`${cte}
@@ -90,7 +90,7 @@ export async function listContextTasks(token: string, level: Level, offset: numb
   const tasks = found.slice(0, taskLimit);
   // Project tags and policies on other roots may change without altering
   // the home grant. Recheck the page against current membership.
-  const current = await resolveContextGrant(token);
+  const current = await resolveContextGrant(token,'membership');
   const check = discovery(current, level);
   if (found.length) {
     const stillVisible = await db.execute(sql`${check.cte} SELECT t.id ${eligibleTasks(current)}
@@ -126,26 +126,97 @@ type SessionExcerpt = {
   recent:Message[];
 };
 
+
+// Text history is independent of the session cursor. A version's actor,
+// private raw snapshot and unrelated fields never leave the database.
+function versionFilter(taskId: string, ownerId: string) {
+  return sql`task_id=${taskId} AND after_snapshot_json->>'owner_user_id'=${ownerId}
+    AND (action='task.created' OR (action IN ('task.updated','task.reverted')
+      AND (changed_fields_json ? 'title' OR changed_fields_json ? 'description')))`;
+}
+
+const revisionPage = 12;
+const textPage = 8192;
+const taskPath = (id: string) => '/api/v1/agent/context/tasks/' + encodeURIComponent(id);
+const previewColumns = sql`id,created_at,action,left(after_snapshot_json->>'title',180) AS title,
+  length(after_snapshot_json->>'title')>180 AS title_truncated,
+  left(after_snapshot_json->>'description',480) AS description,
+  coalesce(length(after_snapshot_json->>'description')>480,false) AS description_truncated`;
+
+export function detailQuery(params: URLSearchParams) {
+  const single = (name:string) => params.getAll(name).length < 2;
+  const versions = params.get('versions');
+  const revision = params.get('revision');
+  if (!single('versions') || !single('revision') ||
+      (versions !== null && (versions !== '1' || revision !== null)) ||
+      (revision !== null && (!/^[a-zA-Z0-9_.:-]{1,160}$/.test(revision) || ['.','..','before:'].includes(revision)))) {
+    throw new LifecycleError('INVALID_CONTEXT_QUERY',400);
+  }
+  return {versions:versions==='1', revision, offset:contextOffset(params)};
+}
+
+type TextChunk = {id:string; title:string; title_truncated:boolean; description:string|null;
+  description_truncated:boolean; created_at:Date};
+
+export async function readContextVersions(token:string,taskId:string,offset:number,revision:string|null) {
+  if (!taskId || taskId.includes('\0')) throw inaccessible();
+  const scope = await resolveContextGrant(token,'membership');
+  const ownerId = account(scope);
+  const [eligible] = await db.execute(sql`SELECT 1 ${eligibleTasks(scope)} AND t.id=${taskId}`);
+  if (!eligible) throw inaccessible();
+  const home = {home_session_id:scope.home.id,home_task_id:scope.home.taskId,task_id:taskId};
+  let response;
+  let content: (string|null)[];
+  if (revision === null) {
+    const rows = await db.execute<Revision>(sql`SELECT ${previewColumns}
+      FROM task_versions WHERE ${versionFilter(taskId,ownerId)}
+      ORDER BY created_at DESC,id DESC LIMIT ${revisionPage+1} OFFSET ${offset}`);
+    const revisions = rows.slice(0,revisionPage);
+    response = {...home,revisions,next_offset:rows.length>revisionPage ? offset+revisionPage : null};
+    content = revisions.map(row=>row.description);
+  } else {
+    // L1 records the state before an edit. Both sides of such an edit
+    // must belong to this owner, just as they do in the L1 preview.
+    const before = revision.startsWith('before:');
+    const snapshot = before ? sql`before_snapshot_json` : sql`after_snapshot_json`;
+    const fields = revision==='current'
+      ? sql`SELECT 'current' AS id,title,description,updated_at AS created_at
+          FROM tasks WHERE id=${taskId} AND owner_user_id=${ownerId}`
+      : sql`SELECT id,${snapshot}->>'title' AS title,${snapshot}->>'description' AS description,created_at
+          FROM task_versions WHERE ${versionFilter(taskId,ownerId)} AND id=${before ? revision.slice(7) : revision}
+          ${before ? sql`AND before_snapshot_json->>'owner_user_id'=${ownerId}` : sql``}`;
+    if (offset > 2147483647-textPage-1) throw new LifecycleError('INVALID_CONTEXT_CURSOR',400);
+    const [chunk]=await db.execute<TextChunk>(sql`SELECT id,created_at,left(title,500) AS title,
+      length(title)>500 AS title_truncated,substr(description,${offset+1},${textPage}) AS description,
+      coalesce(length(description)>${offset+textPage},false) AS description_truncated FROM (${fields}) v`);
+    if (!chunk) throw inaccessible();
+    response = {...home,revision:{...chunk,id:revision},offset,
+      next_offset:chunk.description_truncated ? offset+textPage : null};
+    content = [chunk.description];
+  }
+  const current = await resolveContextGrant(token,'membership');
+  const [visible] = await db.execute(sql`SELECT 1 ${eligibleTasks(current)} AND t.id=${taskId}`);
+  if (!visible) throw inaccessible();
+  if (Buffer.byteLength(JSON.stringify(response),'utf8') > responseLimit) throw new LifecycleError('CONTEXT_PAGE_TOO_LARGE',413);
+  await recordContextUsage({ownerId,sessionId:scope.home.id,taskId:scope.home.taskId,
+    kind:'detail',level:'direct',response,references:[{taskId,value:response,content}]});
+  return response;
+}
+
 export async function readContextTask(token: string, taskId: string, offset: number) {
-  const scope = await resolveContextGrant(token);
+  const scope = await resolveContextGrant(token,'membership');
   const ownerId = account(scope);
   if (!taskId || taskId.includes('\0')) throw inaccessible();
   const {task, rows} = await db.transaction(async tx => {
     const [current] = await tx.execute<TaskText & {updated_at:Date}>(sql`
       SELECT t.id,left(t.title,180) AS title,length(t.title)>180 AS title_truncated,
-        left(t.description,4096) AS description,coalesce(length(t.description)>4096,false) AS description_truncated,
+        CASE WHEN ${offset}::bigint=0 THEN left(t.description,4096) END AS description,coalesce(length(t.description)>4096,false) AS description_truncated,
         t.updated_at ${eligibleTasks(scope)} AND t.id=${taskId}`);
     if (!current) throw inaccessible();
     // Context revisions alone have no owner attribution. Task versions do,
     // including across transfers. Select only the human-facing fields.
-    const versions = await tx.execute<Revision>(sql`
-      SELECT id,created_at,action,left(after_snapshot_json->>'title',180) AS title,
-        length(after_snapshot_json->>'title')>180 AS title_truncated,
-        left(after_snapshot_json->>'description',480) AS description,
-        coalesce(length(after_snapshot_json->>'description')>480,false) AS description_truncated
-      FROM task_versions WHERE task_id=${taskId} AND after_snapshot_json->>'owner_user_id'=${ownerId}
-        AND (action='task.created' OR (action IN ('task.updated','task.reverted')
-          AND (changed_fields_json ? 'title' OR changed_fields_json ? 'description')))
+    const versions = offset ? [] : await tx.execute<Revision>(sql`
+      SELECT ${previewColumns} FROM task_versions WHERE ${versionFilter(taskId,ownerId)}
       ORDER BY created_at DESC,id DESC LIMIT 5`);
     const rows = await tx.execute<SessionExcerpt>(sql`
       SELECT s.id,left(s.title,180) AS title,length(s.title)>180 AS title_truncated,s.updated_at,
@@ -157,7 +228,9 @@ export async function readContextTask(token: string, taskId: string, offset: num
       FROM sessions s LEFT JOIN sync_receipts r ON r.session_id=s.id
       WHERE s.task_id=${taskId} AND ${eligibleSession(ownerId)}
       ORDER BY s.updated_at DESC,s.id LIMIT ${sessionLimit + 1} OFFSET ${offset}`);
-    return {task:{...current, revisions:versions.slice(0,4), revisions_truncated:versions.length>4}, rows};
+    return {task:offset ? undefined : {...current, revisions:versions.slice(0,4), revisions_truncated:versions.length>4,
+      versions_url:taskPath(taskId)+'?versions=1',
+      description_url:current.description_truncated ? taskPath(taskId)+'?revision=current' : undefined}, rows};
   }, {isolationLevel:'repeatable read', accessMode:'read only'});
   const sessions = rows.slice(0,sessionLimit).map(s => ({...s, recent:s.recent.slice(0,2).reverse(),
     recent_truncated:s.recent.length>2,
@@ -172,13 +245,14 @@ export async function readContextTask(token: string, taskId: string, offset: num
     sessions.pop();
     response.next_offset = offset + sessions.length;
   }
-  const current = await resolveContextGrant(token);
+  const current = await resolveContextGrant(token,'membership');
   const [visible] = await db.execute(sql`SELECT 1 ${eligibleTasks(current)} AND t.id=${taskId}
     AND (SELECT count(*) FROM sessions s WHERE s.task_id=t.id AND ${eligibleSession(ownerId)}
       AND s.id IN ${idList(sessions.map(s => s.id))})=${sessions.length}`);
   if (!visible) throw inaccessible();
   await recordContextUsage({ownerId, sessionId:scope.home.id, taskId:scope.home.taskId,
     kind:'detail', level:'direct', response,
-    references:[{taskId, value:task}, ...sessions.map(s => ({taskId, sessionId:s.id, value:s}))]});
+    references:[...(task ? [{taskId, value:task, content:[task.description,...task.revisions.map(r=>r.description)]}] : []),
+      ...sessions.map(s => ({taskId,sessionId:s.id,value:s,content:s.recent.map(m=>m.content)}))]});
   return response;
 }
