@@ -1,9 +1,10 @@
+import { pathsBetween } from './routing';
 import { layoutBranches } from '@/lib/stats/branches.mjs';
 import type { ForestReference, ForestTask, StatsForest } from '@/lib/stats-forest';
 
 export const card = {width: 196, height: 72};
 export const point = {width: 24, height: 24};
-export const pitch = {x: 148, y: 104};
+export const pitch = {x: 56, y: 104};
 export type Point = {x: number; y: number};
 export type Size = {width: number; height: number};
 export type Camera = Point & {zoom: number};
@@ -43,101 +44,58 @@ export function inProject(tasks: ForestTask[], project: string) {
   return tasks.filter(t => keep.has(t.id));
 }
 
-function pathsBetween(nodes: Node[], minX: number, maxX: number, selected?: string) {
-  // The layout uses a half-column grid. One row contains all the root
-  // cards, and at most one other row has an expanded card.
-  const occupied = new Map<number, Set<number>>();
-  const cards = new Map<number, Set<number>>();
-  for (const node of nodes) {
-    const group = markerSize(node,selected) === card ? cards : occupied;
-    const row = group.get(node.y) ?? new Set<number>();
-    row.add(node.x);
-    group.set(node.y,row);
+// Make room only along the selected point's band. Keep its center and
+// every other generation anchored. Rebuild from source coordinates on close.
+function expand(nodes: Node[], active: Node) {
+  if (!active.depth) return;
+  const group = nodes.filter(n => n.depth === active.depth && n.task.completed === active.task.completed)
+    .sort((a,b) => a.x-b.x);
+  const at = group.indexOf(active);
+  for (const sign of [-1,1]) {
+    let prev = active;
+    for (let i=at+sign; i>=0 && i<group.length; i+=sign) {
+      const node = group[i];
+      const gap = prev===active ? card.width/2+point.width/2+18 :
+        Math.abs(node.y-prev.y) >= .48*pitch.y ? pitch.x/2 : pitch.x;
+      if (sign*(node.x-prev.x) >= gap) break;
+      node.x = prev.x + sign*gap;
+      prev = node;
+    }
   }
-  const grid = pitch.x/2;
-  const clearance = card.width/2 + 18;
-  function laneFor(x: number, y: number, side: number) {
-    if (occupied.get(y)?.has(x)) x += side*grid;
-    const row = cards.get(y);
-    if (row) {
-      if (row.has(x)) return x + side*clearance;
-      if (row.has(x-grid)) return x-grid+clearance;
-      if (row.has(x+grid)) return x+grid-clearance;
-    }
-    return x;
-  }
-  return function pathFor(start: Node, end: Node, kind?: ForestReference['type']) {
-    const half = card.height/2;
-    const a = markerSize(start,selected).height/2;
-    const b = markerSize(end,selected).height/2;
-    const sign = Math.sign(end.y-start.y);
-    const steps = Math.abs(end.y-start.y)/pitch.y;
-    const linked = kind === 'linked_session';
-    const source = kind === 'source_session';
-    if (!sign) {
-      const direction = linked ? -1 : 1;
-      const y = start.y + direction*half;
-      const bend = y + direction*30;
-      return 'M'+start.x+' '+(start.y+direction*a)+' V'+y+' C'+start.x+' '+bend+' '+end.x+' '+bend+
-        ' '+end.x+' '+y+' V'+(end.y+direction*b);
-    }
-    const side = Math.sign(end.x-start.x) || (source || (kind === 'inherited_brief' && steps>1) ? -1 : 1);
-    const port = (height: number) => !kind ? 0 : side * (height === half
-      ? linked ? 72 : source ? 51 : 26
-      : linked ? 5 : source ? 4 : 2);
-    let x = start.x+port(a);
-    let path = 'M'+x+' '+(start.y+sign*a)+' V'+(start.y+sign*half);
-    // Keep each turn between the rows, with a separate lane for context.
-    function cross(next: number, y: number) {
-      const mid = y - sign*pitch.y/2;
-      path += ' C'+x+' '+mid+' '+next+' '+mid+' '+next+' '+(y-sign*half);
-      x = next;
-    }
-    if (steps>1) {
-      const outside = side>0 ? maxX+clearance : minX-clearance;
-      const anchor = start.x===end.x ? start.x+side*grid : end.x-side*grid;
-      const shift = !kind ? -side*6 : linked ? 7 : source ? -4 : side*3;
-      let lane: number | undefined;
-      for (let step=1; step<steps; step++) {
-        const y = start.y+step*sign*pitch.y;
-        // Bound routing work on unusually long imported branches.
-        const center = steps>64 ? outside : laneFor(anchor,y,side);
-        if (center!==lane) {
-          if (lane!==undefined) path += ' V'+(y-sign*(pitch.y-half));
-          cross(center+shift,y);
-          lane = center;
-        }
-        if (steps>64) break;
-      }
-      path += ' V'+(end.y-sign*(pitch.y-half));
-    }
-    cross(end.x+port(b),end.y);
-    return path+' V'+(end.y-sign*b);
-  };
 }
 
 export function makeModel(data: StatsForest, project: string, selected?: string) {
   const rows = inProject(data.tasks, project);
   const tasks = new Map(rows.map(t => [t.id, t]));
-  const layout = layoutBranches(rows, data.references);
+  const layout = layoutBranches(rows, data.references, { compact: true });
   const nodes: Node[] = [];
-  let minX = Infinity, maxX = -Infinity, minY = 0, maxY = 0;
-  let first: Node | undefined;
+  let first: Node | undefined, root: Node | undefined, firstRoot: Node | undefined;
   for (const row of layout.nodes) {
     const task = tasks.get(row.id)!;
     const node = {task, depth: row.depth, x: row.x*pitch.x, y: row.y*pitch.y};
     nodes.push(node);
-    minX = Math.min(minX,node.x);
-    maxX = Math.max(maxX,node.x);
-    minY = Math.min(minY,node.y);
-    maxY = Math.max(maxY,node.y);
+    if (!node.depth) root = node;
     if (!first || (first.task.completed && !task.completed) ||
-      (first.task.completed === task.completed && task.updated_at > first.task.updated_at)) first = node;
+      (first.task.completed === task.completed && task.updated_at > first.task.updated_at)) {
+      first = node;
+      firstRoot = root;
+    }
   }
   const byId = new Map(nodes.map(n => [n.task.id,n]));
+  const active = selected && byId.get(selected);
+  if (active) expand(nodes,active);
+  let minX = Infinity, maxX = -Infinity, minY = 0, maxY = 0;
+  const size = (n: Node) => markerSize(n,selected);
+  for (const node of nodes) {
+    const {width,height} = size(node);
+    minX = Math.min(minX,node.x-width/2);
+    maxX = Math.max(maxX,node.x+width/2);
+    minY = Math.min(minY,node.y-height/2);
+    maxY = Math.max(maxY,node.y+height/2);
+  }
   const children = new Map<string, string[]>();
   const links = new Map<string, ForestReference[]>();
-  const pathFor = pathsBetween(nodes,minX,maxX,selected);
+  const pathFor = pathsBetween(nodes,size,minX,maxX);
   const wires: Wire[] = [];
   const incident = new Map<string, number[]>();
   function connect(from: string, to: string, reference?: ForestReference) {
@@ -169,10 +127,10 @@ export function makeModel(data: StatsForest, project: string, selected?: string)
     connect(from,to,reference);
   }
   const center = first ? (minX + maxX)/2 : 0;
-  const width = (first ? maxX - minX : 0) + card.width + 100;
+  const width = (first ? maxX - minX : card.width) + 44;
   const middle = (maxY+minY)/2;
-  const height = maxY-minY + card.height + 76;
-  return {nodes, byId, children, links, wires, incident, center, middle, width, height, first, counts: layout.counts, roots: layout.roots,
+  const height = maxY-minY + 56;
+  return {nodes, byId, children, links, wires, incident, center, middle, width, height, first, firstRoot, counts: layout.counts, roots: layout.roots,
     references: layout.references};
 }
 
@@ -183,7 +141,19 @@ export function fit(model: Model, size: Size, initial = false): Camera {
   if (initial && zoom < .72 && model.first) {
     // Keep a readable local neighborhood when fitting thousands of tasks
     // would turn every label into a pixel. Fit remains available on demand.
-    return {x: model.first.x, y: Math.abs(model.first.y) <= pitch.y ? 0 : model.first.y, zoom: .93};
+    if (size.width < 600 && model.firstRoot) {
+      const root = model.firstRoot;
+      let top = -card.height/2, bottom = card.height/2, radius = card.width/2;
+      for (const id of model.children.get(root.task.id) ?? []) {
+        const child = model.byId.get(id)!;
+        top = Math.min(top,child.y-point.height/2);
+        bottom = Math.max(bottom,child.y+point.height/2);
+        radius = Math.max(radius,Math.abs(child.x-root.x)+point.width/2);
+      }
+      return {x:root.x, y:(top+bottom)/2, zoom:Math.max(.86,Math.min(1.05,
+        size.width/(2*radius+32),size.height/(bottom-top+28)))};
+    }
+    return {x: model.first.x, y: model.first.depth <= 1 ? 0 : model.first.y, zoom: .93};
   }
   return {x: model.center, y: model.middle, zoom};
 }

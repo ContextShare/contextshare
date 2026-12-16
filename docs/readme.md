@@ -296,6 +296,8 @@ changes deploy from `main` through the existing Jenkins pipeline. See the
 Open **Components → Approvals** to review a [waiting request](approval-adapter.md).
 **Approve all recommended** previews the eligible choices in the current filter.
 Confirm the list to apply them. Open **Components → Stats** for the task forest.
+Tap a point to see recorded rounds and the latest session signal.
+On phones, longer sessions extend farther within each generation.
 Under **Session analytics** compare personal sessions, then choose **View timeline** to [inspect actions](components/stats.md)
 on the session clock. The report includes project trends, action and token
 charts and a paged session table. Profile keeps basic session counts and

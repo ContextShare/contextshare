@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, Circle, GitFork, Link2, X } from 'lucide-react';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { control, count, link, quiet } from '../display';
+import { Measurements } from './health';
 import { referenceName, type Model, type Node } from './model';
 
 type Props = {model: Model; node: Node; close: () => void; jump: (id: string) => void};
@@ -36,6 +37,7 @@ export function Details({model,node,close,jump}: Props) {
       </button>
     </div>
     <div className={'space-y-1 text-xs ' + quiet}>
+      <Measurements task={task} />
       {task.projects.length > 0 && <p className="break-words">{task.projects.map(project => project.name).join(' · ')}</p>}
       <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} · Updated {new Date(task.updated_at).toLocaleDateString()}</p>
       <code className="block break-all">{task.id}</code>

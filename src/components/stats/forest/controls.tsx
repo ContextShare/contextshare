@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, GitFork, ListTree, Search, X } from 'lucide-react';
 import { control, count, field, quiet } from '../display';
+import { Badge, signals } from './health';
 import type { Model } from './model';
 
 export function Finder({model, jump}: {model: Model; jump: (id: string) => void}) {
@@ -62,6 +63,7 @@ export function ViewMode({list, setList}: {list:boolean; setList:(value:boolean)
 }
 
 export function Key({model, context, toggle}: {model: Model; context: boolean; toggle: (show:boolean) => void}) {
+  const shown = new Set(model.nodes.filter(n=>!n.task.completed).map(n=>n.task.health ?? 'unmeasured'));
   return <div className={quiet+' flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-3 text-xs'}>
     <span className="inline-flex items-center gap-1.5"><ArrowUp size={15} className="text-sky-600" aria-hidden />
       Unfinished · {count(model.counts.total-model.counts.completed)}</span>
@@ -75,5 +77,18 @@ export function Key({model, context, toggle}: {model: Model; context: boolean; t
     </label>
     {model.references.some(edge => edge.type==='linked_session') &&
       <span className="inline-flex items-center gap-1.5"><span className="w-6 border-t-2 border-dotted border-slate-500" aria-hidden />Linked sessions</span>}
+    {shown.size>0 && <details className="basis-full">
+      <summary className="w-fit cursor-pointer py-1.5 font-medium text-sky-800 dark:text-sky-300">Session signals and branch lengths</summary>
+      <div className="flex flex-wrap gap-x-3 gap-y-2 py-1">
+        {Array.from(shown,health => <span key={health} className="inline-flex items-center gap-1">
+          <Badge health={health} />{signals[health].label}
+        </span>)}
+      </div>
+      <p className="max-w-prose py-1 leading-5">
+        Colors show current work or the latest session signal. A stale session stopped reporting.
+        A completed turn can still need review. Within a level, more recorded rounds extend the branch up to 100 rounds.
+        Ties and unmeasured tasks are staggered to save space.
+      </p>
+    </details>}
   </div>;
 }

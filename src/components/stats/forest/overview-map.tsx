@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { card, point, type Camera, type Model, type Node, type Size } from './model';
+import { markerSignal } from './health';
 import { wireIndices } from './scene';
 
 type Props = {
@@ -62,7 +63,7 @@ export function OverviewMap({model, nodes, camera, size, context, selected}: Pro
       }
       const radius = Math.max(1.5,point.width*k/2);
       for (const n of nodes) {
-        g.fillStyle = n.task.completed ? '#94a3b8' : n.depth ? '#38bdf8' : '#075985';
+        g.fillStyle = !n.depth && !n.task.completed ? '#075985' : markerSignal(n.task).color;
         if (!n.depth || n.task.id===selected) g.fillRect(x(n)-width/2,y(n)-height/2,width,height);
         else {
           g.beginPath();

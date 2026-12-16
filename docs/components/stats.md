@@ -9,7 +9,7 @@ directly to the charts and comparison table.
 
 Read from the blue baseline of root tasks. Unfinished descendants appear
 above their root and completed descendants appear below in grey. The
-distance from the baseline reflects the depth in the task tree. Reopening
+distance from the baseline reflects depth and recorded rounds. Reopening
 a task moves it above the root on **Refresh forest**. Its parent stays
 the same. A finished root remains in the center with a grey check.
 Archived sessions are excluded from the session count. PCP uses
@@ -21,10 +21,34 @@ Archived sessions are excluded from the session count. PCP uses
 | Translucent grey dashes and arrow | Available inherited publication, task description or verified prior session continuation, from source task to recipient. |
 | Grey dots | Explicitly linked sessions under two tasks. These links are undirected. |
 
+Each generation has a separate vertical band. In the first generation,
+10 recorded rounds place a point 1.1 units from the root and 90 rounds
+place it 1.9 units away. The second generation starts at 3 units and the
+third at 5. The display caps the extra length at 100 rounds. Details keep
+the full recorded count. Ties and missing records are staggered in a
+stable order to keep wide trees usable on phones.
+
 Only root tasks display their names by default. Other tasks appear as
-blue points or grey checkmarks. Hover over a point or focus it with the
-keyboard to preview the title, status, depth and session and child
-counts. Click, tap or press Enter to expand one point. Selecting a new
+points with a session signal or grey checks for completed tasks.
+Hover or focus a point to preview the title, level, counts and latest
+signal. Tap a point to read these details on a phone. Open **Session
+signals and branch lengths** for the key.
+
+| Marker | Session signal |
+| --- | --- |
+| Green play | A session on this task is reporting work. |
+| Blue check in a circle | The last measured turn completed. The task can still need review. |
+| Amber pause | The last measured turn was interrupted. |
+| Red cross | The last measured turn failed. |
+| Purple clock | An open session stopped reporting and has no conclusive turn result. |
+| Slate dash | Unmeasured. The latest session has no reliable signal. |
+
+PCP counts measured rounds from this task’s eligible sessions only.
+Missing counts remain unmeasured. Locked, archived and group sessions
+contribute no measurements. A fresh working report takes precedence,
+then the latest eligible session supplies its signal.
+
+Click, tap or press Enter to expand one point. Selecting a new
 task closes the previous card. Select the expanded card again or close
 the details panel to return to the compact tree.
 
@@ -37,7 +61,8 @@ read. A similar title or a common repository creates no connection.
 
 - Drag the background to pan. Pinch or use Ctrl with the scroll wheel
   to zoom. **Fit forest** shows the entire selection. For a large forest
-  the initial view favors a readable location near recent unfinished work.
+  the initial view favors recent unfinished work. On a phone it centers
+  that tree’s root and shows its nearest branches at a readable scale.
   When hundreds of tasks fit at once, the overview uses rectangular
   root markers and circular points. Hover for a preview, select one to
   zoom in or use the task list to find it by name.
@@ -55,7 +80,7 @@ read. A similar title or a common repository creates no connection.
   reopen or publish a task. The normal board works with Stats disabled.
 
 PCP filters references in core and projects the permitted endpoints
-through the pinned [ContextStats package](https://github.com/ContextShare/contextstats/tree/cbf34cb397a44d77b5fb74c38b4dc405d9ce2969).
+through the pinned [ContextStats package](https://github.com/ContextShare/contextstats/tree/073ebc7436db5f816d98fbb02756a54e5708ae67).
 It stores no separate task graph. The layout counts each task once even
 when several links share a source. Hidden parents cannot bridge a private
 branch. See [component APIs](../protocol-components.md#personal-stats).

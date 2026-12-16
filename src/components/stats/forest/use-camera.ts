@@ -59,13 +59,14 @@ export function useCamera(model: Model, target: {id: string} | null, selected?: 
   // Search and list navigation can focus a node outside the current view.
   // Preserve manual exploration if the same task survives a data refresh.
   const marker = useRef<typeof target>(null);
+  const cardZoom = Math.min(2,(size.width-16)/card.width,(size.height-16)/card.height);
   useEffect(() => {
     if (target && target !== marker.current) {
       const node = model.byId.get(target.id);
-      if (node) change({x:node.x,y:node.y,zoom:Math.max(1,latest.current.zoom)});
+      if (node) change({x:node.x,y:node.y,zoom:Math.min(cardZoom,Math.max(1,latest.current.zoom))});
     }
     marker.current = target;
-  }, [model, target, change]);
+  }, [model, target, change, cardZoom]);
 
   // Opening the inspector can narrow the canvas. Keep a selected task
   // visible as the pane opens, when a task moves or when switching views.
@@ -75,10 +76,10 @@ export function useCamera(model: Model, target: {id: string} | null, selected?: 
     if (!node) return;
     const {x,y,zoom} = latest.current;
     if ((2*Math.abs(node.x-x)+card.width)*zoom > size.width ||
-        (2*Math.abs(node.y-y)+card.height)*zoom > size.height || zoom < .6) {
-      change({x:node.x, y:node.y, zoom:Math.max(.95,zoom)});
+        (2*Math.abs(node.y-y)+card.height)*zoom > size.height || zoom < .78 || zoom > cardZoom) {
+      change({x:node.x, y:node.y, zoom:Math.min(cardZoom,Math.max(.95,zoom))});
     }
-  },[selected,model,change,size.width,size.height]);
+  },[selected,model,change,size.width,size.height,cardZoom]);
 
   function begin(e: ReactPointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || (e.target as Element).closest('button') || pointers.current.size >= 2) return;

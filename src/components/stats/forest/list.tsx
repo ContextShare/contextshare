@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Circle, GitFork } from 'lucide-react';
 import { active, control, quiet } from '../display';
+import { Measurements } from './health';
 import type { Model } from './model';
 
 const size = 25;
@@ -28,6 +29,7 @@ export function TaskList({model,selected,inspect}: {model: Model; selected?: str
               <span className={'block truncate text-xs ' + quiet}>
                 {status} · {parent ? 'Level '+depth+' · '+parent : 'Root task'}
               </span>
+              <span className={'mt-1 block text-xs '+quiet}><Measurements task={task} /></span>
             </span>
           </button>
         </li>;
