@@ -83,9 +83,12 @@ describe('Rules prompt markup', () => {
   it('keeps literal Markdown and withholds copy on a blocked prompt', () => {
     const html = (blocked: boolean) => renderToStaticMarkup(React.createElement(FullPrompt, {task, blocked}));
     expect(html(false)).toContain('aria-label="Copy prompt"');
+    expect(html(false)).toContain('aria-label="How agents load context"');
+    expect(html(false)).not.toContain('Copy Rules only');
     expect(html(false)).toContain('Leaf &lt;b&gt;literal&lt;/b&gt;');
     expect(html(true)).toContain('Task text without project rules');
     expect(html(true)).not.toContain('Copy prompt');
+    expect(html(true)).not.toContain('Copy Rules only');
     expect(html(true)).not.toContain('Full PCP task prompt');
   });
 

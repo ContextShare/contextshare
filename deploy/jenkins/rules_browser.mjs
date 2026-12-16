@@ -355,11 +355,22 @@ async function linkedPrompt(page, original, sql) {
   await page.getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await button(page, 'Copy prompt').count(), 0);
   assert.equal(await page.locator('pre[aria-label="Task text without project rules"]').textContent(), original);
+  assert.equal(await button(page, 'Copy Rules only').count(), 0);
   assert.equal(await page.locator('pre [data-prompt-section="git"]').count(), 0);
   await paths(page, 'files');
   const assembled = [unconditional, projectText, taskText, original].join('\n\n');
   assert.equal(await prompt(page).textContent(), assembled);
   await checkSources(page, assembled);
+  await help(page, button(page, 'How agents load context'), ['L1', 'L2', 'L3', 'immediate siblings', 'task ID']);
+  phase = 'copying resolved Rules alone without task history';
+  await page.evaluate(expected => {
+    Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+      writeText:async text=>{ if (text!==expected) throw new Error('Unexpected task history in Rules'); },
+    }});
+  }, [unconditional, projectText, taskText].join('\n\n'));
+  await button(page, 'Copy Rules only').click();
+  await page.getByText('Rules copied', {exact:true}).waitFor();
+  console.log('Verified separate Rules copy, task history preview and on-demand retrieval guidance.');
   // Compare a synthetic write inside this isolated page. Never use the host clipboard.
   await page.evaluate(expected => {
     Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
@@ -563,6 +574,8 @@ async function verify(browser, sql) {
   await button(phone, 'Task prompts').tap();
   await promptFor(phone, 'leaf').tap();
   await prompt(phone).waitFor();
+  assert.equal(await prompt(phone).textContent(), restricted.text);
+  await help(phone, button(phone, 'How agents load context'), ['L1', 'L2', 'L3', 'same root'], 'tap');
   assert.equal(await prompt(phone).textContent(), restricted.text);
   phase = 'dark phone source details within policy and viewport';
   assert.ok(await phone.evaluate(() => document.documentElement.classList.contains('dark')));
