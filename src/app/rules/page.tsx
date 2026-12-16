@@ -179,6 +179,7 @@ function Example() {
 export default function RulesPage() {
   const router = useRouter();
   const enabled = useComponentEnabled('contextrules');
+  const [showExample, setShowExample] = useState(false);
   const { settings, failed } = useComponentSettingsState();
   useEffect(() => {
     if (!csrfCookie() && !breakGlassToken()) router.replace('/login?next=/rules');
@@ -193,9 +194,16 @@ export default function RulesPage() {
       {enabled ? <>
         {settings?.editable ? <RulesWorkspace /> : <p className={card}>Sign in with your personal account to view rules and task prompts.</p>}
         <section className="mt-9 border-t border-slate-200 pt-6 dark:border-slate-700" aria-labelledby="rules-sandbox">
-          <h2 id="rules-sandbox" className="text-lg font-semibold">Path and budget example</h2>
-          <p className={'mb-4 mt-1 max-w-2xl ' + muted}>Try sample checkout files and a byte limit. This example is separate from your tasks and never changes a live prompt.</p>
-          <Example />
+          <h2 id="rules-sandbox">
+            <button type="button" aria-expanded={showExample} aria-controls="rule-example" className={action}
+              onClick={() => setShowExample(value => !value)}>Path and budget example</button>
+          </h2>
+          <div id="rule-example" hidden={!showExample}>
+            {showExample && <>
+              <p className={'mb-4 mt-3 max-w-2xl ' + muted}>Try sample checkout files and a byte limit. This example is separate from your tasks and never changes a live prompt.</p>
+              <Example />
+            </>}
+          </div>
         </section>
       </>
         : failed ? <div role="alert" className={card}>Component settings unavailable.{' '}

@@ -25,7 +25,7 @@ function Projects({ catalog, project, choose }: {
   catalog: RuleCatalog; project: RuleProject; choose: (id: string) => void;
 }) {
   const [filter, setFilter] = useState('');
-  const shown = catalog.projects.filter(p => (p.name + ' ' + p.repository).toLowerCase().includes(filter.trim().toLowerCase()));
+  const shown = catalog.projects.filter(p => (p.name + ' ' + p.repository + ' ' + (p.sourceRepository ?? '')).toLowerCase().includes(filter.trim().toLowerCase()));
   return <section className={panel} aria-label="Your projects">
     <div className="space-y-2 p-3">
       <h2 className="font-semibold">Projects · {catalog.projects.length}</h2>
@@ -42,7 +42,7 @@ function Projects({ catalog, project, choose }: {
         <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
         <span className="min-w-0">
           <span className="block font-medium">{p.name}</span>
-          <span className={'block ' + note}>{p.repository}</span>
+          <span className={'block ' + note}>{p.sourceRepository ?? p.repository}</span>
           <Counts project={p} />
         </span>
       </button>)}
@@ -127,7 +127,7 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
         onChange={event => choose(event.target.value)}>
         {!project && <option disabled value="">Choose a linked project</option>}
         {catalog.projects.map(p => <option key={p.id} value={p.id}>
-          {p.name} · {p.repository}{p.boundBy ? ' · linked' : ''}
+          {p.name} · {p.sourceRepository ?? p.repository}{p.boundBy ? ' · linked' : ''}
         </option>)}
       </select>
     </label>}
@@ -139,7 +139,8 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
       <div key={project.id} className={task ? 'min-w-0 space-y-4' : panel + ' space-y-4 p-3 sm:p-5'}>
         <div>
           {!task && <h2 className="text-lg font-semibold">{project.name}</h2>}
-          <code className="text-xs">{project.repository}</code>
+          <code className="text-xs">{project.sourceRepository ?? project.repository}</code>
+          {project.sourceRepository && <p className={note}>Registered as <code>{project.repository}</code></p>}
           <Counts project={project} />
         </div>
         {task && <Binding task={task} project={project} writer={writer} />}
