@@ -75,7 +75,9 @@ try {
   const header = page.locator('header').filter({ hasText: title });
   const row = page.locator('aside button[aria-current=true]').filter({ hasText: title });
   const indicator = container => container.getByRole('img', { name: 'Live activity', exact: true });
-  await header.getByText('Working', { exact: true }).waitFor();
+  // The independent Session health panel can show the same label.
+  const connection = header.getByRole('heading', { level: 2 });
+  await connection.getByText('Working', { exact: true }).waitFor();
   if (!await row.isVisible()) await page.getByRole('button', { name: /^Uncategorized/ }).click();
   for (const container of [header, row]) {
     await indicator(container).waitFor();
@@ -87,7 +89,7 @@ try {
   assert.equal(idle.connection[run.remoteId], 'idle');
   assert.ok(!idle.tasks[run.taskId] && !idle.sessionSeenAt[run.remoteId]);
   // Leave the same browser open. The ordinary presence poll must clear it.
-  await header.getByText('Idle', { exact: true }).waitFor();
+  await connection.getByText('Idle', { exact: true }).waitFor();
   for (const container of [header, row]) {
     assert.equal(await indicator(container).count(), 0);
     assert.equal(await container.getAttribute('data-presence'), null);
