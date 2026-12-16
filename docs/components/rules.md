@@ -91,6 +91,13 @@ or press Escape to dismiss source details. **Back to tasks** or Escape
 returns to the tree. Use **Refresh** after editing a task or changing its
 sharing policy. Returning to the browser tab also rechecks the view.
 
+When you preview paths, refresh the library or edit a rule from a task,
+PCP rechecks the task text and sharing policy. If an inherited title,
+parent, brief or effective policy changed, PCP hides the outdated prompt
+and its copy button. Choose **Reload task and prompt** to see the current
+branch. Review the new instructions before submitting a change again.
+PCP never repeats a write automatically.
+
 ## What the agent can inherit
 
 The panel assembles the task portion of [PCP context](../task-context.md)
@@ -143,6 +150,15 @@ Each task source can include `length`, the UTF-16 code unit count of that
 brief including its heading and excluding the blank lines between blocks.
 The view uses these lengths to preserve headings inside literal Markdown.
 If they are unavailable, it shows the complete task text as one section.
+
+A readable task prompt includes an opaque `X-PCP-Task-Snapshot` response
+header. Clients combining task text with project rules should send that
+value on each related `/api/v1/rules/library` request and require the
+same value on success. PCP rechecks the authorized prompt in the same
+transaction as the library read or change. A stale value returns 409
+`TASK_PROMPT_CHANGED` without applying the change. A task that becomes
+inaccessible still returns 404. The header grants no permissions. Leave
+it out of project-only requests, URLs, logs and persistent storage.
 
 Open **Path and budget example** to run `POST /api/v1/rules/preview` with
 the fixed checkout paths and byte budget. It explains matching, omissions

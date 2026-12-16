@@ -1,3 +1,5 @@
+export const taskSnapshotHeader = 'X-PCP-Task-Snapshot';
+
 /** Task-level projection of contextScope/contextManifest. A UI preview has no
  * home session or reader grant, so it never resolves a continuation or source. */
 export type PromptRow = {

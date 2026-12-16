@@ -8,6 +8,8 @@ import { validFile } from '@/lib/rules/guard.mjs';
 import { catalog, RuleProblem, ruleScope } from '@/lib/rules/library-scope';
 import { changeRules, ruleHistory, snapshots } from '@/lib/rules/library-store';
 import { resolveLibrary } from '@/lib/rules/resolve-library';
+import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
+import { taskSnapshot } from '@/lib/rules/task-snapshot';
 import { authenticateUi } from '@/lib/ui-auth';
 import { CSRF_HEADER, csrfMatches, SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 
@@ -62,6 +64,12 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
     const cookie = request.cookies.get(SESSION_COOKIE)?.value;
     if (!cookie) return reply({ code: 'SESSION_EXPIRED' }, 401);
     const input = await parse(request, method);
+    const expected = request.headers.get(taskSnapshotHeader);
+    const taskId = input.method === 'PUT' ? input.change.taskId :
+      input.method === 'POST' ? input.selection.taskId : input.taskId;
+    if (expected !== null && (!taskId || !/^[a-f0-9]{64}$/.test(expected))) {
+      throw new RuleProblem('INVALID_RULES_QUERY', 400);
+    }
     const group = process.env.PCP_OIDC_REQUIRED_GROUP;
     const data = await db.transaction(async tx => {
       const [account] = await tx.execute<{ permitted: boolean; enabled: boolean; csrf_hash: string }>(sql`
@@ -81,18 +89,25 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       }
       if (input.method === 'PUT') {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(51,hashtext(${owner}))`);
-        const target = await ruleScope(tx, owner, input.change.taskId);
-        return changeRules(tx, target, input.change);
       }
+      // Standalone library requests have no task text to combine. For a
+      // combined view, check its exact prompt under the same snapshot as
+      // the protected read or write. The fingerprint never grants access.
+      const target = await ruleScope(tx, owner, taskId);
+      if (expected !== null && taskId) {
+        const current = await taskSnapshot(tx, owner, taskId);
+        if (current.snapshot !== expected) throw new RuleProblem('TASK_PROMPT_CHANGED');
+      }
+      if (input.method === 'PUT') return changeRules(tx, target, input.change);
       if (input.method === 'POST') {
-        const target = await ruleScope(tx, owner, input.selection.taskId);
         return resolveLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
       }
-      const target = await ruleScope(tx, owner, input.taskId);
       return 'rule_id' in input.query
         ? ruleHistory(tx, target, input.query.project_id, input.query.rule_id) : catalog(target);
     }, { isolationLevel: 'serializable' });
-    return reply(data);
+    const response = reply(data);
+    if (expected !== null) response.headers.set(taskSnapshotHeader, expected);
+    return response;
   } catch (error) {
     if (error instanceof RuleProblem) return reply({ code: error.code }, error.status);
     if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ code: 'INVALID_RULES_QUERY' }, 400);
