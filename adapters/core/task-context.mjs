@@ -108,7 +108,8 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
       }
       try {
         result=await readContext(cfg,state.grant.access_token,contextRoot+(path || ''),request,
-          path===undefined ? previous ?? {} : undefined);
+          path===undefined ? previous ?? {} : undefined,
+          {home:state.grant.home,homeSessionId:session.session_id,taskId:session.task_id});
       } catch (error) {
         await checkRun();
         // A changed source set invalidates this grant. Reauthorize once,

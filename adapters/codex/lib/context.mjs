@@ -133,11 +133,27 @@ export function bootstrapReceipt(manifest, previous) {
   return {l1:manifest.revision,rules:manifest.rules_revision};
 }
 
-export async function readContext(cfg, token, path, request = fetch, validators, verifyContinuation = false) {
+export async function readContext(cfg, token, path, request = fetch, validators,
+  { verifyContinuation = false, home, homeSessionId, taskId } = {}) {
   if (!/^\/api\/v1\/agent\/context(?:\?|\/|$)/.test(path)) throw Error('INVALID_CONTEXT_PATH');
+  const bound = {home_session_id:homeSessionId,task_id:taskId};
+  const minimal = path===root && !verifyContinuation && digest(validators?.l1) && digest(validators?.rules) &&
+    digest(home) && contextHome(bound)===home;
   const response = await request(`${origin(cfg.baseUrl)}${path}`, {
-    headers: { ...(validators && bootstrapHeaders(validators,verifyContinuation)), authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { ...(validators && bootstrapHeaders(validators,verifyContinuation)), ...(minimal && {prefer:'return=minimal'}),
+      authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
   });
+  if (response.status===204) {
+    // A generic empty success cannot acknowledge delivery. Check both
+    // revision validators against the authorized task and writer session.
+    if (!minimal || response.headers.get('preference-applied')!=='return=minimal' ||
+        response.headers.get('x-pcp-l1-receipt')!==createHash('sha256')
+          .update(JSON.stringify([homeSessionId,taskId,validators.l1,validators.rules])).digest('hex')) {
+      throw new SyntaxError('CONTEXT_RECEIPT_INVALID');
+    }
+    return {...bound,level:'L1',revision:validators.l1,unchanged:true,rules_revision:validators.rules,
+      rules_unchanged:true,briefs:[],history:[],sources:[],siblings:[],next_offset:null};
+  }
   if (!response.ok) {
     const error = Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
     if ([400,401,403,409].includes(response.status)) {
@@ -278,7 +294,9 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
             if (!await stillCurrent()) return unavailable('binding');
             bound = true;
           }
-          data = await readContext(cfg, grant.token, path || root, request, path ? undefined : seen ?? {}, verifyContinuation);
+          data = await readContext(cfg, grant.token, path || root, request, path ? undefined : seen ?? {}, {
+            verifyContinuation,home:grant.home,homeSessionId:state.remoteId,taskId:state.taskId,
+          });
         } catch (error) {
           // Membership can change between issuance and the read. Recheck
           // local ownership before one retry. Frozen history stays pinned.

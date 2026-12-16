@@ -127,8 +127,13 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     if(!poll && !starting && ['closed','blocked'].includes(state?.status))return;
     const owner=starting ? recover?.owner ?? await findThreadWriter(id) : state?.owner;
     if(!state || (starting && ['closed','blocked'].includes(state.status))) {
+      // A closed, successfully bound run already resolved its original
+      // handoff. Retain that decision across retries. A copy of the first
+      // prompt in the rollout must not restore a retired source after a move.
+      const reopenId=state?.status==='closed' && state.externalKey===cfg.deviceId+':codex:'+id
+        ? state.remoteId : undefined;
       state={runId:randomUUID(),baseUrl:cfg.baseUrl,instanceId:cfg.instanceId,status:'starting',owner,
-        transcript_path:hook.transcript_path,resume:state?.resume,seenRevision:state?.seenRevision,seenPreview:state?.seenPreview};
+        transcript_path:hook.transcript_path,reopenId,resume:state?.resume,seenRevision:state?.seenRevision,seenPreview:state?.seenPreview};
     }
     if(owner && state.owner && owner.fd!==state.owner.fd && await confirmWriter(state.owner))throw Error('LOCAL_SESSION_ALREADY_ACTIVE');
     if(owner)state.owner=owner;
@@ -173,8 +178,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       const {marker,parent,...meta}=await metadata(cfg,current,snapshot);
       if(parent)state.parentNativeId=parent;
       const submitted=resumeMarker(hook.prompt);
-      if(submitted && (submitted.source!==marker?.source || (state.remoteId && state.resume?.source!==submitted.source)))throw Error('FRESH_SESSION_REQUIRED');
-      if(marker && !state.remoteId && !state.resume){
+      if(submitted && (submitted.source!==marker?.source ||
+          ((state.remoteId || state.reopenId) && state.resume?.source!==submitted.source)))throw Error('FRESH_SESSION_REQUIRED');
+      if(marker && !state.remoteId && !state.reopenId && !state.resume){
         state.resume=marker;
         await atomic(file,JSON.stringify(state));
       }
@@ -185,7 +191,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       }
       const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
-      if(state.status==='closing' && state.remoteId && result.session_id!==state.remoteId)throw Error('REMOTE_TRANSCRIPT_MISMATCH');
+      if((state.status==='closing' && state.remoteId && result.session_id!==state.remoteId) ||
+          (state.reopenId && result.session_id!==state.reopenId))throw Error('REMOTE_TRANSCRIPT_MISMATCH');
+      delete state.reopenId;
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
       await atomic(file,JSON.stringify(state));

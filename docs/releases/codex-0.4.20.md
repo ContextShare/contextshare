@@ -6,6 +6,9 @@ recheck permission and use separate revision identifiers for that history
 and the published Rules. If neither has changed, the hook adds no text.
 The next prompt after compaction restores both even when the session
 stays open. A separate history lookup never dismisses this refresh.
+When both revisions match and there is no selected continuation, a
+compatible server can acknowledge the refresh without a response body.
+The plugin checks the receipt against the task, session and both revisions.
 The writer's own automatic title and summary updates stay available on
 demand without replaying the task on every prompt.
 
