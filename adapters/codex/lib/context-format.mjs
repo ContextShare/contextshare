@@ -12,7 +12,8 @@ export function formatLevelOne(event, manifest, command, commands) {
     '--level L1 for this task, --level L2 for parent, siblings and approved bridges, --level L3 for the root or a shared project.',
     '--task TASK_ID for an eligible task by ID. Add --offset NEXT_OFFSET to page a list or detail.',
     'With --task TASK_ID, use --versions or --revision REVISION_ID. Use current for the full description or before:ID for a previous edit. Both support --offset NEXT_OFFSET.',
-    'SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] [--task TASK_ID] for history. The task is optional for already linked sources. Use --search QUERY to find sources.',
+    'SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] [--task TASK_ID] for history. Omit --task for a project session without a task.',
+    'For a truncated turn use SOURCE_SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset 32768 [--task TASK_ID]. Use --search QUERY to find sources.',
   ];
   lines.push(...hints);
   if (!manifest.rules_unchanged) {
@@ -49,7 +50,9 @@ export function formatLevelOne(event, manifest, command, commands) {
       else lines.push(row);
     }
     for (const brief of manifest.briefs) {
-      add('Current task',brief.publication ? {...brief,description:undefined} : brief);
+      // The internal brief counter is unrelated to the task version IDs.
+      // The stable CLI selector for the current description is "current".
+      add('Current task',{...brief,revision:'current',description:brief.publication ? undefined : brief.description});
     }
     if (manifest.continuation?.recent) add('Selected turns',manifest.continuation.recent);
     for (const source of manifest.sources) {

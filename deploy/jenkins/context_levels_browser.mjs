@@ -53,7 +53,7 @@ async function seed(sql) {
         (${standalone},'Project session',NULL,${project},'reviewer','trusted',NULL,NULL,NULL)`;
     await tx`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
       (gen_random_uuid()::text,${standalone},1,'tool','Private tool metadata',now()),
-      (gen_random_uuid()::text,${standalone},2,'assistant','Shared project turn',now())`;
+      (gen_random_uuid()::text,${standalone},2,'assistant',repeat('🌱',32768)||'Shared project turn',now())`;
     await tx`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       SELECT gen_random_uuid()::text,${source},n,
         CASE n WHEN 1 THEN 'system' WHEN 2 THEN 'tool' WHEN 23 THEN 'correction' ELSE 'user' END,
@@ -260,12 +260,22 @@ async function verify() {
   const projectPage=cli([standalone]);
   assert.equal(projectPage.source.relation,'project');
   assert.equal(projectPage.source.task_id,null);
-  assert.deepEqual(projectPage.messages.map(m=>m.content),['Shared project turn']);
+  assert.equal(projectPage.messages.length,1);
+  const preview=projectPage.messages[0];
+  assert.equal(preview.content,'🌱'.repeat(32768));
+  assert.equal(preview.truncated,true);
+  assert.ok(bytes(projectPage)<=256*1024);
+  const part=cli([standalone,'--snapshot',projectPage.snapshot,'--ordinal',String(preview.ordinal),'--offset','32768']);
+  assert.equal(part.message.content,'Shared project turn');
+  assert.equal(part.next_offset,null);
+  assert.equal(part.messages,undefined);
+  assert.equal(part.snapshot,projectPage.snapshot);
+  console.log('Verified a frozen, Unicode-safe long turn using only the requested remainder.');
   const bySession=await usage();
-  assert.equal(bySession.requests,latest.requests+1);
+  assert.equal(bySession.requests,latest.requests+2);
   assert.equal(bySession.other_tasks,latest.other_tasks);
   assert.equal(bySession.other_sessions,2);
-  assert.equal(bySession.external_content_bytes,latest.external_content_bytes+Buffer.byteLength('Shared project turn'));
+  assert.equal(bySession.external_content_bytes,latest.external_content_bytes+Buffer.byteLength(preview.content+part.message.content));
   assert.equal(bySession.l1.requests,latest.l1.requests);
   console.log('Verified project-only sessions on demand and measured external text without a task.');
   console.log('Verified task version and description reads without a session list or L1 preflight.');

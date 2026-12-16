@@ -69,6 +69,7 @@ function homeBinding(f) {
 test('automatic L1 delivers once, validates both revisions and reissues only modified Rules', async t => {
   const f = await fixture(t);
   const initial = levelResponse(f);
+  initial.briefs[0].revision='99881';
   let calls = 0;
   f.intercept = (path, options) => {
     if (path!==root) return;
@@ -88,6 +89,8 @@ test('automatic L1 delivers once, validates both revisions and reissues only mod
   for (const term of ['Only the current task.', 'Previous description','Follow the published project guide.',
     'Prior work','--level L2','--level L3','--task TASK_ID','--versions','--revision REVISION_ID','before:ID'])
     assert.ok(first.includes(term));
+  assert.match(first,/"revision":"current"/);
+  assert.doesNotMatch(first,/99881/);
   assert.equal(await f.hook(),undefined);
   const rules = (await f.hook()).hookSpecificOutput.additionalContext;
   assert.match(rules,/Updated task rule/);
@@ -155,7 +158,16 @@ test('CLI provides separate discovery, direct detail and history without implici
   assert.equal(path('--task','tsk_X','--revision','current'),root+'/tasks/tsk_X?revision=current');
   assert.equal(path('--task','tsk_X','--revision','before:ver_1','--offset','25'),root+'/tasks/tsk_X?revision=before%3Aver_1&offset=25');
   assert.equal(path('src','7','frozen','--task','tsk_X'),root+'/sources/src/messages?after=7&snapshot=frozen&task_id=tsk_X');
-  for (const args of [['--level','all'],['--level','L3','--task','tsk_X'],['--level','L2','--path','a'],
+  const snapshot = '01234567-abcd-4321-1234-102030405060';
+  assert.equal(path('src','--snapshot',snapshot,'--ordinal','2','--offset','32768','--task','tsk_X'),
+    root+'/sources/src/messages?snapshot='+snapshot+'&ordinal=2&offset=32768&task_id=tsk_X');
+  assert.equal(path('src','--snapshot',snapshot,'--ordinal','2'),
+    root+'/sources/src/messages?snapshot='+snapshot+'&ordinal=2&offset=0');
+  for (const args of [['src','--ordinal','1'],['src','--snapshot',snapshot],['src','--ordinal','2','--snapshot','bad'],
+    ['src','--snapshot',snapshot,'--ordinal','0'],['src','--ordinal','2','--snapshot',snapshot,'--ordinal','4'],
+    ['src','2',snapshot,'--ordinal','1','--snapshot',snapshot],['src','--offset','4'],
+    ['--snapshot',snapshot,'--ordinal','1'],['src','--ordinal','1','--snapshot',snapshot,'--offset','-1'],
+    ['--level','all'],['--level','L3','--task','tsk_X'],['--level','L2','--path','a'],
     ['--task','..'],['--task','x/y'],['--task','tsk_X','--search','x'],['--level','L2','--level','L3'],
     ['--level','L3','--offset','-1'],['--task','x','--offset','-1'],['--versions'],['--revision','current'],
     ['--task','x','--versions','--revision','current'],['--task','x','--versions','--versions'],

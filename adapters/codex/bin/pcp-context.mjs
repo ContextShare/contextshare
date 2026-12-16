@@ -13,7 +13,7 @@ try {
   console.log(JSON.stringify(result));
 }catch(error){
   console.error(error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
-    ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. Shorten large selections.'
+    ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. For a long turn use SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset OFFSET. Shorten large selections.'
     : error.message === 'CONTEXT_DISCOVERY_UNAVAILABLE'
     ? 'This PCP server does not provide L2 or L3 discovery. Run the manifest command without --level to list available sources.'
     : error.message === 'CONTEXT_SNAPSHOT_CHANGED'

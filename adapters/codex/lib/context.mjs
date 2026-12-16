@@ -24,7 +24,7 @@ export function contextQuery(args) {
   try {
     parsed = parseArgs({args,allowPositionals:true,options:{
       level:{type:'string'},task:{type:'string'},offset:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
-      versions:{type:'boolean'},revision:{type:'string'},
+      versions:{type:'boolean'},revision:{type:'string'},ordinal:{type:'string'},snapshot:{type:'string'},
     }});
   } catch { throw Error('INVALID_CONTEXT_ARGS'); }
   const {positionals,values} = parsed;
@@ -34,16 +34,18 @@ export function contextQuery(args) {
       paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
     throw Error('INVALID_CONTEXT_ARGS');
   }
-  const {level,task,offset,versions,revision} = values;
+  const {level,task,offset,versions,revision,ordinal} = values;
   const single = (key) => args.filter(arg => arg==='--'+key || arg.startsWith('--'+key+'=')).length<=1;
   const identifier = value => /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) && !['.','..'].includes(value);
-  if (positionals.length>4 || !['level','task','offset','search','versions','revision'].every(single) ||
+  if (positionals.length>4 || !['level','task','offset','search','versions','revision','ordinal','snapshot'].every(single) ||
       (level!==undefined && (!['L1','L2','L3'].includes(level) || source!==undefined || task!==undefined ||
         values.search!==undefined || (level!=='L1' && paths.length))) ||
       (task!==undefined && (!identifier(task) || values.search!==undefined || paths.length)) ||
       ((versions || revision!==undefined) && (!task || source!==undefined)) ||
       (revision!==undefined && (versions || !identifier(revision) || revision==='before:')) ||
-      (offset!==undefined && (source!==undefined || values.search!==undefined ||
+      ((ordinal!==undefined || values.snapshot!==undefined) && (positionals.length!==2 || !source ||
+        !uuid.test(values.snapshot ?? '') || !/^[1-9]\d*$/.test(ordinal ?? '') || Number(ordinal)>2147483647)) ||
+      (offset!==undefined && ((source!==undefined && ordinal===undefined) || values.search!==undefined ||
         !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
       (values.search!==undefined && (!values.search.trim() || source!==undefined))) throw Error('INVALID_CONTEXT_ARGS');
   if (level==='L2' || level==='L3') return {id, path:root+'/tasks?level='+level+(offset!==undefined?'&offset='+offset:'')};
@@ -56,6 +58,11 @@ export function contextQuery(args) {
   }
   if (source && (source==='.' || source==='..')) throw Error('INVALID_CONTEXT_ARGS');
   if (values.search) return {id, path:root + '/search?q=' + encodeURIComponent(values.search)};
+  if (ordinal!==undefined) {
+    const query = new URLSearchParams({snapshot:values.snapshot, ordinal, offset:offset ?? '0'});
+    if (task) query.set('task_id',task);
+    return {id,path:root+'/sources/'+encodeURIComponent(source)+'/messages?'+query};
+  }
   if (source) return {id, path:`${root}/sources/${encodeURIComponent(source)}/messages?after=${encodeURIComponent(after)}` +
     (snapshot ? '&snapshot=' + encodeURIComponent(snapshot) : '') + (task ? '&task_id='+encodeURIComponent(task) : '')};
   const query = new URLSearchParams();
