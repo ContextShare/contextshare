@@ -57,10 +57,42 @@ export type ProjectTrend = {
   name: string;
   days: Array<{ day: string; usage: Usage }>;
 };
+
+/** Only completed, measured events contribute to the two percentiles. */
+export type TimingSamples = {
+  reported: number;
+  count: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+};
+export type EfficiencyMetrics = {
+  sessions: number;
+  usage_events: number;
+  cache: { count: number; input: number | null; cached: number | null };
+  output: { count: number; tokens: number | null };
+  // All three fields were present on the same usage event. No rates or prices.
+  complete: { count: number; fresh: number | null; cached: number | null; output: number | null };
+  turns: TimingSamples;
+  ttft: TimingSamples;
+  failures: { count: number | null; known: number; reported: number };
+  compactions: { count: number | null; sessions: number };
+  waiting: StatsSummary['paired'];
+  coverage: { count: number; elapsed_ms: number | null; unmeasured_ms: number | null };
+};
+export type EfficiencyReport = {
+  overall: EfficiencyMetrics;
+  projects: Array<{
+    id: string | null;
+    name: string;
+    earlier: EfficiencyMetrics | null;
+    recent: EfficiencyMetrics | null;
+  }>;
+};
 export type StatsOverview = StatsPage & {
   days: 7 | 30 | 90;
   total: number;
   summary: StatsSummary;
+  efficiency: EfficiencyReport;
   trend: { start_day: string; end_day: string; projects: ProjectTrend[] };
   has_more: boolean;
   sessions: SessionInsight[];

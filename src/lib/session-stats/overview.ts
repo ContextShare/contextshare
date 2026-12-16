@@ -49,7 +49,7 @@ export async function readStatsOverview(actor: Personal, cookieHash: string, day
 
     const [row] = await tx.execute<{report: Report}>(sql`
     WITH cohort AS (${cohort}), observations AS (
-      SELECT s.session_id, s.kind, s.state,
+      SELECT s.session_id, s.kind, s.state, s.duration_ms AS reported_ms,
         to_timestamp(coalesce(s.end_ms,s.start_ms) / 1000.0) AS recorded,
         CASE
           WHEN s.kind='round' THEN NULL
@@ -76,7 +76,7 @@ export async function readStatsOverview(actor: Personal, cookieHash: string, day
             SELECT 1 FROM message_sync_keys k WHERE k.session_id=m.session_id
               AND k.message_id=m.id AND k.external_id=s.message_key)))
       UNION ALL
-      SELECT session_id, 'decision', 'complete', NULL, 'decision', start_ms, end_ms, NULL, NULL, NULL, NULL, NULL
+      SELECT session_id, 'decision', 'complete', NULL, NULL, 'decision', start_ms, end_ms, NULL, NULL, NULL, NULL, NULL
       FROM jsonb_to_recordset(${JSON.stringify(decisions)}::text::jsonb)
         AS d(session_id text, start_ms bigint, end_ms bigint)
     ), measured AS (

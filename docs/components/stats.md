@@ -92,6 +92,48 @@ in memory. Changing a component setting leaves existing records intact.
 New device reports require [device opt-in](../releases/codex-0.4.14.md)
 and the existing account and site settings.
 
+## Efficiency
+
+**Efficiency** uses the measurements already visible in the personal
+report, across all pages. Opening the panel, comparing projects and
+calculating estimates never starts a model request or collects new data.
+
+- **Cache share** divides cached input by input across events reporting
+  both counts. **Fresh input** subtracts cached input on those same events.
+  **Output** includes reasoning and can cover a different set of events.
+  A zero denominator leaves the share unmeasured.
+- **Turn duration** and **Time to first token** show the median and 95th
+  percentile of completed, timed records. Percentiles use linear
+  interpolation. A turn can have no first-token report. A reported duration
+  without timestamps can describe a turn but cannot fill a timeline gap.
+- **Wait share** divides recorded waits by measured activity across sessions
+  reporting both. Overlapping waits count once per session. Waiting alone
+  cannot establish how much time a change would save. **Unmeasured time**
+  is the part of each known session span outside measured activity.
+- **Failures** counts failed tool and model records alongside the number
+  with a completed or failed outcome. When no outcomes are known, the
+  panel leaves failures unmeasured. **Compactions** counts explicit
+  completion markers, including markers with just an end time. A missing
+  marker cannot prove that no compaction occurred.
+
+**Compare similar work** splits the selected activity window into equal
+earlier and recent halves. Each session belongs to one half based on its
+last activity and contributes its whole history of measurements. Choose a
+project with similar tasks in both halves. Check the sample sizes and task
+mix before interpreting changes in totals. **Sparse** flags a nonempty
+sample smaller than 20 for the displayed measure. The flag encourages a
+closer look at the data without claiming statistical confidence.
+
+**What-if calculator** applies rates you enter per million uncached input,
+cached input and output tokens. Use the same currency for all three. Only
+events reporting input, cached input and output together qualify. A
+reported zero is valid. Missing cached input excludes the event. The
+calculator multiplies each rate by its distinct token count, adds the
+three amounts and divides by one million. The result is an estimate for
+those events across all projects. Different models or billing terms can
+change actual charges. Rates stay in this tab’s memory. **Clear rates**,
+refreshing the report or leaving the tab clears them.
+
 ## Session timeline
 
 Open **Session stats** at the bottom of a session. Drag its divider or

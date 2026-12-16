@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { StatsOverview, StatsPage, StatsSort } from '../stats-overview';
+import { efficiencyReport } from './efficiency';
 
 const columns: Record<StatsSort, SQL> = {
   recent: sql`last_active`, timed: sql`timed_ms`, waiting: sql`wait_ms`,
@@ -35,7 +36,9 @@ export function projectReport(days: StatsOverview['days'], paging: StatsPage) {
         t.missing_total, t.total_without_pair, t.input_without_output, t.output_without_input,
         t.cached_without_input, t.reasoning_without_output
       FROM cohort c LEFT JOIN totals t ON c.id=t.session_id AND t.lane IS NULL
-    ), bounds AS (
+    )
+    ${efficiencyReport(days)}
+    , bounds AS (
       SELECT count(*)::int AS n,
         least(${page}::int, greatest(1, ceil(count(*)::numeric / ${limit})::int)) AS page,
         (now() AT TIME ZONE 'UTC')::date AS today FROM per_session
@@ -87,6 +90,7 @@ export function projectReport(days: StatsOverview['days'], paging: StatsPage) {
       'actions', coalesce((SELECT jsonb_agg(a ORDER BY duration_ms DESC NULLS LAST, count DESC, lane)
         FROM actions a),'[]'),
       'summary', (SELECT result FROM summary),
+      'efficiency', (SELECT result FROM efficiency),
       'trend', jsonb_build_object('start_day', today - (${days}::int-1), 'end_day', today,
         'projects', coalesce((SELECT jsonb_agg(p ORDER BY name,id) FROM projects_by_day p),'[]'))
     ) AS report FROM bounds`;
