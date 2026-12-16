@@ -1,0 +1,41 @@
+export type AttachmentFile = {
+  id: string;
+  name: string;
+  session_id: string;
+  session_title: string;
+  message_id: string;
+  ordinal: number;
+  mime: string;
+  size: number;
+  created_at: string;
+  sha256: string;
+};
+
+export type StorageMap = {
+  configured: boolean;
+  container: string | null;
+  host: string | null;
+  mounted: boolean | null;
+  available_bytes: number | null;
+  capacity_bytes: number | null;
+};
+
+export type ArtifactListing = {
+  storage: StorageMap;
+  references: number;
+  objects: number;
+  sessions: number;
+  bytes: number;
+  folders: Array<{id: string; title: string; count: number}>;
+  folder_total: number;
+  folder_page: number;
+  total: number;
+  page: number;
+  limit: number;
+  files: AttachmentFile[];
+};
+
+export const artifactSorts = ['recent', 'name', 'size'] as const;
+export type ArtifactSort = (typeof artifactSorts)[number];
+export const folderPageSize = 12;
+export const filePageSize = 20;

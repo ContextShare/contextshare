@@ -13,6 +13,7 @@ services:
         condition: service_healthy
     environment:
       PCP_SEARCH_URL: http://opensearch:9200
+      PCP_SEARCH_DASHBOARDS_URL: ${PCP_SEARCH_DASHBOARDS_URL:-}
       PCP_EMBED_URL: http://embedder:11434
       DATABASE_URL: ${DATABASE_URL:-postgresql://pcp:${POSTGRES_PASSWORD:-pcp_local_password}@db:5432/pcp?sslmode=disable}
       PCP_INSTANCE_SECRET: ${PCP_INSTANCE_SECRET:-local-compose-secret-change-me-32chars}
@@ -33,6 +34,7 @@ services:
       # Legacy admin-token UI login; disabled unless explicitly set to 1.
       PCP_BREAK_GLASS_ADMIN_LOGIN: ${PCP_BREAK_GLASS_ADMIN_LOGIN:-}
       PCP_BLOB_DIR: /app/blobs
+      PCP_BLOB_HOST_DIR: ${PCP_BLOB_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/blobs}
       PCP_EXECUTION_POLICY_FILE: /run/pcp-adapters/execution-policy.json
       NODE_ENV: production
     volumes:
