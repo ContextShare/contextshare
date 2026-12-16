@@ -1,6 +1,6 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.37** and the bound Codex plugin **0.4.15**.
+Updated for server **0.4.37** and the bound Codex plugin **0.4.16**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
