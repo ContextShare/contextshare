@@ -1,6 +1,6 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.38** and the bound Codex plugin **0.4.17**.
+Updated for server **0.4.38** and the bound Codex plugin **0.4.18**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
@@ -234,6 +234,17 @@ failure from an access restriction. On every affected turn the agent must
 ignore stale inherited goals and avoid history reads. The next prompt checks
 again. Only a fresh grant and verified session, task and continuation can
 restore access. Opening an Approval link does not change these permissions.
+
+In [Codex 0.4.18](releases/codex-0.4.18.md), if the writer is still
+busy after a prompt waits half a second, the plugin records the missed
+refresh for that run. Context commands withhold the previous snapshot
+until a successful refresh. The local doctor reports `busy`. A busy
+read-only command leaves an otherwise valid grant usable.
+
+Network requests for a startup or prompt hook share a 45-second budget.
+A timeout preserves the last verified sync receipt. The watcher can
+finish the upload on a later poll. Let the next prompt recheck context
+before using an earlier brief.
 
 The startup/turn hook injects at most about 8,000 characters and marks incomplete
 briefs/indexes. The supplied `pcp-context.mjs` command reads the full manifest or

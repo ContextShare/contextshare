@@ -961,3 +961,7 @@ Append what this round actually did below:
 - Interrupt the second sync batch and the manifest retry. Check the
   guard message, previous receipt and recovery by the detached watcher.
   Keep the public server release reference on the last published plugin.
+- Jenkins 125 passed 130 Codex checks, 863 application and database
+  checks and the packaged browser workflows. Windows and Linux jobs
+  published 0.4.18 from `a94fa39`. Its archive matched Jenkins. With
+  the tag now published, the next server build can advertise 0.4.18.
