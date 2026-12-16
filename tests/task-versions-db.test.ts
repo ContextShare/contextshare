@@ -11,6 +11,7 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
   let owner: {sessionValue: string; csrfValue: string}, member: typeof owner;
   let history: typeof import('../src/app/api/v1/tasks/[id]/versions/route');
   let revert: typeof import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
+  let task: typeof import('../src/app/api/v1/tasks/[id]/route');
   beforeAll(async () => {
     const admin = postgres(base!, {max:1});
     const name = 'pcp_test_versions_' + randomUUID().replaceAll('-', '');
@@ -30,9 +31,66 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
     member = await createWebSession('member');
     history = await import('../src/app/api/v1/tasks/[id]/versions/route');
     revert = await import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
+    task = await import('../src/app/api/v1/tasks/[id]/route');
   }, 30000);
   afterAll(async () => { await raw?.end(); });
   const headers = (user: typeof owner) => ({cookie:`__Host-pcp_session=${user.sessionValue}`, 'x-pcp-csrf':user.csrfValue});
+  const patch = (id: string, body: Record<string, unknown>, user = owner) =>
+    task.PATCH(new NextRequest('https://pcp.test/api/v1/tasks/' + id, {
+      method:'PATCH', headers:headers(user), body:JSON.stringify(body),
+    }), {params:{id}});
+
+  it('serializes concurrent description edits and records only the winning change', async () => {
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('race','Checklist','owner')`;
+    const results = await Promise.all([
+      patch('race',{description:'[x] First',expected_description:null}),
+      patch('race',{description:'[x] Second',expected_description:''}),
+    ]);
+    expect(results.map(result => result.status).sort()).toEqual([200,409]);
+    const winner = results[0].ok ? '[x] First' : '[x] Second';
+    const conflict = results.find(result => result.status===409)!;
+    expect(await conflict.json()).toMatchObject({code:'TASK_DESCRIPTION_CONFLICT',current_description:winner});
+    expect(conflict.headers.get('cache-control')).toContain('no-store');
+    const stale = {expected_description:'',description:'Lost update',completed:true,title:'Unexpected'};
+    expect((await patch('race',stale)).status).toBe(409);
+    const denied = await patch('race',stale,member);
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).not.toHaveProperty('current_description');
+    expect(await raw`SELECT description,title,completed FROM tasks WHERE id='race'`)
+      .toEqual([{description:winner,title:'Checklist',completed:false}]);
+    expect(await raw`SELECT actor FROM task_versions WHERE task_id='race' AND action='task.updated'`)
+      .toEqual([{actor:'human:owner'}]);
+    expect(await raw`SELECT details_json FROM events WHERE action='task.updated' AND details_json->>'task_id'='race'`)
+      .toEqual([{details_json:{task_id:'race',fields:['description']}}]);
+  });
+
+  it('lets editors shorten long imported briefs while preserving the write limit and the original version', async () => {
+    const legacy = 'x'.repeat(4238);
+    await raw`INSERT INTO tasks(id,title,owner_user_id,description) VALUES ('long','Imported','owner',${legacy})`;
+    expect((await patch('long',{expected_description:legacy,description:'x'.repeat(4001)})).status).toBe(400);
+    expect((await patch('long',{expected_description:legacy.slice(0,4000),description:'Short'})).status).toBe(409);
+    expect((await patch('long',{expected_description:legacy,description:'Short'})).status).toBe(200);
+    expect(await raw`SELECT description FROM tasks WHERE id='long'`).toEqual([{description:'Short'}]);
+    expect(await raw`SELECT before_snapshot_json->>'description' AS previous FROM task_versions
+      WHERE task_id='long' AND action='task.updated'`).toEqual([{previous:legacy}]);
+  });
+
+  it('accepts legacy clients and unrelated changes while comparing the exact original text', async () => {
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('compat','Compatibility','owner')`;
+    const original = '  First\r\n[ ] Second  ';
+    expect((await patch('compat',{description:original})).status).toBe(200);
+    expect((await patch('compat',{priority:1})).status).toBe(200);
+    expect((await patch('compat',{expected_description:original})).status).toBe(400);
+    expect((await patch('compat',{expected_description:original,priority:0})).status).toBe(400);
+    expect((await patch('compat',{expected_description:42,description:''})).status).toBe(400);
+    expect((await patch('compat',{expected_description:original.trim(),description:''})).status).toBe(409);
+    expect((await patch('compat',{expected_description:original,description:''})).status).toBe(200);
+    const conflict = await patch('compat',{expected_description:original,description:'Stale'});
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({current_description:null});
+    expect(await raw`SELECT priority,description FROM tasks WHERE id='compat'`)
+      .toEqual([{priority:1,description:null}]);
+  });
   const list = async (user = owner) => {
     const r = await history.GET(new NextRequest('https://pcp.test/api/v1/tasks/a/versions',{headers:headers(user)}),{params:{id:'a'}});
     expect(r.status).toBe(200);

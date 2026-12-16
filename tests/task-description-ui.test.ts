@@ -17,7 +17,7 @@ describe('Task descriptions', () => {
 
   it('shows a full editable checklist, escapes input and withholds the Rules link before authorization', () => {
     const stored = '[x] First\n[ ] <script>literal</script>\n[ ] Last';
-    const html = renderToStaticMarkup(React.createElement(TaskDescription, {id:'task',stored,onSave:async () => {}}));
+    const html = renderToStaticMarkup(React.createElement(TaskDescription, {id:'task',stored,onSave:async () => true}));
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('Collapse description');
     expect(html).toContain('2 open');
@@ -29,7 +29,7 @@ describe('Task descriptions', () => {
 
   it('leaves a plain short description unexpanded and without false action counts', () => {
     const html = renderToStaticMarkup(React.createElement(TaskDescription, {
-      id:'task', stored:'Mention [ ] in prose.', onSave:async () => {},
+      id:'task', stored:'Mention [ ] in prose.', onSave:async () => true,
     }));
     expect(html).toContain('Mention [ ] in prose.');
     expect(html).not.toContain('Action items');

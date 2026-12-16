@@ -83,6 +83,75 @@ async function toggle(page,touch=false) {
   else await expand.press('Space');
 }
 
+async function concurrentEdits(browser,sql) {
+  phase = 'two editors start with the same description';
+  const first = await open(browser,false);
+  const second = await first.context().newPage();
+  second.setDefaultTimeout(12000);
+  second.on('pageerror',error => errorNames.push(error.name));
+  await Promise.all([first.goto(task),second.goto(task)]);
+  await Promise.all([full(first,updated),full(second,updated)]);
+  const endpoint = host+'/api/v1/tasks/'+id;
+  const writes = [];
+  for (const page of [first,second]) page.on('request',request => {
+    if (request.url()===endpoint && request.method()==='PATCH') writes.push(request.postDataJSON());
+  });
+  const merge = page => button(panel(page),'Save merged description');
+  async function save(page,value,base,conflicting,reviewed=false) {
+    await field(page).fill(value);
+    const result = page.waitForResponse(r => r.url()===endpoint && r.request().method()==='PATCH');
+    if (reviewed) await merge(page).click();
+    else await field(page).press('Tab');
+    const response = await result;
+    assert.deepEqual(response.request().postDataJSON(),{description:value,expected_description:base});
+    assert.equal(response.status(),conflicting ? 409 : 200);
+    if (conflicting) {
+      const data = await response.json();
+      assert.equal(data.code,'TASK_DESCRIPTION_CONFLICT');
+      assert.equal(data.current_description,conflicting);
+      await panel(page).getByRole('alert').filter({hasText:'autosave is paused'}).waitFor();
+      await page.waitForFunction(text =>
+        document.querySelector('pre[aria-label="Saved description"]')?.textContent === text, conflicting);
+      assert.ok(await merge(page).isDisabled());
+    } else {
+      await page.getByText('Description updated.',{exact:true}).waitFor();
+      await panel(page).getByRole('alert').waitFor({state:'hidden'});
+    }
+    await panel(page).locator('textarea[aria-busy="false"]').waitFor();
+    await full(page,value);
+    const [stored] = await sql`SELECT description,completed FROM tasks WHERE id=${id} AND owner_user_id='reviewer'`;
+    assert.equal(stored.description,conflicting ?? value);
+    assert.equal(stored.completed,false);
+  }
+
+  phase = 'a stale tab keeps its draft and displays the latest saved checklist';
+  const remote = updated+'\n[x] First tab';
+  const local = updated+'\n[ ] Second tab';
+  await save(first,remote,updated);
+  await save(second,local,updated,remote);
+  const combined = remote+'\n[ ] Second tab';
+  await field(second).fill(combined);
+  await field(second).press('Tab');
+  assert.equal(writes.length,2);
+
+  phase = 'another write during reconciliation requires a second review';
+  const newer = remote+'\n[x] First tab again';
+  await save(first,newer,remote);
+  await save(second,combined,remote,newer,true);
+  const resolved = newer+'\n[ ] Second tab';
+  await save(second,resolved,newer,undefined,true);
+  assert.equal(writes.length,5);
+
+  phase = 'discarding a stale draft accepts the saved text without writing it';
+  await save(first,newer+'\n[ ] Discard me',newer,resolved);
+  await button(panel(first),'Discard draft and use saved description').click();
+  await panel(first).getByRole('alert').waitFor({state:'hidden'});
+  await full(first,resolved);
+  await field(first).press('Tab');
+  assert.equal(writes.length,6);
+  await first.context().close();
+}
+
 async function verify(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
@@ -106,7 +175,7 @@ async function verify(browser,sql) {
   await field(page).press('Tab');
   const patch = await response;
   assert.equal(patch.status(),200);
-  assert.deepEqual(patch.request().postDataJSON(),{description:updated});
+  assert.deepEqual(patch.request().postDataJSON(),{description:updated,expected_description:description});
   await page.getByText('Description updated.',{exact:true}).waitFor();
   await panel(page).locator('textarea[aria-busy="false"]').waitFor();
   await full(page,updated);
@@ -169,8 +238,9 @@ async function verify(browser,sql) {
   assert.ok(settings>0);
   assert.equal(await rules(phone).count(),0);
   assert.equal(heads,0);
-  assert.deepEqual(errorNames,[]);
   await phone.context().close();
+  await concurrentEdits(browser,sql);
+  assert.deepEqual(errorNames,[]);
 }
 
 async function main() {
@@ -193,7 +263,7 @@ async function main() {
     seeded = true;
     browser = await chromium.launch({headless:true});
     await verify(browser,sql);
-    console.log('Verified checklist counts, expansion, blur saves, task-specific Rules, drawer and phone access.');
+    console.log('Verified checklist counts, expansion, concurrent edits, manual reconciliation, task-specific Rules, drawer and phone access.');
   } finally {
     try { await browser?.close(); }
     finally {
