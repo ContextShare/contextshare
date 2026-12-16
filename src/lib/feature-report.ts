@@ -80,6 +80,13 @@ export const FEATURES: Feature[] = [
     routes: ['/api/v1/notifications/inbox', '/api/v1/notifications/providers'],
     description: 'Personal event subscriptions, read receipts and verified SMTP delivery.',
   },
+  {
+    id: 'task-bridges',
+    label: 'Task bridges',
+    migration: '053_task_bridges',
+    routes: ['/api/v1/task-bridges'],
+    description: 'Owner-approved L2 shortcuts to a named task in another root.',
+  },
 ]
 
 export type FeatureStatus = Feature & { present: boolean }

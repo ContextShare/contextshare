@@ -14,17 +14,29 @@ async function runtimeDatabaseReady(sql, version) {
         WHERE version='048_session_stats_timing' AND checksum='session_stats_timing_v1')
       AND (SELECT count(*) FROM public.schema_migrations WHERE (version,checksum) IN (
         ('049_session_health','session_health_v1'),('050_task_assets','task_assets_v1'),
-        ('051_conditional_rules','conditional_rules_v1'),('052_notification_providers','notification_providers_v1'))) = 4
+        ('051_conditional_rules','conditional_rules_v1'),('052_notification_providers','notification_providers_v1'),
+        ('053_task_bridges','task_bridges_v1'))) = 5
       AND NOT EXISTS (
         SELECT FROM (VALUES ('session_outcomes','evidence_hash'), ('session_health_revisions','generation'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
           ('rule_revisions','paths'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
           ('notification_settings','provider'),('notification_settings','enabled'),('notification_inbox','event_id'),
-          ('notification_smtp_rate','last_test_at'),('notification_history','provider'),('notification_runtime','version')
+          ('notification_smtp_rate','last_test_at'),('notification_history','provider'),('notification_runtime','version'),
+          ('task_bridges','owner_id'),('task_bridges','reader_task_id'),('task_bridges','source_task_id'),
+          ('task_bridges','state'),('task_bridges','revision'),('task_bridges','lineage'),('task_bridges','boundary_hash')
         ) required(rel,col)
         WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
           WHERE a.attrelid=to_regclass('public.' || required.rel) AND a.attname=required.col
             AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull)
+      )
+      AND to_regprocedure('public.pcp_bridge_endpoint(text,text)') IS NOT NULL
+      AND NOT EXISTS (
+        SELECT FROM (VALUES ('tasks','pcp_bridge_task_move'),('tasks','pcp_bridge_task_delete'),
+          ('task_context_policies','pcp_bridge_policy_change'),('task_bridges','pcp_bridge_audit')
+        ) required(rel,trig)
+        WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid=to_regclass('public.' || required.rel) AND t.tgname=required.trig
+            AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal)
       )
       AND EXISTS (
         SELECT FROM pg_catalog.pg_attribute a

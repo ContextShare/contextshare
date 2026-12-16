@@ -696,6 +696,8 @@ async function applySchema() {
     if (!conditionalRules) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/051_conditional_rules.sql'), 'utf8')));
     const [notificationProviders] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '052_notification_providers'`);
     if (!notificationProviders) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/052_notification_providers.sql'), 'utf8')));
+    const [taskBridges] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '053_task_bridges'`);
+    if (!taskBridges) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/053_task_bridges.sql'), 'utf8')));
     const [pluginUpdatesInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`);
     if (!pluginUpdatesInstalled) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/037_plugin_outdated_notifications.sql'), 'utf8')));
   });
