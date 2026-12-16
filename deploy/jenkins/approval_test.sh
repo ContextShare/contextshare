@@ -178,7 +178,7 @@ run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_U
 run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
   -e PCP_TEST_BLOB_HASH -e PCP_TEST_BLOB_BYTES -e GIT_COMMIT
-for component in rules search; do
+for component in rules forest search; do
   run_check "deploy/jenkins/${component}_browser.mjs" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
     -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { taskForest, type RuleTask, type TaskNode } from '../src/lib/rules/task-forest';
+import { linkedTaskPath, taskForest, type RuleTask, type TaskNode } from '../src/lib/rules/task-forest';
 import { assemblePrompt, type PromptRow } from '../src/lib/rules/task-prompts';
 
 function task(id: string, parentId: string | null = null): RuleTask {
@@ -11,6 +11,26 @@ function selectable(nodes: TaskNode[]): string[] {
 }
 
 describe('Rules task hierarchy', () => {
+  it('resolves one authorized link and expands the selected folder as well as its ancestors', () => {
+    const tasks = [task('root'), task('branch', 'root'), task('deep', 'branch'), task('other')];
+    expect(linkedTaskPath(tasks, ['branch'])).toEqual(['branch', 'root']);
+    expect(linkedTaskPath(tasks, ['deep'])).toEqual(['deep', 'branch', 'root']);
+    expect(linkedTaskPath(tasks, ['root'])).toEqual(['root']);
+    for (const ids of [[], [''], ['hidden'], ['root', 'branch'], ['root', 'root'], ['root\0']]) {
+      expect(linkedTaskPath(tasks, ids)).toBeNull();
+    }
+  });
+
+  it('rejects an unverified or corrupt link path while keeping manual selections available', () => {
+    const tasks = [task('alone', 'hidden'), task('cycle', 'cycle')];
+    expect(linkedTaskPath(tasks, ['alone'])).toBeNull();
+    expect(linkedTaskPath(tasks, ['cycle'])).toBeNull();
+    expect(selectable(taskForest(tasks, ''))).toEqual(['alone', 'cycle']);
+    const deep = Array.from({length: 33}, (_, i) => task(String(i), i ? String(i - 1) : null));
+    expect(linkedTaskPath(deep, ['31'])).toHaveLength(32);
+    expect(linkedTaskPath(deep, ['32'])).toBeNull();
+  });
+
   it('keeps a separate selection for every ancestor and every sibling beyond the first 40', () => {
     const tasks = [task('root'), task('branch', 'root'),
       ...Array.from({ length: 65 }, (_, i) => task('child-' + i, 'branch'))];
