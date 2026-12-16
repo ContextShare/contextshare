@@ -7,6 +7,7 @@ import { filterQuestions, filters, formatTime, planReview, sectionFor, unsupport
 import { useApprovals } from './use-approvals';
 import { input, LatestMessageLink, link, quiet, secondary, Status, Uncertainty } from './controls';
 import { QuestionDetail } from './question';
+import { TaskHistoryAccess } from './task-history-access';
 import { RecommendationAction, ReviewRecommendations, ReviewResults } from './review';
 
 function Queue({ items, current, section, choose }: {
@@ -51,6 +52,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
   const [tab, setTab] = useState<Section>('inbox');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [accessRefresh, setAccessRefresh] = useState(0);
   const detail = useRef<HTMLElement>(null);
   const queue = useRef<HTMLElement>(null);
   const action = useRef<HTMLDivElement>(null);
@@ -96,11 +98,12 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Approvals</h1>
         <button type="button" className={secondary} aria-label="Refresh approvals" title="Refresh approvals"
-          disabled={board.busy || board.refreshing} onClick={() => board.refresh(true)}>
+          disabled={board.busy || board.refreshing} onClick={() => { setAccessRefresh(n => n + 1); void board.refresh(true); }}>
           <RefreshCw size={16} className={board.refreshing ? 'animate-spin' : ''} />
           <span className="hidden sm:inline">Refresh</span>
         </button>
       </header>
+      <TaskHistoryAccess refreshKey={accessRefresh} />
       {plan && <div ref={action} className="scroll-mt-20">
         <RecommendationAction plan={plan} scope={scope} busy={board.busy}
           open={() => board.reviewRecommendations(plan, scope)} />
@@ -152,7 +155,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
               <Inbox className="mx-auto mb-2" size={22} />
               {query || active && filter !== 'all' ? <>No matching questions.
                 <button className={`mx-auto mt-2 block ${link}`} onClick={() => changeSection(section)}>Clear filters</button></>
-                : active ? 'Your inbox is clear.' : 'No recent decisions.'}
+                : active ? 'No open questions.' : 'No recent decisions.'}
             </div>}
           </div>
         </aside>

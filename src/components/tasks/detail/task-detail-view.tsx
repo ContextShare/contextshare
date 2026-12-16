@@ -18,6 +18,7 @@ import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
 import { TaskDescription } from './task-description';
+import { TaskHistoryAccess } from '@/components/approvals/task-history-access';
 import { fromDateInputValue, toDateInputValue } from './format';
 
 function versionValue(value: unknown): string {
@@ -374,6 +375,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
             <div className="mt-3">
               <LinkSessionPanel onLink={linkSession} busy={busy} />
             </div>
+            {task.id === id && <TaskHistoryAccess key={task.id} taskId={task.id} />}
           </section>
 
           <section>
