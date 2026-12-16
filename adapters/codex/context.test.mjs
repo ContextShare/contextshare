@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic, json, load } from './lib/instance.mjs';
-import { lifecycleFile } from './lib/lifecycle.mjs';
+import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 import { diagnose } from './lib/doctor.mjs';
 import { contextQuery, hookContext, refreshContext, readBoundContext } from './lib/context.mjs';
 
@@ -276,14 +276,68 @@ test('a CLI snapshot reuses only a matching active grant and cannot fall back af
   assert.equal(f.calls[0], '/api/v1/plugin/context-grants');
 });
 
+test('a busy prompt blocks later CLI reuse until a successful refresh, even after the writer exits', async t => {
+  const f = await fixture(t);
+  await f.hook();
+  const state = await f.local();
+  const lock = f.file.replace(/\.json$/, '.lock');
+  await atomic(lock, String(process.pid));
+  f.calls.length = 0;
+  withheld(await f.hook());
+  assert.deepEqual(await f.local(), state);
+  await rm(lock);
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'busy');
+  await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
+  await assert.rejects(f.read(root), /CONTEXT_TEMPORARY/);
+  assert.deepEqual(f.calls, []);
+  f.grant.access_token = 'pcpc_' + 'd'.repeat(64);
+  assert.match((await f.hook()).hookSpecificOutput.additionalContext, /Current brief/);
+  assert.equal((await f.local()).context.token, f.grant.access_token);
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  await f.read();
+  assert.deepEqual(f.calls, [mint, root, history.split('?')[0]]);
+});
+
+test('a prompt blocked before lifecycle start affects only the matching run', async t => {
+  const f = await fixture(t);
+  await f.hook();
+  const lock = f.file.replace(/\.json$/, '.lock');
+  await atomic(lock, String(process.pid));
+  const prompt = { session_id: f.id, hook_event_name: 'UserPromptSubmit' };
+  assert.equal(await runLifecycle(f.cfg, prompt, () => assert.fail('network while locked')), undefined);
+  await rm(lock);
+  await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
+  await write(f.file, { ...f.state, runId: randomUUID() });
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  f.calls.length = 0;
+  await f.read();
+  assert.deepEqual(f.calls, [mint, root, history.split('?')[0]]);
+});
+
+test('a prompt blocked during a CLI read withholds the in-flight response', async t => {
+  const f = await fixture(t);
+  await f.hook();
+  f.intercept = async path => {
+    if (path.startsWith(root + '/sources/')) withheld(await f.hook());
+  };
+  await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
+  assert.equal((await f.local()).context, null);
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'busy');
+  f.intercept = undefined;
+  await f.hook();
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+});
+
 test('changed settings, a busy lock and replacement runs cannot leak or overwrite the original context', async t => {
   const f = await fixture(t);
   await f.hook();
   f.calls.length = 0;
   const lock = f.file.replace(/\.json$/, '.lock');
   await atomic(lock, String(process.pid));
-  await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
+  await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
   await rm(lock);
+  // A read-only CLI probe cannot invalidate a healthy grant.
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
   await write(f.settingsFile, { ...f.settings, instance_id: 'pin_other' });
   await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
   assert.deepEqual(f.calls, []);
