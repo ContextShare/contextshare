@@ -1,4 +1,4 @@
-import type { AttachmentFile, StorageMap } from '../artifacts';
+import type { AttachmentFile, StorageStatus } from '../artifacts';
 
 export const assetLimits = {
   files: 32, bytes: 65_536, writtenBytes: 8_388_608, changes: 1024, page: 20, name: 96,
@@ -30,7 +30,7 @@ export type AssetTaskListing = {
   total: number;
   page: number;
   limit: number;
-  storage: StorageMap;
+  storage: StorageStatus;
 };
 
 export type AssetFolder = {
@@ -40,7 +40,7 @@ export type AssetFolder = {
   attachment_page: number;
   attachment_total: number;
   attachment_limit: number;
-  storage: StorageMap;
+  storage: StorageStatus;
 };
 
 export type AssetDocument = {file: TaskAsset; content: string};

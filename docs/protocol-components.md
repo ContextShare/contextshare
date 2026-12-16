@@ -67,7 +67,7 @@ blocked preview returns no combined text. No user rules or files are read.
 
 ## Search
 
-`GET /api/v1/search/status` reports visible and indexed sessions and
+Settings → Search uses `GET /api/v1/search/status` to report visible and indexed sessions and
 messages, ready sessions, sample limits and check time. An unavailable
 index returns null counters. `POST /api/v1/search/quick` takes `{q}`,
 a trimmed 1–500 character query, and returns up to five authorized titles
@@ -110,10 +110,13 @@ attachment ID, source session, message ID and ordinal, content hash,
 MIME type, size and creation date. Fetch bytes through the existing
 `GET /api/v1/attachments/:id/content` session access check.
 
-`storage` describes the blob container path and mount status. Host
-configuration and shared filesystem capacity are visible only to
-signed-in OIDC administrators. Unknown information returns null.
-The endpoint never accepts a host path.
+The attachment, task and folder listings return only `configured` and
+`mounted` under `storage`. Settings uses `GET /api/v1/artifacts/storage`
+for separate `task` and `attachments` maps with container paths. Only
+signed-in OIDC administrators receive configured host directories or
+filesystem capacity. Unknown fields return null. The endpoint accepts
+no parameters and checks personal Artifacts access again after probing
+the two directories. Responses are private and uncached.
 
 ## Personal Stats
 

@@ -22,8 +22,11 @@ export type StorageMap = {
 
 type ArtifactFolder = {id: string; title: string; count: number};
 
+export type ArtifactStorage = { task: StorageMap; attachments: StorageMap };
+export type StorageStatus = Pick<StorageMap, 'configured' | 'mounted'>;
+
 export type ArtifactListing = {
-  storage: StorageMap;
+  storage: StorageStatus;
   references: number;
   objects: number;
   sessions: number;

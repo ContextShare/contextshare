@@ -76,8 +76,8 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
       if (task) await lockTask(tx, actor, task, write);
       let response: NextResponse;
       if (!task) {
-        const storage = await taskStorage(actor.isAdmin);
-        response = json({...await listing(tx, actor, q, page), storage});
+        const {configured, mounted} = await taskStorage(false);
+        response = json({...await listing(tx, actor, q, page), storage: {configured, mounted}});
       } else if (body) {
         const file = await save(tx, actor, task, id, body);
         response = json({file, content: body.content});
@@ -91,8 +91,8 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
         response = asFile ? download(bytes, validAssetName(file.name) ? file.name : 'note.txt')
           : json({file, content: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes)});
       } else {
-        const storage = await taskStorage(actor.isAdmin);
-        response = json({...await folder(tx, actor, task, page), storage});
+        const {configured, mounted} = await taskStorage(false);
+        response = json({...await folder(tx, actor, task, page), storage: {configured, mounted}});
       }
       // Expiry can pass while waiting for another writer or the filesystem.
       await authorize(tx, request, actor, write);

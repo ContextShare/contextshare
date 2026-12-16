@@ -86,10 +86,10 @@ export async function GET(request: NextRequest) {
     if (!query) return reply({code: 'INVALID_FILTER'}, 400);
     // Take the catalogue snapshot after the storage probe so a session
     // unlinked or archived during filesystem I/O cannot leave a stale title.
-    const storage = await storageMap(auth.actor.kind === 'user' && auth.actor.isAdmin);
+    const {configured, mounted} = await storageMap(false);
     const listing = await list(auth.actor, query);
     if (!await artifactAccessCurrent(request, auth.actor, 'explorer', listing.selected_folder?.id)) return forbidden();
-    return reply({...listing, storage});
+    return reply({...listing, storage: {configured, mounted}});
   } catch {
     return reply({code: 'ARTIFACTS_UNAVAILABLE'}, 503);
   }

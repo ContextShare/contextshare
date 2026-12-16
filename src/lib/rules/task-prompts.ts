@@ -20,6 +20,9 @@ export type PromptSource = {
   title: string;
   kind: 'published' | 'description' | 'generated' | 'title';
   revision: string | null;
+  // UTF-16 code units of this exact block, excluding separators.
+  // The owner may type any heading into their brief, so do not parse labels.
+  length?: number;
 };
 
 export type TaskPrompt = {
@@ -80,7 +83,9 @@ export function assemblePrompt(path: readonly PromptRow[]): TaskPrompt | null {
     } else if (source.kind !== 'title' && row.description) {
       parts.push(row.description);
     }
-    blocks.push(parts.join('\n'));
+    const block = parts.join('\n');
+    source.length = block.length;
+    blocks.push(block);
   }
   return {
     taskId,
