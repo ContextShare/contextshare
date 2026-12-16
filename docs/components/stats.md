@@ -14,6 +14,9 @@ tokens, retries or failures. **Details** shows token subsets for a session.
 **View timeline** opens the session with the bottom panel expanded.
 Missing measurements stay **Unmeasured**. Cached input and reasoning
 output are already included in reported totals.
+The failure count covers recorded tool and model operations. A session
+without these records has no failure count. Tool calls and API retries
+need their own events. Missing retry reports leave the count unmeasured.
 
 PCP core owns recording, authorization and persistent storage. The
 `contextstats` library is stateless. It calculates a projection of the

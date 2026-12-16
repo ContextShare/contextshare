@@ -5,7 +5,7 @@ const names = { input: 'Input', output: 'Output', cached: 'Cached', reasoning: '
 export function TokenBreakdown({ usage }: { usage: TimelineRow['usage'] }) {
   return <span className="inline-flex flex-wrap gap-x-3 tabular-nums">
     {(Object.keys(names) as Array<keyof typeof names>).map(key =>
-      <span key={key}>{names[key]} <strong>{usage[key]?.toLocaleString() ?? '—'}</strong></span>)}
+      <span key={key}>{names[key]} <strong>{usage[key]?.toLocaleString() ?? 'Unmeasured'}</strong></span>)}
   </span>;
 }
 
@@ -23,6 +23,6 @@ export function StatsDetail({ entry }: { entry: Entry }) {
       <span>Begin {clock(row.startMs, true)}</span>
       <span>End {clock(row.endMs, true)}</span>
     </p>
-    {row.measured > 0 && <TokenBreakdown usage={row.usage} />}
+    {row.measured > 0 ? <TokenBreakdown usage={row.usage} /> : <span>Tokens · Unmeasured</span>}
   </section>;
 }

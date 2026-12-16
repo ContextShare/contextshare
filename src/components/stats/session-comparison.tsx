@@ -15,8 +15,8 @@ function metric(session: SessionInsight, sort: Sort) {
     case 'timed': return session.timed_ms ?? -1;
     case 'waiting': return session.wait_ms ?? -1;
     case 'tokens': return session.usage.total ?? -1;
-    case 'failures': return session.failures;
-    case 'retries': return session.retries;
+    case 'failures': return session.failures ?? -1;
+    case 'retries': return session.retries ?? -1;
   }
 }
 
@@ -67,7 +67,13 @@ function SessionRow({ session, maxTime, maxTokens }: {
         <div aria-hidden className="h-2 overflow-hidden rounded-sm bg-slate-100 dark:bg-slate-800">
           {usage.total !== null && <div className="h-full rounded-sm bg-teal-600 dark:bg-teal-400" style={{ width: percent(usage.total, maxTokens) }} />}
         </div>
-        <p className={quiet}>{count(session.failures)} {session.failures === 1 ? 'failure' : 'failures'} · {count(session.retries)} {session.retries === 1 ? 'retry' : 'retries'}</p>
+        <p className={quiet}>{session.failures === null && session.retries === null
+          ? 'Failures and retries · Unmeasured'
+          : <>
+            {session.failures === null ? 'Failures unmeasured' : count(session.failures)+(session.failures === 1 ? ' failure' : ' failures')}
+            {' · '}
+            {session.retries === null ? 'Retries unmeasured' : count(session.retries)+(session.retries === 1 ? ' retry' : ' retries')}
+          </>}</p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-4 sm:col-span-2 lg:col-span-1 lg:flex-col lg:items-end">
         <Link href={`/dashboard?session=${encodeURIComponent(session.id)}&stats=1`} prefetch={false}
