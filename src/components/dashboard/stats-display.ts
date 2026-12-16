@@ -1,4 +1,5 @@
 import type { Timeline, TimelineRow } from '@/lib/stats/timeline.mjs';
+import { laneInfo } from './activity-labels';
 
 export type Entry = { row: TimelineRow; label: string; detail: string };
 export type Spotlight = { entry: Entry; fromMessage: boolean };
@@ -18,7 +19,7 @@ export function describeRows(rows: TimelineRow[]): Entry[] {
     }
     const number = (numbers.get(row.round) ?? 0) + 1;
     numbers.set(row.round, number);
-    const name = row.tool || kinds[row.kind];
+    const name = row.action ? laneInfo[row.action].label+(row.tool?' · '+row.tool:'') : row.tool || kinds[row.kind];
     return { row, label: name + ' · ' + number, detail: `${turn} · Operation ${number} · ${name} · ${anchor}` };
   });
 }

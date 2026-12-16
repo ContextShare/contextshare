@@ -1,35 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import type { StatEvent } from '@/lib/stats/timeline.mjs';
+import type { DecisionWait } from '@/lib/stats/activity.mjs';
 import type { Message } from './types';
 
 type Review = {
+  decisionWaits: DecisionWait[];
+  progress: number;
   messages: Message[];
   events: StatEvent[] | null;
   busy: boolean;
   error: string;
   notice: string;
 };
-const empty: Review = { messages: [], events: null, busy: false, error: '', notice: '' };
+const empty: Review = { messages: [], events: null, decisionWaits: [], progress: 0, busy: false, error: '', notice: '' };
 
 class ResponseError extends Error {
   constructor(readonly status: number) { super('Session data unavailable'); }
 }
 
 // Never render a partially downloaded timeline as a session total.
-async function readPages(get: (path: string) => Promise<unknown>, messages: Message[]) {
+async function readPages(get: (path: string) => Promise<unknown>, messages: Message[], progress: (n: number) => void) {
   const anchors = new Set(messages.map(message => message.id));
   const events: StatEvent[] = [];
+  let decisionWaits: DecisionWait[] = [];
   let after = '';
   let count = 0;
   for (;;) {
-    const page = await get('stats' + (after ? '?after=' + after : '')) as { disabled?: boolean; events: StatEvent[]; next: string | null };
+    const page = await get('stats' + (after ? '?after=' + after : '')) as {
+      disabled?: boolean; events: StatEvent[]; next: string | null; decision_waits?: DecisionWait[];
+    };
     if (page?.disabled === true) return null;
     if (!Array.isArray(page?.events) || page.events.length > 200) throw new Error();
+    if (!after && Array.isArray(page.decision_waits)) {
+      if (page.decision_waits.length > 50000) throw new Error();
+      decisionWaits = page.decision_waits.map(({start_ms, end_ms}) => ({start_ms, end_ms}));
+    }
     count += page.events.length;
     if (count > 50000) throw new Error();
     for (const event of page.events) if (anchors.has(event.message_id)) events.push(event);
-    if (page.next === null) return events;
+    if (page.next === null) return {events, decisionWaits};
+    progress(count);
     if (!page.events.length || typeof page.next !== 'string' || !/^[a-f0-9]{64}$/.test(page.next) || page.next <= after) {
       throw new Error();
     }
@@ -65,7 +76,7 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
   useEffect(() => {
     if (!id) return;
     if (!open && complete.current === revision) {
-      setReview(value => ({ ...value, busy: false, events: null, notice: '' }));
+      setReview(value => ({ ...empty, messages: value.messages }));
       return;
     }
     const sessionId = id;
@@ -102,7 +113,7 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
       return data.messages.sort((a, b) => a.ordinal - b.ordinal);
     }
     async function load() {
-      setReview(old => ({ ...old, events: null, busy: true, error: '', notice: '' }));
+      setReview(old => ({ ...empty, messages: old.messages, busy: true }));
       try {
         let messages = await transcript();
         if (!current()) return;
@@ -110,16 +121,20 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
         setReview({ ...empty, messages, busy: open });
         if (!open) return;
         let events: StatEvent[] = [];
+        let decisionWaits: DecisionWait[] = [];
         let notice = '';
         try {
-          const pages = await readPages(get, messages);
+          const pages = await readPages(get, messages, count => {
+            if (current()) setReview(old => ({...old, progress: count}));
+          });
           if (!current()) return;
           if (pages === null) {
             setDisabled(true);
             setReview({ ...empty, messages });
             return;
           }
-          events = pages;
+          events = pages.events;
+          decisionWaits = pages.decisionWaits;
         } catch (error) {
           if (!current()) return;
           if (error instanceof ResponseError) {
@@ -129,7 +144,7 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
           }
           notice = 'Session stats are unavailable. Showing message timestamps only.';
         }
-        if (current()) setReview({ ...empty, messages, events, notice });
+        if (current()) setReview({ ...empty, messages, events, decisionWaits, notice });
       } catch (error) {
         if (!current()) return;
         if (error instanceof ResponseError && [401, 403, 404].includes(error.status)) {

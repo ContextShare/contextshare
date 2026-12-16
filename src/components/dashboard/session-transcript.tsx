@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useMemo, useState } from 'react';
 import { buildTimeline, type StatEvent } from '@/lib/stats/timeline.mjs';
+import type { DecisionWait } from '@/lib/stats/activity.mjs';
 import type { Message } from './types';
 import { CompactionList } from './compaction-list';
 import { MessageList } from './message-list';
@@ -15,6 +16,8 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   messages: Message[];
   events: StatEvent[] | null;
+  decisionWaits: DecisionWait[];
+  progress: number;
   busy: boolean;
   error: string;
   notice: string;
@@ -28,7 +31,7 @@ type Target = { messageId: string } | { key: string };
 // Keep selection local to this session. Auto-refreshes can only restore an
 // exact match. Never attach a removed operation to its former row number.
 export const SessionTranscript = memo(function SessionTranscript({
-  sessionId, enabled, open, onOpenChange, messages, events, busy, error, notice, refresh, refreshKey, onChanged,
+  sessionId, enabled, open, onOpenChange, messages, events, decisionWaits, progress, busy, error, notice, refresh, refreshKey, onChanged,
 }: Props) {
   const [compactions, setCompactions] = useState(0);
   const [target, setTarget] = useState<Target | null>(null);
@@ -64,7 +67,8 @@ export const SessionTranscript = memo(function SessionTranscript({
     </div>
     {enabled && <SessionStats open={open} onOpenChange={value => { setTarget(null); onOpenChange(value); }}
       busy={busy} timeline={view?.timeline} entries={view?.entries} spotlight={spotlight}
-      notice={notice || (events?.length === 0 && messages.length ? 'Showing message timestamps only. No measurements were recorded.' : '')}
+      decisionWaits={decisionWaits} progress={progress}
+      notice={notice || (events?.length === 0 && messages.length ? 'Unmeasured activity. Only message timestamps and any available decision intervals are shown.' : '')}
       error={error || (events && !view ? 'Session stats could not display these measurements.' : '')}
       refresh={refresh} choose={key => setTarget(key ? { key } : null)} />}
   </div>;

@@ -100,7 +100,7 @@ export function SessionWorkspace({
 }: SessionWorkspaceProps) {
   const lights = useLights();
   const [now, setNow] = useState(() => Date.now());
-  const { messages, events, busy, notice, error: reviewError, refresh, disabled } =
+  const { messages, events, decisionWaits, progress, busy, notice, error: reviewError, refresh, disabled } =
     useSessionReview(selectedSession?.id, statsEnabled, statsOpen, onDenied);
   useEffect(() => { if (disabled && statsOpen) onStatsChange(false); }, [disabled, statsOpen, onStatsChange]);
   const historyRequest = useRef<AbortController | null>(null);
@@ -290,6 +290,7 @@ export function SessionWorkspace({
         )}
 
         {selectedSession && <SessionTranscript
+          key={selectedSession.id} decisionWaits={decisionWaits} progress={progress}
           sessionId={selectedSession.id} messages={messages} events={events} busy={busy}
           error={reviewError} notice={notice} refresh={refresh} refreshKey={refreshKey}
           onChanged={handleChanged} enabled={statsEnabled && !disabled}

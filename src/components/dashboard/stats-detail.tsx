@@ -17,7 +17,7 @@ export function StatsDetail({ entry }: { entry: Entry }) {
     <p className="flex flex-wrap gap-x-2 tabular-nums">
       <span className="capitalize">{row.state}</span>
       <span>{sources[row.timeSource]}</span>
-      <span>Duration {duration(row.durationMs)}</span>
+      <span>Duration {row.durationMs === null ? 'Unmeasured' : duration(row.durationMs)}</span>
     </p>
     <p className="flex flex-wrap gap-x-2 tabular-nums">
       <span>Begin {clock(row.startMs, true)}</span>

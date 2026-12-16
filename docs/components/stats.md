@@ -1,28 +1,68 @@
 # Stats
 
+## Personal analytics
+
+Choose **Components → Stats** for a private report at `/stats`. Profile
+keeps account controls and basic session counts. The report compares the
+40 most recently active, owned, unarchived personal sessions within the
+last 7, 30 or 90 days. Each session contributes its complete measurements.
+The report identifies a limited sample. It excludes other owners, linked
+sessions and group sessions, including for administrators.
+
+Use **Waits only** to isolate measured delays. Compare by time, waits,
+tokens, retries or failures. **Details** shows token subsets for a session.
+**View timeline** opens the session with the bottom panel expanded.
+Missing measurements stay **Unmeasured**. Cached input and reasoning
+output are already included in reported totals.
+
+PCP core owns recording, authorization and persistent storage. The
+`contextstats` library is stateless. It calculates a projection of the
+authorized records and stores no copy. The UI keeps the current selection
+in memory. Changing a component setting leaves existing records intact.
+New device reports require [device opt-in](../releases/codex-0.4.14.md)
+and the existing account and site settings.
+
 ## Session timeline
 
-Open **Sessions**, select a session and choose **Session stats** at the
-bottom. The panel shows the start and end time of each reported event,
-elapsed time, measured active time and token counts. Drag the divider or use
-its arrow keys. Filter by turn, event type or tool name. Select an operation
-to reveal its message and details. The chart button on a message finds its
-row in the timeline. Press Escape to close the panel.
+Open **Session stats** at the bottom of a session. Drag its divider or
+use the divider's arrow keys. Filter by action or turn. A turn selection
+fits the clock to that turn. **Longest wait** finds the largest recorded
+delay in view. One line groups each action type. A bar shows a duration,
+a diamond a timestamp and a number a group of nearby events.
 
-A diamond is a timestamp. A bar is a measured interval. Elapsed time includes
-idle gaps. Active time counts overlapping completed turns once. Missing data
-appears as a dash. Cached input and reasoning output are already included in
-their respective totals. A usage report without an explicit message link
-appears as its own model request. The panel never divides that usage among
-messages or infers token costs from text length.
+- Select a bar for its timing source, state, operation, message and reported
+  usage. **Go to message** navigates only when a valid anchor exists.
+  The chart button beside a message goes back to its event.
+- Drag across rows to measure a range. Several events open a list.
+  Choose one and use **Back to selection** to retain the view. A single
+  event opens directly. The row times count only the portion inside the
+  range. The detail panel also shows the full duration.
+- Scroll over the chart to zoom around the red cursor. Shift-scroll to pan.
+  **Zoom to selection** and **Fit session** also work on touchscreens.
+  Focus the ruler and use arrows for 1 ms steps or Page Up and Page Down
+  for a second. Hold Shift to extend the selection. Escape backs out.
+- Row totals count overlapping intervals once. Simultaneous actions can
+  appear in different rows. Timed activity counts their union and excludes
+  the containing turn. Session or turn token totals remain fixed when zooming.
+  Tokens are never divided proportionally across a range.
 
-**Components → Stats** opens profile totals and links to recent personal
-sessions. Choose **View timeline** to open the selected session with the
-panel expanded. **View all sessions** opens the full session picker.
-Enable or disable Stats in
-**Settings → Components**. To share new timing and usage reports, see the
-[Codex device instructions](../releases/codex-0.4.13.md). Existing messages
-without measurements can still be located using their timestamps.
+## What a wait means
+
+A subagent wait measures the parent's explicit wait call. A worker running
+in parallel does not by itself imply waiting. Old agent records can combine
+several kinds of activity. A command invocation can return while the process
+continues. Command I/O may include either input or polling.
+
+An explicit turn-to-first-token value includes any preparation before the
+request. Model request wait, streaming, provider retry delays, queued and
+idle states require their own timing signals. A token report alone has no
+duration. Gaps and tasks with no recorded activity remain **Unmeasured**.
+
+When both components are enabled, the signed-in owner can see closed
+Approval wait intervals associated with the session. Each revision ends
+when the owner replies or the request closes. Agent clarification and
+acknowledgment time are excluded. Only the intervals are used. The chart
+does not infer a message link or disclose question and answer content.
 
 ## Task forest
 
