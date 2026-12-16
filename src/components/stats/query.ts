@@ -1,4 +1,4 @@
-import type { StatsOverview, StatsPage } from '@/lib/stats-overview';
+import type { EfficiencyMetrics, StatsOverview, StatsPage } from '@/lib/stats-overview';
 import { laneInfo } from '@/components/dashboard/activity-labels';
 import { utcDays } from './chart-data';
 
@@ -13,11 +13,21 @@ export function overviewPath(days: StatsOverview['days'], query: StatsPage) {
   return '/api/v1/stats?' + params;
 }
 
+function hasMetrics(m: EfficiencyMetrics) {
+  return Number.isSafeInteger(m?.sessions) && m.sessions >= 0 &&
+    Number.isSafeInteger(m.usage_events) && m.usage_events >= 0 && m.cache && m.output && m.complete &&
+    m.turns && m.ttft && m.failures && m.compactions && m.waiting && m.coverage;
+}
+
 export function checkOverview(data: StatsOverview, days: StatsOverview['days'], query: StatsPage) {
   if (data.days !== days || data.sort !== query.sort || data.order !== query.order || data.limit !== query.limit ||
     !Number.isSafeInteger(data.total) || data.total < 0 ||
     data.page !== Math.min(query.page, Math.max(1, Math.ceil(data.total / query.limit))) ||
     !data.summary?.usage || !data.summary.partial || !data.summary.coverage || !data.summary.paired ||
+    !hasMetrics(data.efficiency?.overall) || data.efficiency.overall.sessions !== data.total ||
+    !Array.isArray(data.efficiency.projects) ||
+    data.efficiency.projects.some(p => typeof p.name !== 'string' || (!p.earlier && !p.recent) ||
+      (p.earlier && !hasMetrics(p.earlier)) || (p.recent && !hasMetrics(p.recent))) ||
     !Array.isArray(data.sessions) || !Array.isArray(data.actions) || data.sessions.length > data.limit ||
     data.sessions.some(row => !row.id || !row.usage || !row.partial || typeof row.title !== 'string') ||
     data.actions.some(row => !Object.prototype.hasOwnProperty.call(laneInfo, row.lane)) ||

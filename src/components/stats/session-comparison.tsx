@@ -5,6 +5,9 @@ import type { SessionInsight, StatsOverview, StatsPage, StatsSort } from '@/lib/
 import { share } from './chart-data';
 import { control, count, duration, field, link, panel, quiet } from './display';
 import { PartialTokenCoverage } from './partial-usage';
+import type { SessionHealth } from '@/lib/session-health/contract';
+import { HealthSummary } from '@/components/session-health/summary';
+import { useHealth } from '@/components/session-health/use-health';
 
 const labels = {
   title: 'Session', recent: 'Last active', timed: 'Measured', waiting: 'Waiting',
@@ -13,8 +16,8 @@ const labels = {
 const columns = Object.keys(labels) as StatsSort[];
 const widths = ['21%', '12%', '10%', '10%', '10%', '8%', '8%', '8%', '13%'];
 
-function SessionRow({ session, expanded, toggle }: {
-  session: SessionInsight; expanded: boolean; toggle: () => void;
+function SessionRow({ session, expanded, toggle, health }: {
+  session: SessionInsight; expanded: boolean; toggle: () => void; health?: SessionHealth;
 }) {
   const label = useId();
   const details = useId();
@@ -37,6 +40,7 @@ function SessionRow({ session, expanded, toggle }: {
         <span dir="auto" className={'mt-1 font-normal ' + quiet + (expanded ? ' block' : ' line-clamp-1')}>
           {session.project_name ?? 'Unassigned'}
         </span>
+        {health && <span className="mt-1 block" data-session-health><HealthSummary data={health} /></span>}
       </th>
       <td role="cell" className={'col-span-3 min-w-0 text-left lg:px-1 lg:py-3 ' + quiet}>
         <span className="lg:hidden">Active </span>
@@ -93,6 +97,7 @@ export type ComparisonProps = {
 
 export function SessionComparison({ data, pending, change }: ComparisonProps) {
   const { sessions, page, limit, sort, order, total, has_more } = data;
+  const health = useHealth(sessions.map(session => session.id));
   const [expanded, setExpanded] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const jump = useRef(false);
@@ -161,6 +166,7 @@ export function SessionComparison({ data, pending, change }: ComparisonProps) {
       </thead>
       <tbody role="rowgroup" className="block lg:table-row-group">
         {sessions.map(session => <SessionRow key={session.id} session={session} expanded={expanded === session.id}
+          health={health.items?.get(session.id)}
           toggle={() => setExpanded(expanded === session.id ? null : session.id)} />)}
       </tbody>
     </table>

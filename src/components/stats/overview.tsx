@@ -4,6 +4,7 @@ import type { StatsOverview } from '@/lib/stats-overview';
 import { count, coverage, duration, panel, quiet } from './display';
 import { share } from './chart-data';
 import { Actions, Tokens } from './distribution';
+import { Efficiency } from './efficiency';
 import { ProjectTrend } from './project-trend';
 import { SessionComparison, type ComparisonProps } from './session-comparison';
 
@@ -52,6 +53,7 @@ export function Overview({ children, ...comparison }: ComparisonProps & { childr
       <Actions actions={data.actions} />
       <Tokens summary={data.summary} total={data.total} />
     </div>
+    <Efficiency report={data.efficiency} days={data.days} />
     {children}
     <SessionComparison {...comparison} />
   </>;

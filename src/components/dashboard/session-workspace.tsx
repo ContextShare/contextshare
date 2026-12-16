@@ -17,6 +17,7 @@ import { useSessionReview } from './use-session-review';
 import { ImportExportPanel } from './import-export-panel';
 import { EventLog, Session, Topic } from './types';
 import { SessionLaunchButton } from '@/components/session-launch-button';
+import { SessionOutcomeReview } from '@/components/session-health/review';
 
 function formatCountdown(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
@@ -227,6 +228,8 @@ export function SessionWorkspace({
               </div>
 
               <AgentTree sessions={sessions} selected={selectedSession} />
+              {!selectedSession.archived && mode !== 'locked' && !busy && !reviewError &&
+                <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
 
               {/* Row 2: mode toggle + sync status (left), key/clipboard/gear (right). */}
               <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
