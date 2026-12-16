@@ -225,16 +225,20 @@ async function verify(browser,touch) {
   await exact(selected,'Includes requests across all task assignments.').waitFor();
   await exact(selected,'1 other task · 2 other sessions').waitFor();
   await breakdown(selected,touch);
+  phase = device+' legacy-only measurement';
   await activate(button(row('Local reader'),'Details'));
-  await exact(selected,'1 request · 100,000 bytes').waitFor();
+  // A single request also has the same total in the two breakdown lists.
+  await selected.locator('p').filter({hasText:/^1 request · 100,000 bytes$/}).waitFor();
   assert.match(await selected.innerText(),/Drift · Unmeasured · Older records contain traffic counts only/);
   assert.doesNotMatch(await selected.innerText(),/No drift threshold|Partial coverage/);
   assert.equal(await selected.getByRole('status').count(),0);
+  phase = device+' absent session measurements';
   await activate(button(row('No evidence'),'Details'));
   await selected.getByText(/No context requests were recorded/).waitFor();
   await exact(selected,'Unmeasured').waitFor();
   assert.equal(await selected.getByRole('status').count(),0);
   assert.equal(await exact(selected,'Context breakdown').count(),0);
+  phase = device+' locked session hides the panel';
   const unavailable = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
     new URL(response.url()).searchParams.get('session_id')===locked);
   await activate(button(row('Locked recording'),'Details'));
@@ -306,7 +310,7 @@ async function verify(browser,touch) {
 
   phase = device+' measured empty responses and below-threshold history';
   await page.goto(host+'/dashboard?session='+minimal+'&stats=1&stats_days=90');
-  await exact(sessionPanel,'1 request · 0 bytes').waitFor();
+  await sessionPanel.locator('p').filter({hasText:/^1 request · 0 bytes$/}).waitFor();
   await exact(sessionPanel,'No response body to apportion.').waitFor();
   assert.match(await sessionPanel.innerText(),/Drift · Unmeasured · No direct history text was measured/);
   assert.match(await sessionPanel.innerText(),/6,000 bytes avoided \(100%\)/);
@@ -370,6 +374,9 @@ async function main() {
 }
 
 main().catch(error=>{
-  console.error('Context usage verification failed during '+phase+' ('+error.name+').');
+  // Keep browser data, request URLs and the test credentials out of logs.
+  const line=error.stack?.match(/context_usage_browser[.]mjs:(\d+:\d+)/)?.[1] ?? 'unknown';
+  const mode=error.message?.includes('strict mode violation') ? 'ambiguous locator' : error.name;
+  console.error('Context usage verification failed during '+phase+' ('+mode+' at '+line+').');
   process.exitCode = 1;
 });
