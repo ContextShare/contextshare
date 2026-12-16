@@ -33,15 +33,15 @@ Open **Components** to the left of search on desktop or tap its grid icon
 on a phone. **Approvals** is first. Signed-in owners can answer questions,
 review prior decisions and follow **Latest message** to the linked session.
 **Stats** opens the personal analytics page. For a timeline open a session and choose
-**Session stats** at the bottom. **Search** opens the full search workspace.
-**Artifacts** opens Sessions for viewing attachments. **Conditional Rules**
-previews the effect of paths and a byte budget on sample instructions.
+**Session stats** at the bottom. **Search** opens a scoped OpenSearch dashboard and full search workspace.
+**Artifacts** opens the file explorer and storage map. **Conditional Rules**
+shows the task tree and inherited prompt beside an independent sample preview.
 
 All five appear in the same dropdown even when disabled. Use **Settings →
 Components** to change your account defaults. A component disabled by the
 server cannot be turned on from Settings. Turning off Search hides the full
-search workspace and suggestions while keeping the local session title
-filter. Turning off Artifacts hides attachment previews. Both preserve
+search workspace and suggestions while keeping page find and the local
+session title filter. Turning off Artifacts hides attachment previews. Both preserve
 recording and existing data. Stats uploads also require device consent.
 
 **Sessions**, **Projects**, **Connections** and **Source** stay on the right,
@@ -53,9 +53,12 @@ access checks.
 | --- | --- | --- |
 | [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
 | [Stats](stats.md) | `contextstats` | Stateless comparisons of session times, waits and token use, a grouped timeline and a task forest model. PCP core owns the records. |
-| [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `contextrules` | Interactive preview of versioned example instructions. Explains matches and budget decisions without modifying a project. |
-| [Search](../scoped-search.md) | `contextsearch` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |
-| [Artifacts](../session-files.md) | `contextartifacts` | `src/lib/attachments.ts` and media handlers: store and normalize files, images and audio. Core retains references, hashes and access checks. |
+| [Conditional Rules](rules.md) | `contextrules` | Inspect authorized instructions from root to task and preview example rules without changing a repository. |
+| [Search](../scoped-search.md) | `contextsearch` | Find text on a page, check index coverage and search authorized sessions, tasks and projects. |
+| [Artifacts](artifacts.md) | `contextartifacts` | Browse session folders, inspect storage mappings and download media. Core retains references, hashes and access checks. |
+
+See [session health](../session-health.md) for the evidence behind activity,
+completion, interruption and recording freshness.
 
 ## Other existing code
 

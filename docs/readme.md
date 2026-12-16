@@ -289,7 +289,13 @@ Open **Components → Approvals** to review a [waiting request](approval-adapter
 **Approve all recommended** previews the eligible choices in the current filter.
 Confirm the list to apply them. Use **Components → Stats** to compare personal
 sessions, then choose **View timeline** to [inspect actions](components/stats.md)
-on the session clock. Profile keeps basic session counts and account controls.
+on the session clock. The report includes project trends, action and token
+charts and a paged session table. Profile keeps basic session counts and
+account controls. Use [Conditional Rules](components/rules.md) for a task’s
+inherited instructions, [Search](scoped-search.md) for OpenSearch status and
+[Artifacts](components/artifacts.md) for the file explorer and storage map.
+See [session health](session-health.md) to interpret activity and turn signals.
+
 Codex 0.4.14 can report timings, tool categories and provider token counts
 after device opt-in. Model and reasoning settings stay local. During first
 setup a signed-in user approves the device and the plugin stores its private
