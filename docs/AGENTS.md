@@ -2,6 +2,9 @@
 
 These rules extend the canonical [Trance-0/AGENTS.md](https://github.com/Trance-0/AGENTS.md).
 
+Apply the [PCP root rules](rules/root.md) to every component. While an
+owner decision is pending, keep independent work moving.
+
 ## Project context
 
 **Personal Context Protocol** - Vercel + Neon Postgres web app for scoped AI session recording.

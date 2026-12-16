@@ -50,7 +50,10 @@ Omit secrets, private transcripts and credentials.
 Run `node "<resolved CLI path>" wait --file "<private path>/ask.json"`.
 Keep this command attached to the original run. Allow enough time for a
 reply. Share the private `board` URL from a confirmed `waiting` event on
-stderr with the requester. Continue independent work while waiting.
+stderr with the requester. Pause only actions that need this answer.
+Keep the waiter attached while building, reviewing and testing independent
+components. Check the original request at natural checkpoints. Wait only
+when no useful authorized step remains.
 
 ## Handle the JSON event on stdout
 

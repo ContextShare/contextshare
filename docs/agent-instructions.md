@@ -148,6 +148,9 @@ Codex 0.4.12 or later plugin for blocking work choices. The reviewer opens
 **Components → Approvals**. Share the board link after the waiter confirms
 an open question. Keep native permission prompts on the local device.
 
+Follow the [PCP root rules](rules/root.md) during the wait. Continue
+building and testing independent components while the affected step waits.
+
 Send a structured blocker from the active writer with the
 [Codex waiter](approval-adapter.md). Keep the request ID, revision and
 evidence together. Respond to clarification in the same run. Check the
