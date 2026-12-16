@@ -4,7 +4,7 @@ import { join } from 'path';
 
 /**
  * Drift check: every route under src/app/api/v1 must be documented in
- * docs/protocol.md. Paths are compared with dynamic segments normalized
+ * the protocol reference. Paths are compared with dynamic segments normalized
  * (`[id]`/`:sessionId` -> `:p`) and the `/api/v1` prefix stripped, so naming
  * differences don't cause false failures.
  */
@@ -24,7 +24,7 @@ function collectRoutes(dir: string, base = ''): string[] {
 }
 
 const routePaths = collectRoutes(API_ROOT).map((p) => p.replace(/\[[^\]]+\]/g, ':p'));
-const docNormalized = ['protocol.md', 'protocol-connections.md'].map(file =>
+const docNormalized = ['protocol.md', 'protocol-connections.md', 'protocol-components.md'].map(file =>
   readFileSync(join(process.cwd(), 'docs', file), 'utf8')).join('\n')
   .replace(/\/api\/v1/g, '')
   .replace(/:[A-Za-z_]+/g, ':p');
@@ -35,7 +35,7 @@ describe('API docs are in sync with src/app/api/v1', () => {
   });
 
   for (const route of routePaths) {
-    it(`protocol.md documents ${route}`, () => {
+    it(`protocol reference documents ${route}`, () => {
       const escaped = route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const pattern = new RegExp(`${escaped}(?![A-Za-z0-9_/])`);
       expect(pattern.test(docNormalized)).toBe(true);

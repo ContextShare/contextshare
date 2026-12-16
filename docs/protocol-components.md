@@ -1,0 +1,142 @@
+# Component and personal profile APIs
+
+## Components and session timing
+
+`GET /api/v1/components` returns `{editable, components}` for a signed-in
+browser. Each row carries `id`, `available`, `preferred` and `enabled`. The
+effective switch requires both availability and preference. A personal
+session can `PATCH /api/v1/components` with its CSRF header and a single
+`{id, enabled}` change. Turning off Approvals sends open questions back for
+local review. Previously submitted decisions still need acknowledgment.
+
+`GET /api/v1/sessions/:id/stats` requires a browser identity with access to
+the session. It returns `{events, next}` in stable event-key order with up to
+200 entries. Repeat using `?after=<next>` until `next` is null. A disabled
+view returns `{events: [], next: null, disabled: true}`. Fetch the ordinary
+session review to join by `message_id`. Read [Stats](components/stats.md) for
+timing and token semantics.
+
+On the first page only, `decision_waits` can contain closed
+`{start_ms, end_ms}` spans for the signed-in owner. It is omitted for
+ineligible readers, disabled Approvals and empty results. The board's
+opening or revision timestamp starts each interval. Clarification, an
+individual or bulk decision, local handoff, cancellation or expiry closes
+it. A revised question begins a separate interval. Device response and
+acknowledgment time are excluded. Overlapping intervals can occur.
+
+`POST /api/v1/plugin/session-stats` requires the enrolled upload instance,
+a live writer and a verified sync receipt for that same snapshot and run.
+See the [optional upload contract](plugin-protocol.md#session-measurements).
+
+A successful sync verification advertising both `stats_version: 1` and
+`stats_timing_version: 1` supports the optional event field `action`.
+Omit it for older servers. Valid pairs for `kind: "tool"` are
+`agent/agent_wait`, `write_stdin/command_poll`, `approval/user_wait` and
+`other/sleep`. Report `sleep` only for a completed `clock.sleep` call with
+both recorded timestamps. For `kind: "model"` the allowed actions are
+`model_wait`, `turn_ttft` (turn start to first token), `api_retry`,
+`streaming`, `queue`, `compaction` and `idle`. They require explicit timing
+and no usage counters. Include both timestamps or one timestamp with
+`duration_ms`. A completed compaction may have just `end_ms` as a marker.
+Never infer a model action from a gap in the transcript.
+
+## Task prompts and conditional rules
+
+`GET /api/v1/rules/tasks` lists the signed-in owner’s task IDs, titles,
+completion flags and visible parent IDs. Add `?task_id=...` for the
+[assembled task prompt](components/rules.md) with source revisions.
+A disabled sharing policy or invalid ancestry returns no prompt text.
+Unknown and foreign tasks both return 404.
+
+`POST /api/v1/rules/preview` checks browser authorization, CSRF and the
+Conditional Rules switch. It accepts `paths` (null or a subset of the four
+example paths displayed on `/rules`) and `maxBytes` (integer 0–512). The
+response explains matches, skips, conflicts and required instructions. A
+blocked preview returns no combined text. No user rules or files are read.
+
+## Search
+
+`GET /api/v1/search/status` reports visible and indexed sessions and
+messages, ready sessions, sample limits and check time. An unavailable
+index returns null counters. `POST /api/v1/search/quick` takes `{q}`,
+a trimmed 1–500 character query, and returns up to five authorized titles
+plus the sample limit flag. Both require Search to be enabled. The POST
+requires UI CSRF for cookie callers. See [Scoped search](scoped-search.md).
+
+## Personal profile
+
+`GET /profile` requires web UI authentication. It returns `account_url` for
+Casdoor settings and `stats` with `sessions` and `archived`. Total sessions
+include archived ones. Counts are personal even for admins and exclude
+group sessions. Personal counts remain available with Stats disabled.
+Break-glass login returns two nulls.
+
+## File explorer
+
+`GET /api/v1/artifacts` requires a signed-in browser, the Artifacts
+switch and access to each listed session. It returns a read-only page
+of 20 files and up to 12 session folders. Set `page` and `folder_page`
+independently. Both start at 1 and clamp to the final page. Set `session`
+to a session ID, `q` to a literal filename or session title substring
+(up to 160 characters) and `order` to `recent`, `name` or `size`. Invalid or
+repeated parameters return 400. A disabled component returns 403.
+
+`total` counts filtered files. `sessions`, `references`, `bytes` and
+`objects` count all visible attachment sessions, references, logical
+bytes and distinct hashes before filtering. Each file includes an
+attachment ID, source session, message ID and ordinal, content hash,
+MIME type, size and creation date. Fetch bytes through the existing
+`GET /api/v1/attachments/:id/content` session access check.
+
+`storage` describes the blob container path and mount status. Host
+configuration and shared filesystem capacity are visible only to
+signed-in OIDC administrators. Unknown information returns null.
+The endpoint never accepts a host path.
+
+## Personal Stats
+
+`GET /api/v1/stats?days=30` requires a signed-in personal browser session.
+All parameters are optional. `days` accepts 7, 30 (default) or 90.
+`page` starts at 1 and is clamped to the last page. `limit` accepts
+10 (default), 25 or 50. Sort by `recent` (default), `title`, `timed`,
+`waiting`, `tokens`, `failures`, `retries` or `tools` using `sort`.
+Set `order` to `asc` or `desc` (default). Equal keys use the session ID.
+Unmeasured values sort last. Invalid, unknown or repeated parameters
+return 400. Responses are private and non-cacheable. Disabled Stats
+returns `{disabled: true}`.
+
+The response includes the selected parameters, `total`, `has_more`,
+a `sessions` page and full-cohort `actions`, `summary` and `trend`.
+Only the reader’s own active personal sessions qualify. Archived and
+group sessions are excluded. Linked identities and administrator grants
+do not expand the set. The later of creation and last message determines
+activity. All valid events from each selected session contribute to its
+totals. `summary.coverage` counts sessions reporting each measurement.
+`summary.paired` restricts the wait ratio to sessions reporting both times.
+
+`trend` groups dated usage by the session’s current visible project on
+UTC calendar dates from `start_day` through `end_day`, including today.
+Use the event end time or its start if no end was recorded. Exclude
+undated and future samples. Each project has `id`, `name` and sparse
+`days` containing `{day, usage}`. Unknown and archived project assignments
+share the null ID. Missing days have no point.
+
+Each session includes `id`, `title`, `project_name`, `last_active`, `elapsed_ms`, `timed_ms`,
+`unmeasured_ms`, `wait_ms`, `tools`, `failures`, `retries` and `usage`.
+The usage counters are `input`, `output`, `cached`, `reasoning` and `total`.
+Cached and reasoning tokens are subsets. Total is reported or computed
+from a complete input/output pair per event. Missing measurements are
+`null`. Explicit zeroes remain zero. Tool calls and API retries are counted
+only when the corresponding events exist. An adapter can omit retry
+telemetry while providing tool events. Failures count failed tool and
+model operations, or return `null` if neither kind was recorded.
+
+Elapsed time spans recorded timestamps. Parent turns bound the timeline
+but do not contribute timed actions. Within a session, overlapping measured
+actions count once toward timed time, and overlapping waits count once
+toward wait time. Unmeasured time is the remaining elapsed time. Eligible
+Approval intervals contribute only their timing. The `actions` array
+contains `{lane, count, timed, duration_ms}` for each observed activity.
+`timed` counts events with a placed interval. Each lane's duration sums its
+per-session interval unions. Concurrent lanes can overlap, so their totals
+cannot be added to obtain elapsed time.

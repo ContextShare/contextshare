@@ -2,93 +2,10 @@
 
 Base path: `/api/v1`
 
-## Components and session timing
-
-`GET /api/v1/components` returns `{editable, components}` for a signed-in
-browser. Each row carries `id`, `available`, `preferred` and `enabled`. The
-effective switch requires both availability and preference. A personal
-session can `PATCH /api/v1/components` with its CSRF header and a single
-`{id, enabled}` change. Turning off Approvals sends open questions back for
-local review. Previously submitted decisions still need acknowledgment.
-
-`GET /api/v1/sessions/:id/stats` requires a browser identity with access to
-the session. It returns `{events, next}` in stable event-key order with up to
-200 entries. Repeat using `?after=<next>` until `next` is null. A disabled
-view returns `{events: [], next: null, disabled: true}`. Fetch the ordinary
-session review to join by `message_id`. Read [Stats](components/stats.md) for
-timing and token semantics.
-
-On the first page only, `decision_waits` can contain closed
-`{start_ms, end_ms}` spans for the signed-in owner. It is omitted for
-ineligible readers, disabled Approvals and empty results. The board's
-opening or revision timestamp starts each interval. Clarification, an
-individual or bulk decision, local handoff, cancellation or expiry closes
-it. A revised question begins a separate interval. Device response and
-acknowledgment time are excluded. Overlapping intervals can occur.
-
-`POST /api/v1/plugin/session-stats` requires the enrolled upload instance,
-a live writer and a verified sync receipt for that same snapshot and run.
-See the [optional upload contract](plugin-protocol.md#session-measurements).
-
-A successful sync verification advertising both `stats_version: 1` and
-`stats_timing_version: 1` supports the optional event field `action`.
-Omit it for older servers. Valid pairs for `kind: "tool"` are
-`agent/agent_wait`, `write_stdin/command_poll`, `approval/user_wait` and
-`other/sleep`. Report `sleep` only for a completed `clock.sleep` call with
-both recorded timestamps. For `kind: "model"` the allowed actions are
-`model_wait`, `turn_ttft` (turn start to first token), `api_retry`,
-`streaming`, `queue`, `compaction` and `idle`. They require explicit timing
-and no usage counters. Include both timestamps or one timestamp with
-`duration_ms`. A completed compaction may have just `end_ms` as a marker.
-Never infer a model action from a gap in the transcript.
-
-`POST /api/v1/rules/preview` checks browser authorization, CSRF and the
-Conditional Rules switch. It accepts `paths` (null or a subset of the four
-example paths displayed on `/rules`) and `maxBytes` (integer 0–512). The
-response explains matches, skips, conflicts and required instructions. A
-blocked preview returns no combined text. No user rules or files are read.
-
-## Personal profile
-
-`GET /profile` requires web UI authentication. It returns `account_url` for
-Casdoor settings and `stats` with `sessions` and `archived`. Total sessions
-include archived ones. Counts are personal even for admins and exclude
-group sessions. Personal counts remain available with Stats disabled.
-Break-glass login returns two nulls.
-
-## Personal Stats
-
-`GET /api/v1/stats?days=30` requires a signed-in personal browser session.
-The only query parameter is one of `days=7`, `days=30` (default) or
-`days=90`. Invalid or repeated parameters return 400. Responses are
-private and non-cacheable. Disabled Stats returns `{disabled: true}`.
-
-The response is `{days, limit, has_more, sessions, actions}`. It covers the
-40 most recently active non-archived sessions owned by the reader, excluding
-group sessions. Linked identities and administrator privileges do not
-expand this set. The later of creation and last message determines activity.
-The window selects sessions. All valid measurements for each selected
-session contribute, including earlier events.
-
-Each session includes `id`, `title`, `last_active`, `elapsed_ms`, `timed_ms`,
-`unmeasured_ms`, `wait_ms`, `tools`, `failures`, `retries` and `usage`.
-The usage counters are `input`, `output`, `cached`, `reasoning` and `total`.
-Cached and reasoning tokens are subsets. Total is reported or computed
-from a complete input/output pair per event. Missing measurements are
-`null`. Explicit zeroes remain zero. Tool calls and API retries are counted
-only when the corresponding events exist. An adapter can omit retry
-telemetry while providing tool events. Failures count failed tool and
-model operations, or return `null` if neither kind was recorded.
-
-Elapsed time spans recorded timestamps. Parent turns bound the timeline
-but do not contribute timed actions. Within a session, overlapping measured
-actions count once toward timed time, and overlapping waits count once
-toward wait time. Unmeasured time is the remaining elapsed time. Eligible
-Approval intervals contribute only their timing. The `actions` array
-contains `{lane, count, timed, duration_ms}` for each observed activity.
-`timed` counts events with a placed interval. Each lane's duration sums its
-per-session interval unions. Concurrent lanes can overlap, so their totals
-cannot be added to obtain elapsed time.
+The [component and profile APIs](protocol-components.md) cover Settings,
+session timing, personal analytics, task prompts, rules and index status.
+See the [connection and file APIs](protocol-connections.md) for session
+files, resume and sharing.
 
 ## Authentication
 

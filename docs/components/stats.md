@@ -3,11 +3,23 @@
 ## Personal analytics
 
 Choose **Components → Stats** for a private report at `/stats`. Profile
-keeps account controls and basic session counts. The report compares the
-40 most recently active, owned, unarchived personal sessions within the
-last 7, 30 or 90 days. Each session contributes its complete measurements.
-The report identifies a limited sample. It excludes other owners, linked
-sessions and group sessions, including for administrators.
+keeps account controls and basic session counts. The report covers every owned,
+unarchived personal session active within the last 7, 30 or 90 days.
+Each session contributes its complete measurements. Group and linked
+sessions are excluded even for administrators.
+
+**Compare sessions** pages through 10, 25 or 50 rows at a time. Sort
+across the whole selection. The totals and charts cover all pages.
+Choose a slice or legend entry in **Time by action** or **Token use**
+to see the measured share and coverage. Two different action types can
+overlap. Their shares use the sum of lane times, while the report total
+uses the union of measured intervals per session.
+
+The project line chart groups token samples by their recorded end time,
+or start time when no end is available. It covers UTC calendar dates
+including today. A gap means the project had no recorded value for that
+measure on that date. Explicit zeroes stay visible. Missing dates and
+older samples can make the chart subtotal differ from session totals.
 
 Use **Waits only** to isolate measured delays. Compare by time, waits,
 tokens, retries or failures. **Details** shows token subsets for a session.
