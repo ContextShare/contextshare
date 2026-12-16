@@ -135,6 +135,104 @@ test('native operation markers share a call with function results and keep the e
   assert.ok(!JSON.stringify(events).includes('private-'));
 });
 
+test('timing enriches only verified tool identities and preserves all original base event keys', () => {
+  const calls = [
+    ['wait_agent', null, 'agent_wait'], ['functions.wait_agent', null, 'agent_wait'],
+    ['collaboration.wait_agent', null, 'agent_wait'], ['wait_agent', 'multi_agent_v1', 'agent_wait'],
+    ['wait_agent', 'collaboration', 'agent_wait'], ['request_user_input', 'message_user', 'user_wait'],
+    ['functions.request_user_input', null, 'user_wait'], ['request_user_input', null, 'user_wait'],
+    ['message_user.request_user_input', null, 'user_wait'],
+    ['request_user_input_async', null], ['send_message_to_user_async', 'message_user'],
+    ['spawn_agent', null], ['send_input', null], ['close_agent', null], ['resume_agent', null],
+    ['write_stdin', null], ['approval', null], ['agent', null], ['sleep', null],
+    ['wait_agent', 'mcp__private-agent'], ['request_user_input', 'private-user'],
+    ['functions.wait_agent', 'private-other'], ['mcp__private.wait_agent', null],
+  ];
+  const records = calls.flatMap(([name, namespace], i) => {
+    const call_id = 'private-call-' + i;
+    return [
+      item('function_call', 10 + 2 * i, { name, namespace, call_id, arguments: 'private-arguments' }),
+      item('function_call_output', 11 + 2 * i, { call_id, output: 'private-output' }),
+    ];
+  });
+  const rows = [...base, ...records, marker('task_complete', 70)];
+  const { events, timedEvents } = rollout(rows);
+  assert.deepEqual(timedEvents.map(e => e.key), events.map(e => e.key));
+  assert.deepEqual(timedEvents.filter(e => e.kind === 'tool').map(e => e.action), calls.map(c => c[2]));
+  for (const e of timedEvents.filter(e => e.action)) {
+    assert.equal(e.tool, e.action === 'agent_wait' ? 'agent' : 'approval');
+    assert.equal(e.end_ms - e.start_ms, 1);
+  }
+  assert.equal(events[4].tool, 'other');
+  assert.ok(events.every(e => !('action' in e)));
+  assert.ok(!JSON.stringify(timedEvents).includes('private-'));
+  assert.deepEqual(rollout(rows).timedEvents, timedEvents);
+  assert.equal(parseRollout(text(rows), id).timedEvents, undefined);
+});
+
+test('timer waits require paired returns and use recorded boundaries even when interrupted', () => {
+  const sleep = (n, offset) => item('function_call', offset, {
+    name: n === 1 ? 'clock.sleep' : 'sleep', ...(n !== 1 && { namespace: 'clock' }),
+    call_id: 'private-sleep-' + n, arguments: '{"duration_ms":600000}',
+  });
+  const done = (n, offset, extra) => item('function_call_output', offset, {
+    call_id: 'private-sleep-' + n, output: 'private-return', ...extra,
+  });
+  const partial = [...base, sleep(1, 5), sleep(2, 8), done(2, 10)];
+  const open = rollout(partial).timedEvents.filter(e => e.kind === 'tool');
+  assert.equal(open[0].action, undefined);
+  assert.equal(open[1].action, 'sleep');
+  const reports = rollout([...partial, done(1, 14), sleep(3, 16), done(3, null), sleep(4, 19),
+    done(4, 20, {status: 'failed'}), sleep(5, null), done(5, 21), sleep(6, 22),
+    marker('turn_aborted', 25), done(6, 29)]);
+  const timers = reports.timedEvents.filter(e => e.action === 'sleep');
+  assert.deepEqual(timers.map(e => [e.key, e.tool, e.state, e.start_ms, e.end_ms]), [
+    [open[0].key, 'other', 'complete', epoch + 5, epoch + 14],
+    [open[1].key, 'other', 'complete', epoch + 8, epoch + 10],
+  ]);
+  assert.ok(timers.every(e => e.duration_ms === undefined));
+  assert.ok(!JSON.stringify(timers).includes('private-'));
+});
+
+test('records measured turn TTFT and a single durable compaction point without inventing model usage', () => {
+  const compacted = record('compacted', 50, { message: 'private-summary', replacement_history: ['private-context'] });
+  const rows = [...base, message('assistant', 36), compacted, marker('context_compacted', 51),
+    snapshot(60, 38), marker('task_complete', 100, { time_to_first_token_ms: 25, duration_ms: 99 })];
+  const { events, timedEvents } = rollout(rows);
+  assert.deepEqual(timedEvents.slice(0, events.length), events);
+  const extra = timedEvents.slice(events.length);
+  assert.deepEqual(extra.map(e => [e.kind, e.action, e.state, e.start_ms, e.end_ms, e.message_key]), [
+    ['model', 'compaction', 'complete', undefined, epoch + 50, events[2].message_key],
+    ['model', 'turn_ttft', 'complete', epoch, epoch + 25, events[0].message_key],
+  ]);
+  assert.ok(extra.every(e => e.round_key === events[0].key && !('usage' in e)));
+  assert.deepEqual(timedEvents.filter(e => e.usage).map(e => e.usage), [counters]);
+  assert.equal(new Set(timedEvents.map(e => e.key)).size, timedEvents.length);
+  assert.ok(!JSON.stringify(timedEvents).includes('private-'));
+  assert.deepEqual(rollout(rows).timedEvents, timedEvents);
+});
+
+test('missing, foreign, inconsistent and synthetic signals never impute wait or idle spans', () => {
+  for (const extra of [
+    {}, {time_to_first_token_ms: -1}, {time_to_first_token_ms: 1.25}, {time_to_first_token_ms: '2'},
+    {time_to_first_token_ms: 120}, {time_to_first_token_ms: 40, duration_ms: 20},
+    {time_to_first_token_ms: 20, turn_id: 'private-other'}, {time_to_first_token_ms: 20, turn_id: null},
+  ]) {
+    const report = rollout([...base, marker('stream_error', 4), marker('thread_queue_changed', 5),
+      marker('context_compacted', 12), record('compacted', null, {message: 'private-summary'}),
+      marker('task_complete', 100, extra)]);
+    assert.equal(report.timedEvents, undefined);
+  }
+  const measured = { time_to_first_token_ms: 0, started_at: epoch / 1000 };
+  const zero = rollout([meta, marker('turn_started', null), message('user', 5), marker('turn_complete', 20, measured)]);
+  assert.equal(zero.timedEvents.at(-1).start_ms, epoch);
+  assert.equal(zero.timedEvents.at(-1).end_ms, epoch);
+  assert.equal(rollout([...base, marker('turn_aborted', 20, measured)]).timedEvents, undefined);
+  assert.equal(rollout([meta, marker('task_started', 0), marker('task_complete', 100, measured)]).timedEvents, undefined);
+  assert.equal(rollout([...base, marker('task_complete', 10), marker('task_started', 60000),
+    message('user', 60001), marker('task_complete', 90000)]).timedEvents, undefined);
+});
+
 async function fixture(t, rows = base) {
   const root = await mkdtemp(join(tmpdir(), 'pcp-stats-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -164,7 +262,7 @@ async function fixture(t, rows = base) {
     }
     if (route === 'lifecycle') return Response.json({});
     return Response.json({ session_id: lease.remoteId, external_key: lease.externalKey,
-      verified: server.verified && !!body.expected_ids, stats_version: server.version,
+      verified: server.verified && !!body.expected_ids, stats_version: server.version, stats_timing_version: server.timing,
       sync: { state: 'synced', source_fingerprint: body.fingerprint } });
   };
   const sync = () => syncTranscript(cfg, hook, request, lease);
@@ -230,6 +328,81 @@ test('only an opted-in, verified, v1 active writer sends events, with no extra t
   for (const { body, route } of calls) {
     if (route === 'sync' && body.messages.length) assert.deepEqual(body.messages, parseTranscript(text(base), id));
   }
+});
+
+const timedRows = [...base, item('function_call', 12, { name: 'collaboration.wait_agent', call_id: 'private-wait' }),
+  item('function_call_output', 27, { call_id: 'private-wait', output: 'private-result' }),
+  marker('task_complete', 51, {time_to_first_token_ms: 10})];
+
+test('timing needs both numeric v1 capabilities and explicit enrollment opt-in', async t => {
+  const {cfg, server, batches, calls, sync, lease} = await fixture(t, timedRows);
+  server.timing = 1;
+  await sync();
+  assert.equal(batches.length, 0);
+  await configureStats(cfg, 'on');
+  server.version = undefined;
+  await sync();
+  assert.equal(batches.length, 0);
+  server.version = 1;
+  server.timing = '1';
+  lease.force = true;
+  const receipt = await sync();
+  assert.equal(receipt.stats_timing_version, undefined);
+  assert.deepEqual(batches[0].events, rollout(timedRows).events);
+  lease.force = false;
+  calls.length = 0;
+  server.timing = 1;
+  lease.runId = '7b3ac99d-b4f3-45ae-abc2-ef1234567890';
+  const upgrade = await sync();
+  assert.equal(upgrade.stats_timing_version, 1);
+  assert.deepEqual(calls.map(x => x.route), ['sync', 'session-stats']);
+  assert.deepEqual(calls[0].body.messages, []);
+  assert.deepEqual(batches[1].events.map(e => e.action), ['agent_wait', 'turn_ttft']);
+  assert.equal(batches[1].events[0].key, batches[0].events.at(-1).key);
+  assert.equal(batches[1].events[0].tool, 'agent');
+  assert.ok(!JSON.stringify(batches).includes('private-'));
+  await sync();
+  assert.equal(batches.length, 2);
+});
+
+test('a downgraded server receives only the original v1 projection, then upgrades the same keys on replay', async t => {
+  const {cfg, server, hook, lease, batches, sync} = await fixture(t, timedRows);
+  await configureStats(cfg, 'on');
+  server.timing = 1;
+  await sync();
+  assert.deepEqual(batches[0].events, rollout(timedRows).timedEvents);
+  server.timing = undefined;
+  const more = [...timedRows, marker('task_started', 90, {turn_id: 'private-turn-2'}),
+    message('user', 100), item('function_call', 110, {name: 'wait_agent', call_id: 'private-next'})];
+  await writeFile(hook.transcript_path, text(more));
+  assert.equal((await sync()).stats_timing_version, undefined);
+  assert.ok(batches[1].events.every(e => !('action' in e)));
+  assert.ok(batches[1].events.every(e => rollout(more).events.some(base => base.key === e.key && base.tool === e.tool)));
+  server.timing = 1;
+  lease.force = true;
+  await sync();
+  assert.ok(batches.at(-1).events.some(e => e.action === 'turn_ttft'));
+  assert.ok(batches.at(-1).events.some(e => e.action === 'agent_wait' && e.state === 'running'));
+});
+
+test('a rejected cached timing capability is dropped without resending messages or losing consent', async t => {
+  const {cfg, calls, server, batches, sync} = await fixture(t, timedRows);
+  await configureStats(cfg, 'on');
+  server.timing = 1;
+  server.respond = () => Response.json({code: 'INVALID_SESSION_STATS'}, {status: 400});
+  const first = await sync();
+  assert.equal(first.stats_version, 1);
+  assert.equal(first.stats_timing_version, undefined);
+  assert.ok(batches[0].events.some(e => e.action === 'turn_ttft'));
+  server.timing = undefined;
+  server.respond = null;
+  calls.length = 0;
+  await sync();
+  await sync();
+  assert.deepEqual(calls.map(x => x.route), ['session-stats']);
+  assert.deepEqual(batches[1].events, rollout(timedRows).events);
+  assert.equal(await configureStats(cfg, 'status'), true);
+  assert.equal((await observations(cfg)).sync_pending, 0);
 });
 
 test('failed and partial uploads retry without replaying transcript or accepted events', async t => {
