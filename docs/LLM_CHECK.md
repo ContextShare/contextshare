@@ -951,3 +951,13 @@ Append what this round actually did below:
 - Before release, verify the current GitHub revision and the restore of
   PostgreSQL, media and task files. Keep the instance secret separate.
   After release, verify the public build, worker readiness and mounts.
+
+### Codex 0.4.18 verification
+
+- Hold the lifecycle lock through a prompt, then release it. Check that
+  history reads stay blocked until a fresh grant succeeds. A read-only
+  probe must leave a healthy snapshot intact. Try a replacement run
+  and an overlapping read.
+- Interrupt the second sync batch and the manifest retry. Check the
+  guard message, previous receipt and recovery by the detached watcher.
+  Keep the public server release reference on the last published plugin.
