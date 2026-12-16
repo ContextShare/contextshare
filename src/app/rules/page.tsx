@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, AlertTriangle, FileText, RotateCcw } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
+import { Help } from '@/components/rules/help';
 import { RulesWorkspace } from '@/components/rules/workspace';
 import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
@@ -141,7 +142,7 @@ function Example() {
       </div>
       <fieldset>
         <legend className="mb-2 font-medium">Changed files</legend>
-        <p className={muted}>Choose any sample files. Clear them all to try an empty change set.</p>
+        <p className={muted}>Choose sample paths. No files are read or uploaded. Clear all paths to try an empty change set.</p>
         <div className="my-2">
           {samplePaths.map(path => <label key={path} className="flex min-h-10 items-center gap-3 text-sm">
             <input type="checkbox" checked={paths.includes(path)} disabled={unknown} className="h-4 w-4 shrink-0 accent-sky-600"
@@ -150,6 +151,7 @@ function Example() {
           </label>)}
           <label className="flex min-h-10 items-center gap-3 text-sm">
             <input type="checkbox" className="h-4 w-4 accent-sky-600" checked={unknown}
+              title="Try a blocked preview while the list of changed files is unknown"
               onChange={event => setUnknown(event.currentTarget.checked)} />Paths unknown
           </label>
         </div>
@@ -194,13 +196,19 @@ export default function RulesPage() {
       {enabled ? <>
         {settings?.editable ? <RulesWorkspace /> : <p className={card}>Sign in with your personal account to view rules and task prompts.</p>}
         <section className="mt-9 border-t border-slate-200 pt-6 dark:border-slate-700" aria-labelledby="rules-sandbox">
-          <h2 id="rules-sandbox">
-            <button type="button" aria-expanded={showExample} aria-controls="rule-example" className={action}
-              onClick={() => setShowExample(value => !value)}>Path and budget example</button>
-          </h2>
+          <div className="flex items-center gap-1">
+            <h2 id="rules-sandbox">
+              <button type="button" aria-expanded={showExample} aria-controls="rule-example" className={action}
+                title="Explore a separate sample without changing a real prompt"
+                onClick={() => setShowExample(value => !value)}>Path and budget example</button>
+            </h2>
+            <Help name="About the example">
+              <p>Try sample paths to see how file conditions and a byte limit affect the result. The example reads no files and leaves your prompts unchanged.</p>
+            </Help>
+          </div>
           <div id="rule-example" hidden={!showExample}>
             {showExample && <>
-              <p className={'mb-4 mt-3 max-w-2xl ' + muted}>Try sample checkout files and a byte limit. This example is separate from your tasks and never changes a live prompt.</p>
+              <p className={'mb-4 mt-3 max-w-2xl ' + muted}>Try sample checkout paths and a byte limit. This example is separate from your tasks and never changes a live prompt.</p>
               <Example />
             </>}
           </div>

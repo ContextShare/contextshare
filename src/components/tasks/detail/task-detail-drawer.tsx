@@ -123,7 +123,7 @@ export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClo
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-        <TaskDetailView id={id} hideNavigation onDeleted={onDeleted} />
+        <TaskDetailView key={id} id={id} hideNavigation onDeleted={onDeleted} />
       </div>
     </aside>
   );

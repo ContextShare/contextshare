@@ -8,11 +8,29 @@ the task tree and the effective prompt for the selected branch.
 
 Filter by project name or by the current or registered Git repository.
 Select a project to inspect each source, commit, content digest, revision
-and match reason. A project-wide preview evaluates unconditional rules.
-Enter concrete repository-relative files to include matching instructions.
-For example, `docs/setup.md` matches `docs/**`. An unknown file set with
-conditional rules blocks a complete preview. Empty and unknown are
-different. All required text must fit the resolution budget.
+and match reason. **Path preview** checks the path names you enter. It
+never opens or uploads those files. Hover, focus or tap the help button
+beside the selector to compare the three modes.
+
+- **No changed files** includes rules without file conditions.
+- **Specific files** accepts up to 256 exact paths relative to the
+  repository root, one per line. Enter `docs/setup.md` to match a
+  `docs/**` condition. Enter the file path even when testing a wildcard
+  rule.
+- **Files unknown** leaves conditional rules unresolved. If a rule needs
+  a file match, the combined preview and copy action stay unavailable.
+
+Choose **Preview selection** after a change to recompute matching rules
+without saving or publishing anything. All required text must fit the
+resolution budget.
+
+After previewing **Specific files**, choose **Path diff** to see only
+instructions those paths add compared with **No changed files**. Text
+that already applies unconditionally stays out of the diff, even if a
+matching path rule repeats it. The comparison uses the same resolution
+and never fetches a Git diff. Hover or focus either view button for a
+description. **Full prompt** (or **All rules** in the project library)
+restores the full view. Copy always includes the complete resolved text.
 
 The library orders shared defaults, project rules, matching directory
 rules, then task additions from the policy root to the selected leaf.
@@ -45,11 +63,23 @@ contains more than 40 items. Filtering by title or task ID keeps the parent
 path visible.
 
 The adjacent **Agent prompt** panel lists the sources in order, starting
-at the authorized root and ending with the selected task. **Copy prompt**
-copies the full task text displayed below the list. On a phone, choosing a
-task moves focus to the prompt. **Back to tasks** or Escape returns to the
-selection. Use **Refresh** after editing a task or changing its sharing
-policy. Returning to the browser tab also rechecks the view.
+at the authorized root and ending with the selected task. For a task with
+multiple linked projects, choose one to inspect its matching instructions.
+
+**Full PCP task prompt** separates shared and repository Git instructions,
+project additions, matching path rules, task additions and each task brief
+into labeled, color-coded sections. Hover, focus or tap a section label to
+see where it came from. Depending on the source, details include the
+registered repository, current name, source file and commit, active
+revision, matched path or task ancestry. When several sources contribute
+identical rules, one label opens all their details. **Copy prompt** keeps
+the original text and blank lines exactly, omitting the visual labels and
+tooltips. A blocked preview may still show authorized task text separately.
+
+On a phone, choosing a task moves focus to the prompt. Tap a label again
+or press Escape to dismiss source details. **Back to tasks** or Escape
+returns to the tree. Use **Refresh** after editing a task or changing its
+sharing policy. Returning to the browser tab also rechecks the view.
 
 ## What the agent can inherit
 
@@ -98,6 +128,11 @@ project or connection settings.
 | Missing or inaccessible task | The same 404 response. |
 | Unauthenticated or non-personal access | 401 or 403. |
 | Server or account component disabled | 409. |
+
+Each task source can include `length`, the UTF-16 code unit count of that
+brief including its heading and excluding the blank lines between blocks.
+The view uses these lengths to preserve headings inside literal Markdown.
+If they are unavailable, it shows the complete task text as one section.
 
 Open **Path and budget example** to run `POST /api/v1/rules/preview` with
 the fixed checkout paths and byte budget. It explains matching, omissions

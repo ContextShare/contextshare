@@ -17,6 +17,7 @@ import { StartLocalSession, useLaunchRefresh } from '../start-local-session';
 import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
+import { TaskDescription } from './task-description';
 import { fromDateInputValue, toDateInputValue } from './format';
 
 function versionValue(value: unknown): string {
@@ -47,7 +48,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
-  const [descriptionDraft, setDescriptionDraft] = useState('');
   const [turnsDraft, setTurnsDraft] = useState('');
 
   const load = useCallback(async () => {
@@ -76,7 +76,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
 
   useEffect(() => {
     if (!detail) return;
-    setDescriptionDraft(detail.task.description ?? '');
     setTurnsDraft(detail.task.expected_turns != null ? String(detail.task.expected_turns) : '');
   }, [detail]);
 
@@ -133,12 +132,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
   async function setDue(value: string) {
     if (!value) { await patchTask({ due_at: null }, 'Due date cleared.'); return; }
     await patchTask({ due_at: fromDateInputValue(value) }, 'Due date updated.');
-  }
-
-  async function saveDescription() {
-    const next = descriptionDraft;
-    if (next === (detail?.task.description ?? '')) return;
-    await patchTask({ description: next }, 'Description updated.');
   }
 
   async function saveProjects(projectIds: string[], primaryId: string | null) {
@@ -329,17 +322,8 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
                   disabled={busy}
                 />
               </label>
-              <label className="flex flex-col gap-1 sm:col-span-3">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Description</span>
-                <textarea
-                  rows={3}
-                  className="resize-y rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
-                  value={descriptionDraft}
-                  onChange={(e) => setDescriptionDraft(e.target.value)}
-                  onBlur={saveDescription}
-                  placeholder="No description."
-                />
-              </label>
+              <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''}
+                onSave={description => patchTask({description}, 'Description updated.')} />
             </div>
           </header>
 
@@ -391,7 +375,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
                     )}
                   </div>
                   {Object.keys(version.changed_fields).length > 0 && (
-                    <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    <div className="space-y-1 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
                       {Object.entries(version.changed_fields).map(([field, change]) => (
                         <p key={field}><span className="font-medium">{versionFieldLabel(field)}</span> · {versionValue(change.before)} → {versionValue(change.after)}</p>
                       ))}

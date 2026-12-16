@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
 import type { RuleCatalog, RuleChange, RuleProject } from '@/lib/rules/library-contract';
 import { FullPrompt } from './full-prompt';
+import { Help } from './help';
 import type { TaskContext } from './library-model';
 import { Resolution } from './resolution';
 import { button, focus, input, muted, note, panel, primary, warning } from './styles';
@@ -82,6 +83,7 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
 }
 
 export function RuleLibrary({ task }: {task?: TaskContext}) {
+  const projectInput = useId();
   const [choice, setChoice] = useState<string>();
   const [notice, setNotice] = useState('');
   const [preview, setPreview] = useState<{projectId: string; files: string[] | null}>();
@@ -122,15 +124,23 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
       {reload}
     </div>
     {notice && <p role="status" className="rounded-md bg-emerald-50 p-3 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">{notice}</p>}
-    {task && catalog.projects.length > 0 && <label className="block space-y-1 font-medium">Project
-      <select aria-label="Project for task" className={input} value={project?.id ?? ''} disabled={writer.busy}
+    {task && catalog.projects.length > 0 && <div className="space-y-1">
+      <div className="flex items-center gap-1">
+        <label htmlFor={projectInput} className="font-medium">Project</label>
+        <Help name="About project selection">
+          <p>Choose one linked project to include its matching rules before the task briefs.</p>
+          <p>Choosing another project only changes this view. Linking it requires confirmation.</p>
+        </Help>
+      </div>
+      <select id={projectInput} aria-label="Project for task" title="Choose a linked project for this prompt"
+        className={input} value={project?.id ?? ''} disabled={writer.busy}
         onChange={event => choose(event.target.value)}>
         {!project && <option disabled value="">Choose a linked project</option>}
         {catalog.projects.map(p => <option key={p.id} value={p.id}>
           {p.name} · {p.sourceRepository ?? p.repository}{p.boundBy ? ' · linked' : ''}
         </option>)}
       </select>
-    </label>}
+    </div>}
     {!catalog.projects.length ? <div className={panel + ' p-4'}>
       <p className={muted}>{task ? 'No eligible private project is available for this task.' :
         'No eligible projects yet. Your own repository projects appear here even before you create a task.'}</p>
@@ -151,7 +161,7 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
     </div>}
     {task && !ready && <>
       {otherBinding && <p className={note}>Choose a linked project to view the full prompt.</p>}
-      <FullPrompt text={task.text} task blocked={otherBinding} />
+      <FullPrompt task={task} blocked={otherBinding} />
     </>}
   </div>;
 }

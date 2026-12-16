@@ -6,6 +6,7 @@ import { Folders, ListTree } from 'lucide-react';
 import { breakGlassToken, csrfCookie } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { RuleLibrary } from './library';
+import { Help } from './help';
 import { TaskRules } from './tasks';
 import { Access } from './use-rules';
 import { button, muted, panel, primary } from './styles';
@@ -71,13 +72,19 @@ function Workspace() {
   </div>;
   if (!access) return <p role="status" className={muted}>Checking access…</p>;
   return <Access.Provider value={access}>
-    <div role="group" aria-label="Rules view" className="mb-4 flex flex-wrap gap-2">
-      <button type="button" className={tree ? button : primary} aria-pressed={!tree} onClick={() => setTree(false)}>
+    <div role="group" aria-label="Rules view" className="mb-4 flex flex-wrap items-center gap-2">
+      <button type="button" className={tree ? button : primary} aria-pressed={!tree} onClick={() => setTree(false)}
+        title="Preview project rules without task briefs">
         <Folders size={16} aria-hidden />Project library
       </button>
-      <button type="button" className={tree ? primary : button} aria-pressed={tree} onClick={() => setTree(true)}>
+      <button type="button" className={tree ? primary : button} aria-pressed={tree} onClick={() => setTree(true)}
+        title="Read the complete prompt for a task and inspect inherited instructions">
         <ListTree size={16} aria-hidden />Task prompts
       </button>
+      <Help name="About Rules views">
+        <p><strong>Project library</strong> shows repository rules and project additions, even before you create a task.</p>
+        <p><strong>Task prompts</strong> shows a task’s available briefs from parent to child, plus matching project and task rules.</p>
+      </Help>
     </div>
     {tree ? <TaskRules key={task ?? ''} /> : <RuleLibrary />}
   </Access.Provider>;

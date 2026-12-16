@@ -21,6 +21,23 @@ The unit of organization is a PCP task. A native agent's parent/child thread IDs
 are separate identities; they must be explicitly mapped to PCP task/session IDs.
 Shared directory, project tag, category, or similar title is not that mapping.
 
+## Review action items and task rules
+
+Open a task on the Projects board or its full page. The description
+counts lines starting with `[ ]` as open and `[x]` or `[X]` as finished.
+Indentation and Markdown bullets are optional. Checklist descriptions
+open expanded. Use **Collapse description** for a compact view and
+**Expand description** to read all lines. Counts update while editing.
+Moving focus away saves changes through the normal task editor. The
+counts are separate from the task's completion flag.
+
+When Conditional Rules is enabled, **View task rules** opens the
+[Rules tree](components/rules.md#read-a-task-prompt) with that task
+selected. The link requires an eligible personal account and access
+to that task's rules. Viewing a task through a linked session alone
+does not grant access. A published brief takes precedence over the
+description in the effective prompt.
+
 ## Current implementation and gap
 
 Implemented: automatic account-device sharing with optional subtree restrictions; separate
