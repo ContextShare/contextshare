@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ComponentId } from '@/lib/component-contract';
 import { useComponentSettingsState } from '@/lib/use-component-settings';
-import { ChartColumn, ListChecks, ListFilter, Paperclip, Search, type LucideIcon } from 'lucide-react';
+import { ChartColumn, ListChecks, ListFilter, FolderOpen, Search, type LucideIcon } from 'lucide-react';
 
 type ComponentEntry = {
   id: ComponentId;
@@ -13,23 +13,21 @@ type ComponentEntry = {
 };
 
 // Keep the catalog in docs/components/index.md in sync with this registration.
-// Only register real destinations. Attachments live in the session viewer.
 const components: readonly ComponentEntry[] = [
   { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
     description: 'Review questions from waiting agents' },
   { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/stats', personal: true,
     description: 'Compare time, waits and token use across sessions' },
   { id: 'contextsearch', label: 'Search', icon: Search, href: '/search',
-    description: 'Search with filters and scopes' },
-  { id: 'contextartifacts', label: 'Artifacts', icon: Paperclip, href: '/dashboard',
-    description: 'Open a session to view its attachments' },
+    description: 'Explore the OpenSearch index and find sessions' },
+  { id: 'contextartifacts', label: 'Artifacts', icon: FolderOpen, href: '/artifacts',
+    description: 'Browse session files and storage mappings' },
   { id: 'contextrules', label: 'Conditional Rules', icon: ListFilter, href: '/rules',
-    description: 'Preview shared and project instructions' },
+    description: 'Inspect the inherited prompt for each task' },
 ];
 
-// Sessions remains the primary destination for the dashboard.
 function isCurrent(entry: ComponentEntry, pathname: string) {
-  return entry.href !== '/dashboard' && (pathname === entry.href || pathname.startsWith(entry.href + '/'));
+  return pathname === entry.href || pathname.startsWith(entry.href + '/');
 }
 
 export function componentIsActive(pathname: string, personal: boolean) {

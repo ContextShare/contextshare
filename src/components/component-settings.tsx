@@ -6,10 +6,10 @@ import { refreshComponentSettings, setComponentEnabled, useComponentSettingsStat
 
 const labels: Record<ComponentId, [string, string]> = {
   contextapproval: ['Approvals', 'Review questions and send decisions to waiting agents. Turning this off returns unanswered questions to the agent for local review.'],
-  contextartifacts: ['Artifacts', 'View files and media attached to session messages.'],
-  contextrules: ['Conditional Rules', 'Preview which sample instructions match a project and its files. This never changes live sessions.'],
-  contextsearch: ['Search', 'Find sessions, projects and tasks.'],
-  contextstats: ['Stats', 'View activity summaries and inspect session timing and token use.'],
+  contextartifacts: ['Artifacts', 'Browse session attachments and see how storage is mapped.'],
+  contextrules: ['Conditional Rules', 'Browse the task tree, read inherited instructions and preview rule matches.'],
+  contextsearch: ['Search', 'Add OpenSearch results to page find and inspect indexing status.'],
+  contextstats: ['Stats', 'Compare sessions, action times and token trends by project.'],
 };
 
 export function ComponentSettingsPanel() {
