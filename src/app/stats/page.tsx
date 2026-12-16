@@ -22,8 +22,8 @@ function Disabled() {
   </div>;
 }
 
-// The parent unmounts the report when hidden, unauthorized, disabled, or
-// changing the time window. No former selection is a loading placeholder.
+// Changing Approvals also invalidates the totals. Only the server can
+// recompute durations that include overlapping decision waits.
 function Report({ days }: { days: Days }) {
   const router = useRouter();
   const [result, setResult] = useState<Result>(null);
@@ -83,6 +83,7 @@ export default function StatsPage() {
   const [refresh, setRefresh] = useState(0);
   const { settings, failed } = useComponentSettingsState();
   const enabled = useComponentEnabled('contextstats');
+  const approvalsEnabled = useComponentEnabled('contextapproval');
   const available = settings?.components.find(item => item.id === 'contextstats')?.available;
 
   useEffect(() => {
@@ -145,7 +146,7 @@ export default function StatsPage() {
               </button>
             </div>
           </div>
-          <Report key={`${days}-${refresh}`} days={days} />
+          <Report key={`${days}-${refresh}-${approvalsEnabled}`} days={days} />
         </>}
     </main>
   </>;

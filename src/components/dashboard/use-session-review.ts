@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
+import { useComponentEnabled } from '@/lib/use-component-settings';
 import type { StatEvent } from '@/lib/stats/timeline.mjs';
 import type { DecisionWait } from '@/lib/stats/activity.mjs';
 import type { Message } from './types';
@@ -48,9 +49,11 @@ async function readPages(get: (path: string) => Promise<unknown>, messages: Mess
   }
 }
 
-// The workspace is keyed by session ID. Only explicit refreshes, edits,
-// opening the dock or returning to it can start a new snapshot.
+// The workspace is keyed by session ID. Changes to Approvals invalidate
+// the open timeline without restarting a collapsed transcript request.
 export function useSessionReview(id: string | undefined, enabled: boolean, open: boolean, denied: (id: string, status: number) => void) {
+  const approvalsEnabled = useComponentEnabled('contextapproval');
+  const includeDecisionWaits = open && approvalsEnabled;
   const [review, setReview] = useState(empty);
   const [disabled, setDisabled] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -134,7 +137,7 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
             return;
           }
           events = pages.events;
-          decisionWaits = pages.decisionWaits;
+          if (includeDecisionWaits) decisionWaits = pages.decisionWaits;
         } catch (error) {
           if (!current()) return;
           if (error instanceof ResponseError) {
@@ -157,7 +160,8 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
     }
     void load();
     return () => { active = false; controller.abort(); };
-  }, [id, open, revision, denied]);
+  }, [id, open, includeDecisionWaits, revision, denied]);
 
-  return { ...review, refresh, disabled };
+  // Drop old waits in this render, before the replacement request starts.
+  return { ...review, decisionWaits: includeDecisionWaits ? review.decisionWaits : empty.decisionWaits, refresh, disabled };
 }
