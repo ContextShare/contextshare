@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, AlertTriangle, FileText, RotateCcw } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
+import { TaskRules } from '@/components/rules/tasks';
 import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 import { maxSampleBytes, samplePaths, sampleRules, type SamplePath } from '@/lib/rules/example';
@@ -187,10 +188,16 @@ export default function RulesPage() {
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <h1 className="text-2xl font-semibold">Conditional Rules</h1>
       <p className={'mb-6 mt-2 max-w-2xl ' + muted}>
-        Preview which instructions fit a sample checkout change. Only the selected example paths and byte limit go to the server.
-        Your sessions and project settings stay unchanged.
+        Read the task instructions an eligible agent can inherit, from the sharing boundary to the selected task.
       </p>
-      {enabled ? <Example />
+      {enabled ? <>
+        {settings?.editable ? <TaskRules /> : <p className={card}>Sign in with your personal account to view task prompts.</p>}
+        <section className="mt-9 border-t border-slate-200 pt-6 dark:border-slate-700" aria-labelledby="rules-sandbox">
+          <h2 id="rules-sandbox" className="text-lg font-semibold">Path and budget example</h2>
+          <p className={'mb-4 mt-1 max-w-2xl ' + muted}>Try sample checkout files and a byte limit. This example is separate from your tasks and never changes a live prompt.</p>
+          <Example />
+        </section>
+      </>
         : failed ? <div role="alert" className={card}>Component settings unavailable.{' '}
           <button type="button" className={action} onClick={refreshComponentSettings}>Retry</button>
         </div>
