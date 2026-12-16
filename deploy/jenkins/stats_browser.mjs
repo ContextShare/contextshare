@@ -183,6 +183,21 @@ async function timeline(page, phone) {
   await handle.press('ArrowUp');
   assert.notEqual(await handle.getAttribute('aria-valuenow'), old);
   await handle.press('ArrowDown');
+  await handle.press('Home');
+  const pinned = await toggle.evaluate(async button => {
+    const pane = document.getElementById(button.getAttribute('aria-controls'));
+    const plot = pane.querySelector('[aria-label="Session timeline"]');
+    const cursor = plot.querySelector('output');
+    const top = el => el.getBoundingClientRect().top;
+    pane.scrollTop += top(plot)-top(pane)+40;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const visible = top(plot) < top(pane)-10 && top(cursor) >= top(pane)-1 &&
+      cursor.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom;
+    pane.scrollTop = 0;
+    return visible;
+  });
+  assert.ok(pinned, 'The measurement readout must stay visible while scrolling the action rows');
+  await handle.dblclick();
   await ruler.scrollIntoViewIfNeeded();
   const box = await ruler.boundingBox();
   assert.ok(box.width > 65);
@@ -199,6 +214,7 @@ async function timeline(page, phone) {
     await page.mouse.move(x(0),y);
     await page.mouse.down();
     await page.mouse.move(x(1000),y+5,{steps:7});
+    assert.match(await chart.locator('output').innerText(), /^Δ /);
     await page.mouse.up();
   }
   await list.waitFor();
@@ -208,6 +224,12 @@ async function timeline(page, phone) {
   assert.equal(await selected.count(),0,'Inspecting a selection must not jump to the transcript');
   await button(panel,'Back to selection').click();
   await list.waitFor();
+  if (!phone) {
+    await lane('turns').locator('button').first().click();
+    await role(detail, 'heading', 'Turns').waitFor();
+    await button(panel,'Back to selection').click();
+    await list.waitFor();
+  }
   await button(panel,'Zoom to selection').click();
   await onChart();
   const length = async () => ruler.evaluate(el => Number(el.max)-Number(el.min));
