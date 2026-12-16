@@ -8,6 +8,15 @@ export function isSearchScope(value: unknown): value is SearchScope {
   return searchScopes.some(scope => scope === value);
 }
 export interface SearchHit { id: string; title: string; snippet?: string | null; device?: string | null }
+export type IndexCounts = {sessions: number; messages: number; ready: number};
+export type SearchStatus = {
+  state: 'available' | 'unconfigured' | 'unavailable';
+  checked_at: string;
+  limited: boolean;
+  visible: {sessions: number; messages: number};
+  indexed: IndexCounts | null;
+  dashboards_url?: string;
+};
 export type SearchCategory = Exclude<SearchScope, 'all'>;
 // A missing task count is unauthorized; null is an authorized but unavailable count.
 export type SearchCounts = Record<Exclude<SearchScope, 'tasks'>, number | null> & { tasks?: number | null };

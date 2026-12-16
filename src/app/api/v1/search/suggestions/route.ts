@@ -1,13 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { boundedText } from '@/lib/bounded-body';
 import { isSearchScope } from '@/lib/search-options';
 import { searchSuggestions } from '@/lib/search-suggestions';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { searchEndpoint } from '@/lib/search-access';
 
 export const dynamic = 'force-dynamic';
-export async function POST(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
+export const POST = searchEndpoint(async (request, actor) => {
   const body = await boundedText(request, 8192).then(s => JSON.parse(s)).catch(() => null);
   const q = typeof body?.q === 'string' ? body.q.trimStart() : '';
   const scope = body?.scope ?? 'all';
@@ -15,9 +13,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unable to suggest keywords: enter 1–500 characters and a valid scope.' }, { status: 400 });
   }
   try {
-    return NextResponse.json({ suggestions: await searchSuggestions(q, scope, auth.actor) },
+    return NextResponse.json({ suggestions: await searchSuggestions(q, scope, actor) },
       { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json({ error: 'Keyword suggestions are unavailable: the search index or database could not be queried.' }, { status: 503 });
   }
-}
+});

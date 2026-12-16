@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { NextResponse } from 'next/server';
+import { searchEndpoint } from '@/lib/search-access';
 import { boundedText } from '@/lib/bounded-body';
 import { searchProjectTags, searchTaskNames, searchSessionContent } from '@/lib/search-catalog';
 import { parseSearch } from '@/lib/search-query';
@@ -7,9 +7,7 @@ import { searchFilters } from '@/lib/search-filters';
 import { isSearchScope, type SearchCategory, type SearchCounts, type SearchResults } from '@/lib/search-options';
 
 export const dynamic = 'force-dynamic';
-export async function POST(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
+export const POST = searchEndpoint(async (request, actor) => {
   const body = await boundedText(request, 8192).then(text => JSON.parse(text)).catch(() => null);
   const q = typeof body?.q === 'string' ? body.q.trim() : '';
   const scope: unknown = body?.scope ?? 'sessions';
@@ -22,7 +20,7 @@ export async function POST(request: NextRequest) {
   catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
-  const filters = searchFilters(query, auth.actor);
+  const filters = searchFilters(query, actor);
   const selected = (category: SearchCategory) => scope === 'all' || scope === category;
   const categoryErrors: Partial<Record<SearchCategory, string>> = {};
   async function read<T>(category: SearchCategory, operation: Promise<T>, message: string) {
@@ -47,4 +45,4 @@ export async function POST(request: NextRequest) {
   const error = scope === 'all' ? (!projects && !tasks && !session ? 'Unable to search: all categories are unavailable.' : undefined)
     : categoryErrors[scope];
   return NextResponse.json({ ...data, error }, { status: error ? 503 : 200, headers: { 'Cache-Control': 'private, no-store' } });
-}
+});

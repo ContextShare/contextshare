@@ -1,7 +1,7 @@
 const { index, model, dimension } = require('./config.json');
 
 async function request(url, method, body, timeout = 15000) {
-  const response = await fetch(url, { method, cache: 'no-store', signal: AbortSignal.timeout(timeout),
+  const response = await fetch(url, { method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(timeout),
     headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!response.ok) {
     // Never log upstream bodies: errors can echo queries and session text.
@@ -11,8 +11,14 @@ async function request(url, method, body, timeout = 15000) {
   }
   return response.json();
 }
-function os(path, method = 'GET', body) {
-  return request(`${process.env.PCP_SEARCH_URL}/${index}${path}`, method, body);
+function os(path, method = 'GET', body, timeout = 15000) {
+  const url = process.env.PCP_SEARCH_URL;
+  // Only an isolated Jenkins app may address its matching throwaway index.
+  const fixture = process.env.PCP_BUILD_TARGET === 'jenkins-ci' && process.env.PCP_TEST_SEARCH_INDEX;
+  if (fixture && (!/^pcp-approval-[0-9]+-[0-9]+-search$/.test(fixture) || url !== `http://${fixture}:9200`)) {
+    throw new Error('Invalid isolated search fixture');
+  }
+  return request(`${url}/${fixture || index}${path}`, method, body, timeout);
 }
 async function embed(inputs, timeout) {
   const { embeddings } = await request(`${process.env.PCP_EMBED_URL}/api/embed`, 'POST', {
