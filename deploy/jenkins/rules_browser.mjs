@@ -25,8 +25,8 @@ const details = 'Keep this literal <strong>text</strong>.\n' + 'Q'.repeat(900) +
 const errors = [];
 let phase = 'runtime identity';
 
-async function read(cookie, id, status = 200) {
-  const reply = await fetch(api + (id ? '?task_id=' + encodeURIComponent(id) : ''), {
+async function read(cookie, id, status = 200, endpoint = api) {
+  const reply = await fetch(endpoint + (id ? '?task_id=' + encodeURIComponent(id) : ''), {
     redirect: 'error', headers: cookie ? { cookie: '__Host-pcp_session=' + cookie } : {},
     signal: AbortSignal.timeout(7000),
   });
@@ -292,6 +292,13 @@ async function revisionChecks(page, active) {
 }
 
 async function verify(browser, sql) {
+  phase = 'account-specific delivery';
+  for (const [user,enabled] of [[owner,true],[other,false]]) {
+    const catalog = await read(user, null, 200, library);
+    assert.equal(catalog.delivery, enabled);
+    assert.ok(!JSON.stringify(catalog).includes(createHash('sha256').update('reviewer').digest('hex')));
+    assert.equal(catalog.projects.some(p => p.id === project), enabled);
+  }
   phase = 'authenticated task hierarchy';
   await read(null, root, 401);
   await read(other, root, 404);
@@ -392,7 +399,7 @@ async function main() {
     await seed(sql);
     browser = await chromium.launch({ headless: true });
     await verify(browser, sql);
-    console.log('Verified private Rules, Git mirrors, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
+    console.log('Verified private Rules, per-account delivery, Git mirrors, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
   } finally {
     try {
       await browser?.close();

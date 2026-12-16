@@ -92,6 +92,21 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; } finally { await admin.end(); }
   });
 
+  it('shows delivery only to the selected account and keeps invalid deployment settings off', async () => {
+    const fingerprint = createHash('sha256').update('owner', 'utf8').digest('hex');
+    try {
+      vi.stubEnv('PCP_RULES_DELIVERY', 'owner-sha256:' + fingerprint);
+      const catalog = await http(owner,'GET',200);
+      expect(catalog.delivery).toBe(true);
+      expect(JSON.stringify(catalog)).not.toContain(fingerprint);
+      expect((await http(other,'GET',200)).delivery).toBe(false);
+      for (const value of [undefined,'false','true ','owner','owner-sha256:',fingerprint,'owner-sha256:' + fingerprint + ',true']) {
+        vi.stubEnv('PCP_RULES_DELIVERY',value);
+        expect((await http(owner,'GET',200)).delivery).toBe(false);
+      }
+    } finally { vi.stubEnv('PCP_RULES_DELIVERY','true'); }
+  });
+
   it('plans without writing, matches immutable Git bytes and preserves unowned project metadata on replay', async () => {
     const plan = run(bundle);
     expect(plan).toMatchObject({ applied:false, projectsToCreate:0, revisionsToAdd:3, linksToAdd:1 });
@@ -209,6 +224,14 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(await read()).toBeUndefined();
     await http(owner,'PUT',200,publish);
     await http(owner,'PUT',409,publish);
+    try {
+      vi.stubEnv('PCP_RULES_DELIVERY','owner-sha256:' + ruleHash('other'));
+      expect(await read()).toBeUndefined();
+      expect(await sql`SELECT 1 FROM rule_deliveries`).toHaveLength(0);
+      vi.stubEnv('PCP_RULES_DELIVERY','owner-sha256:' + ruleHash('owner'));
+      expect(await read()).toMatchObject({status:'ready',text:'Parent requirement'});
+      expect(await deliveredRules(home,{...reader,owner:'other'},['root','leaf'],null)).toBeUndefined();
+    } finally { vi.stubEnv('PCP_RULES_DELIVERY','true'); }
     expect(await read()).toMatchObject({status:'ready',text:'Parent requirement'});
     expect(await deliveredRules(home,{...reader,owner:'other'},['root','leaf'],null)).toBeUndefined();
     expect(await deliveredRules(home,null,['root','leaf'],null)).toBeUndefined();

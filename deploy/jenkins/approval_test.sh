@@ -86,7 +86,8 @@ docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   --mount "type=bind,src=$ROOT/adapters,dst=/run/pcp-adapters,readonly" \
   -e PCP_SEARCH_URL="$PCP_TEST_SEARCH_URL" -e PCP_TEST_SEARCH_INDEX="$SEARCH" \
   -e PCP_BLOB_DIR=/app/blobs -e PCP_BLOB_HOST_DIR="$ROOT/blobs" \
-  -e PCP_RULES_DELIVERY=true -e PCP_TASK_ASSET_DIR=/app/task-assets -e PCP_TASK_ASSET_HOST_DIR="$ROOT/task-assets" \
+  -e PCP_RULES_DELIVERY="owner-sha256:$(sha reviewer)" \
+  -e PCP_TASK_ASSET_DIR=/app/task-assets -e PCP_TASK_ASSET_HOST_DIR="$ROOT/task-assets" \
   -e DATABASE_URL -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
   -e PCP_BREAK_GLASS_ADMIN_LOGIN=1 -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 1000 >/dev/null
 # Restore the schema that actually preceded the pilot, including a linked row.
