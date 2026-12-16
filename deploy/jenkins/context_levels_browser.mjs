@@ -194,7 +194,8 @@ async function verify() {
   phase = 'PCP core usage evidence for packaged reads';
   const measured = await usage();
   assert.equal(measured.status,'warning');
-  assert.ok(measured.reasons.includes('breadth'));
+  assert.ok(!measured.reasons.includes('breadth'));
+  assert.ok(measured.reasons.includes('share'));
   assert.ok(measured.other_task_bytes>32768 && measured.other_session_bytes>32768);
   assert.equal(measured.other_tasks,6);
   assert.deepEqual(Object.fromEntries(measured.by_level.map(row=>[row.level,row.requests])),{L1:2,L2:2,L3:1,direct:3});

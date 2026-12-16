@@ -52,7 +52,7 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
       ('theirs','Private','foreign','other',false,'trusted','wild')`;
     await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
       SELECT id,'Private',task,'owner' FROM (VALUES
-        ('gate','gates'),('one','data'),('two','data'),('breadth','warnings'),('volume','warnings'),
+        ('discovery','gates'),('gate','gates'),('one','data'),('two','data'),('breadth','warnings'),('volume','warnings'),
         ('share','warnings'),('low','safe'),('small','safe'),('moved','later'),('old','legacy')) t(id,task)`;
     web = await import('../src/lib/web-session');
     route = await import('../src/app/api/v1/stats/context-usage/route');
@@ -162,6 +162,18 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     expect(stored).toHaveLength(3);
     expect(JSON.stringify(stored)).not.toMatch(/sensitive|private|messages|cursor|title|Hidden|📎|å|源/i);
     expect(stored[0].details_json.other_tasks[0]).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('separates discovery bandwidth from reading several sessions under a single task', async () => {
+    const entries = Array.from({length:6},(_,i)=>({value:'x'.repeat(46000),taskId:'listed-'+i}));
+    const who = {ownerId:'owner',taskId:'gates',sessionId:'discovery'};
+    await usage.recordContextUsage({...who,kind:'list',level:'L3',response:entries,references:entries});
+    expect(await read('?session_id=discovery')).toMatchObject({status:'measured',other_tasks:6,reasons:[]});
+    const references=entries.slice(0,5).map((_,i)=>({taskId:'gates',sessionId:'session-'+i,value:'preview'}));
+    await usage.recordContextUsage({...who,kind:'detail',level:'direct',response:references,references});
+    expect(await read('?session_id=discovery')).toMatchObject({
+      status:'warning',reasons:['breadth'],other_sessions:5,other_session_bytes:45,
+    });
   });
 
   it('evaluates breadth, total volume and share within each session and warns without denying reads', async () => {

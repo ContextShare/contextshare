@@ -198,6 +198,17 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(JSON.stringify(all)).not.toMatch(/Excluded/);
   });
 
+  it('updates an edited same-task preview without reloading history on each writer heartbeat', async () => {
+    const token=await grant();
+    const first=await read(token);
+    await sql`UPDATE sessions SET context_summary='Edited preview' WHERE id='before'`;
+    const next=await read(token,selected,receipts(first));
+    expect(next).toMatchObject({unchanged:false,rules_unchanged:true});
+    expect(next.sources.find((s:{id:string})=>s.id==='before').summary).toBe('Edited preview');
+    await sql`UPDATE sessions SET updated_at=clock_timestamp() WHERE id='before'`;
+    expect(await read(token,selected,receipts(next))).toMatchObject({unchanged:true,sources:[]});
+  });
+
   it('reuses only the same-task continuation binding on refresh and skips duplicate history measurements', async () => {
     await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
       VALUES ('s-leaf','before','leaf','owner','win32')`;

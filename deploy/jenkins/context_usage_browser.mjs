@@ -63,7 +63,7 @@ async function checkScope() {
   assert.equal(overview.warning_sessions,1);
   assert.equal(overview.other_tasks,5);
   assert.equal(overview.other_sessions,2);
-  assert.deepEqual([...overview.reasons].sort(),['breadth','share','volume']);
+  assert.deepEqual([...overview.reasons].sort(),['share','volume']);
   const selected = await read('?session_id='+home);
   assert.equal(selected.requests,4);
   assert.equal(selected.bytes,400000);
@@ -116,7 +116,7 @@ async function verify(browser,touch) {
   await exact(overview,'64%').waitFor();
   const warning = overview.getByRole('status');
   assert.match(await warning.innerText(),/Possible drift in 1 of 2 measured sessions/);
-  assert.equal(await warning.locator('li').count(),3);
+  assert.equal(await warning.locator('li').count(),2);
   assert.match(await warning.innerText(),/Access is unchanged/);
   await breakdown(overview,touch);
 
