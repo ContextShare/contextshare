@@ -90,6 +90,41 @@ async function layout(page) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
 
+async function saveDuringSlowRefresh(page, triggerName, save, fail = false) {
+  const url = host + '/api/v1/notifications/providers';
+  const trigger = button(panel(page), triggerName);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const hold = async route => {
+    if (route.request().method() === 'GET') {
+      await gate;
+      if (fail) return route.fulfill({ status:503, json:{ code:'NOTIFICATION_UNAVAILABLE' } });
+    }
+    return route.continue();
+  };
+  await page.route(url, hold);
+  try {
+    await Promise.all([
+      page.waitForRequest(request => request.url() === url && request.method() === 'GET'),
+      save(),
+    ]);
+    await text(panel(page), 'Refreshing saved notification settings…').waitFor();
+    assert.ok(await trigger.isDisabled());
+    assert.ok(await trigger.evaluate(el => document.activeElement === el));
+    // Keyboard activation still fires click events on aria-disabled buttons.
+    await page.keyboard.press('Enter');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+  } finally {
+    release();
+    await page.unroute(url, hold);
+  }
+  if (fail) {
+    await panel(page).getByText('Your changes were saved, but', {exact:false}).waitFor();
+    assert.equal(await trigger.count(), 0);
+    await button(panel(page), 'Retry providers').click();
+  }
+}
+
 async function configure(page) {
   const settings = panel(page);
   phase = 'empty bell, settings link and keyboard dismissal';
@@ -127,9 +162,15 @@ async function configure(page) {
   await label(inbox, 'PCP upgraded').check();
   await inbox.getByText('When the PCP server starts a newer version.', {exact:false}).waitFor();
   assert.ok(!await label(inbox, 'Plugin update available').isChecked());
-  await button(inbox, 'Save inbox settings').click();
+  phase = 'keyboard reopen during a delayed inbox refresh';
+  await saveDuringSlowRefresh(page, 'Inbox settings', () => button(inbox, 'Save inbox settings').click());
   await text(region(settings, 'In-app inbox'), 'Decision requested · On').waitFor();
   assert.ok(await button(settings, 'Inbox settings').evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Enter');
+  assert.ok(await label(inbox, 'Decision requested').isChecked());
+  assert.ok(await label(inbox, 'PCP upgraded').isChecked());
+  await page.keyboard.press('Escape');
+  await inbox.waitFor({state:'hidden'});
 
   phase = 'independent Bark devices and missing decision subscriptions';
   for (const name of ['Phone', 'Tablet']) {
@@ -154,9 +195,12 @@ async function configure(page) {
   assert.equal(await label(phone, 'Replace Bark device key').inputValue(), '');
   assert.ok(await label(phone, 'PCP upgraded').isChecked());
   await label(phone, 'Decision requested').check();
-  await button(phone, 'Save device').click();
-  await text(phone, 'Bark device saved.').waitFor();
-  await button(phone, 'Close Bark device settings').click();
+  phase = 'closing a Bark device while subscriptions refresh';
+  await saveDuringSlowRefresh(page, 'Edit Phone', async () => {
+    await button(phone, 'Save device').click();
+    await text(phone, 'Bark device saved.').waitFor();
+    await button(phone, 'Close Bark device settings').click();
+  });
   await text(bark, 'Decision requested · On').waitFor();
   await text(bark, 'Decision requested · Off').waitFor();
 
@@ -170,7 +214,8 @@ async function configure(page) {
   await label(email, 'Sender email').fill('sender@example.test');
   await label(email, 'Task renamed').check();
   await label(email, 'PCP upgraded').check();
-  await button(email, 'Save email settings').click();
+  phase = 'saved SMTP connection survives failed refresh and retry';
+  await saveDuringSlowRefresh(page, 'Email settings', () => button(email, 'Save email settings').click(), true);
   await region(settings, 'Email (SMTP)').getByText('Verify your account email', {exact:false}).waitFor();
   await button(settings, 'Email settings').click();
   await button(email, 'Send verification code').waitFor();
