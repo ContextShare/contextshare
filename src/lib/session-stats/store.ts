@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, count, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../db';
-import { decisionWaits } from '../approval/decision-waits';
+import { decisionWaitsBySession } from '../approval/decision-waits';
 import { accountDevice, type Connection } from '../plugin-auth';
 import { pluginConfigSchema } from '../plugin-contract';
 import { messages, messageSyncKeys, sessions, sessionStats, syncReceipts } from '../schema';
@@ -15,6 +15,13 @@ import { publicEvent, recordedEvent, statsRow } from './rows';
 import { statsEnabled } from './enabled';
 
 const conflict = () => new LifecycleError('STATS_EVENT_CONFLICT');
+
+// Match plugin authentication and the personal report. JSONB containment
+// matches an exact array member, including punctuation in a configured name.
+function membership(group: string) {
+  return sql`(u.is_admin OR (jsonb_typeof(u.groups_json)='array'
+    AND u.groups_json @> ${JSON.stringify([group])}::text::jsonb))`;
+}
 
 async function anchorIds(tx: LifecycleTx, sessionId: string, keys: string[]) {
   const originals = await tx.select({id: messages.id, key: messages.externalMessageId}).from(messages)
@@ -88,6 +95,14 @@ export async function recordSessionStats(instance: Connection, body: StatsUpload
     // Check after reading the bounded body. A preference change during the
     // upload must take effect before any event can be recorded.
     if (!await statsEnabled(instance.ownerUserId, tx)) throw new LifecycleError('STATS_DISABLED');
+    // statsEnabled holds the user's settings row FOR SHARE through commit.
+    // Membership can have changed while the request body was being read.
+    const group = process.env.PCP_OIDC_REQUIRED_GROUP;
+    if (group) {
+      const [current] = await tx.execute(sql`SELECT 1 FROM users u
+        WHERE u.id=${instance.ownerUserId} AND ${membership(group)}`);
+      if (!current) throw new LifecycleError('INSTANCE_CREDENTIAL_REJECTED', 401);
+    }
     const session = await resolveLifecycleSession(tx, instance, {native_id: body.native_id, adapter: 'codex'});
     await verifySessionWriterLock(tx, session.id, body.run_id, writer);
     const [receipt] = await tx.select().from(syncReceipts).where(eq(syncReceipts.sessionId, session.id)).for('share');
@@ -105,11 +120,10 @@ export async function recordSessionStats(instance: Connection, body: StatsUpload
   });
 }
 
-/** One snapshot for permission, anchor validity, and the page itself.
- * Retain the session row even when a permitted page is empty. */
-export async function readSessionStats(actor: UiActor, sessionId: string, after?: string, cookieHash?: string) {
+/** Keep even an empty authorized page distinguishable from missing access. */
+async function eventPage(tx: LifecycleTx, actor: UiActor, sessionId: string, after?: string) {
   const visible = visibleSessionsFilter(actor) ?? sql`true`;
-  const rows = await db.select({allowed: sql<boolean>`(${visible}) IS TRUE`, stat: sessionStats})
+  const rows = await tx.select({allowed: sql<boolean>`(${visible}) IS TRUE`, stat: sessionStats})
     .from(sessions)
     .leftJoin(sessionStats, and(
       eq(sessionStats.sessionId, sessions.id), visible,
@@ -129,9 +143,30 @@ export async function readSessionStats(actor: UiActor, sessionId: string, after?
   if (!rows.length) throw new LifecycleError('NOT_FOUND', 404);
   if (!rows[0].allowed) throw new LifecycleError('FORBIDDEN', 403);
   const events = rows.slice(0, STATS_PAGE_SIZE).flatMap(({stat}) => stat ? [publicEvent(stat)] : []);
-  // Approval history has stricter permissions than the recording. Its own
-  // projection rechecks them and returns timestamp pairs only.
-  const waits = !after && cookieHash ? await decisionWaits(actor, cookieHash, sessionId) : [];
-  return {events, next: rows.length > STATS_PAGE_SIZE ? events[events.length - 1].key : null,
-    ...(waits.length ? {decision_waits: waits} : {})};
+  return {events, next: rows.length > STATS_PAGE_SIZE ? events[events.length - 1].key : null};
+}
+
+/** One snapshot for the current account, visibility, anchors and board waits.
+ * A prior role or session lookup cannot grant access to a later page. */
+export async function readSessionStats(actor: UiActor, sessionId: string, after?: string, cookieHash?: string) {
+  return db.transaction(async tx => {
+    if (!await statsEnabled(actor.userId, tx)) return {events: [], next: null, disabled: true};
+    if (actor.kind === 'user') {
+      if (!cookieHash) throw new LifecycleError('SESSION_EXPIRED', 401);
+      const group = process.env.PCP_OIDC_REQUIRED_GROUP;
+      const [account] = await tx.execute<{permitted: boolean}>(sql`
+        SELECT u.is_admin=${actor.isAdmin} AND ${group ? membership(group) : sql`true`} AS permitted
+        FROM users u JOIN web_sessions w ON w.user_id=u.id
+        WHERE u.id=${actor.userId} AND w.id_hash=${cookieHash} AND w.expires_at>clock_timestamp()
+        FOR SHARE OF w`);
+      if (!account) throw new LifecycleError('SESSION_EXPIRED', 401);
+      if (!account.permitted) throw new LifecycleError('FORBIDDEN', 403);
+    }
+    const page = await eventPage(tx, actor, sessionId, after);
+    // Approval history has stricter permissions than the recording. Return
+    // only timestamp pairs and only alongside the first page.
+    const waits = !after && cookieHash
+      ? (await decisionWaitsBySession(actor, cookieHash, [sessionId], tx)).get(sessionId) : undefined;
+    return waits?.length ? {...page, decision_waits: waits} : page;
+  }, {isolationLevel: 'repeatable read'});
 }

@@ -42,10 +42,16 @@ export function projectHealth(row: Evidence, waiting: boolean, latest?: Verdict)
     : row.stale ? 'stale' : 'unknown';
   const mark = latest && latest.outcome !== 'clear' ? latest : undefined;
   const current = verified && mark?.evidence_hash === evidence_hash ? mark : undefined;
+  // A late round or tool report can change the evidence the reviewer saw
+  // without changing any transcript bytes. Reject stale forms, while keeping
+  // stored owner verdicts independent of telemetry and transient presence.
+  const advisory = row.turn === 'complete' ? declaredOutcome(row.marker) : null;
+  const revision = verified ? createHash('sha256').update(JSON.stringify([
+    evidence_hash, latest?.id ?? null, row.turn, advisory,
+  ])).digest('hex') : null;
   return {
-    session_id, task_completed, activity, verified,
-    revision: verified ? createHash('sha256').update(JSON.stringify([evidence_hash, latest?.id ?? null])).digest('hex') : null,
-    agent: activity === 'turn_complete' ? declaredOutcome(row.marker) : null,
+    session_id, task_completed, activity, verified, revision,
+    agent: activity === 'turn_complete' ? advisory : null,
     owner: current && current.outcome !== 'clear' ? current.outcome : null,
     owner_at: current ? new Date(current.decided_at).toISOString() : null,
     superseded: Boolean(verified && mark && !current),

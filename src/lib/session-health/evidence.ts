@@ -64,10 +64,12 @@ const lineage = sql`
   )
   SELECT bool_or(p.completed) FILTER (WHERE p.depth=1) AS completed, max(p.depth) AS depth,
     max(greatest(v.modified,b.published_at,p.updated_at)) AS changed_at,
+    max(greatest(v.edited,b.published_at,p.updated_at)) AS instructions_at,
     jsonb_agg(jsonb_build_array(p.id,p.completed,v.n,p.revision,b.revision) ORDER BY p.depth) AS parts
   FROM path p
   LEFT JOIN LATERAL (
-    SELECT count(*) AS n,max(created_at) AS modified FROM task_versions
+    SELECT count(*) AS n,max(created_at) AS modified,
+      max(created_at) FILTER (WHERE action<>'task.created') AS edited FROM task_versions
     WHERE task_id=p.id AND (action='task.created' OR action LIKE 'task.resource%' OR action LIKE 'task.project%'
       OR changed_fields_json ?| ARRAY['owner_user_id','parent_id','title','description','completed','completed_at','expected_turns','due_at'])
   ) v ON true
@@ -90,12 +92,17 @@ export async function snapshots(tx: LifecycleTx, actor: Owner, ids: string[], st
       turn.state AS turn,
       CASE WHEN verified.ok AND turn.state='complete' AND turn.final AND tail.role='assistant'
         AND tail.created_at>=coalesce(greatest(t.changed_at,epoch.changed_at),'-infinity'::timestamptz)
+        -- Initial import can create the task after the native reply. A
+        -- provider time can disqualify an older reply after later edits,
+        -- but can never override the server's own evidence cutoff.
+        AND (tail.provider_timestamp IS NULL OR
+          tail.provider_timestamp>=coalesce(greatest(t.instructions_at,epoch.changed_at),'-infinity'::timestamptz))
         AND position('[PCP-OUTCOME' in right(tail.content,64))>0 THEN tail.content END AS marker,
       prior.latest
     FROM owned s
     LEFT JOIN sync_receipts receipt ON receipt.session_id=s.id
     LEFT JOIN session_health_revisions epoch ON epoch.session_id=s.id
-    LEFT JOIN LATERAL (SELECT id,ordinal,role,content,external_message_id,created_at FROM messages
+    LEFT JOIN LATERAL (SELECT id,ordinal,role,content,external_message_id,created_at,provider_timestamp FROM messages
       WHERE session_id=s.id ORDER BY ordinal DESC,id DESC LIMIT 1) tail ON true
     LEFT JOIN LATERAL (${transcript}) actual ON true
     LEFT JOIN LATERAL (${lineage}) t ON true
