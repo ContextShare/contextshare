@@ -90,8 +90,7 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
   return f;
 }
 
-test('only a verified open Approval stamps the original Windows prompt without storing question text', async t => {
-  const f = await fixture(t);
+async function windowsPrompt(f) {
   f.platform = 'win32';
   const dir = join(f.root, 'windows-presence');
   await mkdir(join(dir, 'activity'), { recursive: true });
@@ -101,6 +100,12 @@ test('only a verified open Approval stamps the original Windows prompt without s
   const activity = { run, activity: 'working', windows: { baseUrl: f.state.baseUrl,
     instanceId: f.settings.instance_id, deviceId: f.settings.device_id } };
   await save(path, activity);
+  return { path, stamp, run, activity };
+}
+
+test('only a verified open Approval stamps the original Windows prompt without storing question text', async t => {
+  const f = await fixture(t);
+  const { path, stamp, run, activity } = await windowsPrompt(f);
   let polls = 0;
   await f.run(f.wait, async body => {
     if (body.action === 'create') await assert.rejects(read(stamp), { code: 'ENOENT' });
@@ -246,6 +251,91 @@ test('after losing responses retries use identical request IDs, question digests
     assert.equal(f.calls.filter(c => c.body.action === phase).at(-1).init.body, attempts[0].init.body);
     assert.equal((await f.run(f.retry)).event, 'reconcile');
   }
+});
+
+test('a confirmed wait survives a restart across a due heartbeat and delivers only once', async t => {
+  const f = await fixture(t);
+  const start = f.now;
+  let polls = 0;
+  const result = await f.run(f.wait, body => {
+    if (body.action === 'poll' && ++polls === 1) return response({ item: f.item });
+    if (f.now === start || f.now >= start + 25_000) return;
+    if (body.action === 'heartbeat') return response({}, 503);
+    if (polls === 3) throw new TypeError('fetch failed');
+    return response({}, polls % 2 ? 504 : 502);
+  });
+  assert.equal(result.event, 'decision');
+  assert.equal(result.decision_id, f.decision.id);
+  assert.equal(f.now - start, 25_000); // First open poll, then 21 seconds of downtime.
+  assert.ok(f.actions().filter(a => a === 'heartbeat').length > 4);
+  assert.deepEqual(f.actions().filter(a => !['poll', 'heartbeat'].includes(a)), ['create', 'consume', 'ack']);
+  assert.equal(f.progress.length, 1);
+  assert.equal((await f.run(f.retry)).event, 'reconcile');
+});
+
+test('sustained restart failures exhaust one budget even if a heartbeat succeeds', async t => {
+  const f = await fixture(t);
+  const { stamp } = await windowsPrompt(f);
+  const start = f.now;
+  await assert.rejects(f.run(f.wait, body => body.action === 'poll' ? response({}, 502) : undefined), /POLL_HTTP_502/);
+  assert.ok(f.now - start >= 18_000 && f.now - start <= 25_000);
+  assert.deepEqual(f.actions().filter(a => a !== 'poll'), ['heartbeat', 'create', 'heartbeat']);
+  assert.equal(f.progress.length, 1);
+  assert.equal((await read(stamp)).at, start);
+  assert.equal((await read(f.receipt)).phase, 'waiting');
+  assert.equal((await f.run(f.retry)).event, 'decision');
+  assert.equal(f.actions().filter(a => a === 'create').length, 1);
+
+  const initial = await fixture(t);
+  await assert.rejects(initial.run(initial.wait, () => response({}, 502)), /HEARTBEAT_HTTP_502/);
+  assert.deepEqual(initial.actions(), ['heartbeat', 'heartbeat', 'heartbeat']);
+});
+
+test('recovery stops on changed authority, explicit local fallback or an offline poll', async t => {
+  for (const failure of ['BINDING_CHANGED', 'LOCAL_ACTION_REQUIRED', 'SESSION_LOCK_REQUIRED', 'offline']) {
+    const f = await fixture(t);
+    let polls = 0;
+    const wait = f.run(f.wait, async body => {
+      if (body.action !== 'poll' || ++polls > 4) return;
+      if (polls < 4) return response({}, 502);
+      if (failure === 'offline') return response({ item: { ...f.item, state: 'offline' } });
+      if (failure === 'BINDING_CHANGED') {
+        await save(f.statePath, { ...f.state, runId: randomUUID() });
+        return response({}, 504);
+      }
+      return response({ code: failure }, 503);
+    });
+    if (failure === 'offline') assert.equal((await wait).cause, 'offline');
+    else await assert.rejects(wait, new RegExp(failure));
+    assert.equal(polls, 4);
+    assert.ok(!f.actions().includes('consume'));
+  }
+});
+
+test('recovery cannot outlast the question or accept a heartbeat after the last verified lease', async t => {
+  const f = await fixture(t);
+  const until = f.now + 8_000;
+  f.ask.expires_at = f.item.expires_at = new Date(until).toISOString();
+  await save(f.path, f.ask);
+  await assert.rejects(f.run(f.wait, body => body.action === 'poll' ? response({}, 503) : undefined), /QUESTION_EXPIRED/);
+  assert.equal(f.now, until);
+
+  const late = await fixture(t);
+  const expiry = late.now + 22_000;
+  let beats = 0;
+  await assert.rejects(late.run(late.wait, body => {
+    if (body.action === 'poll') return response({ item: late.item });
+    if (body.action !== 'heartbeat') return;
+    if (++beats === 1) {
+      const result = late.reply(body);
+      result.lease.expires_at = new Date(expiry).toISOString();
+      return response(result);
+    }
+    if (beats === 2) return response({}, 502);
+    late.now = expiry;
+  }), /WRITER_LEASE_EXPIRED/);
+  assert.equal(beats, 3);
+  assert.equal(late.progress.length, 1);
 });
 
 test('a concurrent winner on a rejected revision remains available on the original revision', async t => {
