@@ -22,7 +22,7 @@ function useListing(filter: Filter) {
     const params = new URLSearchParams({
       page: String(filter.page), folder_page: String(filter.folder_page), order: filter.order,
     });
-    if (filter.folder) params.set('session', filter.folder.id);
+    if (filter.folder) params.set('session', filter.folder);
     if (filter.q) params.set('q', filter.q);
     async function load() {
       const response = await fetch('/api/v1/artifacts?' + params, {
@@ -34,6 +34,8 @@ function useListing(filter: Filter) {
       if (!response.ok) throw new Error();
       const data: ArtifactListing = await response.json();
       if (!data.storage || !Array.isArray(data.files) || !Array.isArray(data.folders)) throw new Error();
+      if (filter.folder && (data.selected_folder && data.selected_folder.id !== filter.folder ||
+          data.files.some(file => file.session_id !== data.selected_folder?.id))) throw new Error();
       if (!active) return;
       const next = uiAuthHeaders();
       if (headers.Authorization !== next.Authorization || headers['X-PCP-CSRF'] !== next['X-PCP-CSRF']) {

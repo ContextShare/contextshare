@@ -3,16 +3,15 @@ import { useState } from 'react';
 import { filePageSize, folderPageSize, type ArtifactListing, type ArtifactSort, type AttachmentFile } from '@/lib/artifacts';
 import { bytes, button, control, divider, hover, Pager, panel, selected, subtle } from './display';
 
-type Folder = ArtifactListing['folders'][number];
-export type Filter = {folder: Folder | null; q: string; order: ArtifactSort; page: number; folder_page: number; refresh: number};
+export type Filter = {folder: string | null; q: string; order: ArtifactSort; page: number; folder_page: number; refresh: number};
 type Browse = { data: ArtifactListing; filter: Filter; change: (patch: Partial<Filter>) => void };
 
 export function Folders({data, filter, change}: Browse) {
   const row = 'flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm';
-  const current = filter.folder?.id;
+  const current = data.selected_folder?.id;
   return <nav aria-label="Session folders" className={panel + ' self-start p-2'}>
-    <button type="button" aria-pressed={!current} onClick={() => change({folder: null, page: 1, q: ''})}
-      className={row + ' font-medium ' + (!current ? selected : hover)}>
+    <button type="button" aria-pressed={!filter.folder} onClick={() => change({folder: null, page: 1, q: ''})}
+      className={row + ' font-medium ' + (!filter.folder ? selected : hover)}>
       <FolderTree size={17} aria-hidden />All attachments
       <span className="ml-auto text-xs tabular-nums">{data.references}</span>
     </button>
@@ -23,7 +22,7 @@ export function Folders({data, filter, change}: Browse) {
           const active = current === folder.id;
           const Icon = active ? FolderOpen : Folder;
           return <button key={folder.id} type="button" aria-pressed={active}
-            title={folder.title} onClick={() => change({folder, page: 1, q: ''})}
+            title={folder.title} onClick={() => change({folder: folder.id, page: 1, q: ''})}
             className={row + ' ' + (active ? selected : hover)}>
             <Icon size={16} className="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
             <span className="truncate">{folder.title}</span>
@@ -55,6 +54,7 @@ function SearchFiles({filter, change}: Omit<Browse,'data'>) {
 }
 
 export function Files({ data, filter, change, open, current }: Browse & {open: (file: AttachmentFile) => void; current?: string}) {
+  const unavailable = !!filter.folder && !data.selected_folder;
   return <section aria-label="Session attachments" className={panel + ' self-start'}>
     <div className="space-y-3 p-4">
       <nav className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium" aria-label="Current folder">
@@ -62,12 +62,14 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
           onClick={() => change({folder: null, page: 1, q: ''})}>
           <Paperclip size={15} aria-hidden />Attachments
         </button>
-        {filter.folder && <><span aria-hidden>/</span><span className="break-all">{filter.folder.title}</span></>}
+        {filter.folder && <><span aria-hidden>/</span><span className="break-all">{data.selected_folder?.title ?? 'Folder unavailable'}</span></>}
         <span className={'ml-auto text-xs font-normal ' + subtle}>{data.total} {data.total === 1 ? 'file' : 'files'}</span>
       </nav>
-      <SearchFiles key={filter.q} filter={filter} change={change} />
+      {!unavailable && <SearchFiles key={filter.q} filter={filter} change={change} />}
     </div>
-    {!data.total ? <div className={'border-t px-4 py-12 text-center text-sm ' + divider}>
+    {unavailable ? <p role="status" className={'border-t px-4 py-8 text-center text-sm ' + divider}>
+      This folder is empty or no longer available. Choose another folder or open All attachments.
+    </p> : !data.total ? <div className={'border-t px-4 py-12 text-center text-sm ' + divider}>
       <FolderOpen aria-hidden size={32} className="mx-auto mb-3 text-slate-400" />
       <p className="font-medium">{data.references ? 'No files match this view.' : 'No session attachments yet.'}</p>
       <p className={'mt-2 ' + subtle}>{data.references ? 'Clear the filter or choose a different folder.' :

@@ -8,7 +8,9 @@ a copy. **Open session** takes you to the recording.
 
 The explorer shows 20 references at a time. Session folders page separately.
 You can sort by newest, name or largest first. Use **Refresh files** after
-receiving new media. See [session files](../session-files.md) for the
+receiving new media or renaming a folder. The breadcrumb follows the
+selected session across folder pages. If it becomes inaccessible, the
+title and preview disappear. See [session files](../session-files.md) for the
 separate recording import and export workflow.
 
 ## This device
@@ -23,6 +25,7 @@ without the directory picker.
 The browser lists up to 10,000 names in a folder, 50 per page. Choosing
 a file reads up to 2 MiB of UTF-8 text. Binary content stays closed.
 The file header shows the relative path, size, encoding and line endings.
+Use **Find on page** to search the open text, including across lines.
 The view does not upload files, persist handles or issue OpenSearch
 lookups. The browser can remember its own picker permissions. Switching
 back to **Attachments** closes the local selection.

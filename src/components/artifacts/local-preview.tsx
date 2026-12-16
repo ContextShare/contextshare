@@ -35,10 +35,10 @@ export function TextPreview({document, close}: {document: {file: LocalFile; loca
           <span>{result.endings === 'mixed' ? 'Mixed line endings' : result.endings}</span>
           <span>{new Date(result.lastModified).toLocaleString()}</span>
         </div>
-        <textarea aria-label="File contents" readOnly value={result.text} autoComplete="off" spellCheck={false}
-          className="block min-h-80 w-full resize-y overflow-auto bg-slate-950 p-4 font-mono text-sm leading-6 text-slate-100 focus:outline-sky-500"
-          style={{height:'52vh',tabSize: 2}} wrap="off" />
-        <p className={'p-3 text-xs ' + subtle}>Read-only · Opened on this device</p>
+        <pre aria-label="File contents" role="region" tabIndex={0} dir="ltr" translate="no"
+          className="block min-h-80 w-full resize-y overflow-auto whitespace-pre bg-slate-950 p-4 font-mono text-sm leading-6 text-slate-100 focus:outline-sky-500"
+          style={{height:'52vh',tabSize:2}}>{result.text}</pre>
+        <p className={'p-3 text-xs ' + subtle}>Read-only · Use Find on page to search this file on your device.</p>
       </>}
   </section>;
 }

@@ -7,7 +7,8 @@ const omit = [
 ].join(',');
 const block = 'address,article,aside,blockquote,button,dd,div,dt,figcaption,footer,h1,h2,h3,h4,h5,h6,header,li,main,p,pre,section,summary,td,th';
 const maxMatches = 2000;
-const maxCharacters = 2_000_000;
+// Allow a 2 MiB local file plus the reader and the current folder page.
+const maxCharacters = 2 * 1024 * 1024 + 128 * 1024;
 
 export function findPattern(query: string) {
   const words = query.trim().split(/\s+/u).filter(Boolean);
