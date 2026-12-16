@@ -20,13 +20,16 @@ export type StorageMap = {
   capacity_bytes: number | null;
 };
 
+type ArtifactFolder = {id: string; title: string; count: number};
+
 export type ArtifactListing = {
   storage: StorageMap;
   references: number;
   objects: number;
   sessions: number;
   bytes: number;
-  folders: Array<{id: string; title: string; count: number}>;
+  folders: ArtifactFolder[];
+  selected_folder: ArtifactFolder | null;
   folder_total: number;
   folder_page: number;
   total: number;

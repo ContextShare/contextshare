@@ -1,12 +1,11 @@
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
+import { artifactAccessCurrent } from '@/lib/artifact-access';
 import { storageMap } from '@/lib/artifact-storage';
 import { artifactSorts, filePageSize, folderPageSize, type ArtifactListing } from '@/lib/artifacts';
-import { componentAvailable } from '@/lib/component-settings';
 import { db } from '@/lib/db';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { authenticateUi, type UiActor } from '@/lib/ui-auth';
-import { SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,21 +26,6 @@ function parse(query: URLSearchParams) {
       (session !== null && (!session.length || session.length > 256 || /[\x00-\x1f]/.test(session))) ||
       q.length > 160 || /[\x00-\x1f]/.test(q)) return;
   return { order, page: Number(page), folder: Number(folder), session, q: q.trim() };
-}
-
-async function allowed(actor: UiActor, request: NextRequest) {
-  if (!componentAvailable('contextartifacts')) return false;
-  if (actor.kind === 'break_glass') return true;
-  const cookie = request.cookies.get(SESSION_COOKIE)?.value;
-  if (!cookie) return false;
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
-  const [row] = await db.execute(sql`
-    SELECT 1 FROM users u JOIN web_sessions w ON w.user_id=u.id
-    WHERE u.id=${actor.userId} AND w.id_hash=${sha256Hex(cookie)} AND w.expires_at>clock_timestamp()
-      AND u.is_admin=${actor.isAdmin}
-      AND u.component_preferences->'contextartifacts' IS DISTINCT FROM 'false'::jsonb
-      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`}`);
-  return !!row;
 }
 
 // Treat the database as the entire catalogue. There is no path parameter,
@@ -83,6 +67,8 @@ async function list(actor: UiActor, query: NonNullable<ReturnType<typeof parse>>
       'references', files, 'objects', objects, 'sessions', sessions, 'bytes', bytes,
       'total', total, 'page', page, 'limit', ${filePageSize}::int,
       'folder_total', sessions, 'folder_page', folder_page,
+      'selected_folder', (SELECT jsonb_build_object('id',id,'title',title,'count',count)
+        FROM folders WHERE id=${query.session}::text),
       'folders', coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'title',title,'count',count)
          ORDER BY latest DESC,id) FROM folder_page),'[]'),
       'files', coalesce((SELECT jsonb_agg(f ORDER BY ${order}) FROM file_page f),'[]')
@@ -95,13 +81,14 @@ export async function GET(request: NextRequest) {
     const auth = await authenticateUi(request);
     if ('error' in auth) return reply({code: auth.code}, auth.status);
     const forbidden = () => reply({code: 'ARTIFACTS_DISABLED'}, 403);
-    if (!await allowed(auth.actor, request)) return forbidden();
+    if (!await artifactAccessCurrent(request, auth.actor, 'explorer')) return forbidden();
     const query = parse(request.nextUrl.searchParams);
     if (!query) return reply({code: 'INVALID_FILTER'}, 400);
-    const [listing, storage] = await Promise.all([
-      list(auth.actor, query), storageMap(auth.actor.kind === 'user' && auth.actor.isAdmin),
-    ]);
-    if (!await allowed(auth.actor, request)) return forbidden();
+    // Take the catalogue snapshot after the storage probe so a session
+    // unlinked or archived during filesystem I/O cannot leave a stale title.
+    const storage = await storageMap(auth.actor.kind === 'user' && auth.actor.isAdmin);
+    const listing = await list(auth.actor, query);
+    if (!await artifactAccessCurrent(request, auth.actor, 'explorer', listing.selected_folder?.id)) return forbidden();
     return reply({...listing, storage});
   } catch {
     return reply({code: 'ARTIFACTS_UNAVAILABLE'}, 503);
