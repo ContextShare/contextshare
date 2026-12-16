@@ -50,7 +50,7 @@ Break ties by oldest request, then stable ID. Show missing or invalid estimates
 in a visible **Unscored** group; do not invent confidence. The agent's estimate
 is not a measured probability of success. Show impact and urgency separately.
 
-**Approve all with default options** previews each eligible question and the
+**Approve all recommended** previews each eligible question and the
 agent's recommendation in the current filtered inbox, including the count,
 scope and exclusions. Confirm once against that exact list of IDs and revisions.
 Exclude newly arrived, changed, expired, already handled, clarification-pending,
@@ -102,11 +102,21 @@ If the session has no messages yet, the page says so. Links stop working
 when you lose access.
 
 Review the question, evidence, impact and estimates. No choice is selected
-until you pick it. To review several recommendations, filter the queue to
-100 items or fewer, choose **Review defaults**, inspect the eligible and
-excluded questions, then confirm the listed choices. A newer question stays
-open. Each skipped item has a reason. If the preview expires, start a new
-review. No action grants approval for future questions.
+until you pick it. To accept the agent's choices together, check the filtered
+scope and eligible count above the inbox. **Approve all recommended** opens
+a preview, even for a single recommendation or from a phone's question view.
+The scope covers the filtered inbox, including questions beyond the one in
+view. Inspect the recommendations and exclusions, then confirm the listed
+choices or cancel without sending any decisions.
+
+Only open questions with a valid recommendation and normal impact qualify.
+Review destructive or security-sensitive choices individually. Choose your
+own option when there is no recommendation. Offline agents, pending
+clarifications and questions already answered are excluded. A preview can
+include up to 100 eligible questions. Narrow the filters if more qualify.
+Changes, new arrivals and expired questions never receive a decision from
+an earlier preview. Each skipped item has a reason. If the preview expires,
+start a new review. No action grants approval for future questions.
 The preview opens at the summary. When titles repeat, use the question
 IDs in the preview and results to distinguish them.
 If access is withdrawn, refresh the inbox before reviewing again. The

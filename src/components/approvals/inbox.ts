@@ -38,6 +38,35 @@ export function filterQuestions(items: ApprovalItem[], section: Section, filter:
 }
 
 type Skipped = { id: string; reason: string };
+export const previewLimit = 100;
+
+// Use the server's latest state (including expiry and device availability)
+// for the inbox count. The server checks eligibility on preview and confirm.
+function exclusion({ state, question }: ApprovalItem) {
+  if (state !== 'open') return labels[state];
+  if (question.impact !== 'normal') return 'Individual review required';
+  if (!question.recommended_id || !question.options.some(option => option.id === question.recommended_id)) {
+    return 'No recommendation';
+  }
+  return null;
+}
+
+export function planReview(rows: ApprovalItem[]) {
+  const candidates: ApprovalItem[] = [];
+  const excluded: Skipped[] = [];
+  for (const row of rows) {
+    const reason = exclusion(row);
+    if (reason) excluded.push({ id: row.id, reason });
+    else candidates.push(row);
+  }
+  // Keep the entire filtered scope visible even when ineligible rows alone
+  // would push the request over the limit. Never truncate the candidates.
+  const requested = !candidates.length || candidates.length > previewLimit ? []
+    : rows.length <= previewLimit ? rows : candidates;
+  return { rows, candidates, excluded, requested };
+}
+export type ReviewPlan = ReturnType<typeof planReview>;
+
 export type Review = {
   preview_id: string;
   expires_at: string;
@@ -57,16 +86,24 @@ export function reviewVisible(rows: ApprovalItem[], current: ApprovalItem[]) {
 // A preview must describe the exact questions on screen before the user can confirm it.
 export function checkReview(items: ApprovalItem[], review: Review) {
   const rows = new Map(items.map(item => [item.id, item]));
-  if (!review.preview_id || !Number.isFinite(Date.parse(review.expires_at))
+  if (rows.size !== items.length || !review.preview_id || !Number.isFinite(Date.parse(review.expires_at))
     || !Array.isArray(review.eligible) || !Array.isArray(review.skipped)) return false;
   for (const { id, revision, choice_id } of review.eligible) {
     const item = rows.get(id);
-    if (!item || item.revision !== revision || item.state !== 'open' || item.question.impact !== 'normal'
-      || item.question.recommended_id !== choice_id || !item.question.options.some(o => o.id === choice_id)) return false;
+    if (!item || item.revision !== revision || exclusion(item) || item.question.recommended_id !== choice_id) return false;
     rows.delete(id);
   }
   for (const skip of review.skipped) if (!rows.delete(skip.id)) return false;
   return rows.size === 0;
+}
+
+// Add only exclusions to the server response. The eligible list, its order
+// and the bound preview ID must survive unchanged through confirmation.
+export function completeReview(plan: ReviewPlan, review: Review): Review | null {
+  if (!plan.requested.length || !checkReview(plan.requested, review)) return null;
+  if (plan.rows.length <= previewLimit) return review;
+  const combined = { ...review, skipped: [...review.skipped, ...plan.excluded] };
+  return checkReview(plan.rows, combined) ? combined : null;
 }
 
 export function formatTime(iso: string) {

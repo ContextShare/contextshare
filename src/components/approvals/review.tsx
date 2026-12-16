@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ListChecks } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import type { ApprovalItem } from '@/lib/approval/contract';
-import { formatTime, type BatchResult, type Review } from './inbox';
+import { formatTime, previewLimit, type BatchResult, type Review, type ReviewPlan } from './inbox';
 import { LatestMessageLink, primary, quiet, secondary } from './controls';
 
 export type Preview = {
@@ -17,6 +17,37 @@ type Props = {
   close: () => void;
   confirm: () => void;
 };
+
+export function RecommendationAction({ plan, scope, busy, open }: {
+  plan: ReviewPlan;
+  scope: string;
+  busy: boolean;
+  open: () => void;
+}) {
+  const description = useId();
+  const reasons = new Map<string, number>();
+  for (const { reason } of plan.excluded) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  return <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between">
+    <div id={description} className="min-w-0 space-y-1 text-sm [overflow-wrap:anywhere]">
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <strong className="tabular-nums">{plan.candidates.length} of {plan.rows.length} eligible</strong>
+        <span className={quiet}>Inbox · {scope}</span>
+      </p>
+      {!!reasons.size && <p className={`text-xs ${quiet}`}>
+        {Array.from(reasons, ([reason, count]) => `${reason} (${count})`).join(' · ')}
+      </p>}
+      {plan.candidates.length > previewLimit
+        ? <p className="text-xs text-amber-800 dark:text-amber-300">
+            Narrow the inbox filters to {previewLimit} eligible questions or fewer.
+          </p>
+        : !!plan.requested.length && <p className={`text-xs ${quiet}`}>Review the recommended choices before confirming.</p>}
+    </div>
+    <button type="button" className={`${primary} min-h-11 w-full sm:w-auto sm:shrink-0`}
+      aria-haspopup="dialog" aria-describedby={description} disabled={busy || !plan.requested.length} onClick={open}>
+      <ListChecks size={17} aria-hidden="true" /> Approve all recommended
+    </button>
+  </div>;
+}
 
 // Preserve one entry per outcome, but only show details from a visible row.
 function Outcome({ row, reason }: { row?: ApprovalItem; reason?: string }) {
@@ -37,7 +68,7 @@ function Exclusions({ skipped, rows }: { skipped: Review['skipped']; rows: Appro
   </ul>;
 }
 
-export function ReviewDefaults({ preview, busy, close, confirm }: Props) {
+export function ReviewRecommendations({ preview, busy, close, confirm }: Props) {
   const { rows, scope, review: { eligible, skipped, expires_at } } = preview;
   const [expired, setExpired] = useState(Date.now() >= Date.parse(expires_at));
   useEffect(() => {
@@ -45,7 +76,7 @@ export function ReviewDefaults({ preview, busy, close, confirm }: Props) {
     return () => window.clearTimeout(timer);
   }, [expires_at]);
   return (
-    <Modal title="Review defaults" onClose={close} icon={<ListChecks size={18} />} widthClass="max-w-2xl">
+    <Modal title="Review recommendations" onClose={close} icon={<ListChecks size={18} aria-hidden="true" />} widthClass="max-w-2xl">
       <div className="space-y-4 p-5 text-sm [overflow-wrap:anywhere]">
         <div>
           <p data-autofocus tabIndex={-1} className="font-semibold">{eligible.length} eligible · {skipped.length} excluded</p>
@@ -74,12 +105,12 @@ export function ReviewDefaults({ preview, busy, close, confirm }: Props) {
           <Exclusions skipped={skipped} rows={rows} />
         </div>}
         {expired
-          ? <p role="alert" className="text-amber-800 dark:text-amber-300">Confirmation unavailable. This Approval preview expired. Review defaults again.</p>
+          ? <p role="alert" className="text-amber-800 dark:text-amber-300">Confirmation unavailable. This Approval preview expired. Choose Approve all recommended again.</p>
           : <p className={`text-xs ${quiet}`}>Review expires {formatTime(expires_at)}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <button className={secondary} disabled={busy} onClick={close}>Cancel</button>
-          <button className={primary} disabled={busy || !eligible.length || expired} onClick={confirm}>
-            Confirm {eligible.length} {eligible.length === 1 ? 'default' : 'defaults'}
+          <button type="button" className={secondary} disabled={busy} onClick={close}>Cancel</button>
+          <button type="button" className={primary} disabled={busy || !eligible.length || expired} onClick={confirm}>
+            Confirm {eligible.length} {eligible.length === 1 ? 'recommendation' : 'recommendations'}
           </button>
         </div>
       </div>

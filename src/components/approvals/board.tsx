@@ -3,11 +3,11 @@
 import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronRight, Inbox, ListChecks, RefreshCw, Search, X } from 'lucide-react';
 import type { ApprovalItem } from '@/lib/approval/contract';
-import { filterQuestions, filters, formatTime, sectionFor, unsupportedWait, type Filter, type Section } from './inbox';
+import { filterQuestions, filters, formatTime, planReview, sectionFor, unsupportedWait, type Filter, type Section } from './inbox';
 import { useApprovals } from './use-approvals';
 import { input, LatestMessageLink, link, quiet, secondary, Status, Uncertainty } from './controls';
 import { QuestionDetail } from './question';
-import { ReviewDefaults, ReviewResults } from './review';
+import { RecommendationAction, ReviewRecommendations, ReviewResults } from './review';
 
 function Queue({ items, current, section, choose }: {
   items: ApprovalItem[]; current: string; section: Section; choose: (id: string) => void;
@@ -33,6 +33,7 @@ function Queue({ items, current, section, choose }: {
           <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs empty:hidden">
             {question.urgency === 'urgent' && <span className="font-medium text-rose-700 dark:text-rose-300">Urgent</span>}
             {question.impact !== 'normal' && <span className="font-medium text-amber-800 dark:text-amber-300">Individual review</span>}
+            {state === 'open' && !question.recommended_id && <span className={quiet}>No recommendation</span>}
           </span>
         </button>
         <div className={`flex flex-wrap items-center justify-between gap-x-2 px-4 pb-1.5 text-xs ${quiet}`}>
@@ -52,6 +53,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
   const [filter, setFilter] = useState<Filter>('all');
   const detail = useRef<HTMLElement>(null);
   const queue = useRef<HTMLElement>(null);
+  const action = useRef<HTMLDivElement>(null);
   const items = board.inbox?.items ?? [];
   const local = items.filter(item => unsupportedWait(item) && Date.parse(item.expires_at) > Date.now());
   const pinned = items.find(item => item.id === id);
@@ -59,6 +61,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
   const active = section === 'inbox';
   const count = items.filter(item => sectionFor(item) === 'inbox').length;
   const visible = filterQuestions(items, section, active ? filter : 'all', query);
+  const plan = active && board.inbox ? planReview(visible) : null;
   const selected = id ? pinned : visible[0];
   const scope = [filters[filter], query.trim() && `Matching “${query.trim()}”`].filter(Boolean).join(' · ');
 
@@ -74,7 +77,10 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
     window.requestAnimationFrame(() => {
       const panel = next ? detail.current : queue.current;
       panel?.focus({ preventScroll: true });
-      panel?.scrollIntoView({ block: 'start' });
+      // Keep the inbox-wide action and its scope in view when the phone
+      // switches between the queue and a selected question.
+      const target = !window.matchMedia('(min-width: 1024px)').matches && action.current ? action.current : panel;
+      target?.scrollIntoView({ block: 'start' });
     });
   }
 
@@ -89,19 +95,16 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Approvals</h1>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={secondary} aria-label="Refresh approvals" title="Refresh approvals"
-            disabled={board.busy || board.refreshing} onClick={() => board.refresh(true)}>
-            <RefreshCw size={16} className={board.refreshing ? 'animate-spin' : ''} />
-            <span className="hidden sm:inline">Refresh</span>
-          </button>
-          {active && board.inbox && <button type="button"
-            className={`${secondary} ${id ? 'hidden lg:inline-flex' : ''}`}
-            disabled={board.busy || !visible.length || visible.length > 100} onClick={() => board.reviewDefaults(visible, scope)}>
-            <ListChecks size={17} /> Review defaults
-          </button>}
-        </div>
+        <button type="button" className={secondary} aria-label="Refresh approvals" title="Refresh approvals"
+          disabled={board.busy || board.refreshing} onClick={() => board.refresh(true)}>
+          <RefreshCw size={16} className={board.refreshing ? 'animate-spin' : ''} />
+          <span className="hidden sm:inline">Refresh</span>
+        </button>
       </header>
+      {plan && <div ref={action} className="scroll-mt-20">
+        <RecommendationAction plan={plan} scope={scope} busy={board.busy}
+          open={() => board.reviewRecommendations(plan, scope)} />
+      </div>}
       {(board.error || board.notice) && <div role={board.error ? 'alert' : 'status'}
         className={`sticky top-20 z-10 flex items-center gap-3 rounded-md border px-4 py-3 text-sm shadow-sm [overflow-wrap:anywhere] ${board.error
           ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100'
@@ -137,9 +140,6 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
                 <p className="mt-2 leading-5">Normalized entropy ranges from 0 to 1. Higher scores mean the agent sees a closer call. Incomplete or inconsistent estimates are unscored.</p>
               </details> : 'Recent decisions and closed questions · newest first'}
             </div>
-            {active && visible.length > 100 && <p className="text-xs text-amber-800 dark:text-amber-300">
-              Filter down to 100 questions or fewer to review defaults together.
-            </p>}
             {active && !!local.length && <button type="button" className="flex w-full items-center justify-between rounded-md bg-amber-50 p-2 text-left text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"
               onClick={() => { setQuery(''); setFilter('all'); navigate(local[0].id); }}>
               <span>Local action required ({local.length}) · History</span>
@@ -172,7 +172,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
           </div>}
         </section>
       </div>}
-      {board.preview && <ReviewDefaults preview={board.preview} busy={board.busy} close={board.close} confirm={board.confirm} />}
+      {board.preview && <ReviewRecommendations preview={board.preview} busy={board.busy} close={board.close} confirm={board.confirm} />}
       {board.result && <ReviewResults result={board.result} rows={items} close={board.close} />}
     </div>
   );

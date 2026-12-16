@@ -3,7 +3,7 @@ import type { ApprovalItem, HumanRequest } from '@/lib/approval/contract';
 import { BREAK_GLASS_STORAGE_KEY, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { checkReview, reviewVisible, type BatchResult, type ResponseAction, type Review } from './inbox';
+import { completeReview, reviewVisible, type BatchResult, type ResponseAction, type Review, type ReviewPlan } from './inbox';
 import type { Preview } from './review';
 
 type Inbox = {
@@ -22,6 +22,7 @@ const guidance = new Map([
   ['ALREADY_HANDLED', 'Someone already responded. Check the latest decision and status.'],
   ['CANNOT_CLARIFY', 'The agent cannot accept another clarification for this question.'],
   ['WAIT_EXPIRED', 'The question or agent connection expired. Check the latest status.'],
+  ['PREVIEW_REQUIRED', 'The preview changed or expired. Choose Approve all recommended again.'],
   ['OWNER_SIGN_IN_REQUIRED', 'Sign in as the owner of the questions to review them.'],
 ]);
 
@@ -47,7 +48,7 @@ export function useApprovals() {
     const current = () => pending.current?.controller === controller;
     const timer = window.setTimeout(() => controller.abort(), 15000);
     const consequence = !action ? 'Unable to refresh questions'
-      : action.action === 'preview' ? 'Unable to preview defaults' : 'Unable to verify the response';
+      : action.action === 'preview' ? 'Unable to preview recommendations' : 'Unable to verify the response';
     const moduleProcess = `Approval / ${action?.action ?? 'inbox'}`;
     const reject = action ? setError : setReadError;
     if (action || revalidate) setBusy(true);
@@ -154,15 +155,18 @@ export function useApprovals() {
     await refresh(false, true);
   }
 
-  async function reviewDefaults(rows: ApprovalItem[], scope: string) {
-    const review = await request<Review>({ action: 'preview', items: rows.map(({ id, revision }) => ({ id, revision })) });
+  async function reviewRecommendations(plan: ReviewPlan, scope: string) {
+    const { rows, requested } = plan;
+    if (!requested.length) return;
+    const reply = await request<Review>({ action: 'preview', items: requested.map(({ id, revision }) => ({ id, revision })) });
     // A skip may indicate lost access. Hide cached details while the inbox
     // is rechecked, without inferring authority from the human-readable reason.
-    if (review?.skipped?.length) setInbox(null);
+    if (reply?.skipped?.length || requested.length !== rows.length) setInbox(null);
     const current = await refresh(false, true);
-    if (!review || !current) return;
-    if (!reviewVisible(rows, current.items) || !checkReview(rows, review)) {
-      setError('Unable to confirm defaults. The Approval preview no longer matches the inbox. Review defaults again.');
+    if (!reply || !current) return;
+    const review = completeReview(plan, reply);
+    if (!review || !reviewVisible(rows, current.items)) {
+      setError('Unable to confirm recommendations. The Approval preview no longer matches the inbox. Choose Approve all recommended again.');
       return;
     }
     setPreview({ rows, review, scope });
@@ -181,7 +185,7 @@ export function useApprovals() {
   }
 
   return {
-    inbox, busy, refreshing, error: readError || error, notice, preview, result, refresh, respond, reviewDefaults, confirm,
+    inbox, busy, refreshing, error: readError || error, notice, preview, result, refresh, respond, reviewRecommendations, confirm,
     dismiss: () => { setNotice(''); setError(''); },
     close: () => { if (!busy) { setPreview(null); setResult(null); } },
   };

@@ -50,7 +50,7 @@ export async function review(tx: Tx, actor: UiActor, b: HumanRequest) {
     const [preview] = await tx.execute(sql`DELETE FROM approval_previews
       WHERE id=${b.preview_id} AND owner_id=${owner} AND selection_hash=${digest(b.items)}
         AND expires_at>clock_timestamp() RETURNING id`);
-    if (!preview) throw new ApprovalError('PREVIEW_REQUIRED', 409, 'Preview changed or expired. Review the defaults again.');
+    if (!preview) throw new ApprovalError('PREVIEW_REQUIRED', 409, 'The approval preview changed or expired. Choose Approve all recommended again.');
     const accepted: string[] = [];
     const skipped: Skip[] = [];
     // A common order prevents competing selections from locking questions in reverse.
