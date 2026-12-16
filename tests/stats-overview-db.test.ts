@@ -13,6 +13,8 @@ const enabled = !!url && /test/i.test(url.pathname) && (
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const epoch = Date.UTC(2020, 0, 1);
 const unknown = {input: null, output: null, cached: null, reasoning: null, total: null};
+const noGaps = {missing_total: 0, total_without_pair: 0, input_without_output: 0,
+  output_without_input: 0, cached_without_input: 0, reasoning_without_output: 0};
 type Browser = {id: string; sessionValue: string};
 type Event = {
   kind: 'round' | 'message' | 'tool' | 'model';
@@ -103,7 +105,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     }
     expect(await read(user)).toMatchObject({days: 30, page: 1, limit: 10, total: 0, has_more: false,
       sort: 'recent', order: 'desc', sessions: [], actions: [], trend: {projects: []},
-      summary: {timed_ms: null, wait_ms: null, usage: unknown, coverage: {timed: 0, total: 0}}});
+      summary: {timed_ms: null, wait_ms: null, usage: unknown, partial: noGaps, coverage: {timed: 0, total: 0}}});
     await raw`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id=${user.id}`;
     expect(await read(user)).toEqual({disabled: true});
     await raw`UPDATE users SET component_preferences='{}' WHERE id=${user.id}`;
@@ -133,7 +135,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
       expect(overview.sessions).toEqual([{
         id: 'blank', title: 'Title blank', project_name: null, last_active: expect.any(String),
         elapsed_ms: null, timed_ms: null, wait_ms: null, unmeasured_ms: null,
-        usage: unknown, tools: null, failures: null, retries: null,
+        usage: unknown, partial: noGaps, tools: null, failures: null, retries: null,
       }]);
       expect(overview.actions).toEqual([]);
     }
@@ -205,6 +207,39 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     expect(JSON.stringify(overview)).not.toContain('Old name');
   });
 
+  it('reports partial counters per event even when totals reconcile and sessions report every field', async () => {
+    const user = await account('partial');
+    await session(user, 'mixed-subsets', [
+      {kind: 'message', input: 10, output: 10},
+      {kind: 'model', cached: 95},
+      {kind: 'model', reasoning: 60},
+    ]);
+    const one = await load(user);
+    expect(one.summary.coverage).toMatchObject({input: 1, output: 1, cached: 1, reasoning: 1, total: 1});
+    expect(one.summary.usage).toEqual({input: 10, output: 10, total: 20, cached: 95, reasoning: 60});
+    const subsetGaps = {...noGaps, missing_total: 2, cached_without_input: 1, reasoning_without_output: 1};
+    expect(one.summary.partial).toEqual(subsetGaps);
+    expect(one.sessions[0].partial).toEqual(subsetGaps);
+
+    await session(user, 'unpaired', [
+      {kind: 'model', input: 3}, {kind: 'model', output: 0}, {kind: 'model', total: 3},
+      {kind: 'tool', tool: 'other', start: 1, end: 3},
+    ]);
+    await raw`INSERT INTO sessions(id,title,owner_user_id)
+      SELECT 'filler-' || i, 'Z', ${user.id} FROM generate_series(1,10) AS t(i)`;
+    const first = await load(user, '?sort=title&order=asc');
+    const next = await load(user, '?sort=title&order=asc&page=2');
+    expect(first.sessions.find(s => s.id === 'unpaired')).toMatchObject({
+      usage: {...unknown, input: 3, output: 0, total: 3},
+      partial: {...noGaps, missing_total: 2, input_without_output: 1, output_without_input: 1, total_without_pair: 1},
+    });
+    expect(next.sessions[0].partial).toEqual(noGaps);
+    expect(next.summary.usage).toEqual({input: 13, output: 10, total: 23, cached: 95, reasoning: 60});
+    expect(next.summary.partial).toEqual({...subsetGaps, missing_total: 4, input_without_output: 1,
+      output_without_input: 1, total_without_pair: 1});
+    expect(first.summary).toEqual(next.summary);
+  });
+
   it('unions recorded intervals within a session and lane, excluding turns, while preserving token subsets', async () => {
     const user = await account('clock');
     const agent: Event = {kind: 'tool', tool: 'agent', action: 'agent_wait', start: 0, end: 500};
@@ -227,6 +262,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
       id: 'primary', title: 'Title primary', project_name: null, last_active: expect.any(String),
       elapsed_ms: 1200, timed_ms: 1000, unmeasured_ms: 200, wait_ms: 900,
       tools: 6, retries: 1, failures: 1, usage: {input: 18, output: 3, cached: 7, reasoning: 2, total: 21},
+      partial: noGaps,
     });
     expect(overview.sessions.find(s => s.id === 'concurrent')).toMatchObject({timed_ms: 500, wait_ms: 500, usage: unknown});
     expect(overview.summary).toMatchObject({timed_ms: 1500, wait_ms: 1400,

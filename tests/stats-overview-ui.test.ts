@@ -8,6 +8,8 @@ import { axisStep, linePath, projectLines, sectors, share, sumMeasured, utcDays 
 
 const usage = { total: 100, input: 75, cached: 60, output: 25, reasoning: 10 };
 const missing = { total: null, input: null, cached: null, output: null, reasoning: null };
+const noGaps = { missing_total: 0, total_without_pair: 0, input_without_output: 0,
+  output_without_input: 0, cached_without_input: 0, reasoning_without_output: 0 };
 
 function sample(): StatsOverview {
   return {
@@ -15,9 +17,11 @@ function sample(): StatsOverview {
     sessions: [{
       id: 'session/example', title: 'A <draft>', project_name: 'Example project', last_active: '2026-01-01T10:00:00Z',
       elapsed_ms: 250, timed_ms: 200, wait_ms: null, unmeasured_ms: 50, tools: 1, failures: 0, retries: null, usage: missing,
+      partial: noGaps,
     }],
     summary: {
       usage, timed_ms: 1200, wait_ms: 1000, paired: { count: 1, timed_ms: 1000, wait_ms: 1000 },
+      partial: noGaps,
       coverage: { timed: 2, waiting: 1, total: 1, input: 1, output: 1, cached: 1, reasoning: 1 },
     },
     actions: [
@@ -70,6 +74,24 @@ describe('Stats overview projections', () => {
     }
   });
 
+  it('keeps project labels distinct across measures without exposing project identifiers', () => {
+    const { trend, days } = sample();
+    const dates = utcDays(trend, days);
+    const row = trend.projects[1];
+    trend.projects.push({ ...row, id: 'private-other', days: [] },
+      { ...row, id: 'private-third', name: '<New> (project 1)' },
+      { ...row, id: 'private-fourth', name: 'Unassigned' });
+    const labels = (measure: 'total' | 'input') =>
+      new Map(projectLines(trend, dates, measure).map(line => [line.id, line.name]));
+    const initial = labels('total');
+    expect(new Set(initial.values()).size).toBe(trend.projects.length);
+    expect(initial.get(null)).toBe('Unassigned');
+    expect([...initial.values()].join()).not.toContain('private');
+    trend.projects.reverse();
+    const next = labels('input');
+    for (const [id, name] of initial) expect(next.get(id)).toBe(name);
+  });
+
   it('sends sort and pagination to the server and accepts an enforced last page after a session disappears', () => {
     expect(overviewPath(7, firstPage)).toBe('/api/v1/stats?days=7');
     expect(overviewPath(90, { sort: 'tokens', order: 'asc', page: 3, limit: 25 }))
@@ -99,12 +121,31 @@ describe('Stats overview markup', () => {
     expect(html).toContain('Input · 75 · 75%');
     expect(html.match(/data-slice=/g)).toHaveLength(4);
     expect(html).toContain('Cached input · 60');
+    expect(html).not.toContain('Partial token coverage');
     expect(html).toContain('aria-label="Inspect token day"');
     expect(html).toContain('aria-sort="descending"');
     expect(html).toContain('href="/dashboard?session=session%2Fexample&amp;stats=1"');
     expect(html).toContain('A &lt;draft&gt;');
     expect(html).toContain('&lt;New&gt;');
     expect(html).not.toContain('private-reference');
+  });
+
+  it('explains missing paired counters even when input plus output equals the recorded total', () => {
+    const data = sample();
+    data.trend.projects = [];
+    data.summary.usage = { input: 10, output: 10, cached: 95, reasoning: 60, total: 20 };
+    data.summary.partial = { ...noGaps, missing_total: 2, cached_without_input: 1, reasoning_without_output: 1 };
+    data.sessions[0].usage = data.summary.usage;
+    data.sessions[0].partial = data.summary.partial;
+    const html = render(data);
+    expect(html).toContain('Input · 10 · 50%');
+    expect(html).toContain('Cached input · 95');
+    expect(html).toContain('Partial token coverage');
+    expect(html).toContain('1 event with cached tokens and no input count');
+    expect(html).toContain('1 event with reasoning tokens and no output count');
+    expect(html).toContain('2 events without a reported or calculable total');
+    expect(html).toContain('1 of 11 sessions · Partial');
+    expect(html).toMatch(/data-metric="tokens"[^]*?>20<[^]*?>Partial</);
   });
 
   it('keeps unmeasured days, token categories and actions distinct from an empty session window', () => {

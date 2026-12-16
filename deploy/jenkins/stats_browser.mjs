@@ -426,6 +426,14 @@ async function pages(page, phone, report, initial) {
   await update(() => limit.selectOption('25'), { limit: 25, has_more: false });
   assert.equal(await button(report, 'Next page').isDisabled(), true);
   await update(() => sort.selectOption('waiting'), { sort: 'waiting', order: 'desc' });
+  const reload = page.waitForResponse(r=>r.url().startsWith(api('stats?')) && r.ok());
+  await button(page,'Refresh stats').click();
+  const refreshed = await (await reload).json();
+  assert.equal(refreshed.sort,'waiting');
+  assert.equal(refreshed.limit,25);
+  await table.waitFor();
+  assert.equal(await limit.inputValue(),'25');
+  assert.equal(await sort.inputValue(),'waiting');
 }
 
 async function personalStats(page, phone, session) {
