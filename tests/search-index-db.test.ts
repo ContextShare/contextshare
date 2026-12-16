@@ -49,6 +49,10 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
       ('linked','Linked session','admin','trusted','test:mine'),
       ('hidden','Private','admin','trusted',NULL),
       ('group','Group','owner','group',NULL)`;
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES ('linked-project','name:linked-project','Linked project','admin')`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('linked-task','Linked task','admin')`;
+    await raw`UPDATE sessions SET project_id='linked-project', task_id='linked-task' WHERE id='linked'`;
     await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
       ('m1','mine',1,'assistant','Private source',now()), ('m2','hidden',1,'user','Other message',now())`;
     const {createWebSession} = await import('../src/lib/web-session');
@@ -72,7 +76,8 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     finally { await root.end(); }
   });
 
-  async function call(route: string, status: number, browser: Browser | null = user, body = {q: 'sample'}) {
+  async function call(route: string, status: number, browser: Browser | null = user,
+    body: {q: string; scope?: string; mode?: string} = {q: 'sample'}) {
     const req = new NextRequest('https://pcp.test/api/v1/search/' + route, {
       method: route === 'status' ? 'GET' : 'POST',
       headers: browser ? {cookie: '__Host-pcp_session=' + browser.sessionValue, 'X-PCP-CSRF': browser.csrfValue} : {},
@@ -156,6 +161,75 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
       }
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // Move the only linked grant atomically while keeping the same number of
+  // visible sessions. Simply comparing before/after cardinality is unsafe.
+  async function moveLink(revoke: boolean) {
+    await raw`UPDATE sessions SET principal=CASE WHEN id=${revoke ? 'hidden' : 'linked'} THEN 'test:mine' END
+      WHERE id IN ('linked','hidden')`;
+  }
+
+  it('drops revoked session totals, names and related catalog data even on count-only requests', async () => {
+    const observed: string[][] = [];
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      observed.push(body.query.bool.filter[0].terms.sid.sort());
+      await moveLink(true);
+      return Response.json({timed_out: false, _shards: {failed: 0},
+        hits: {total: {relation: 'eq', value: 1}, hits: body.size ? [{_id: 'linked'}] : []}});
+    });
+    vi.stubGlobal('fetch', fetch);
+    for (const scope of ['all', 'projects', 'sessions']) {
+      try {
+        const result = await call('search', scope === 'sessions' ? 503 : 200, user, {q: 'linked', scope, mode: 'keyword'});
+        expect(result.counts).toEqual({projects: 0, tasks: 0, sessions: null, all: null});
+        expect(result.categoryErrors).toEqual({sessions: expect.any(String)});
+        expect(result).not.toHaveProperty('results');
+        expect(JSON.stringify(result)).not.toMatch(/Linked|linked-project|linked-task/);
+      } finally { await moveLink(false); }
+    }
+    expect(observed).toEqual(Array.from({length: 3}, () => ['linked','mine']));
+  });
+
+  it('retains authorized Postgres categories on outages and rechecks them after failed index reads', async () => {
+    const query = {q: 'linked', scope: 'all', mode: 'keyword'};
+    vi.stubGlobal('fetch', async () => { throw new Error('private engine'); });
+    const ok = await call('search', 200, user, query);
+    expect(ok).toMatchObject({counts: {projects: 1, tasks: 1, sessions: null, all: null},
+      projects: [{title: 'Linked project'}], tasks: [{title: 'Linked task'}], sessionError: expect.any(String)});
+    expect(JSON.stringify(ok)).not.toContain('private engine');
+    vi.stubGlobal('fetch', async () => {
+      await moveLink(true);
+      throw new Error('private engine');
+    });
+    try {
+      expect(await call('search', 200, user, query)).toMatchObject({
+        counts: {projects: 0, tasks: 0, sessions: null, all: null}, projects: [], tasks: [],
+      });
+    } finally { await moveLink(false); }
+  });
+
+  it('discards a completion and its count if the supporting grant changes during the final aggregation', async () => {
+    const query = {q: 'lin', scope: 'sessions'};
+    let revoke = false;
+    const aggregates: string[][] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (body.size) return Response.json({hits: {hits: [{_id: 'linked'}]}});
+      aggregates.push(body.query.terms.sid.sort());
+      if (revoke) await moveLink(true);
+      return Response.json({timed_out: false, _shards: {failed: 0},
+        aggregations: {matches: {buckets: [{doc_count: 1}]}}});
+    });
+    expect(await call('suggestions', 200, user, query)).toEqual({suggestions: [{text: 'linked', count: 1}]});
+    revoke = true;
+    try {
+      const stale = await call('suggestions', 503, user, query);
+      expect(stale).not.toHaveProperty('suggestions');
+      expect(JSON.stringify(stale)).not.toMatch(/linked/i);
+      expect(aggregates).toEqual([['linked','mine'],['linked','mine']]);
+    } finally { await moveLink(false); }
   });
 
   it('suppresses stale counters or results after revocation while the index is responding', async () => {
