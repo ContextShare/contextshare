@@ -24,6 +24,7 @@ export function contextQuery(args) {
   try {
     parsed = parseArgs({args,allowPositionals:true,options:{
       level:{type:'string'},task:{type:'string'},offset:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
+      versions:{type:'boolean'},revision:{type:'string'},
     }});
   } catch { throw Error('INVALID_CONTEXT_ARGS'); }
   const {positionals,values} = parsed;
@@ -33,28 +34,33 @@ export function contextQuery(args) {
       paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
     throw Error('INVALID_CONTEXT_ARGS');
   }
-  const {level,task,offset} = values;
+  const {level,task,offset,versions,revision} = values;
   const single = (key) => args.filter(arg => arg==='--'+key || arg.startsWith('--'+key+'=')).length<=1;
-  if (positionals.length>4 || !['level','task','offset','search'].every(single) ||
+  const identifier = value => /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) && !['.','..'].includes(value);
+  if (positionals.length>4 || !['level','task','offset','search','versions','revision'].every(single) ||
       (level!==undefined && (!['L1','L2','L3'].includes(level) || source!==undefined || task!==undefined ||
         values.search!==undefined || (level!=='L1' && paths.length))) ||
-      (task!==undefined && (!/^[a-zA-Z0-9_.:-]{1,160}$/.test(task) || ['.','..'].includes(task) ||
-        values.search!==undefined || paths.length)) ||
+      (task!==undefined && (!identifier(task) || values.search!==undefined || paths.length)) ||
+      ((versions || revision!==undefined) && (!task || source!==undefined)) ||
+      (revision!==undefined && (versions || !identifier(revision) || revision==='before:')) ||
       (offset!==undefined && (source!==undefined || values.search!==undefined ||
         !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
       (values.search!==undefined && (!values.search.trim() || source!==undefined))) throw Error('INVALID_CONTEXT_ARGS');
   if (level==='L2' || level==='L3') return {id, path:root+'/tasks?level='+level+(offset!==undefined?'&offset='+offset:'')};
-  if (task && !source) return {id, path:root+'/tasks/'+encodeURIComponent(task)+(offset!==undefined?'?offset='+offset:'')};
+  if (task && !source) {
+    const query = new URLSearchParams();
+    if (versions) query.set('versions','1');
+    if (revision) query.set('revision',revision);
+    if (offset!==undefined) query.set('offset',offset);
+    return {id,path:root+'/tasks/'+encodeURIComponent(task)+(query.size?'?'+query:'')};
+  }
   if (source && (source==='.' || source==='..')) throw Error('INVALID_CONTEXT_ARGS');
   if (values.search) return {id, path:root + '/search?q=' + encodeURIComponent(values.search)};
   if (source) return {id, path:`${root}/sources/${encodeURIComponent(source)}/messages?after=${encodeURIComponent(after)}` +
     (snapshot ? '&snapshot=' + encodeURIComponent(snapshot) : '') + (task ? '&task_id='+encodeURIComponent(task) : '')};
   const query = new URLSearchParams();
   if (level) query.set('level',level);
-  if (values.offset !== undefined) {
-    if (!/^\d+$/.test(values.offset) || !Number.isSafeInteger(Number(values.offset))) throw Error('INVALID_CONTEXT_ARGS');
-    query.set('offset',values.offset);
-  }
+  if (offset!==undefined) query.set('offset',offset);
   for (const file of paths) query.append('path',file);
   return {id, path:root + (query.toString() ? '?' + query : '')};
 }
@@ -91,9 +97,11 @@ export async function readContext(cfg, token, path, request = fetch, validators)
   });
   if (!response.ok) {
     const error = Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
-    if (response.status === 403) {
+    if ([400,403,409].includes(response.status)) {
       const body = await response.json().catch(() => null);
-      if (body?.code === 'CONTEXT_SCOPE_CHANGED') error.code = 'CONTEXT_SCOPE_CHANGED';
+      if (response.status === 403 && body?.code === 'CONTEXT_SCOPE_CHANGED') error.code = body.code;
+      if (response.status === 409 && body?.code === 'CONTEXT_SNAPSHOT_CHANGED') error.code = body.code;
+      if (response.status === 400 && body?.code === 'INVALID_CONTEXT_SNAPSHOT') error.code = body.code;
     }
     throw error;
   }
@@ -110,29 +118,47 @@ function active(cfg, state, id) {
 
 // The lifecycle lock serializes local writers. Settings, enrollment and sync
 // can still change independently while the grant or manifest is in flight.
-async function sameRun(file, expected) {
+async function sameRun(file, expected, writer) {
   const state = await json(file, null);
-  return state?.status === 'active' && binding(state) === expected;
+  return state?.status === 'active' && state.writerRevision === writer && binding(state) === expected;
 }
 
-async function current(cfg, file, expected) {
-  if (!await sameRun(file, expected)) return false;
+async function current(cfg, file, expected, writer) {
+  if (!await sameRun(file, expected, writer)) return false;
   if (!cfg.configFile) return true;
   const latest = await load(cfg.configFile);
   const settings = await json(join(cfg.stateDir, 'settings.json'), null);
-  return latest.baseUrl === cfg.baseUrl && latest.stateDir === cfg.stateDir &&
+  return latest.baseUrl === cfg.baseUrl && latest.stateDir === cfg.stateDir && latest.token === cfg.token &&
     settings?.instance_id === cfg.instanceId && settings.device_id === cfg.deviceId &&
     settings.config?.sync_enabled === true;
 }
 
-function matches(manifest, state) {
-  const source = manifest?.continuation;
-  return manifest?.home_session_id === state.remoteId && manifest.task_id === state.taskId && manifest.enabled !== false &&
-    typeof manifest.revision === 'string' && !!manifest.revision && Array.isArray(manifest.briefs) &&
-    Array.isArray(manifest.sources) && Array.isArray(manifest.siblings) &&
+function boundToHome(result, state) {
+  const source = result?.continuation;
+  return result?.home_session_id === state.remoteId && result.task_id === state.taskId && result.enabled !== false &&
     (!state.resume || (source?.source_id === state.resume.source &&
       (!state.resume.parent || source.parent_id === state.resume.parent))) &&
-    (!source || (typeof source.source_id === 'string' && typeof source.revision === 'string' && !!source.revision));
+    (source == null || (typeof source.source_id === 'string' && !!source.source_id));
+}
+
+function matches(manifest, state) {
+  const source = manifest?.continuation;
+  return boundToHome(manifest, state) &&
+    typeof manifest.revision === 'string' && !!manifest.revision && Array.isArray(manifest.briefs) &&
+    Array.isArray(manifest.sources) && Array.isArray(manifest.siblings) &&
+    (!source || (typeof source.revision === 'string' && !!source.revision));
+}
+
+function queryError(path, error) {
+  if (!path) return;
+  if (path.startsWith(root + '/sources/')) {
+    if (error.code === 'CONTEXT_SNAPSHOT_CHANGED') return Error('CONTEXT_SNAPSHOT_CHANGED');
+    if (error.code === 'INVALID_CONTEXT_SNAPSHOT') return Error('CONTEXT_SNAPSHOT_EXPIRED');
+  }
+  if ([400, 413, 414, 431].includes(error.status)) return error;
+  if (error.status !== 404) return;
+  if (path.startsWith(root + '/tasks?')) return Error('CONTEXT_DISCOVERY_UNAVAILABLE');
+  if (path.startsWith(root + '/sources/') || path.startsWith(root + '/tasks/')) return error;
 }
 
 // Hooks always obtain a fresh grant. Only explicit CLI reads may reuse one to
@@ -144,10 +170,13 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     const state = await json(file, null);
     if (!active(cfg, state, id)) return { enabled: false, reason: 'binding' };
     const expected = binding(state);
-    if (session && binding(session) !== expected) return { enabled: false, reason: 'binding' };
+    const writer = state.writerRevision;
+    if (session && (binding(session) !== expected || session.writerRevision !== writer))
+      return { enabled: false, reason: 'binding' };
+    const stillCurrent = () => current(cfg, file, expected, writer);
     const previous = state.context;
     async function save() {
-      if (!await sameRun(file, expected)) return false;
+      if (!await sameRun(file, expected, writer)) return false;
       await atomic(file, JSON.stringify(state));
       return true;
     }
@@ -161,59 +190,80 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     if (path && state.contextLoss) return { enabled: false, reason: state.contextLoss.reason };
     const revision = await busyRevision(cfg, id, state.runId);
     if (path && revision !== previous?.busyRevision) return { enabled: false, reason: 'busy' };
+    const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
+    const manifestRequest = !path || path === root || path.startsWith(root + '?');
     const reuse = path && validGrant(previous) && previous.binding === expected &&
-      Date.parse(previous.expires_at) > Date.now() + 10000;
-    if (!reuse && previous) {
-      // A failed refresh must not leave a previously issued token usable.
-      state.context = null;
-      if (!await save()) return { enabled: false, reason: 'binding' };
-    }
+      (snapshot || Date.parse(previous.expires_at) > Date.now() + 10000);
+    if (snapshot && !reuse) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
     const seen = !reset && previous?.binding===expected ? previous.seen : undefined;
-    let grant = previous, manifest, data;
+    let grant = reuse ? previous : null, data, invalidQuery;
     try {
-      if (!await current(cfg, file, expected)) return unavailable('binding');
-      if (!reuse) {
-        for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!await stillCurrent()) return unavailable('binding');
+        if (attempt && await busyRevision(cfg, id, state.runId) !== revision) return unavailable('busy');
+        let bound = Boolean(grant);
+        if (!grant) {
+          // A failed refresh must not leave a rejected token usable. A grant
+          // issuance failure is never a reason to issue a second grant.
+          if (state.context) {
+            state.context = null;
+            if (!await save()) return { enabled: false, reason: 'binding' };
+          }
           const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request, 10000);
           if (issued?.enabled === false) return unavailable('disabled');
-          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected, busyRevision: revision };
+          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected, busyRevision: revision, seen };
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
-          if (!await current(cfg, file, expected)) return unavailable('binding');
-          try {
-            manifest = await readContext(cfg, grant.token, root, request,
-              path===root ? undefined : seen ?? {});
-            break;
-          } catch (error) {
-            // A sibling may join or leave between minting and reading. Only
-            // an automatic manifest refresh can start over on a new snapshot.
-            if (path || !notify || attempt || error.status !== 403 || error.code !== 'CONTEXT_SCOPE_CHANGED') throw error;
-            if (!await current(cfg, file, expected)) return unavailable('binding');
-          }
+          bound = Object.hasOwn(issued, 'binding');
+          if (bound && !boundToHome(issued.binding, state)) return unavailable('invalid');
+          if (!await stillCurrent()) return unavailable('binding');
         }
-        if (!matches(manifest, state)) return unavailable('invalid');
-        // Only an automatic delivery can acknowledge content. An on-demand
-        // lookup must never consume the first prompt's Rules or task history.
-        try { grant.seen = path ? seen : bootstrapReceipt(manifest, seen); }
-        catch { return unavailable('invalid'); }
+        try {
+          // Legacy servers do not bind the home task in the grant. A CLI
+          // manifest can verify itself, other reads need a preflight there.
+          if (!bound && !manifestRequest) {
+            const check = await readContext(cfg, grant.token, root, request, seen ?? {});
+            if (!matches(check, state)) return unavailable('invalid');
+            if (!await stillCurrent()) return unavailable('binding');
+            bound = true;
+          }
+          data = await readContext(cfg, grant.token, path || root, request, path ? undefined : seen ?? {});
+        } catch (error) {
+          // Membership can change between issuance and the read. Recheck
+          // local ownership before one retry. Frozen history stays pinned.
+          if (!attempt && (path || notify) && !snapshot &&
+              error.status === 403 && error.code === 'CONTEXT_SCOPE_CHANGED') {
+            grant = null;
+            continue;
+          }
+          invalidQuery = (bound || manifestRequest) && queryError(path, error);
+          if (!invalidQuery) throw error;
+          if (!bound) grant = null;
+        }
+        if (manifestRequest && !invalidQuery) {
+          if (!matches(data, state)) return unavailable('invalid');
+          try {
+            const receipt = bootstrapReceipt(data, path ? undefined : seen);
+            // Only a prompt delivery acknowledges Rules and history.
+            if (!path) grant.seen = receipt;
+          } catch { return unavailable('invalid'); }
+        }
+        break;
       }
-      if (path && (path !== root || !manifest)) {
-        if (!reuse && !await current(cfg, file, expected)) return unavailable('binding');
-        data = await readContext(cfg, grant.token, path, request);
-        if ((path === root || path.startsWith(root + '?')) && !matches(data, state)) return unavailable('invalid');
-      }
-      if (!validGrant(grant) || !await current(cfg, file, expected)) return unavailable('binding');
+      if ((grant && !validGrant(grant)) || !await stillCurrent()) return unavailable('binding');
     } catch (error) {
-      // A bad cursor or a missing source does not revoke an otherwise valid grant.
-      if (path && (reuse || manifest) &&
-        ([400, 413, 414, 431].includes(error.status) || (error.status === 404 && (path.startsWith(root + '/sources/') || path.startsWith(root + '/tasks/'))))) throw error;
       return unavailable(failureReason(error));
     }
-    if (!reuse) {
-      if (notify && manifest.continuation) {
-        const source = manifest.continuation;
+    if (invalidQuery?.message === 'CONTEXT_SNAPSHOT_CHANGED') {
+      // An indexed transcript was edited or deleted. Discard this token so
+      // an explicit new read can start over. Keep the last prompt receipts.
+      state.context = {binding:expected,busyRevision:revision,seen};
+      if (!await save()) return { enabled: false, reason: 'binding' };
+    } else if (grant && grant !== previous) {
+      if (notify && data.continuation) {
+        const source = data.continuation;
         const previousRevision = state.seenRevision ?? state.resume?.revision;
-        manifest.stale = Boolean(previousRevision && source.revision !== previousRevision);
-        manifest.repeatedSyncWarning = source.state !== 'synced' && state.unconfirmedRevision === source.revision;
+        data.stale = Boolean(previousRevision && source.revision !== previousRevision);
+        data.repeatedSyncWarning = source.state !== 'synced' && state.unconfirmedRevision === source.revision;
         state.unconfirmedRevision = source.state === 'synced' ? undefined : source.revision;
         state.seenRevision = source.revision;
       }
@@ -221,10 +271,11 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
       delete state.contextLoss;
       if (!await save()) return { enabled: false, reason: 'binding' };
     }
-    // Recheck after both network reads and the local save. A prompt may
+    // Recheck after network reads and the local save. A prompt may
     // have timed out while this process held the lock.
     if (await busyRevision(cfg, id, state.runId) !== revision) return unavailable('busy');
-    return data ?? manifest;
+    if (invalidQuery) throw invalidQuery;
+    return data;
   });
   return result ?? { enabled: false, reason: 'busy' };
 }

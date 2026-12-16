@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { atomic, call, json, load, locked } from '../codex/lib/instance.mjs';
@@ -7,12 +8,29 @@ import { formatLevelOne } from '../codex/lib/context-format.mjs';
 import { readContext, bootstrapReceipt } from '../codex/lib/context.mjs';
 import { taskTitle } from '../codex/lib/task-title.mjs';
 
+// The shared lock is nonblocking. A successful unchanged L1 also returns
+// undefined, so distinguish contention and avoid silently losing a prompt.
+async function withRunLock(file, automatic, operation) {
+  for (let n=0; n<=8; n++) {
+    if (n) await delay(100);
+    try {
+      const held = await locked(file, async () => ({value:await operation()}));
+      if (held) return held.value;
+    } catch (error) {
+      if (error.code!=='ENOENT' || error.path!==file) throw error;
+    }
+  }
+  if (!automatic) throw Error('CONTEXT_BUSY');
+  return '<pcp_context>PCP is busy with another request. Treat earlier context as stale until the next refresh. Follow current user instructions.</pcp_context>';
+}
+
 // Opt-in context hooks. Native transcript import remains a separate operation.
 export async function taskContext({adapter,id,cwd,parent,title,end=false,path},cfg,request=fetch){
   if(!(adapter==='claude' && /^[\da-f-]{36}$/i.test(id) || adapter==='opencode' && /^ses_[\w-]{5,100}$/.test(id)))throw Error('INVALID_CONTEXT_ID');
   cfg ??= await load();
   const file=join(cfg.stateDir,adapter,`${id}.json`);
-  return locked(file+'.lock',async()=>{
+  const automatic = !end && path===undefined && title===undefined;
+  return withRunLock(file+'.lock',automatic,async()=>{
     const state=await json(file,null) ?? {run_id:randomUUID(),adapter,native_id:id,project_key:await repositoryKey(cwd),parent_native_id:parent};
     const identity={adapter,native_id:id,run_id:state.run_id};
     if(end){
@@ -26,24 +44,55 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path},c
     await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
     state.registered=true;
     await atomic(file,JSON.stringify(state));
-    if(!state.grant || Date.parse(state.grant.expires_at)<Date.now()+5000 || !path){
-      const grant=await call(cfg,'context-grants',identity,request);
-      state.grant=grant.enabled?grant:null;
-      if (!state.grant) delete state.seen;
-      await atomic(file,JSON.stringify(state));
+    const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
+    const reusable = state.grant?.access_token && Date.parse(state.grant.expires_at)>Date.now()+5000;
+    if (snapshot && !reusable) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
+    let result;
+    for (let attempt=0; attempt<2; attempt++) {
+      if (!reusable || !path || attempt) {
+        const grant=await call(cfg,'context-grants',identity,request);
+        state.grant=grant.enabled?grant:null;
+        if (!state.grant) delete state.seen;
+        await atomic(file,JSON.stringify(state));
+      }
+      if (!state.grant) {
+        if (path) throw Error('CONTEXT_NOT_ENABLED');
+        return;
+      }
+      try {
+        result=await readContext(cfg,state.grant.access_token,'/api/v1/agent/context'+(path || ''),request,
+          path===undefined ? (automatic ? state.seen ?? {} : {}) : undefined);
+        break;
+      } catch (error) {
+        // A changed source set invalidates this grant. Reauthorize once,
+        // without replaying a frozen cursor under a different grant.
+        if (error.code==='CONTEXT_SNAPSHOT_CHANGED' || error.code==='INVALID_CONTEXT_SNAPSHOT') {
+          state.grant=null;
+          await atomic(file,JSON.stringify(state));
+          throw Error('CONTEXT_SNAPSHOT_EXPIRED');
+        }
+        if (error.status!==403 || error.code!=='CONTEXT_SCOPE_CHANGED') throw error;
+        state.grant=null;
+        await atomic(file,JSON.stringify(state));
+        if (snapshot) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
+        if (attempt) throw error;
+      }
     }
-    if(!state.grant)return;
-    const result=await readContext(cfg,state.grant.access_token,'/api/v1/agent/context'+(path || ''),request,
-      path===undefined ? state.seen ?? {} : undefined);
     if(path!==undefined)return JSON.stringify(result);
     if(result.level==='L1') {
       const seen=bootstrapReceipt(result,state.seen);
       const output=formatLevelOne('UserPromptSubmit',result,cli,[
-        'Read '+cli+' level L1|L2|L3 [offset], task TASK_ID [offset], or history SOURCE_ID [after] [snapshot] [TASK_ID].',
+        'Run '+cli+' with level L1|L2|L3 [offset], task TASK_ID [offset], versions TASK_ID [offset] or revision TASK_ID REVISION_ID [offset].',
+        'Use current for the full description or before:ID for a previous edit. Continue from next_offset when present.',
+        'Read history SOURCE_ID [after] [snapshot] with --task TASK_ID for a known task. Omit --task for a selected continuation.',
         'L2 lists the parent, siblings and approved bridges. L3 lists the root and shared projects.',
       ]);
-      state.seen=seen;
-      await atomic(file,JSON.stringify(state));
+      // A title command can show the new task, but only the hook acknowledges
+      // the receipt. Other manual reads return above with the receipt intact.
+      if (automatic) {
+        state.seen=seen;
+        await atomic(file,JSON.stringify(state));
+      }
       return output?.hookSpecificOutput.additionalContext;
     }
     const briefs=JSON.stringify(result.briefs).replaceAll('<','\\u003c');

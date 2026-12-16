@@ -11,21 +11,25 @@ export function formatLevelOne(event, manifest, command, commands) {
     'Run '+command+' with these options only when needed.',
     '--level L1 for this task, --level L2 for parent, siblings and approved bridges, --level L3 for the root or a shared project.',
     '--task TASK_ID for an eligible task by ID. Add --offset NEXT_OFFSET to page a list or detail.',
-    'SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] --task TASK_ID for history. Use --search QUERY to find sources.',
+    'With --task TASK_ID, use --versions or --revision REVISION_ID. Use current for the full description or before:ID for a previous edit. Both support --offset NEXT_OFFSET.',
+    'SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] [--task TASK_ID] for history. The task is optional for already linked sources. Use --search QUERY to find sources.',
   ];
   lines.push(...hints);
   if (!manifest.rules_unchanged) {
     const rules = manifest.rules;
-    if (rules?.status==='ready') {
+    // An empty or withdrawn selection must supersede earlier instructions
+    // even when the task description changed in this same refresh.
+    lines.push('Discard earlier PCP Rules for this task. Use only the current selection.');
+    if (rules?.status==='ready' && rules.text?.trim()) {
       const text = 'Published Rules in root-to-task order\n'+escaped(rules.text);
       if (byteLength(text)+byteLength(lines.join('\n'))<=5200) lines.push(text);
       else lines.push('Read the complete published Rules with the L1 command before work that depends on them.');
     } else if (rules?.status==='paths_required') {
       lines.push('Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.');
     } else if (rules?.status==='blocked') {
-      lines.push('Discard earlier project Rules. Check the Rules preview before work that depends on them.');
-    } else if (manifest.unchanged) {
-      lines.push('No active project Rules were returned. Discard any earlier PCP Rules for this task.');
+      lines.push('Check the Rules preview before work that depends on them.');
+    } else {
+      lines.push('No active project Rules were returned.');
     }
   }
   if (!manifest.unchanged) {

@@ -13,9 +13,15 @@ try {
   console.log(JSON.stringify(result));
 }catch(error){
   console.error(error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
-    ? 'Unable to read task context: PCP context CLI / arguments - check the cursor and options. Use --path only with a manifest, once per distinct repository-relative file. Shorten the selection if the request is too large.'
+    ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. Shorten large selections.'
+    : error.message === 'CONTEXT_DISCOVERY_UNAVAILABLE'
+    ? 'This PCP server does not provide L2 or L3 discovery. Run the manifest command without --level to list available sources.'
+    : error.message === 'CONTEXT_SNAPSHOT_CHANGED'
+    ? 'The source history changed. Start a new history read from the first page without a snapshot ID.'
+    : error.message === 'CONTEXT_SNAPSHOT_EXPIRED'
+    ? 'This history snapshot has expired. Start a new history read without a snapshot ID.'
     : error.status===404
-    ? 'Unable to read this source. Check the task or session ID and current permissions.'
+    ? 'Unable to read this source. Check the task, session or revision ID and current permissions.'
     : error.message === 'CONTEXT_TEMPORARY'
     ? 'Unable to read task context: PCP context CLI / refresh - the writer is busy or the service is temporarily unavailable. Retry on the next prompt.'
     : 'Unable to read task context: PCP context CLI / authorization - the current session could not verify access. Refresh on the next prompt.');

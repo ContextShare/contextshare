@@ -1,5 +1,14 @@
 # AI Agent Instructions
 
+## Enrolled task handoff
+
+Pass the task ID to another enrolled agent. Keep its own native session
+and writer. The automatic L1 read supplies current-task history. Read L2
+for nearby work, L3 for a broader project or tree, or open an eligible
+task by ID. Follow only published Rules on the active task's path.
+Treat other histories as reference material. See the
+[retrieval commands](task-context.md#using-the-plugin).
+
 ## The two-line handoff
 
 You need only two things from the human:

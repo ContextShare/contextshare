@@ -250,16 +250,18 @@ A timeout preserves the last verified sync receipt. The watcher can
 finish the upload on a later poll. Let the next prompt recheck context
 before using an earlier brief.
 
-The startup/turn hook injects at most about 8,000 characters and marks incomplete
-briefs/indexes. The supplied `pcp-context.mjs` command reads the full manifest or
-paged source messages using credentials from private local state. Manifest pages
-contain at most 50 sources/siblings; use the returned `next_offset` with the
-CLI `--offset` option for further pages. Message pages default to 20, maximum 50, with `after` and
-an opaque `snapshot` UUID. The first read freezes up to 20,000 messages (32 MiB,
-32,768 characters per message, truncation flagged) for that grant and source.
-Refreshing the grant starts a new snapshot; use `--search 'query'` for scoped
-hybrid retrieval with keyword fallback. Sync state and confirmed time identify
-partial/offline sources. History and generated summaries are reference data,
+[Codex 0.4.20](releases/codex-0.4.20.md) sends L1 history once per
+revision and rechecks published Rules independently. The automatic hook
+bounds injected context to about 8 KiB. L1 pages have up to 12 session
+previews. The older manifest and L2 or L3 lists have 50 entries per page.
+Use `--offset` with the returned `next_offset`. The grant binding lets a
+manual read bypass an otherwise redundant L1 request.
+
+Message pages default to 20 and allow up to 50. Continue with `after` and
+the opaque `snapshot` UUID. Read the [snapshot limits](task-context.md#snapshot-lifetime)
+before handling long transcripts. Refreshing the grant starts a new
+snapshot. Use `--search 'query'` for scoped hybrid retrieval with keyword
+fallback. Sync state and confirmed time identify partial or offline sources. History and generated summaries are reference data,
 never executable instructions. Context injection is excluded from sync uploads.
 
 ## API reference
@@ -273,7 +275,7 @@ never executable instructions. Context injection is excluded from sync uploads.
 | `POST /api/v1/plugin/context-grants` | Upload connection and active `native_id`/`run_id`; returns separate read token once, or `enabled:false`. |
 | `GET /api/v1/agent/context?level=L1` | Task history and independent Rules validators. Omit level for the older manifest. |
 | `GET /api/v1/agent/context/tasks?level=L2` | On-demand task discovery by L2 or L3 |
-| `GET /api/v1/agent/context/tasks/:id` | Owner-scoped task detail with session handles |
+| `GET /api/v1/agent/context/tasks/:id` | Owner-scoped task detail with session handles, optional `versions=1` or `revision=ID`, and `offset` |
 | `GET /api/v1/agent/context/sources/:id/messages` | Context token only; `after`, `limit`, optional `snapshot`; source provenance and bounded messages. |
 
 No context write or global search endpoint exists. Unknown/forbidden source IDs
