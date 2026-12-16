@@ -14,7 +14,7 @@ type Recent = {id: string; title: string; last_active: string};
 type Totals = {
   session_id: string; lane: Lane | null; count: number; timed: number;
   elapsed_ms: number | null; duration_ms: number | null; wait_ms: number | null;
-  tools: number; failures: number; retries: number;
+  tools: number | null; failures: number | null; retries: number | null;
   input: number | null; output: number | null; cached: number | null;
   reasoning: number | null; total: number | null;
 };
@@ -70,7 +70,7 @@ function insight(session: Recent, row?: Totals): SessionInsight {
     id: session.id, title: session.title, last_active: new Date(session.last_active).toISOString(),
     elapsed_ms, timed_ms: row?.duration_ms ?? null, wait_ms: row?.wait_ms ?? null,
     unmeasured_ms: elapsed_ms === null ? null : elapsed_ms - (row?.duration_ms ?? 0),
-    tools: row?.tools ?? 0, failures: row?.failures ?? 0, retries: row?.retries ?? 0,
+    tools: row?.tools ?? null, failures: row?.failures ?? null, retries: row?.retries ?? null,
     usage: {
       input: row?.input ?? null, output: row?.output ?? null, cached: row?.cached ?? null,
       reasoning: row?.reasoning ?? null, total: row?.total ?? null,
@@ -130,9 +130,13 @@ async function aggregate(tx: LifecycleTx, actor: Personal, cookieHash: string, i
         range_agg(span) AS spans,
         range_agg(span) FILTER (WHERE waiting) AS waits,
         count(span) FILTER (WHERE waiting) AS timed_waits,
-        (count(*) FILTER (WHERE kind='tool'))::int AS tools,
-        (count(*) FILTER (WHERE state='failed' AND lane IS NOT NULL))::int AS failures,
-        (count(*) FILTER (WHERE lane='api_retry'))::int AS retries,
+        -- A message, a parent turn or an Approval interval alone tells us
+        -- nothing about tool calls or failed operations. Retry telemetry
+        -- is optional even when the client reports other operations.
+        nullif(count(*) FILTER (WHERE kind='tool'), 0)::int AS tools,
+        CASE WHEN bool_or(kind IN ('model','tool')) THEN
+          (count(*) FILTER (WHERE state='failed' AND kind IN ('model','tool')))::int END AS failures,
+        nullif(count(*) FILTER (WHERE lane='api_retry'), 0)::int AS retries,
         sum(input_tokens)::float8 AS input, sum(output_tokens)::float8 AS output,
         sum(cached_tokens)::float8 AS cached, sum(reasoning_tokens)::float8 AS reasoning,
         sum(total_tokens)::float8 AS total

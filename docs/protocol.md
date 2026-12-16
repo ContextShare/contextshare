@@ -75,7 +75,10 @@ Each session includes `id`, `title`, `last_active`, `elapsed_ms`, `timed_ms`,
 The usage counters are `input`, `output`, `cached`, `reasoning` and `total`.
 Cached and reasoning tokens are subsets. Total is reported or computed
 from a complete input/output pair per event. Missing measurements are
-`null`. Explicit zeroes remain zero.
+`null`. Explicit zeroes remain zero. Tool calls and API retries are counted
+only when the corresponding events exist. An adapter can omit retry
+telemetry while providing tool events. Failures count failed tool and
+model operations, or return `null` if neither kind was recorded.
 
 Elapsed time spans recorded timestamps. Parent turns bound the timeline
 but do not contribute timed actions. Within a session, overlapping measured

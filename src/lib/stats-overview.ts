@@ -10,9 +10,9 @@ export type SessionInsight = {
   timed_ms: number | null;
   unmeasured_ms: number | null;
   wait_ms: number | null;
-  tools: number;
-  failures: number;
-  retries: number;
+  tools: number | null;
+  failures: number | null;
+  retries: number | null;
   usage: Usage;
 };
 
