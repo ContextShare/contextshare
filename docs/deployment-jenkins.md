@@ -94,9 +94,12 @@ image tags after checking their revision labels. It leaves release images intact
 3. Build the production image without runtime credentials in its context.
    The runtime stage copies `drizzle/*.sql` and checks that the migration
    files referenced by `scripts/deploy-init.js` are present before deployment.
-4. On releases, back up the live database, media and adapter configuration
-   and verify a complete isolated restore before any container recreation.
-5. Check storage (`deploy/jenkins/check_storage.sh`), then deploy PostgreSQL
+4. On releases, verify the clean checkout still matches GitHub main.
+   Back up the live database, media and adapter configuration and verify
+   a complete isolated restore before any container recreation.
+5. Verify the tested commit is still current after the restore. A changed
+   checkout, newer push or unavailable remote stops this deployment.
+   Check storage (`deploy/jenkins/check_storage.sh`), then deploy PostgreSQL
    and the app with the existing Compose project and the bind-mounted data
    directory. Require health and database checks before success.
 
