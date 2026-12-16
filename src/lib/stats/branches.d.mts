@@ -6,6 +6,8 @@ export type BranchTask = {
   parent_id?: string | null;
   status?: TaskStatus | null;
   completed?: boolean;
+  /** Recorded rounds. Used only by the compact branch layout. */
+  round_count?: number | null;
 };
 export type BranchReference = {
   from: string;
@@ -30,4 +32,8 @@ export type BranchLayout = {
   counts: Record<TaskStatus | 'total', number>;
 };
 
-export function layoutBranches(tasks: readonly BranchTask[], references?: readonly BranchReference[]): BranchLayout;
+export function layoutBranches(
+  tasks: readonly BranchTask[],
+  references?: readonly BranchReference[],
+  options?: { compact?: boolean },
+): BranchLayout;
