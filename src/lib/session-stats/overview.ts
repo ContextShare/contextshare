@@ -101,6 +101,16 @@ export async function readStatsOverview(actor: Personal, cookieHash: string, day
         CASE WHEN bool_or(kind IN ('model','tool')) THEN
           (count(*) FILTER (WHERE state='failed' AND kind IN ('model','tool')))::int END AS failures,
         nullif(count(*) FILTER (WHERE lane='api_retry'), 0)::int AS retries,
+        -- Check the fields on each event before summing. Events in the
+        -- same session can report different parts of the token breakdown.
+        count(*) FILTER (WHERE total_tokens IS NULL AND
+          coalesce(input_tokens,output_tokens,cached_tokens,reasoning_tokens) IS NOT NULL) AS missing_total,
+        count(*) FILTER (WHERE total_tokens IS NOT NULL AND
+          (input_tokens IS NULL OR output_tokens IS NULL)) AS total_without_pair,
+        count(*) FILTER (WHERE input_tokens IS NOT NULL AND output_tokens IS NULL) AS input_without_output,
+        count(*) FILTER (WHERE output_tokens IS NOT NULL AND input_tokens IS NULL) AS output_without_input,
+        count(*) FILTER (WHERE cached_tokens IS NOT NULL AND input_tokens IS NULL) AS cached_without_input,
+        count(*) FILTER (WHERE reasoning_tokens IS NOT NULL AND output_tokens IS NULL) AS reasoning_without_output,
         sum(input_tokens)::float8 AS input, sum(output_tokens)::float8 AS output,
         sum(cached_tokens)::float8 AS cached, sum(reasoning_tokens)::float8 AS reasoning,
         sum(total_tokens)::float8 AS total
@@ -108,6 +118,8 @@ export async function readStatsOverview(actor: Personal, cookieHash: string, day
       HAVING grouping(lane)=1 OR lane IS NOT NULL
     ), totals AS (
     SELECT session_id, lane, count, timed, tools, failures, retries, input, output, cached, reasoning, total,
+      missing_total, total_without_pair, input_without_output, output_without_input,
+      cached_without_input, reasoning_without_output,
       CASE WHEN latest>earliest OR timed>0 THEN (latest-earliest)::float8 END AS elapsed_ms,
       CASE WHEN timed>0 THEN coalesce(
         (SELECT sum(upper(r)-lower(r))::float8 FROM unnest(spans) AS parts(r)), 0) END AS duration_ms,

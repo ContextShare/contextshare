@@ -10,6 +10,17 @@ const columns: Record<StatsSort, SQL> = {
 const usage = sql`jsonb_build_object('input', input, 'output', output, 'cached', cached,
   'reasoning', reasoning, 'total', total)`;
 
+function partial(aggregate: boolean) {
+  const counter = (column: SQL) => aggregate ? sql`coalesce(sum(${column}),0)` : sql`coalesce(${column},0)`;
+  return sql`jsonb_build_object(
+    'missing_total', ${counter(sql`missing_total`)},
+    'total_without_pair', ${counter(sql`total_without_pair`)},
+    'input_without_output', ${counter(sql`input_without_output`)},
+    'output_without_input', ${counter(sql`output_without_input`)},
+    'cached_without_input', ${counter(sql`cached_without_input`)},
+    'reasoning_without_output', ${counter(sql`reasoning_without_output`)})`;
+}
+
 // Only the requested page crosses the database boundary. The action totals,
 // counters, and sparse calendar series always use the full active cohort.
 export function projectReport(days: StatsOverview['days'], paging: StatsPage) {
@@ -20,7 +31,9 @@ export function projectReport(days: StatsOverview['days'], paging: StatsPage) {
       SELECT c.id, c.title, c.project_name, c.last_active,
         t.elapsed_ms, t.duration_ms AS timed_ms, t.wait_ms,
         t.elapsed_ms-coalesce(t.duration_ms,0) AS unmeasured_ms,
-        t.tools, t.failures, t.retries, t.input, t.output, t.cached, t.reasoning, t.total
+        t.tools, t.failures, t.retries, t.input, t.output, t.cached, t.reasoning, t.total,
+        t.missing_total, t.total_without_pair, t.input_without_output, t.output_without_input,
+        t.cached_without_input, t.reasoning_without_output
       FROM cohort c LEFT JOIN totals t ON c.id=t.session_id AND t.lane IS NULL
     ), bounds AS (
       SELECT count(*)::int AS n,
@@ -34,7 +47,7 @@ export function projectReport(days: StatsOverview['days'], paging: StatsPage) {
         'last_active', to_char(last_active AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'elapsed_ms', elapsed_ms, 'timed_ms', timed_ms, 'wait_ms', wait_ms,
         'unmeasured_ms', unmeasured_ms, 'tools', tools, 'failures', failures, 'retries', retries,
-        'usage', ${usage}
+        'usage', ${usage}, 'partial', ${partial(false)}
       ) AS item FROM ranked CROSS JOIN bounds
       WHERE rank > (page-1)::bigint * ${limit} AND rank <= page::bigint * ${limit}
     ), actions AS (
@@ -43,6 +56,7 @@ export function projectReport(days: StatsOverview['days'], paging: StatsPage) {
     ), summary AS (
       SELECT jsonb_build_object(
         'timed_ms', sum(timed_ms), 'wait_ms', sum(wait_ms),
+        'partial', ${partial(true)},
         'usage', jsonb_build_object('input', sum(input), 'output', sum(output),
           'cached', sum(cached), 'reasoning', sum(reasoning), 'total', sum(total)),
         'coverage', jsonb_build_object('timed', count(timed_ms), 'waiting', count(wait_ms),

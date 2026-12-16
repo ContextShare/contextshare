@@ -1,6 +1,17 @@
 import type { Lane } from '@/lib/stats/activity.mjs';
 import type { Usage } from '@/lib/stats/timeline.mjs';
 
+// Counts of usage events, not tokens or sessions. The same event may
+// contribute to several fields. Zero-valued counters count as reported.
+export type PartialUsage = {
+  missing_total: number;
+  total_without_pair: number;
+  input_without_output: number;
+  output_without_input: number;
+  cached_without_input: number;
+  reasoning_without_output: number;
+};
+
 /** A bounded, private read of existing PCP core records. All durations are milliseconds. */
 export type SessionInsight = {
   id: string;
@@ -15,6 +26,7 @@ export type SessionInsight = {
   failures: number | null;
   retries: number | null;
   usage: Usage;
+  partial: PartialUsage;
 };
 
 export type ActionInsight = {
@@ -36,6 +48,7 @@ export type StatsSummary = {
   timed_ms: number | null;
   wait_ms: number | null;
   usage: Usage;
+  partial: PartialUsage;
   coverage: Record<keyof Usage | 'timed' | 'waiting', number>;
   paired: { timed_ms: number | null; wait_ms: number | null; count: number };
 };
