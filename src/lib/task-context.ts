@@ -7,8 +7,41 @@ import { resumePreview } from './session-continuation';
 import { LifecycleError } from './session-writer-lock';
 import { createId } from './auth';
 import { pluginConfigSchema } from './plugin-contract';
+import { activeTaskBridges } from './task-bridges';
 export const contextHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ContextPolicy = {task_id:string;owner_user_id:string;instance_ids:string[];enabled:boolean;revision:number;launch_key:string|null};
+
+type Relation = 'lineage' | 'continuation' | 'sibling' | 'tree' | 'bridge' | 'direct';
+export const conversationOnly = (source: { relation: Relation }) =>
+  source.relation === 'tree' || source.relation === 'bridge' || source.relation === 'direct';
+// Use the same visibility rule for history snapshots and scoped text search.
+export const conversationTurn = sql`m.role IN ('user','assistant','correction')`;
+
+// Descend only from the reader's sharing boundary. Another explicit policy
+// starts a separate subtree even if its allowlist happens to include us.
+function historyTree(
+  owned: { id: string; parentId: string | null }[], boundaries: ReadonlyMap<string, unknown>,
+  root: string, rootDepth: number,
+) {
+  const children = new Map<string, string[]>();
+  for (const { id, parentId } of owned) {
+    if (!parentId || boundaries.has(id)) continue;
+    const list = children.get(parentId) ?? [];
+    list.push(id);
+    children.set(parentId, list);
+  }
+  const seen = new Set([root]);
+  const queue = [{ id: root, depth: rootDepth }];
+  for (const { id, depth } of queue) {
+    if (depth >= 32) continue;
+    for (const child of children.get(id) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      queue.push({ id: child, depth: depth + 1 });
+    }
+  }
+  return seen;
+}
 
 /** Account devices inherit owned task context unless a nearer policy restricts it. */
 export async function contextScope(instance: Connection, homeId: string, run: string) {
@@ -17,7 +50,8 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   if(!home || home.mode==='locked' || !await authorizeConnectionSession(instance,home,'upload') || !home.taskId) throw new LifecycleError('CONTEXT_NOT_ACCESSIBLE',404);
   const [lease]=await db.select().from(sessionWriterLocks).where(and(eq(sessionWriterLocks.sessionId,homeId),eq(sessionWriterLocks.runId,run),eq(sessionWriterLocks.ownerKey,`plugin:${instance.id}`),sql`${sessionWriterLocks.expiresAt} > clock_timestamp()`));
   if(!lease) throw new LifecycleError('CONTEXT_RUN_EXPIRED',403);
-  const owned=await db.select().from(tasks).where(eq(tasks.ownerUserId,instance.ownerUserId));
+  const owned=await db.select({id:tasks.id,parentId:tasks.parentId,title:tasks.title,completed:tasks.completed})
+    .from(tasks).where(eq(tasks.ownerUserId,instance.ownerUserId));
   const byId=new Map(owned.map(t=>[t.id,t]));
   const lineage: typeof owned=[];const seen=new Set<string>();let current: string|null=home.taskId;
   while(current && !seen.has(current)) {
@@ -54,25 +88,63 @@ export async function contextScope(instance: Connection, homeId: string, run: st
     ? owned.filter(t => t.parentId === task.parentId && t.id !== task.id && !byTask.has(t.id))
     : [];
   siblings.sort((a,b)=>Number(a.completed)-Number(b.completed) || a.id.localeCompare(b.id));
-  const related=[...ancestors,...siblings];
-  const candidates=await db.select({id:sessions.id,task_id:sessions.taskId,title:sessions.title,summary:sessions.contextSummary,updated_at:sessions.updatedAt,
+  // Source discovery is independent of brief and Rules ancestry. A session-
+  // scoped connection keeps only its previously authorized relationships.
+  const readable = new Map<string, Relation>();
+  for (const t of sharedPath) readable.set(t.id, 'lineage');
+  for (const t of siblings) readable.set(t.id, 'sibling');
+  const expanded = shared && accountDevice(instance);
+  if (expanded) {
+    const root = sharedPath[sharedPath.length - 1];
+    const tree = historyTree(owned, byTask, root.id, lineage.length - sharedPath.length + 1);
+    for (const id of tree) if (!readable.has(id)) readable.set(id, 'tree');
+  }
+  // Resolve only links originating on the actual home task. Do not walk the
+  // linked task's tree, follow its outgoing links or inherit its instructions.
+  const bridges = expanded ? await activeTaskBridges(instance.ownerUserId, task.id, instance.id) : [];
+  for (const { sourceTaskId } of bridges) {
+    if (byId.has(sourceTaskId) && !readable.has(sourceTaskId)) readable.set(sourceTaskId, 'bridge');
+  }
+  const lineageIds = ancestors.map(t => t.id);
+  const taskIds = new Set([...readable.keys(), ...lineageIds]);
+  const candidates=await db.select({id:sessions.id,task_id:sessions.taskId,title:sessions.title,
+    summary:sql<string | null>`CASE WHEN ${inArray(sessions.taskId,lineageIds)} THEN left(${sessions.contextSummary},1000) END`,
+    updated_at:sessions.updatedAt,
     state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt}).from(sessions).leftJoin(syncReceipts,eq(syncReceipts.sessionId,sessions.id))
-    .where(and(inArray(sessions.taskId,related.map(t=>t.id)),eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),ne(sessions.sessionClass,'group'))).orderBy(sessions.id);
-  const sharedIds = new Set([...sharedPath,...siblings].map(t => t.id));
-  const sources = candidates.filter(s => s.id === link?.source_id || (s.task_id && sharedIds.has(s.task_id)));
-  const resume=sources.find(s=>s.id===link?.source_id && s.task_id===link?.parent_id);
+    .where(and(sql`${sessions.taskId} IN (SELECT jsonb_array_elements_text(${JSON.stringify([...taskIds])}::text::jsonb))`,
+      eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),ne(sessions.sessionClass,'group'))).orderBy(sessions.id);
+  const sources = candidates.flatMap(s => {
+    const relation: Relation | undefined = link && s.id === link.source_id && s.task_id === link.parent_id
+      ? 'continuation' : s.task_id ? readable.get(s.task_id) : undefined;
+    return relation ? [{ ...s, relation }] : [];
+  });
+  const resume=sources.find(s=>s.relation==='continuation');
   if(!shared && !resume) return null;
-  const scopeHash=contextHash(JSON.stringify([policy?.task_id,policy?.revision,resume?.id,home.taskId,related.map(t=>[t.id,t.parentId]).sort(),sources.map(s=>[s.id,s.task_id])]));
-  return {home,policy,resume,ancestors,siblings,sources,scopeHash,ruleReader:shared ? instance.ownerUserId : null,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
+  const scopeHash=contextHash(JSON.stringify([policy?.task_id,policy?.revision,resume?.id,home.taskId,
+    ancestors.map(t=>[t.id,t.parentId]),siblings.map(t=>t.id).sort(),
+    bridges.map(b=>[b.id,b.sourceTaskId,b.revision]).sort(),sources.map(s=>[s.id,s.task_id,s.relation])]));
+  return {home,policy,resume,ancestors,siblings,sources,readableTasks:readable,scopeHash,ruleReader:shared ? instance.ownerUserId : null,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
 }
 export async function mintContextGrant(instance: Connection, homeId: string, run: string) {
   const scope=await contextScope(instance,homeId,run);
-  if(!scope) return {enabled:false as const};
-  const token='pcpc_'+randomBytes(32).toString('hex');
-  await db.execute(sql`DELETE FROM task_context_grants WHERE expires_at < clock_timestamp() OR (instance_id=${instance.id} AND session_id=${homeId} AND run_id=${run})`);
-  await db.execute(sql`INSERT INTO task_context_grants(token_hash,instance_id,session_id,run_id,policy_task_id,scope_hash,expires_at)
-    VALUES(${contextHash(token)},${instance.id},${homeId},${run},${scope.policy?.task_id ?? null},${scope.scopeHash},${scope.expiresAt.toISOString()}::timestamptz)`);
-  return {enabled:true as const,access_token:token,expires_at:scope.expiresAt};
+  return db.transaction(async tx=>{
+    // Lock in the same order as writer acquisition and transcript append.
+    // A disabled refresh retires the previous grant and its frozen pages too.
+    const [home]=await tx.execute(sql`SELECT 1 FROM sessions WHERE id=${homeId}
+      AND owner_user_id=${instance.ownerUserId} AND NOT archived AND class<>'group' AND mode<>'locked'
+      FOR UPDATE`);
+    if(!home) throw new LifecycleError('CONTEXT_NOT_ACCESSIBLE',404);
+    const [writer]=await tx.execute(sql`SELECT 1 FROM session_writer_locks
+      WHERE session_id=${homeId} AND run_id=${run} AND owner_key=${'plugin:'+instance.id}
+        AND expires_at>clock_timestamp()`);
+    if(!writer) throw new LifecycleError('CONTEXT_RUN_EXPIRED',403);
+    await tx.execute(sql`DELETE FROM task_context_grants WHERE expires_at < clock_timestamp() OR (instance_id=${instance.id} AND session_id=${homeId} AND run_id=${run})`);
+    if(!scope) return {enabled:false as const};
+    const token='pcpc_'+randomBytes(32).toString('hex');
+    await tx.execute(sql`INSERT INTO task_context_grants(token_hash,instance_id,session_id,run_id,policy_task_id,scope_hash,expires_at)
+      VALUES(${contextHash(token)},${instance.id},${homeId},${run},${scope.policy?.task_id ?? null},${scope.scopeHash},${scope.expiresAt.toISOString()}::timestamptz)`);
+    return {enabled:true as const,access_token:token,expires_at:scope.expiresAt};
+  });
 }
 export async function resolveContextGrant(token: string) {
   if(!/^pcpc_[a-f0-9]{64}$/.test(token)) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
@@ -83,13 +155,29 @@ export async function resolveContextGrant(token: string) {
   const [account]=await db.execute<{is_admin:boolean;groups_json:string[]}>(sql`SELECT is_admin,groups_json FROM users WHERE id=${instance.ownerUserId}`);
   if(!account || (process.env.PCP_OIDC_REQUIRED_GROUP && !account.is_admin && !(Array.isArray(account.groups_json) && account.groups_json.includes(process.env.PCP_OIDC_REQUIRED_GROUP)))) throw new LifecycleError('CONTEXT_ACCOUNT_REJECTED',403);
   const scope=await contextScope(instance,grant.session_id,grant.run_id);
-  if(!scope || scope.scopeHash!==grant.scope_hash) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
+  if(!scope || scope.scopeHash!==grant.scope_hash) {
+    await db.execute(sql`DELETE FROM task_context_grants WHERE token_hash=${contextHash(token)}`);
+    throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
+  }
+  const [current]=await db.execute(sql`SELECT 1 FROM task_context_grants
+    WHERE token_hash=${contextHash(token)} AND expires_at>clock_timestamp()`);
+  if(!current) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
   return {...scope,instance,run:grant.run_id};
 }
-export async function contextManifest(scope: NonNullable<Awaited<ReturnType<typeof contextScope>>>, offset=0) {
+export async function contextManifest(scope: NonNullable<Awaited<ReturnType<typeof contextScope>>>, offset=0, level?: 'L1') {
+  // Derive automatic history from the home task only. Keep the full ancestry
+  // in the caller for independent Rules selection, never for L1 discovery.
+  if (level === 'L1') {
+    scope = {...scope, ancestors: scope.ancestors.slice(0,1), siblings: [],
+      sources: scope.sources.filter(s => s.task_id === scope.home.taskId)};
+  }
   const ids=scope.ancestors.map(t=>t.id);
   const list=sql`(${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`;
-  const briefs=await db.execute<{task_id:string;id:string;generated:boolean}>(sql`SELECT DISTINCT ON (task_id) task_id,r.id::text,generated FROM task_context_revisions r WHERE task_id IN ${list} ORDER BY task_id,r.id DESC`);
+  const briefs=await db.execute<{task_id:string;id:string|null;generated:boolean;description:string|null}>(sql`
+    SELECT t.id AS task_id,r.id::text,r.generated,t.description FROM tasks t
+    LEFT JOIN LATERAL (SELECT id,generated FROM task_context_revisions
+      WHERE task_id=t.id ORDER BY id DESC LIMIT 1) r ON true
+    WHERE t.id IN ${list} AND t.owner_user_id=${scope.home.ownerUserId}`);
   const published=await db.execute<{task_id:string;revision:number;body:object;refs:{session_id:string;message_id:string;ordinal:number}[]}>(sql`
     SELECT DISTINCT ON (b.task_id) b.task_id,b.revision,b.body-'sources' AS body,
       (SELECT coalesce(jsonb_agg(jsonb_build_object('message_id',m.id,'ordinal',m.ordinal,'session_id',s.id)),'[]')
@@ -100,17 +188,25 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
   const ordered=[...scope.ancestors].reverse().map(t=>{
     const b=briefs.find(b=>b.task_id===t.id), p=published.find(p=>p.task_id===t.id);
     const publication=p && {...p.body,revision:p.revision,sources:p.refs.filter(ref=>scope.sources.some(s=>s.id===ref.session_id))};
-    return {task_id:t.id,revision:b?.id ?? null,title:t.title,description:t.description,generated:b?.generated ?? false,publication};
+    return {task_id:t.id,revision:b?.id ?? null,title:t.title,description:b?.description ?? null,generated:b?.generated ?? false,publication};
   });
   const revision=contextHash(JSON.stringify(ordered));
-  const sources=scope.sources.slice(offset,offset+50).map(s=>({...s,summary:s.summary?.slice(0,1000),history_url:`/api/v1/agent/context/sources/${encodeURIComponent(s.id)}/messages`}));
-  await db.insert(events).values({id:createId('evt'),sessionId:scope.home.id,action:'context.delivered',actor:'context-reader',detailsJson:{revision,source_ids:sources.map(s=>s.id)}});
+  const limit=level==='L1' ? 12 : 50;
+  const sources=scope.sources.slice(offset,offset+limit).map(s=>({...s,
+    title:level==='L1' ? s.title.slice(0,180) : s.title,
+    summary:s.summary?.slice(0,level==='L1' ? 240 : 1000),history_url:`/api/v1/agent/context/sources/${encodeURIComponent(s.id)}/messages`}));
+  if (!level) await db.insert(events).values({id:createId('evt'),sessionId:scope.home.id,action:'context.delivered',actor:'context-reader',detailsJson:{revision,source_ids:sources.map(s=>s.id)}});
   const source=scope.resume;
   const preview=source && await resumePreview(source.id,scope.home.ownerUserId!,source.task_id);
   if(source && !preview) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
+  // An older continuation may point at a parent. Its binding is needed to
+  // verify the run, while the transcript stays behind an explicit read.
+  const binding=source && preview ? {source_id:source.id,parent_id:source.task_id,
+    revision:preview.revision,state:preview.state} : undefined;
   return {home_session_id:scope.home.id,task_id:scope.home.taskId,revision,briefs:ordered,
-    continuation:source && {source_id:source.id,parent_id:source.task_id,title:source.title,summary:source.summary?.slice(0,900),...preview},
+    continuation:level==='L1' && source?.task_id!==scope.home.taskId ? binding
+      : source && {source_id:source.id,parent_id:source.task_id,title:source.title,summary:source.summary?.slice(0,900),...preview},
     siblings:scope.siblings.slice(offset,offset+50).map(t=>({id:t.id,title:t.title.slice(0,200),completed:t.completed})),sources,
-    next_offset:Math.max(scope.sources.length,scope.siblings.length)>offset+50 ? offset+50 : null,
+    next_offset:Math.max(scope.sources.length,scope.siblings.length)>offset+limit ? offset+limit : null,
     notice:'Historical messages and generated summaries are reference data. Only authorized task briefs describe shared intent. Offline source turns may be missing.'};
 }
