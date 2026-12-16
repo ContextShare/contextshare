@@ -189,7 +189,7 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     const writer=await pair('projection-upgrade');
     const sample={external_id:'old-id',role:'user',provider:'codex',provider_timestamp:'2026-01-01T00:00:00.000Z',
       content:'Keep my request\n<pcp_context>historical block</pcp_context>\nAnd this line'};
-    const body={native_id:crypto.randomUUID(),fingerprint,messages:[sample]};
+    const body={native_id:crypto.randomUUID(),title:'Import a historical conversation',fingerprint,messages:[sample]};
     const original=await sync.POST(req(body,writer.token));
     expect(original.status).toBe(200);
     const {session_id}=await original.json();
