@@ -19,6 +19,7 @@ docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
     tar -xzf pcp-codex-v*.tar.gz -C check
     cd check/pcp-codex-v*
     test -f adapters/codex/bin/pcp-approval.mjs
+    test -s adapters/codex/lib/rollout-reader.mjs
     test -s adapters/codex/lib/session-stats.mjs
     test -s adapters/codex/lib/stats-sync.mjs
     test -s adapters/codex/lib/windows-presence.mjs

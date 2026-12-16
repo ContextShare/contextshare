@@ -1,6 +1,6 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.39** and the bound Codex plugin **0.4.18**.
+Updated for server **0.4.39** and the bound Codex plugin **0.4.19**.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
@@ -234,6 +234,11 @@ failure from an access restriction. On every affected turn the agent must
 ignore stale inherited goals and avoid history reads. The next prompt checks
 again. Only a fresh grant and verified session, task and continuation can
 restore access. Opening an Approval link does not change these permissions.
+
+[Codex 0.4.19](releases/codex-0.4.19.md) streams long sessions and
+verifies the complete snapshot again before saving a receipt. Tracking
+no longer stops when the native JSONL file exceeds 64 MiB. A busy watcher
+can finish a pending close for the same run on its next poll.
 
 In [Codex 0.4.18](releases/codex-0.4.18.md), if the writer is still
 busy after a prompt waits half a second, the plugin records the missed

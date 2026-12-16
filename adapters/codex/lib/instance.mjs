@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '0.4.18';
+export const VERSION = '0.4.19';
 export const CAPABILITIES = ['settings.pull.v1', 'session.merge.v1', 'sync.receipt.v1', 'diagnostics.codes.v1'];
 export const defaultConfig = process.env.PCP_INSTANCE_CONFIG || join(homedir(), '.config/pcp/instance.json');
 export async function atomic(file, value) {

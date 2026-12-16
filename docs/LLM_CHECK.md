@@ -965,3 +965,16 @@ Append what this round actually did below:
   checks and the packaged browser workflows. Windows and Linux jobs
   published 0.4.18 from `a94fa39`. Its archive matched Jenkins. With
   the tag now published, the next server build can advertise 0.4.18.
+
+### Mobile Stats 0.4.39 and Codex 0.4.19 checks
+
+- Jenkins 129 at `ae31819` passed 869 checks, the 130 Codex tests and
+  browser workflows. The twelve-sibling phone fixture spans 420 pixels
+  before scaling. Repeat on short screens with opposing 100-round branches.
+- For Codex, stream an isolated fixture over 64 MiB. Split UTF-8 at a
+  block boundary. Check redaction, original message identities and Stats
+  ordinals. Interrupt verification with an append and a rewrite. Require
+  a stable rehash before presence, context or Stats can reuse the receipt.
+- Hold a writer lock during SessionEnd and check safe final replay.
+  Keep the server's plugin version on the published tag until the new
+  archive passes Jenkins and hosted Windows and Linux verification.
