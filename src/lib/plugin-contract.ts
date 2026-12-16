@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PLUGIN_VERSION = '0.4.17';
+export const PLUGIN_VERSION = '0.4.18';
 export const PLUGIN_PROTOCOL = 1;
 export const PLUGIN_CAPABILITIES = ['settings.pull.v1', 'session.merge.v1', 'sync.receipt.v1', 'diagnostics.codes.v1'];
 export const pluginConfigSchema = z.object({
