@@ -1,77 +1,119 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
-import { refreshComponentSettings } from '@/lib/use-component-settings';
+import type { RuleChange, RuleChangeResult } from '@/lib/rules/library-contract';
+
+export const libraryPath = '/api/v1/rules/library';
+export type RulesAccess = { current: () => boolean; block: (code: string) => void };
+export const Access = createContext<RulesAccess | null>(null);
 
 type Result<T> = { status: 'ready'; data: T } |
-  { status: 'loading' | 'failed' | 'missing' | 'denied' };
+  { status: 'loading' | 'failed' | 'missing' | 'denied'; code?: string };
 
-// No shared prompt cache. Clear confidential views when the tab is hidden,
-// recheck on return and discard replies from a previous selection or login.
-export function useRules<T>(url: string) {
-  const router = useRouter();
+// Validate the same personal login before sending private input and before
+// accepting a response. Never expose untrusted API error text to the page.
+async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POST' | 'PUT',
+  signal: AbortSignal, body?: string): Promise<Result<T>> {
+  const headers = uiAuthHeaders();
+  if (document.hidden || signal.aborted) return {status: 'loading'};
+  if (!access.current()) {
+    access.block('IDENTITY');
+    return {status: 'denied'};
+  }
+  const response = await fetch(url, {
+    method, signal, body, cache: 'no-store', redirect: 'error',
+    headers: body === undefined ? headers : {...headers, 'Content-Type': 'application/json'},
+  });
+  const data = await response.json().catch(() => undefined);
+  if (signal.aborted || document.hidden) return {status: 'loading'};
+  if (!access.current()) {
+    access.block('IDENTITY');
+    return {status: 'denied'};
+  }
+  if (response.ok && data != null) return {status: 'ready', data};
+  const code = typeof data?.code === 'string' ? data.code : '';
+  if ([401, 403, 404, 409].includes(response.status)) {
+    access.block(response.status === 401 ? 'LOGIN' : code);
+    return {status: response.status === 404 ? 'missing' : 'denied'};
+  }
+  if (method === 'PUT' && (response.status >= 500 || response.ok)) access.block('UNCERTAIN');
+  return {status: 'failed', code};
+}
+
+// A POST here is only a read-only path resolution. Writes are always
+// explicit clicks in useRuleChange and are never retried by an effect.
+export function useRules<T>(url: string, body?: string) {
+  const access = useContext(Access);
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<Result<T>>({ status: 'loading' });
-
+  const [saved, setSaved] = useState<{
+    url: string; body?: string; attempt: number; state: Result<T>;
+  }>();
   useEffect(() => {
-    let active: AbortController | undefined;
-    function clear() {
-      active?.abort();
-      active = undefined;
-      setState({ status: 'loading' });
+    if (!access) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    let active = true;
+    function finish(state: Result<T>) {
+      if (active) setSaved({url, body, attempt, state});
     }
-    async function load() {
-      clear();
-      if (document.hidden) return;
-      const controller = new AbortController();
-      active = controller;
-      const timeout = window.setTimeout(() => controller.abort(), 12_000);
-      try {
-        const headers = uiAuthHeaders();
-        const response = await fetch(url, {
-          cache: 'no-store', redirect: 'error', headers, signal: controller.signal,
-        });
-        const data = response.ok ? await response.json() as T : undefined;
-        if (active !== controller) return;
-        const current = uiAuthHeaders();
-        if (headers.Authorization !== current.Authorization || headers['X-PCP-CSRF'] !== current['X-PCP-CSRF']) {
-          setState({ status: 'denied' });
-          refreshComponentSettings();
-        } else if (response.status === 401) {
-          setState({ status: 'denied' });
-          router.replace('/login?next=/rules');
-        } else if (response.status === 403 || response.status === 409) {
-          setState({ status: 'denied' });
-          refreshComponentSettings();
-        } else if (response.status === 404) {
-          setState({ status: 'missing' });
-        } else if (data !== undefined) {
-          setState({ status: 'ready', data });
-        } else {
-          setState({ status: 'failed' });
-        }
-      } catch {
-        if (active === controller) setState({ status: 'failed' });
-      } finally {
-        window.clearTimeout(timeout);
+    void request<T>(access, url, body === undefined ? 'GET' : 'POST', controller.signal, body)
+      .then(result => finish(controller.signal.aborted ? {status: 'failed'} : result))
+      .catch(() => finish({status: 'failed'})).finally(() => window.clearTimeout(timeout));
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [access, url, body, attempt]);
+  // Never render an earlier project or a now-invalid prompt during an effect transition.
+  const state: Result<T> = saved?.url === url && saved.body === body && saved.attempt === attempt
+    ? saved.state : {status: 'loading'};
+  return {state, refresh: () => setAttempt(value => value + 1)};
+}
+
+function changeError(code?: string) {
+  switch (code) {
+    case 'SECRET_DETECTED': return 'A possible secret was detected. Remove it before saving.';
+    case 'EXECUTABLE_CONTENT': return 'Remove scripts and executable content from the rule.';
+    case 'INVALID_TEXT': return 'Check the rule text and remove unsupported control characters.';
+    default: return 'The change was rejected. Check the fields and the selected scope.';
+  }
+}
+
+export function useRuleChange(onSuccess: (action: RuleChange['action'], projectId: string) => void) {
+  const access = useContext(Access);
+  const current = useRef<AbortController>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => () => {
+    current.current?.abort();
+    current.current = undefined;
+  }, []);
+
+  async function change(input: RuleChange) {
+    if (!access || current.current) return;
+    const controller = new AbortController();
+    current.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 20_000);
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request<RuleChangeResult>(access, libraryPath, 'PUT', controller.signal, JSON.stringify(input));
+      if (current.current !== controller) return;
+      if (result.status === 'ready' && result.data.ok === true) onSuccess(input.action, input.projectId);
+      else if (result.status === 'failed') setError(changeError(result.code));
+      else if (result.status === 'ready' || controller.signal.aborted) access.block('UNCERTAIN');
+    } catch {
+      if (current.current === controller) access.block('UNCERTAIN');
+    } finally {
+      window.clearTimeout(timeout);
+      if (current.current === controller) {
+        current.current = undefined;
+        setBusy(false);
       }
     }
-    const refresh = () => { void load(); };
-    const restored = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
-    refresh();
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('pagehide', clear);
-    window.addEventListener('pageshow', restored);
-    return () => {
-      document.removeEventListener('visibilitychange', refresh);
-      window.removeEventListener('pagehide', clear);
-      window.removeEventListener('pageshow', restored);
-      active?.abort();
-      active = undefined;
-    };
-  }, [url, attempt, router]);
-
-  return { state, refresh: () => setAttempt(value => value + 1) };
+  }
+  return { busy, error, change, clear: () => setError('') };
 }
+export type RuleWriter = ReturnType<typeof useRuleChange>;
