@@ -3,7 +3,7 @@ import { authorizeTaskWrite } from '@/lib/board-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { logError } from '@/lib/logging';
-import { deleteTask, TaskError, updateTask } from '@/lib/task-store';
+import { deleteTask, TaskDescriptionConflict, TaskError, updateTask } from '@/lib/task-store';
 import { taskDetail } from '@/lib/task-views';
 import { updateTaskSchema } from '@/lib/task-validations';
 
@@ -42,6 +42,7 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     const task = await updateTask(params.id, {
       title: body.title,
       description: body.description,
+      expectedDescription: body.expected_description,
       topicId: body.topic_id,
       parentId: body.parent_id,
       completed: body.completed,
@@ -49,10 +50,16 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
       expectedTurns: body.expected_turns,
       dueAt: body.due_at,
       position: body.position,
-    }, `human:${auth.actor.userId}`);
+    }, auth.actor);
     if (!task) return NextResponse.json({ error: `${consequence}: task administration / task lookup - task not found`, code: 'NOT_FOUND' }, { status: 404 });
     return NextResponse.json({ success: true, id: task.id });
   } catch (error) {
+    if (error instanceof TaskDescriptionConflict) {
+      return NextResponse.json({
+        code: 'TASK_DESCRIPTION_CONFLICT', error: `${consequence} because the ${error.message}.`,
+        current_description: error.current,
+      }, { status: 409, headers: { 'Cache-Control': 'private, no-store' } });
+    }
     if (error instanceof TaskError) {
       return NextResponse.json({ error: `${consequence}: ${error.message}`, code: 'INVALID_TASK_REFERENCE' }, { status: error.status });
     }

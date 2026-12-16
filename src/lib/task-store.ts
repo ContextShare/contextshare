@@ -28,6 +28,12 @@ export class TaskError extends Error {
   }
 }
 
+export class TaskDescriptionConflict extends TaskError {
+  constructor(readonly current: string | null) {
+    super('task description changed since editing began', 409);
+  }
+}
+
 export const BOARD_ID = 'board_1';
 const DEFAULT_TASK_TITLE = 'New Task';
 const DEFAULT_BOARD_NAME = 'Sprint Board';
@@ -154,6 +160,7 @@ function clampPriority(value: number | null | undefined): number | null {
 export interface UpdateTaskInput {
   title?: string;
   description?: string;
+  expectedDescription?: string | null;
   topicId?: string | null;
   parentId?: string | null;
   completed?: boolean;
@@ -171,11 +178,19 @@ async function assertAcyclic(tx: Tx, id: string, parentId: string) {
   if (cycle.length) throw new TaskError('a task cannot be placed inside its own subtree');
 }
 
-export async function updateTask(id: string, patch: UpdateTaskInput, actor: string, now = new Date()) {
+export async function updateTask(id: string, input: UpdateTaskInput, editor: UiActor, now = new Date()) {
+  const { expectedDescription, ...patch } = input;
+  const actor = `human:${editor.userId}`;
   return db.transaction(async (tx) => {
     await setTaskActor(tx, actor);
-    const [current] = await tx.select().from(tasks).where(eq(tasks.id, id)).limit(1);
+    // Recheck visibility on the locked row. A second editor must compare
+    // against the first commit before changing any fields or creating history.
+    const [current] = await tx.select().from(tasks)
+      .where(and(eq(tasks.id, id), visibleTasksFilter(editor))).limit(1).for('update');
     if (!current) return null;
+    if (expectedDescription !== undefined && (current.description ?? '') !== (expectedDescription ?? '')) {
+      throw new TaskDescriptionConflict(current.description);
+    }
 
     const set: Partial<TaskRow> = { updatedAt: now };
     if (patch.title !== undefined) set.title = patch.title.trim().slice(0, 200) || current.title;
@@ -200,7 +215,8 @@ export async function updateTask(id: string, patch: UpdateTaskInput, actor: stri
     }
 
     const [row] = await tx.update(tasks).set(set).where(eq(tasks.id, id)).returning();
-    await audit(tx, 'task.updated', actor, { task_id: id, fields: Object.keys(patch) }, now);
+    const fields = Object.entries(patch).filter(([, value]) => value !== undefined).map(([field]) => field);
+    await audit(tx, 'task.updated', actor, { task_id: id, fields }, now);
     return row;
   });
 }

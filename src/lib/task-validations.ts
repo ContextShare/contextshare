@@ -28,6 +28,8 @@ export const updateTaskSchema = z
   .object({
     title: z.string().min(1).max(200).optional(),
     description: z.string().max(4000).optional(),
+    // Older imported briefs may exceed the editor's current write limit.
+    expected_description: z.string().max(65536).nullable().optional(),
     topic_id: z.string().min(1).nullable().optional(),
     parent_id: z.string().min(1).nullable().optional(),
     completed: z.boolean().optional(),
@@ -39,6 +41,10 @@ export const updateTaskSchema = z
   .refine(
     (value) => Object.values(value).some((v) => v !== undefined),
     'At least one task field is required',
+  )
+  .refine(
+    (value) => value.expected_description === undefined || value.description !== undefined,
+    'The original description can only accompany a description update',
   );
 
 export const setTaskProjectsSchema = z.object({

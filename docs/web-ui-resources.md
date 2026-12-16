@@ -223,9 +223,29 @@ task. Returns `{ success, id, title, topic_id, parent_id }`.
 project_id, project_name, resume_code, session_url }`; `resources` rows are
 `{ id, title, url, kind (doc|remote|local), source (agent|human), created_at }`.
 
-`PATCH` edits fields: `{ title?, description?, topic_id?, parent_id?,
-completed?, priority?, expected_turns?, due_at?, position? }`. `DELETE` removes
-the task (`409` while it still has subtasks).
+`PATCH` accepts `{ title?, description?, expected_description?, topic_id?,
+parent_id?, completed?, priority?, expected_turns?, due_at?, position? }`.
+To protect concurrent edits, send the original `expected_description` with
+the new `description`. New text may contain up to 4,000 characters. To let
+an editor shorten an imported brief, `expected_description` accepts up to
+65,536 characters of existing text. The comparison
+treats a null original and an empty string as equivalent and preserves all
+other whitespace. Sending the original alone returns `400`. Clients that omit
+the original retain the existing update behavior.
+
+PCP checks task access, locks the task and compares the original before
+writing any fields. A mismatch returns `409 TASK_DESCRIPTION_CONFLICT` with
+the authorized user's `current_description` (a string or null). The entire
+patch is rejected without adding a history entry. Changes to other fields
+alone do not cause conflicts.
+
+The task page and board drawer save descriptions on blur. After a conflict
+they pause autosave and keep the draft in the open editor. Compare it with
+the saved text, edit the draft and choose **Save merged description**, or
+discard the draft to use the saved version. A merge checks the displayed
+version again. Closing the editor discards unsaved text.
+
+`DELETE` removes the task (`409` while it still has subtasks).
 
 ### PATCH `/tasks/:id/projects`
 
