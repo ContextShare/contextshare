@@ -93,7 +93,7 @@ function NavDisclosure({ components = false, active = false, children }: {
   );
 }
 
-export function SiteNav() {
+export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } = {}) {
   const [user, setUser] = useState<SignedInUser | null>(null);
   const router = useRouter();
   const pathname = usePathname() || '/';
@@ -146,7 +146,7 @@ export function SiteNav() {
           <ComponentNavigation pathname={pathname} personal={personal} />
         </NavDisclosure>}
         {user && (pathname !== '/search' || !searchEnabled) &&
-          <PageFind key={pathname + ':' + user.user_id} indexed={searchEnabled} />}
+          <PageFind key={pathname + ':' + user.user_id + ':' + localFindOnly} indexed={searchEnabled && !localFindOnly} />}
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           <CoreLinks pathname={pathname} signedIn={!!user} />
           <div className={user ? 'hidden sm:block' : ''}><ThemeToggle /></div>

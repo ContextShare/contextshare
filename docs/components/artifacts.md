@@ -11,6 +11,22 @@ You can sort by newest, name or largest first. Use **Refresh files** after
 receiving new media. See [session files](../session-files.md) for the
 separate recording import and export workflow.
 
+## This device
+
+Use **This device → Open folder** to select a directory, then open a
+subfolder or use the path above the list to go back. **Filter this folder**
+matches entry names. Folder selection requires a browser that supports the
+[directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker)
+over HTTPS. **Open file** works for individual files, including on browsers
+without the directory picker.
+
+The browser lists up to 10,000 names in a folder, 50 per page. Choosing
+a file reads up to 2 MiB of UTF-8 text. Binary content stays closed.
+The file header shows the relative path, size, encoding and line endings.
+The view does not upload files, persist handles or issue OpenSearch
+lookups. The browser can remember its own picker permissions. Switching
+back to **Attachments** closes the local selection.
+
 ## Read the storage map
 
 Open **Storage map** below the totals. Each file belongs to a message
