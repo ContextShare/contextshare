@@ -131,10 +131,24 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
   it('restricts discovery to current owned tasks and limits storage details to signed-in admins', async () => {
     const result = await json<AssetTaskListing>({query:'?q=%25_&page=999999999'});
     expect(result).toMatchObject({limit:20,total:1,page:1,tasks:[{id:'one',attachment_count:1,file_count:0,
-      changes:0,bytes:0,written_bytes:0}],storage:{mounted:true,host:null,available_bytes:null}});
+      changes:0,bytes:0,written_bytes:0}],storage:{configured:true,mounted:true}});
     expect(JSON.stringify(result)).not.toContain(host);
     const privileged = await json<AssetTaskListing>({account:admin});
-    expect(privileged).toMatchObject({total:1,tasks:[{id:'own-admin'}],storage:{host,mounted:true}});
+    expect(privileged).toMatchObject({total:1,tasks:[{id:'own-admin'}],storage:{configured:true,mounted:true}});
+    for (const row of [result,privileged,await json<AssetFolder>({account:admin,task:'own-admin'})]) {
+      expect(row.storage).toEqual({configured:true,mounted:true});
+      expect(JSON.stringify(row)).not.toContain(host);
+      expect(JSON.stringify(row)).not.toContain(root);
+    }
+    const {GET} = await import('../src/app/api/v1/artifacts/storage/route');
+    const settings = async (browser: Browser) => {
+      const headers = {cookie: web.SESSION_COOKIE+'='+browser.sessionValue};
+      const response = await GET(new NextRequest('https://pcp.test/api/v1/artifacts/storage',{headers}));
+      expect(response.status).toBe(200);
+      return (await response.json()).task;
+    };
+    expect(await settings(user)).toMatchObject({host:null,container:root,available_bytes:null,capacity_bytes:null});
+    expect(await settings(admin)).toMatchObject({host,container:root,mounted:true});
     await json({account:admin,task:'one'},404);
     await json({account:other,task:'one'},404);
     await json({task:'secret'},404);

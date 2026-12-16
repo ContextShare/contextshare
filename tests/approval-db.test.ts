@@ -785,7 +785,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     await db`DELETE FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`;
     for (const name of ['043_approval', '044_approval_authority', '045_approval_request_ids',
       '046_session_stats', '047_component_preferences', '048_session_stats_timing',
-      '049_session_health', '050_task_assets', '051_conditional_rules']) {
+      '049_session_health', '050_task_assets', '051_conditional_rules', '052_notification_providers']) {
       const migration = readFileSync('drizzle/' + name + '.sql', 'utf8');
       await db.unsafe(migration);
       await db.unsafe(migration);
@@ -795,6 +795,48 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect(await item(poll(p))).toEqual(decision);
     expect(await db`SELECT component_preferences FROM users WHERE id='owner'`).toEqual(preferences);
     expect(await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`).toEqual(before);
+  });
+
+  it('notifies once for each revised decision, skips obsolete retries and hides a lost binding from the bell', async () => {
+    const {encryptBarkKey} = await import('../src/lib/bark');
+    const {dispatchNotifications} = await import('../src/lib/notification-dispatch');
+    const bell = await import('../src/app/api/v1/notifications/inbox/route');
+    const history = await import('../src/app/api/v1/notifications/history/route');
+    const received = (browser = owner) =>
+      success<{items:{href:string; body:string}[]; unread:number}>(bell.GET(request('notifications/inbox', browser)));
+    const recent = () => success<{history:{status:string}[]}>(history.GET(request('notifications/history', owner)));
+    const key = await bind();
+    await db`INSERT INTO notification_settings(id,user_id,provider,bark_key,subscriptions)
+      VALUES ('web','owner','web',NULL,ARRAY['approval.requested']),
+             ('web','other','web',NULL,ARRAY['approval.requested']),
+             ('revision-test','owner','bark',${encryptBarkKey('fixture-key','owner')},ARRAY['approval.requested'])`;
+    const p = {...key, id:randomUUID()};
+    try {
+      const create = body(p);
+      await Promise.all([item(agent(create)), item(agent(create))]);
+      const first = await received();
+      expect(first).toMatchObject({unread:1,items:[{href:'/approvals?id=' + p.id}]});
+      for (const sensitive of [question.title,question.why,question.context,p.session_id,p.native_id]) {
+        expect(JSON.stringify(first)).not.toContain(sensitive);
+      }
+      expect((await received(stranger)).items).toHaveLength(0);
+      await item(submit({...ref(p), action:'clarify', text:'Please adjust the fallback.'}));
+      const revised = {...p, revision:1, action:'revise', question:{...question, how:'Use the updated fallback.'},
+        response:'The fallback has changed.'};
+      await Promise.all([item(agent(revised)), item(agent(revised))]);
+      expect(await db`SELECT object_revision FROM notification_deliveries WHERE object_id=${p.id} ORDER BY id`)
+        .toEqual([{object_revision:1},{object_revision:2}]);
+      expect((await received()).items).toHaveLength(2);
+      const sent = vi.fn(async () => 'sent' as const);
+      expect(await dispatchNotifications(sent)).toBe(2);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect((await recent()).history.map(row => row.status).sort()).toEqual(['sent','skipped']);
+      await db`UPDATE sessions SET archived=true WHERE id=${p.session_id}`;
+      expect(await received()).toMatchObject({items:[],unread:0});
+      expect((await recent()).history).toHaveLength(0);
+    } finally {
+      await db`DELETE FROM notification_settings WHERE id IN ('web','revision-test')`;
+    }
   });
 
   it('queues one private alert per subscribed device, skips revoked access and preserves open questions on delivery failure', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ForestTask, StatsForest } from '../src/lib/stats-forest';
-import { card, clampCamera, fit, makeModel, pitch, projectsOf, scaleAt } from '../src/components/stats/forest/model';
+import { card, clampCamera, fit, makeModel, markerSize, pitch, point, projectsOf, scaleAt } from '../src/components/stats/forest/model';
 import { hitTask, sceneFor, wireIndices } from '../src/components/stats/forest/scene';
 
 function task(id: string, parent_id: string | null = null, completed = false, project?: string): ForestTask {
@@ -18,6 +18,26 @@ const data: StatsForest = {
 };
 
 describe('Stats task forest interactions', () => {
+  it('uses a point per descendant, expanding only the selected one without moving its neighbors', () => {
+    const initial = makeModel(data,'');
+    const expanded = makeModel(data,'','done');
+    expect(initial.nodes).toEqual(expanded.nodes);
+    for (const n of initial.nodes) {
+      expect(markerSize(n)).toBe(n.depth ? point : card);
+      expect(markerSize(n,'done')).toBe(n.depth && n.task.id!=='done' ? point : card);
+    }
+    expect(pitch.x).toBeGreaterThan((point.width+card.width)/2);
+    expect(pitch.x).toBeLessThan(card.width);
+    const done = initial.byId.get('done')!;
+    const camera = {x:done.x,y:done.y,zoom:1};
+    const size = {width:600,height:400};
+    const withinCard = {x:350,y:200};
+    expect(hitTask(initial.nodes,camera,size,withinCard)).toBeUndefined();
+    expect(hitTask(expanded.nodes,camera,size,withinCard,'done')).toBe(expanded.byId.get('done'));
+    const path = (model: typeof initial) => model.wires.find(w => w.from==='root' && w.to==='done')!.path;
+    expect(path(initial)).toMatch(new RegExp(' V'+(done.y-point.height/2)+'$'));
+    expect(path(expanded)).toMatch(new RegExp(' V'+(done.y-card.height/2)+'$'));
+  });
   it('filters by project without losing its roots or attaching out-of-view links', () => {
     expect(projectsOf(data.tasks)).toEqual([['X','X'],['Y','Y']]);
     const model = makeModel(data,'X');

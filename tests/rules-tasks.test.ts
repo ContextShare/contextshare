@@ -60,6 +60,18 @@ function row(id: string, overrides: Partial<PromptRow> = {}): PromptRow {
 }
 
 describe('Rules task prompt', () => {
+  it('reports exact block boundaries even with repeated headings and non-BMP characters', () => {
+    const same = '2. Task leaf [leaf]\nTask description · rev 17\n\u{1D11E}\n\nRepeated';
+    const prompt = assemblePrompt([row('leaf', {description: same}), row('root', {description: same})]);
+    const text = prompt!.text!;
+    const last = prompt!.sources[1].length!;
+    const start = text.length - last;
+    expect(text.slice(start)).toBe('2. Task leaf [leaf]\nTask description · rev 17\n' + same);
+    expect(text.slice(start-2)).toBe('\n\n' + text.slice(start));
+    expect(text.slice(start-2-prompt!.sources[0].length!,start-2))
+      .toBe('1. Task root [root]\nTask description · rev 17\n' + same);
+  });
+
   it('renders full ordered owner briefs without fallback descriptions, truncation or evaluation', () => {
     const root = row('root', { publication: 3, goal: 'Ship a cart', constraints: 'No real payments',
       acceptance: 'A receipt appears', description: 'Replaced text' });

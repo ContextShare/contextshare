@@ -15,6 +15,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 type Browser = {sessionValue: string};
 const totals = {sessions: 3, references: 4, objects: 3, bytes: 33, folder_total: 3};
 const noStorage = {configured: false, container: null, host: null, mounted: null, available_bytes: null, capacity_bytes: null};
+const noMount = {configured: false, mounted: null};
 const day = (n: number) => new Date(Date.UTC(2026, 0, n));
 
 describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated PostgreSQL)', () => {
@@ -107,6 +108,16 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
     return body;
   }
   const list = (query = '', auth?: Browser | string): Promise<ArtifactListing> => read(query, auth);
+  async function storage(auth: Browser | string | null, status = 200, query = '') {
+    const headers = new Headers();
+    if (typeof auth === 'string') headers.set('authorization','Bearer ' + auth);
+    else if (auth) headers.set('cookie', web.SESSION_COOKIE + '=' + auth.sessionValue);
+    const {GET} = await import('../src/app/api/v1/artifacts/storage/route');
+    const result = await GET(new NextRequest('https://pcp.test/api/v1/artifacts/storage' + query, {headers}));
+    expect(result.headers.get('cache-control')).toBe('private, no-store');
+    expect(result.status).toBe(status);
+    return result.json();
+  }
   const fileIds = async (query: string) => (await list(query)).files.map(f => f.id);
 
   async function attachment(kind: 'session' | 'file', id: string, status: number, browser: Browser | null = member) {
@@ -124,7 +135,7 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
 
   it('counts logical bytes and distinct objects only for valid visible references', async () => {
     const result = await list();
-    expect(result).toMatchObject({...totals, total: 4, page: 1, limit: 20, folder_page: 1, selected_folder: null, storage: noStorage});
+    expect(result).toMatchObject({...totals, total: 4, page: 1, limit: 20, folder_page: 1, selected_folder: null, storage: noMount});
     expect(result.folders).toEqual([
       {id: 'alpha', title: 'Copper migration', count: 2},
       {id: 'beta', title: 'Field review', count: 1},
@@ -145,7 +156,7 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
     expect((await list('?session=alpha', admin)).files.map(f => f.id)).toEqual(['a2','a1']);
     expect(await list('?page=24&folder_page=98', empty)).toEqual({
       sessions: 0, references: 0, objects: 0, bytes: 0, total: 0, page: 1, limit: 20, files: [],
-      folder_total: 0, folder_page: 1, folders: [], selected_folder: null, storage: noStorage,
+      folder_total: 0, folder_page: 1, folders: [], selected_folder: null, storage: noMount,
     });
   });
 
@@ -326,23 +337,46 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
     }
   });
 
+  it('rechecks access after both Settings probes and rejects path selection', async () => {
+    await storage(null, 401);
+    await storage(admin, 400, '?path=/');
+    const adapter = await import('../src/lib/artifact-storage');
+    const probe = vi.spyOn(adapter, 'storageMap').mockImplementationOnce(async () => {
+      await raw`UPDATE users SET component_preferences='{"contextartifacts":false}' WHERE id='member'`;
+      return {...noStorage, host:'/do-not-return'};
+    });
+    try {
+      expect(await storage(member,403)).toEqual({code:'STORAGE_FORBIDDEN'});
+      expect(probe).toHaveBeenCalledOnce();
+      await storage(member,403);
+      expect(probe).toHaveBeenCalledOnce();
+    } finally {
+      probe.mockRestore();
+      await raw`UPDATE users SET component_preferences='{}' WHERE id='member'`;
+    }
+  });
+
   it('discloses only absolute configured paths and restricts the host path to signed-in OIDC admins', async () => {
     const dir = resolve('/synthetic-artifact-container/blobs');
     const host = resolve('/synthetic-artifact-host/blobs');
     vi.stubEnv('PCP_BLOB_HOST_DIR', host);
     try {
       vi.stubEnv('PCP_BLOB_DIR', 'relative/blobs');
-      expect((await list('', admin)).storage).toEqual(noStorage);
+      expect((await list('', admin)).storage).toEqual(noMount);
+      expect((await storage(admin)).attachments).toEqual(noStorage);
       vi.stubEnv('PCP_BLOB_DIR', dir);
       const result = await list();
-      expect(result.storage).toMatchObject({configured: true, container: dir, host: null,
+      expect(Object.keys(result.storage).sort()).toEqual(['configured','mounted']);
+      expect(Object.keys((await list('', admin)).storage).sort()).toEqual(['configured','mounted']);
+      expect((await storage(member)).attachments).toMatchObject({configured: true, container: dir, host: null,
         available_bytes: null, capacity_bytes: null});
       expect(JSON.stringify(result)).not.toContain(host);
-      expect((await list('', admin)).storage).toMatchObject({configured: true, container: dir, host});
+      expect((await storage(admin)).attachments).toMatchObject({configured: true, container: dir, host});
       vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
-      expect((await list('', token)).storage).toMatchObject({host: null, available_bytes: null, capacity_bytes: null});
+      expect(Object.keys((await list('', token)).storage).sort()).toEqual(['configured','mounted']);
+      await storage(token,403);
       vi.stubEnv('PCP_BLOB_HOST_DIR', 'relative/host');
-      expect((await list('', admin)).storage.host).toBeNull();
+      expect((await storage(admin)).attachments.host).toBeNull();
     } finally {
       vi.stubEnv('PCP_BLOB_DIR', '');
       vi.stubEnv('PCP_BLOB_HOST_DIR', '');

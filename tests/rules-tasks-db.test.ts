@@ -138,6 +138,15 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
       { id: 'root', kind: 'published', revision: '2' }, { id: 'child', kind: 'generated' }, { id: 'leaf', kind: 'description' },
     ]);
     expect(result.text).toMatch(/Active goal[\s\S]*Use fixture data[\s\S]*Tests pass[\s\S]*Generated text[\s\S]*Child assignment/);
+    let end = result.text.length;
+    for (const source of [...result.sources].reverse()) {
+      expect(source.length).toBeGreaterThan(0);
+      const start = end - source.length;
+      expect(result.text.slice(start,end)).toContain(source.title + ' [' + source.id + ']');
+      expect(result.text.slice(start-2,start)).toBe('\n\n');
+      end = start - 2;
+    }
+    expect(result.text.slice(0,end)).toMatch(/reference material only\.$/);
     expect(JSON.stringify(result)).not.toMatch(/outside|hidden-|Old goal|Replaced description/i);
     expect(await read(owner, '?task_id=private')).toEqual({ taskId: 'private', scope: 'disabled', sources: [], text: null });
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,revision,launch_key)
