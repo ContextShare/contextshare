@@ -1,7 +1,11 @@
 'use client';
 
-import { useEffect } from 'react';
 import type { ComponentId } from '@/lib/component-contract';
+import { ArrowUpRight, ChevronRight } from 'lucide-react';
+import Link from 'next/link';
+import { components } from './component-navigation';
+import { SearchIndexStatus } from './search-status';
+import { StorageSettings } from './artifacts/storage';
 import { refreshComponentSettings, setComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 
 const labels: Record<ComponentId, [string, string]> = {
@@ -12,19 +16,24 @@ const labels: Record<ComponentId, [string, string]> = {
   contextstats: ['Stats', 'Browse the task forest and compare sessions, action times and token trends by project.'],
 };
 
-export function ComponentSettingsPanel() {
+export function ComponentSettingsPanel({ selected }: { selected?: ComponentId }) {
   const { settings, saving, failed } = useComponentSettingsState();
   const ready = !!settings || !!failed;
-  useEffect(() => {
-    if (ready && window.location.hash === '#components') {
-      document.getElementById('components')?.scrollIntoView({ block: 'start' });
-    }
-  }, [ready]);
 
-  return (
-    <section id="components" aria-labelledby="components-heading"
-      className="scroll-mt-20 rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
-      <h2 id="components-heading" className="text-lg font-semibold">Components</h2>
+  const current = components.find(entry => entry.id === selected);
+  const active = settings?.components.find(entry => entry.id === selected)?.enabled;
+  const name = current ? current.label + ' settings' : 'Components';
+  const open = current && active && (settings?.editable || !current.personal);
+  return <div className="min-w-0 space-y-6">
+    <section aria-labelledby="components-heading"
+      className="min-w-0 scroll-mt-20 rounded-xl border border-slate-200 bg-white px-4 pt-4 sm:px-5 sm:pt-5 dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 id="components-heading" className="text-xl font-semibold">{name}</h1>
+        {current && open && <Link href={current.href}
+          className="inline-flex items-center gap-1 text-sm font-medium text-sky-700 hover:underline dark:text-sky-300">
+          Open {current.label}<ArrowUpRight size={15} aria-hidden />
+        </Link>}
+      </div>
       {!ready && <p role="status" className="mt-2 text-sm">Loading component settings…</p>}
       {failed && <div role="alert" className="mt-2 text-sm">
         Component settings are unavailable.
@@ -37,7 +46,7 @@ export function ComponentSettingsPanel() {
             : 'These are the server defaults. Sign in with a personal account to change your preferences.'}
         </p>
         <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
-          {settings.components.map(({ id, available, enabled }) => {
+          {settings.components.filter(item => !selected || item.id === selected).map(({ id, available, enabled }) => {
             const [label, description] = labels[id];
             const control = 'component-' + id;
             return <li key={id} className="flex items-start gap-3 py-4 text-sm">
@@ -54,7 +63,11 @@ export function ComponentSettingsPanel() {
                 </div>
                 <div id={control + '-detail'} className="mt-1 text-slate-600 dark:text-slate-300">
                   <p>{description}</p>
-                  {id === 'contextstats' && <p className="mt-2">
+                  {!current && <a href={'#'+components.find(item => item.id === id)!.href.slice(1)}
+                    className="mt-1 inline-flex items-center text-sm font-medium text-sky-700 hover:underline dark:text-sky-300">
+                    {label} settings<ChevronRight size={15} aria-hidden />
+                    </a>}
+                  {selected === 'contextstats' && <p className="mt-2">
                     Codex also needs permission on each device to share measurements. From the installed adapter, run{' '}
                     <code className="break-words text-xs">node bin/pcp-instance.mjs stats on</code>.
                     Use <code className="text-xs">stats off</code> to stop uploads from that device.
@@ -66,5 +79,32 @@ export function ComponentSettingsPanel() {
         </ul>
       </>}
     </section>
-  );
+    {current && settings && <ComponentDetails id={current.id} enabled={!!active} personal={settings.editable} />}
+  </div>;
+}
+
+function ComponentDetails({id, enabled, personal}: {id: ComponentId; enabled: boolean; personal: boolean}) {
+  if (id === 'contextartifacts') return enabled && personal ? <StorageSettings /> : null;
+  const details: Record<Exclude<ComponentId, 'contextartifacts'>, [string,string]> = {
+    contextapproval: ['Decision alerts','The bell shows new requests in PCP. Choose whether to send a reminder by email or to each Bark device. Reading an alert leaves the decision open.'],
+    contextsearch: ['Navigation search', enabled
+      ? 'The search box finds text on the current page and adds matches from OpenSearch for sessions you can access.'
+      : 'The search box finds text on the current page. Enable Search to include results from OpenSearch.'],
+    contextstats: ['Session measurements','The timeline uses recorded events from enrolled clients. Missing time is unmeasured. Changing this view leaves the recording preference on each device intact.'],
+    contextrules: ['Prompt sources','Review repository instructions in the project library. Select a task to see the instructions it inherits. File conditions match repository-relative names without opening any files.'],
+  };
+  const [heading,copy] = details[id];
+  const destination = id === 'contextapproval' && personal ? ['#notifications','Choose notification events']
+    : id === 'contextstats' && personal ? ['#installed-plugins','Manage connections']
+    : id === 'contextrules' && enabled && personal ? ['/rules','Review project rules'] : null;
+  return <>
+    <section className="space-y-2 text-sm">
+      <h2 className="text-lg font-semibold">{heading}</h2>
+      <p className="max-w-prose leading-6 text-slate-600 dark:text-slate-300">{copy}</p>
+      {destination && <a href={destination[0]} className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-300">
+        {destination[1]}<ChevronRight size={14} aria-hidden />
+      </a>}
+    </section>
+    {id === 'contextsearch' && enabled && <SearchIndexStatus />}
+  </>;
 }

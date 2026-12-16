@@ -4,7 +4,6 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Globe, MessageSquare } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
-import { SiteFooter } from '@/components/site-footer';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 
 interface PublicMessage {
@@ -113,7 +112,6 @@ export default function PublicSessionPage() {
           </>
         ) : null}
       </div>
-      <SiteFooter />
     </main>
   );
 }

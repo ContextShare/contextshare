@@ -4,7 +4,7 @@ import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import type { AssetDocument, AssetFolder, AssetTaskListing } from '@/lib/task-assets/contract';
 import { button, panel, subtle } from './display';
-import { FolderContents, TaskFolders, TaskStorage } from './task-browser';
+import { FolderContents, TaskFolders } from './task-browser';
 import { changed, TaskEditor, type Draft } from './task-editor';
 
 const endpoint = '/api/v1/artifacts/tasks';
@@ -227,7 +227,6 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
           : 'tasks' in data && <TaskFolders data={data} q={location.q}
               search={(q,page) => navigate({...location,q,page})}
               open={task => navigate({...location,task,attachmentPage:1})} />}
-          <TaskStorage storage={data.storage} />
         </>}
     </div>
   </section>;

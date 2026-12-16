@@ -13,7 +13,7 @@ type ComponentEntry = {
 };
 
 // Keep the catalog in docs/components/index.md in sync with this registration.
-const components: readonly ComponentEntry[] = [
+export const components: readonly ComponentEntry[] = [
   { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
     description: 'Review questions from waiting agents' },
   { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/stats', personal: true,

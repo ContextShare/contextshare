@@ -1,30 +1,8 @@
 import { useState } from 'react';
 import Link from 'next/link';
-import { ChevronDown, Database, Download, FilePlus2, FileText, Folder, Paperclip, Search } from 'lucide-react';
-import type { StorageMap } from '@/lib/artifacts';
+import { Download, FilePlus2, FileText, Folder, Paperclip, Search } from 'lucide-react';
 import { assetLimits, type AssetFolder, type AssetTaskListing } from '@/lib/task-assets/contract';
 import { button, bytes, control, divider, hover, Pager, panel, primary, subtle } from './display';
-
-export function TaskStorage({storage}: {storage: StorageMap}) {
-  return <details className={panel + ' text-sm'}>
-    <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-2 font-medium">
-      <Database size={15} aria-hidden />Task storage
-      <span className={'text-xs ' + subtle}>{storage.mounted ? 'Mounted' : 'Unavailable'}</span>
-      <ChevronDown size={15} aria-hidden className="ml-auto" />
-    </summary>
-    <dl className="flex flex-wrap gap-x-8 gap-y-3 px-4 pb-3">
-      {storage.host && <div className="min-w-0"><dt className={subtle}>Configured host directory</dt>
-        <dd className="break-all font-mono text-xs">{storage.host}</dd></div>}
-      <div className="min-w-0"><dt className={subtle}>Container directory</dt>
-        <dd className="break-all font-mono text-xs">{storage.container ?? 'Unconfigured'}</dd></div>
-      <div><dt className={subtle}>Stored path</dt><dd className="text-xs">Owner hash / Task hash / File hash</dd></div>
-      {storage.available_bytes !== null && storage.capacity_bytes !== null &&
-        <div><dt className={subtle}>Shared filesystem</dt><dd className="text-xs">
-          {bytes(storage.available_bytes)} free of {bytes(storage.capacity_bytes)}</dd></div>}
-    </dl>
-    <p className={'px-4 pb-3 text-xs ' + subtle}>Task files use private storage. Message attachments stay in the session store.</p>
-  </details>;
-}
 
 export function TaskFolders({data, q, search, open}: {
   data: AssetTaskListing; q: string; search: (q: string, page: number) => void; open: (task: string) => void;

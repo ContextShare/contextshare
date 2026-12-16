@@ -3,7 +3,6 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check, Clipboard, Database, FileText, KeyRound, MessageSquare, ShieldCheck } from 'lucide-react';
-import { SiteFooter } from '@/components/site-footer';
 import { SiteNav } from '@/components/site-nav';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -266,7 +265,6 @@ export default function HomePage() {
         })}
       </section>
 
-      <SiteFooter />
     </main>
   );
 }

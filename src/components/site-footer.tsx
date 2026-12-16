@@ -1,45 +1,25 @@
+import { Code2 } from 'lucide-react';
 import { APP_VERSION } from '@/lib/version';
 
-const docsBaseUrl = 'https://nesbitt-bot.github.io/personal-context-protocol/';
+const docs = 'https://contextshare.github.io/contextshare/';
+const link = 'inline-flex min-h-9 items-center gap-1 rounded underline-offset-4 hover:text-sky-700 hover:underline focus-visible:outline-sky-500 dark:hover:text-sky-300';
 
-const links = [
-  { label: 'Documentation', href: docsBaseUrl },
-  { label: 'API reference', href: `${docsBaseUrl}protocol.html` },
-  { label: 'Deployment guide', href: `${docsBaseUrl}deployment-vercel-neon.html` },
-  { label: 'Future work', href: `${docsBaseUrl}TODO.html` },
-];
-
-/**
- * Footer links keep the deployed app connected to the published GitHub Pages
- * documentation and explain the mission without duplicating the full docs.
- */
 export function SiteFooter() {
   return (
-    <footer className="border-t border-slate-200 bg-white px-4 py-8 dark:border-slate-800 dark:bg-slate-950 sm:px-6">
-      <div className="flex flex-col gap-5 md:flex-row md:items-start md:justify-between">
-        <div className="max-w-xl">
-          <p className="text-sm font-semibold text-slate-950 dark:text-slate-50">Personal Context Protocol</p>
-          <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-400">
-            A scoped context layer for AI sessions: humans organize the workspace, agents append evidence, and exports stay reviewable.
-          </p>
-          <p className="mt-3 font-mono text-xs text-slate-400 dark:text-slate-500" title="Deployed app version">
-            v{APP_VERSION}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {links.map((link) => (
-            <a
-              key={link.href}
-              className="rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-              href={link.href}
-              rel="noreferrer"
-              target="_blank"
-            >
-              {link.label}
-            </a>
-          ))}
-        </div>
-      </div>
+    <footer aria-label="Site footer"
+      className="flex min-h-[var(--pcp-footer-height)] shrink-0 items-center justify-center gap-3 whitespace-nowrap border-t border-slate-200 bg-white px-2 text-xs text-slate-600 sm:gap-5 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+      <span className="truncate"><span className="hidden sm:inline">ContextShare </span>v{APP_VERSION}</span>
+      <a href={docs} className={link} rel="noopener noreferrer" target="_blank">
+        <span className="sm:hidden">Docs</span><span className="hidden sm:inline">Documentation</span>
+      </a>
+      <span className="hidden items-center gap-5 md:flex">
+        <a href={docs + 'protocol.html'} className={link} rel="noopener noreferrer" target="_blank">API reference</a>
+        <a href={docs + 'deployment-vercel-neon.html'} className={link} rel="noopener noreferrer" target="_blank">Deployment guide</a>
+        <a href={docs + 'plans/minimal-core-roadmap.html'} className={link} rel="noopener noreferrer" target="_blank">Roadmap</a>
+      </span>
+      <a href="https://github.com/ContextShare/contextshare" className={link} rel="noopener noreferrer" target="_blank">
+        <Code2 size={15} aria-hidden />Source code
+      </a>
     </footer>
   );
 }

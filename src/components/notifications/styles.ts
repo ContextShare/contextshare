@@ -1,0 +1,9 @@
+export const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-950';
+export const button = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 ' + focus;
+export const primary = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md bg-slate-950 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300 ' + focus;
+export const input = 'mt-1 w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-base dark:border-slate-700 dark:bg-slate-950 sm:text-sm ' + focus;
+export const dialog = 'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-xl overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/50 sm:p-5 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]';
+export const muted = 'text-sm leading-5 text-slate-600 dark:text-slate-300';
+export const note = 'text-xs leading-5 text-slate-500 dark:text-slate-400';
+export const warning = 'text-sm text-rose-700 dark:text-rose-300';
+export const link = 'rounded text-sm font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300 ' + focus;

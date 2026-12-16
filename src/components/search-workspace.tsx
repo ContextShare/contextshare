@@ -6,7 +6,6 @@ import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 import { keywordPattern, scopeLabels, searchScopes, type SearchHit, type SearchMode, type SearchResults, type SearchScope } from '@/lib/search-options';
 import { searchUrl, SessionSearch } from './session-search';
-import { SearchIndexStatus } from './search-status';
 import { parseSearch, type SearchQuery } from '@/lib/search-query';
 
 function Highlight({ text, pattern }: { text: string; pattern: RegExp }) {
@@ -59,7 +58,7 @@ export function SearchWorkspace(props: SearchProps) {
     {failed ? <p role="alert">Search is unavailable.{' '}
       <button type="button" className="underline" onClick={refreshComponentSettings}>Retry</button></p>
     : search ? <p role="status">{search.available && settings?.editable
-      ? <>Search is off. <Link className="underline" href="/settings#components">Manage components</Link></>
+      ? <>Search is off. <Link className="underline" href="/settings#search">Search settings</Link></>
       : 'Search is unavailable on this server.'}</p>
     : anonymous ? <Link className="underline" href="/login?next=/search">Sign in to search</Link>
     : <p role="status">Loading search…</p>}
@@ -102,7 +101,6 @@ function ActiveSearch({ q, scope, mode, visible }: SearchProps & {visible: boole
   return <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
     <h1 className="text-2xl font-semibold">Search PCP</h1>
     <SessionSearch query={q} scope={scope} mode={mode} showFilters />
-    {visible && <SearchIndexStatus compact={valid} />}
     {!!parsed?.filters.length && <div aria-label="Active filters" className="flex flex-wrap gap-2">
       {parsed.filters.map(({ start, end }) => {
         const label = q.slice(start, end);

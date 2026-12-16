@@ -4,6 +4,11 @@
 
 :root {
   color-scheme: light;
+  --pcp-footer-height: 2.75rem;
+}
+
+.pcp-page > main.min-h-screen {
+  min-height: calc(100dvh - var(--pcp-footer-height));
 }
 
 :root.dark {

@@ -448,7 +448,7 @@ function DashboardContent() {
 
   if (identityChanged) return <main role="status" className="p-5">Checking session access…</main>;
   return (
-    <main className="flex h-[100dvh] min-h-[24rem] flex-col bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
+    <main className="flex h-[calc(100dvh-var(--pcp-footer-height))] min-h-[24rem] flex-col bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       {uiTokenSource === 'deploy' && (
         <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">

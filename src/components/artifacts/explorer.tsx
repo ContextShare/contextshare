@@ -4,9 +4,8 @@ import { useRouter } from 'next/navigation';
 import type { ArtifactListing, AttachmentFile } from '@/lib/artifacts';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import { button, panel, subtle } from './display';
+import { button, bytes, panel, subtle } from './display';
 import { Files, Folders, type Filter } from './files';
-import { Mapping } from './storage';
 import { Preview } from './preview';
 
 const initial: Filter = {folder: null, q: '', order: 'recent', page: 1, folder_page: 1, refresh: 0};
@@ -86,7 +85,7 @@ export function Attachments() {
     {data === undefined ? <p role="status" className={panel + ' p-6 text-sm'}>Loading attachments…</p>
       : !data ? <p role="alert" className={panel + ' p-6 text-sm'}>Unable to list attachments. Check your access and refresh files.</p>
       : <>
-        <Mapping data={data} />
+        <p className={'text-sm ' + subtle}>{data.references.toLocaleString()} attachments · {bytes(data.bytes)} across {data.sessions.toLocaleString()} {data.sessions === 1 ? 'session' : 'sessions'}</p>
         <div ref={grid} className={'grid min-w-0 items-start gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] ' +
           (file ? 'xl:grid-cols-[14rem_minmax(0,1fr)_21rem]' : '')}>
           <Folders data={data} filter={filter} change={change} />

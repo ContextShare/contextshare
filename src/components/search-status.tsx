@@ -67,8 +67,8 @@ function Operations({data}: {data: IndexOperations}) {
   </section>;
 }
 
-export function SearchIndexStatus({compact}: {compact: boolean}) {
-  const [expanded, setExpanded] = useState(!compact);
+export function SearchIndexStatus() {
+  const [expanded, setExpanded] = useState(true);
   const [version, setVersion] = useState(0);
   const [status, setStatus] = useState<SearchStatus | 'error' | null>(null);
   useEffect(() => {
@@ -91,8 +91,24 @@ export function SearchIndexStatus({compact}: {compact: boolean}) {
       if (!response.ok || !data.visible || !data.checked_at) throw new Error();
       setStatus(data);
     }
-    void load().catch(() => { if (active) setStatus('error'); }).finally(() => window.clearTimeout(timer));
-    return () => { active = false; controller.abort(); window.clearTimeout(timer); };
+    const refresh = () => {
+      active = false;
+      controller.abort();
+      setStatus(null);
+      if (!document.hidden) setVersion(v => v + 1);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('storage', refresh);
+    if (!document.hidden) void load().catch(() => { if (active) setStatus('error'); }).finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('pageshow', refresh);
+      window.removeEventListener('storage', refresh);
+    };
   }, [version]);
 
   const data = status === 'error' ? null : status;

@@ -24,7 +24,7 @@ worker, but it is maintained in the core repository.
 | Shared context | Published task briefs, ancestry, revisions, bounded sibling reads and source references | [Task context](../task-context.md) |
 | Agent adapters and plugins | Native hooks, transcript parsing, context delivery, local launch and offline retry | [Adapter ownership](../plans/agent-plugin-migration.md), [feature matrix](../plugin-feature-matrix.md) |
 | Messaging | Existing AstrBot/OpenClaw relay. Planned in core: preconfigured chat adapters, group ownership, role binding and authorized cross-account context sharing. | [Messaging and access](service-structure.md#messaging-versus-notifications), [current broker](../broker.md) |
-| Notifications | Bark works today. Planned: a dedicated web bell for event notifications, preferences in Settings and email via user-configured SMTP as the default external channel. | [Web inbox](service-structure.md#web-notification-bell), [SMTP settings](service-structure.md#user-configured-smtp), [current Bark API](../protocol-connections.md#bark-notifications) |
+| Notifications | Use the bell and **Settings → Notifications** for recent events. Choose events separately for the web inbox, SMTP and each Bark device. | [Delivery and settings](../protocol-connections.md#notifications) |
 | Administration and audit | Setup, access review, claims, diagnostics and audit events | [Security](../security.md), [logging](../logging.md) |
 
 ## Optional components
@@ -33,19 +33,23 @@ Open **Components** to the left of search on desktop or tap its grid icon
 on a phone. **Approvals** is first. Signed-in owners can answer questions,
 review prior decisions and follow **Latest message** to the linked session.
 **Stats** opens the task forest and personal analytics. For a timeline open a session and choose
-**Session stats** at the bottom. **Search** opens a scoped OpenSearch dashboard and full search workspace.
-**Artifacts** opens the file explorer and storage map. **Conditional Rules**
+**Session stats** at the bottom. **Search** opens the query form and results.
+**Artifacts** opens the file explorer. **Conditional Rules**
 shows project instructions, path matches and the inherited prompt for each task.
 
-All five appear in the same dropdown even when disabled. Use **Settings →
-Components** to change your account defaults. A component disabled by the
+All five appear in the same dropdown even when disabled. Use **Settings → Component Settings →
+Overview** to change your account defaults. A component disabled by the
 server cannot be turned on from Settings. Turning off Search hides the full
 search workspace and suggestions while keeping page find and the local
 session title filter. Turning off Artifacts hides attachment previews. Both preserve
 recording and existing data. Stats uploads also require device consent.
 
-**Sessions**, **Projects**, **Connections** and **Source** stay on the right,
-inside **Menu** on phones. Register component destinations in
+**Sessions**, **Projects** and **Connections** stay on the right, inside
+**Menu** on phones. **Source code** is in the single-line site footer.
+The Settings sidebar lists application preferences, registered components
+and developer tools. Choose **Search** for OpenSearch status or **Artifacts**
+for the storage map. On a phone, expand the settings menu to change panels.
+Each panel has its own direct link. Register component destinations in
 `src/components/component-navigation.tsx`. Each destination enforces its own
 access checks.
 

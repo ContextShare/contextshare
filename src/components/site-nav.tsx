@@ -4,11 +4,12 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { ChevronDown, Code2, FolderGit2, KeyRound, LayoutGrid, Menu, MessageSquare, X } from 'lucide-react';
+import { ChevronDown, FolderGit2, KeyRound, LayoutGrid, Menu, MessageSquare, X } from 'lucide-react';
 import { refreshComponentSettings, useComponentEnabled } from '@/lib/use-component-settings';
 import { ComponentNavigation, componentIsActive } from './component-navigation';
 import { PageFind } from './page-find';
 import { AccountMenu } from './account-menu';
+import { NotificationBell } from './notifications/inbox';
 import { ThemeToggle } from './theme-toggle';
 import { csrfCookie, fetchSignedInUser, signOut, SignedInUser } from '@/lib/client-auth';
 import { APP_VERSION } from '@/lib/version';
@@ -21,24 +22,18 @@ const coreLinks = [
   { href: '/dashboard', label: 'Sessions', icon: MessageSquare },
   { href: '/projects', label: 'Projects', icon: FolderGit2 },
   { href: '/settings#installed-plugins', label: 'Connections', icon: KeyRound },
-  { href: 'https://github.com/ContextShare/contextshare', label: 'Source', icon: Code2 },
 ];
 
-function CoreLinks({ pathname, signedIn, mobile = false }: { pathname: string; signedIn: boolean; mobile?: boolean }) {
+function CoreLinks({ pathname, mobile = false }: { pathname: string; mobile?: boolean }) {
   return <>{coreLinks.map(({href, label, icon: Icon}) => {
-    const external = href.startsWith('https://');
-    if (!signedIn && !external) return null;
     const active = pathname === href || pathname.startsWith(href + '/') ||
       (href === '/dashboard' && pathname.startsWith('/sessions/'));
     const style = mobile ? MENU_ITEM : `hidden md:inline-flex ${ENTRY}`;
-    const content = <>
+    return <Link key={href} href={href} title={label} className={`${style} ${active ? ACTIVE : ''}`}
+      aria-current={active ? 'page' : undefined}>
       <Icon size={16} aria-hidden />
       <span className={mobile ? undefined : 'sr-only lg:not-sr-only'}>{label}</span>
-    </>;
-    return external
-      ? <a key={href} href={href} title={label} className={style} rel="noopener noreferrer" target="_blank">{content}</a>
-      : <Link key={href} href={href} title={label} className={`${style} ${active ? ACTIVE : ''}`}
-          aria-current={active ? 'page' : undefined}>{content}</Link>;
+    </Link>;
   })}</>;
 }
 
@@ -84,7 +79,7 @@ function NavDisclosure({ components = false, active = false, children }: {
         <div id={id} role="group" aria-label={label} onClick={event => {
           if ((event.target as Element).closest('a')) setOpen(false);
         }} className={`absolute top-full z-20 mt-2 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-700 dark:bg-slate-900 ${
-          components ? 'left-2 w-80 max-w-[calc(100vw-1rem)] sm:left-0' : 'right-0 w-56 max-w-[calc(100vw-5rem)]'
+          components ? 'left-2 w-80 max-w-[calc(100vw-1rem)] sm:left-0' : 'right-0 w-56 max-w-[calc(100vw-7rem)]'
         }`}>
           {children}
         </div>
@@ -134,7 +129,7 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
 
   return (
     <nav aria-label="Primary" className="sticky top-0 z-20 border-b border-slate-200 bg-white/85 backdrop-blur dark:border-slate-800 dark:bg-slate-950/85">
-      <div className="flex items-center gap-1 px-1 py-3 min-[375px]:gap-1.5 min-[375px]:px-2 sm:gap-3 sm:px-6">
+      <div className="flex items-center gap-1 px-1 py-3 min-[375px]:gap-1.5 min-[375px]:px-2 sm:gap-3 sm:px-6 lg:px-3 xl:px-6">
         <Link href="/" aria-label="ContextShare home" title="ContextShare home" className="inline-flex shrink-0 items-center gap-3 text-slate-950 dark:text-slate-50">
           <Image src="/icon.svg" alt="" width={34} height={34} priority unoptimized />
           <span className="hidden min-w-0 xl:block">
@@ -147,13 +142,14 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
         </NavDisclosure>}
         {user && (pathname !== '/search' || !searchEnabled) &&
           <PageFind key={pathname + ':' + user.user_id + ':' + localFindOnly} indexed={searchEnabled && !localFindOnly} />}
-        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
-          <CoreLinks pathname={pathname} signedIn={!!user} />
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2 lg:gap-1 xl:gap-2">
+          {user && <CoreLinks pathname={pathname} />}
           <div className={user ? 'hidden sm:block' : ''}><ThemeToggle /></div>
           {user && <NavDisclosure key={pathname}>
             <p className="truncate px-3 py-2 text-xs text-slate-500 dark:text-slate-400">{user.display_name}</p>
-            <CoreLinks pathname={pathname} signedIn mobile />
+            <CoreLinks pathname={pathname} mobile />
           </NavDisclosure>}
+          {user?.method === 'oidc' && <NotificationBell key={pathname + ':' + user.user_id + ':' + user.server_time} />}
           {user ? <AccountMenu user={user} logout={logout} /> : (
             <Link className={ENTRY} href={`/login${pathname === '/' || pathname.startsWith('/login') ? '' : `?next=${encodeURIComponent(pathname)}`}`}>Login</Link>
           )}

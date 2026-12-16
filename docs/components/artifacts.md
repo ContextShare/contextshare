@@ -31,7 +31,7 @@ download the verified attachment. A linked identity, shared board or admin
 role alone gives no access to another account’s task files. Switching off
 Artifacts prevents access through the task editor and its API.
 
-**Task storage** shows whether the server can verify its dedicated writable
+**Settings → Artifacts → Task storage** shows whether the server can verify its dedicated writable
 mount. The server stores the bytes under SHA-256 hashes of the owner, task
 and content in `PCP_TASK_ASSET_DIR` (normally `/app/task-assets`). Only
 signed-in administrators see the configured host mapping
@@ -75,9 +75,11 @@ separate recording import and export workflow.
 
 ## Read the storage map
 
-Open **Storage map** below the totals. Each file belongs to a message
-in a session that you can view. Archived sessions are omitted. Counts
-cover all visible attachments before the filters.
+Go to **Settings → Component Settings → Artifacts** to check both mounts.
+Use **Refresh storage** to repeat the checks. The explorer shows file counts
+and the checksum of a selected attachment. It omits all directory mappings.
+Each attachment belongs to a message in a visible session. Counts exclude
+archived sessions and cover all visible attachments before filtering.
 
 | Field | Meaning |
 | --- | --- |

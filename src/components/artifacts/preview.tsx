@@ -70,8 +70,8 @@ export function Preview({ file, close }: { file: AttachmentFile; close: () => vo
     <dl className="grid gap-3 break-words">
       <div><dt className={subtle}>Session</dt><dd>{file.session_title} · Message {file.ordinal}</dd></div>
       <div><dt className={subtle}>Added</dt><dd>{new Date(file.created_at).toLocaleString()}</dd></div>
-      <div><dt className={subtle}>Stored path (SHA-256)</dt>
-        <dd className="mt-1 break-all font-mono text-xs">{file.sha256.slice(0,2)}/{file.sha256}</dd></div>
+      <div><dt className={subtle}>SHA-256 checksum</dt>
+        <dd className="mt-1 break-all font-mono text-xs">{file.sha256}</dd></div>
     </dl>
   </section>;
 }

@@ -1,49 +1,102 @@
-import { HardDrive, ArrowRight, Database, ChevronDown, Boxes, Files } from 'lucide-react';
-import type { ArtifactListing } from '@/lib/artifacts';
-import { bytes, panel, subtle, divider } from './display';
+'use client';
 
-export function Mapping({ data }: { data: ArtifactListing }) {
-  const s = data.storage;
-  const capacity = s.capacity_bytes;
-  const available = s.available_bytes;
-  const locations = [
-    {icon: Files, name: 'Attachment references', value: data.references.toLocaleString(), detail: bytes(data.bytes) + ' across ' + data.sessions.toLocaleString() + (data.sessions === 1 ? ' session' : ' sessions')},
-    {icon: Boxes, name: 'Stored objects', value: data.objects.toLocaleString(), detail: 'Shared by matching content'},
-    {icon: HardDrive, name: 'Container mount', value: !s.configured ? 'Unconfigured' : s.mounted === null ?
-        'Unverified' : s.mounted ? 'Mounted' : 'No separate mount', detail: s.container ?? 'Storage path unavailable'},
+import { useEffect, useState } from 'react';
+import { Database, FolderKey, HardDrive, RefreshCw } from 'lucide-react';
+import type { ArtifactStorage, StorageMap } from '@/lib/artifacts';
+import { uiAuthHeaders } from '@/lib/client-auth';
+import { button, bytes, panel, subtle } from './display';
+
+function Directory({ value, task }: { value: StorageMap; task?: boolean }) {
+  const name = task ? 'Task storage' : 'Attachment storage';
+  const Icon = task ? FolderKey : Database;
+  const mount = !value.configured ? 'Unconfigured' : value.mounted === null ? 'Unverified'
+    : value.mounted ? 'Mounted' : 'No separate mount';
+  const capacity = value.capacity_bytes;
+  const free = value.available_bytes;
+  const entries = [
+    ['Configured host directory', value.host],
+    ['Container directory', value.container ?? 'Unconfigured'],
+    ['Stored path', task ? 'Owner hash / Task hash / File hash' : 'First two digits / SHA-256'],
   ];
-  return <section aria-label="Attachment storage" className={panel}>
-    <dl className="grid divide-y divide-slate-200 dark:divide-slate-700 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-      {locations.map(({icon: Icon, name, value, detail}) => <div key={name} className="min-w-0 p-4">
-        <dt className={'flex items-center gap-2 text-xs font-medium ' + subtle}><Icon size={15} aria-hidden />{name}</dt>
-        <dd className="mt-2 text-xl font-semibold tabular-nums">{value}</dd>
-        <dd className={'mt-1 break-all text-xs ' + subtle}>{detail}</dd>
+  return <section aria-label={name} className={panel + ' space-y-4 p-4 sm:p-5'}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="flex items-center gap-2 font-semibold"><Icon size={17} aria-hidden />{name}</h3>
+      <span className={'inline-flex rounded-full px-2 py-1 text-xs font-medium ' +
+        (value.mounted ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
+          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300')}>{mount}</span>
+    </div>
+    <dl className="space-y-3 text-sm">
+      {entries.map(([label, path]) => path && <div key={label} className="grid min-w-0 gap-1 sm:grid-cols-[11rem_minmax(0,1fr)]">
+        <dt className={subtle}>{label}</dt>
+        <dd className="min-w-0 break-words font-mono text-xs leading-5 [overflow-wrap:anywhere]">{path}</dd>
       </div>)}
     </dl>
-    <details className={'border-t ' + divider}>
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-sm font-medium">
-        <Database size={16} aria-hidden />Storage map
-        <ChevronDown size={16} className="ml-auto" aria-hidden />
-      </summary>
-      <div className="space-y-3 px-4 pb-4 text-sm">
-        <div className="flex flex-wrap items-center gap-3">
-          {s.host && <><div className="min-w-0"><span className={subtle}>Configured host directory</span>
-            <code className="mt-1 block break-all text-xs">{s.host}</code></div><ArrowRight size={16} aria-hidden /></>}
-          <div className="min-w-0"><span className={subtle}>Container directory</span>
-            <code className="mt-1 block break-all text-xs">{s.container ?? 'Unconfigured'}</code></div>
-          <ArrowRight size={16} aria-hidden />
-          <div><span className={subtle}>Stored path</span><code className="mt-1 block text-xs">first two digits / SHA-256</code></div>
-        </div>
-        {capacity !== null && capacity > 0 && available !== null && <div>
-          <p className="mb-1 text-xs">Shared filesystem · {bytes(available)} available of {bytes(capacity)}</p>
-          <meter className="h-3 w-full" min="0" max={capacity} value={capacity-available} aria-label="Used filesystem space" />
-        </div>}
-        <p className={'max-w-4xl text-xs leading-5 ' + subtle}>
-          Counts cover attachments in active sessions you can see. Each reference contributes its full file size.
-          Matching content can share one stored object. Files here are read-only to preserve every message that links to them.
-          {!s.host && ' Only signed-in administrators can see configured host paths.'}
-        </p>
+    {capacity !== null && capacity > 0 && free !== null && <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="flex items-center gap-1.5"><HardDrive size={14} aria-hidden />Shared filesystem</span>
+        <span className={subtle}>{bytes(free)} free of {bytes(capacity)}</span>
       </div>
-    </details>
+      <meter className="mt-1 h-3 w-full" min="0" max={capacity} value={Math.max(0,capacity-free)} aria-label={name + ' used space'} />
+    </div>}
+    <p className={'text-sm leading-5 ' + subtle}>{task
+      ? 'Private task files hold small notes. Keep the main project files in Git.'
+      : 'Session attachments are read-only. Identical files can share a stored object.'}</p>
+  </section>;
+}
+
+export function StorageSettings() {
+  const [data, setData] = useState<ArtifactStorage | null>();
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const headers = uiAuthHeaders();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const refresh = () => {
+      active = false;
+      controller.abort();
+      setData(undefined);
+      if (!document.hidden) setRevision(old => old+1);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('storage', refresh);
+    if (!document.hidden) void (async () => {
+      try {
+        const response = await fetch('/api/v1/artifacts/storage', { headers, cache:'no-store', redirect:'error', signal:controller.signal });
+        if (!response.ok) throw new Error();
+        const next = await response.json();
+        const current = uiAuthHeaders();
+        if (!next?.task || !next.attachments || current.Authorization !== headers.Authorization ||
+          current['X-PCP-CSRF'] !== headers['X-PCP-CSRF']) throw new Error();
+        if (active) setData(next);
+      } catch { if (active) setData(null); }
+      finally { window.clearTimeout(timeout); }
+    })();
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timeout);
+      document.removeEventListener('visibilitychange',refresh);
+      window.removeEventListener('pageshow',refresh);
+      window.removeEventListener('storage',refresh);
+    };
+  }, [revision]);
+  return <section aria-labelledby="storage-heading" className="min-w-0 space-y-3">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2 id="storage-heading" className="text-lg font-semibold">Storage map</h2>
+      <button type="button" className={button} disabled={data===undefined}
+        onClick={() => {setData(undefined);setRevision(old => old+1);}}>
+        <RefreshCw aria-hidden size={14}/>Refresh storage
+      </button>
+    </div>
+    {data === undefined ? <p role="status" className={subtle + ' text-sm'}>Checking storage…</p>
+      : data === null ? <p role="alert" className="text-sm">Storage information is unavailable. Check your account access and refresh storage.</p>
+      : <>
+        <Directory value={data.task} task />
+        <Directory value={data.attachments} />
+        {!data.attachments.host && !data.task.host &&
+          <p className={'text-xs ' + subtle}>Only signed-in administrators can see host paths and disk capacity.</p>}
+      </>}
   </section>;
 }

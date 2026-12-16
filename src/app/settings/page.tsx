@@ -6,43 +6,132 @@ import { ComponentSettingsPanel } from '@/components/component-settings';
 import Link from 'next/link';
 import { PluginInstances } from '@/components/plugin-instances';
 import { useRouter } from 'next/navigation';
-import { FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, KeyRound } from 'lucide-react';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { SiteNav } from '@/components/site-nav';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { type SignedInUser, csrfCookie, BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { SessionLaunchSettings } from '@/components/session-launch-settings';
+import { SettingsLayout } from '@/components/settings-navigation';
+import { ScopedTokenManager } from '@/components/dashboard/scoped-token-manager';
 
+const card = 'min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900';
+const action = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800';
 
-/**
- * Admin settings for rotating the browser login token after the current token
- * has already been validated. If PCP_ADMIN_TOKEN is configured, the env token
- * owns the credential and UI rotation is intentionally disabled.
- */
 export default function SettingsPage() {
   const router = useRouter();
+  const [user, setUser] = useState<SignedInUser | null>(null);
+  useEffect(() => {
+    let current = true;
+    let csrf = csrfCookie();
+    let recovery = breakGlassToken();
+    let generation = 0;
+    function load() {
+      const pending = ++generation;
+      fetchSignedInUser().then(result => {
+        if (!current || pending !== generation) return;
+        if (result) setUser(result);
+        else router.replace('/login?next=' + encodeURIComponent('/settings' + window.location.hash));
+      });
+    }
+    function changed() {
+      if (csrf === csrfCookie() && recovery === breakGlassToken()) return;
+      csrf = csrfCookie();
+      recovery = breakGlassToken();
+      setUser(null);
+      load();
+    }
+    load();
+    document.addEventListener('visibilitychange',changed);
+    window.addEventListener('pageshow',changed);
+    window.addEventListener('focus',changed);
+    window.addEventListener('storage',changed);
+    return () => {
+      current = false;
+      document.removeEventListener('visibilitychange',changed);
+      window.removeEventListener('pageshow',changed);
+      window.removeEventListener('focus',changed);
+      window.removeEventListener('storage',changed);
+    };
+  }, [router]);
+
+  const personal = user?.method === 'oidc';
+  return (
+    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
+      <SiteNav />
+      {!user ? <p className="mx-auto max-w-7xl px-6 py-8 text-sm" role="status">Loading settings…</p> :
+        <SettingsLayout key={user.user_id} personal={personal}>
+          {(page, component) => {
+            if (component || page === 'components') return <ComponentSettingsPanel selected={component} />;
+            if (page === 'diagnostics') return <DiagnosticsPanel enabled />;
+            if (!personal && page === 'admin-token') return <RecoverySettings />;
+            if (personal) {
+              if (page === 'notifications') return <NotificationSettingsPanel />;
+              if (page === 'installed-plugins') return <PluginInstances />;
+              if (page === 'session-launch') return <SessionLaunchSettings />;
+              if (page === 'credentials') return <CredentialsSettings allowGlobal={user.is_admin} />;
+            }
+            return <GeneralSettings />;
+          }}
+        </SettingsLayout>}
+    </main>
+  );
+}
+
+function GeneralSettings() {
+  const [status, setStatus] = useState('');
+  return <section aria-labelledby="general-heading" className={card}>
+    <h1 id="general-heading" className="text-xl font-semibold">General</h1>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="font-medium">Appearance</h2>
+      <ThemeToggle />
+    </div>
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <h2 className="font-medium">Dismissed warnings</h2>
+      <p className="text-sm text-slate-600 dark:text-slate-300">
+        Restore the warning that appears before moving a task in this browser.
+      </p>
+      <button type="button" className={action} onClick={() => {
+        try {
+          localStorage.removeItem('pcp_move_task_warn_off');
+          setStatus('Move-task warning re-enabled.');
+        } catch { setStatus('Unable to restore the move-task warning. General settings cannot access browser storage.'); }
+      }}>Re-enable move-task warning</button>
+      <p role="status" className="text-sm">{status}</p>
+    </div>
+  </section>;
+}
+
+function CredentialsSettings({ allowGlobal }: { allowGlobal: boolean }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  return <section aria-labelledby="credentials-heading" className={card}>
+    <h1 id="credentials-heading" className="text-xl font-semibold">Integration credentials</h1>
+    <p className="max-w-prose text-sm leading-6 text-slate-600 dark:text-slate-300">
+      Create or revoke tokens for integrations that need access to specific sessions or folders.
+      To pair a plugin with this account, use <a href="#installed-plugins" className="font-medium underline">Connections</a>.
+    </p>
+    <button ref={button} className={action} type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <KeyRound size={16} aria-hidden /> Manage scoped tokens
+    </button>
+    {open && <ScopedTokenManager allowGlobal={allowGlobal} onClose={() => {
+      setOpen(false);
+      button.current?.focus();
+    }} />}
+  </section>;
+}
+
+// Recovery credentials are only available to a break-glass login. Leaving the
+// panel clears the plaintext form fields and its confirmation state.
+function RecoverySettings() {
   const [newToken, setNewToken] = useState('');
   const [confirmToken, setConfirmToken] = useState('');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  // Recovery credential settings apply only to the break-glass login.
-  const [signedIn, setSignedIn] = useState(false);
-  const [showRecoverySettings, setShowRecoverySettings] = useState(false);
-
-  useEffect(() => {
-    fetchSignedInUser().then((user) => {
-      if (!user) {
-        router.replace('/login?next=/settings');
-        return;
-      }
-      setSignedIn(true);
-      setShowRecoverySettings(user.method === 'break_glass');
-    });
-  }, [router]);
 
   async function updateToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -100,93 +189,66 @@ export default function SettingsPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
-      <section className="space-y-6 px-4 py-12 sm:px-6">
-        {showRecoverySettings && <form className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={updateToken}>
-          <div className="mb-5 flex items-center gap-3">
-            <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
-              <KeyRound size={22} />
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Settings</p>
-              <h1 className="text-xl font-semibold text-slate-950 dark:text-white">Admin token</h1>
-            </div>
-          </div>
+    <form className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={updateToken}>
+      <div className="mb-5 flex items-center gap-3">
+        <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
+          <KeyRound size={22} />
+        </div>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Settings</p>
+          <h1 className="text-xl font-semibold text-slate-950 dark:text-white">Admin token</h1>
+        </div>
+      </div>
 
-          <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
-            Set a custom admin token after logging in with a valid token. Store it securely; the app stores only a salted hash.
-          </p>
+      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+        Set a custom admin token after logging in with a valid token. Store it securely. PCP keeps only a salted hash.
+      </p>
 
-          {status && (
-            <div className="mb-4 flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-              <Check size={16} />
-              <span>{status}</span>
-            </div>
-          )}
-          {error && (
-            <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-              {error}
-            </div>
-          )}
+      {status && (
+        <div className="mb-4 flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <Check size={16} />
+          <span>{status}</span>
+        </div>
+      )}
+      {error && (
+        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+          {error}
+        </div>
+      )}
 
-          <label className="mb-3 block">
-            <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">New admin token</span>
-            <input
-              className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-              value={newToken}
-              onChange={(event) => setNewToken(event.target.value)}
-              placeholder="32+ characters"
-              type="password"
-            />
-          </label>
-          <label className="block">
-            <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Confirm admin token</span>
-            <input
-              className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-              value={confirmToken}
-              onChange={(event) => setConfirmToken(event.target.value)}
-              placeholder="Repeat token"
-              type="password"
-            />
-          </label>
+      <label className="mb-3 block">
+        <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">New admin token</span>
+        <input
+          className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
+          value={newToken}
+          onChange={(event) => setNewToken(event.target.value)}
+          placeholder="32+ characters"
+          type="password"
+        />
+      </label>
+      <label className="block">
+        <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Confirm admin token</span>
+        <input
+          className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
+          value={confirmToken}
+          onChange={(event) => setConfirmToken(event.target.value)}
+          placeholder="Repeat token"
+          type="password"
+        />
+      </label>
 
-          <div className="mt-5 flex flex-wrap gap-2">
-            <button
-              className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
-              disabled={loading}
-              type="submit"
-            >
-              {loading ? 'Saving...' : 'Update token'}
-            </button>
-            <Link className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" href="/dashboard">
-              <ArrowLeft size={16} /> Dashboard
-            </Link>
-          </div>
-        </form>}
-
-        {signedIn && !showRecoverySettings && <PluginInstances />}
-        {signedIn && !showRecoverySettings && <NotificationSettingsPanel />}
-        {signedIn && !showRecoverySettings && <SessionLaunchSettings />}
-        {signedIn && <ComponentSettingsPanel />}
-
-        {signedIn && <section className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-2 text-lg font-semibold text-slate-950 dark:text-white">Preferences</h2>
-          <div className="mb-4"><ThemeToggle /></div>
-          <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
-            Dismissed warnings are remembered in this browser. Re-enable them here if you change your mind.
-          </p>
-          <button
-            type="button"
-            onClick={() => { localStorage.removeItem('pcp_move_task_warn_off'); setStatus('Move-task warning re-enabled.'); }}
-            className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            Re-enable move-task warning
-          </button>
-          {!showRecoverySettings && <p role="status">{status}</p>}
-        </section>}
-        <DiagnosticsPanel enabled={signedIn} />
-      </section>
-    </main>
+      <div className="mt-5 flex flex-wrap gap-2">
+        <button
+          className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
+          disabled={loading}
+          type="submit"
+        >
+          {loading ? 'Saving...' : 'Update token'}
+        </button>
+        <Link className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" href="/dashboard">
+          <ArrowLeft size={16} /> Dashboard
+        </Link>
+      </div>
+    </form>
   );
 }
