@@ -151,6 +151,8 @@ async function verify() {
   assert.equal(next.rules,undefined);
   for (const key of ['briefs','history','siblings','sources']) assert.deepEqual(next[key],[]);
   assert.equal(hookContext('UserPromptSubmit',native,next),undefined);
+  console.log('Measured synthetic L1 responses in UTF-8 bytes. First '+bytes(first)+', unchanged '+bytes(next)+
+    ', avoided '+(bytes(first)-bytes(next))+'. No repeated prompt injection.');
   const checked = await usage();
   const withRules = {...next,rules:first.rules,rules_unchanged:false};
   assert.equal(checked.requests,2);
@@ -230,6 +232,22 @@ async function verify() {
   assert.equal(after.requests,measured.requests+1);
   assert.equal(after.bytes,measured.bytes+bytes(empty));
   for (const key of ['content_reads','content_bytes','external_content_bytes','reasons']) assert.deepEqual(after[key],measured[key]);
+
+  phase = 'standalone version history and one selected description';
+  const versions=cli(['--task',known,'--versions']);
+  const edit=versions.revisions[0];
+  assert.equal(edit.description,detail.task.description);
+  assert.equal(versions.sessions,undefined);
+  for (const rev of [edit.id,'current']) {
+    const selected=cli(['--task',known,'--revision',rev,'--offset','0']);
+    assert.equal(selected.revision.description,detail.task.description);
+    assert.equal(selected.sessions,undefined);
+    assert.equal(selected.next_offset,null);
+  }
+  const latest=await usage();
+  assert.equal(latest.requests,after.requests+3);
+  assert.equal(latest.l1.requests,after.l1.requests);
+  console.log('Verified task version and description reads without a session list or L1 preflight.');
 }
 
 async function cleanup(sql) {

@@ -312,6 +312,17 @@ test('a changed session, disabled device or missing selected source cannot be re
   }
 });
 
+test('a parent binding never claims the transcript was delivered or unsynced',async t=>{
+  const f=await fixture(t);
+  const data=levelResponse(f);
+  data.continuation={...data.continuation,binding_only:true,state:null,revision:'binding'};
+  f.intercept=path=>path===root ? Response.json(data) : undefined;
+  const first=await f.hook();
+  assert.equal(first.systemMessage,undefined);
+  assert.match(first.hookSpecificOutput.additionalContext,/No parent transcript was loaded/);
+  assert.equal((await f.local()).seenRevision,undefined);
+});
+
 test('ordinary CLI reads retry a scope change once and preserve automatic delivery receipts',async t=>{
   for (const [warm,path] of [[false,root],[true,root+'?offset=50'],[true,history],[false,history],
     [true,root+'/tasks?level=L3&offset=10'],[false,root+'/tasks/tsk_X?revision=current']]) {

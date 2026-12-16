@@ -255,8 +255,15 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
   it('keeps only a legacy continuation binding when the source belongs to the parent', async () => {
     await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
       VALUES ('s-leaf','s-branch','branch','owner','win32')`;
-    const result = await read(await grant());
-    expect(result.continuation).toMatchObject({source_id:'s-branch',parent_id:'branch'});
+    const token=await grant();
+    const result=await read(token);
+    expect(result.continuation).toMatchObject({source_id:'s-branch',parent_id:'branch',binding_only:true});
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      VALUES ('parent-new','s-branch',99,'user','New parent content',now())`;
+    const repeat=await read(token,selected,receipts(result));
+    expect(repeat.unchanged).toBe(true);
+    expect(repeat.continuation).toEqual(result.continuation);
+    expect(JSON.stringify(repeat)).not.toContain('New parent content');
     expect(result.continuation).not.toHaveProperty('recent');
     expect(result.continuation).not.toHaveProperty('title');
     expect(result.continuation).not.toHaveProperty('summary');
