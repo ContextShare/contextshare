@@ -35,6 +35,32 @@ Administrators have the same visibility as in the session viewer. The
 browser receives no cluster address, node information, vectors or raw
 OpenSearch responses. The backend uses the configured session index only.
 
+### Index operations for administrators
+
+Signed-in Casdoor administrators also see **Index operations** when an
+index service is configured. This section covers the entire PCP index,
+including documents the indexer has yet to remove. Members and break-glass
+sessions do not trigger these reads or receive any of these fields.
+
+- The [Cluster Health API](https://docs.opensearch.org/latest/api-reference/cluster-api/cluster-health/)
+  reports allocation for the PCP index. Green means all copies are
+  allocated, yellow means replicas are missing, and red means a primary
+  is unavailable. The shard total includes configured replicas.
+- The [Index Stats API](https://docs.opensearch.org/latest/api-reference/index-apis/stats/)
+  reports storage across all shard copies. Document and pending deletion
+  counts come from primary shards and can include nested passages. Deleted
+  documents disappear from these counts as segments merge.
+- Shard queries include replica reads and the dashboard's own coverage
+  probes. One search can query multiple shards. Indexing operations count
+  primary writes. These cumulative counters can reset when shards move.
+
+PCP makes two independent, read-only requests with the fixed index name,
+wildcard expansion disabled and [response field filters](https://docs.opensearch.org/latest/api-reference/common-parameters/).
+No additional OpenSearch permissions are required to use ordinary search.
+If either monitoring request times out, fails or lacks permission, its
+measurements show as **Unknown**. Other readings and session coverage
+remain available independently.
+
 Administrators may set `PCP_SEARCH_DASHBOARDS_URL` to an HTTPS URL with no
 embedded credentials, query string or fragment. Only a signed-in Casdoor
 administrator sees this optional **OpenSearch Dashboards** link. There is
@@ -52,7 +78,11 @@ made while disabled return HTTP 503 with `SEARCH_DISABLED`.
 (`available`, `unconfigured` or `unavailable`), `checked_at`, `limited`,
 `visible` session and message counts, and `indexed` counts for `sessions`,
 `messages` and `ready`. Missing, partial or timed-out index counters give
-`indexed: null`. Only eligible administrators can receive `dashboards_url`.
+`indexed: null`. Only eligible administrators can receive `dashboards_url`
+or `operations`. The latter includes `health`, `active_shards`,
+`total_shards`, `unassigned_shards`, `store_bytes`, `documents`,
+`deleted_documents`, `search_queries` and `index_operations`.
+Each unavailable field is `null`. A measured zero remains `0`.
 
 `POST /api/v1/search/quick` accepts only a `q` string of 1–500 characters.
 It returns `limited` and up to five `{id, title}` results. These are plain

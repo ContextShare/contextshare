@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, Database, ExternalLink, RefreshCw } from 'lucide-react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import type { SearchStatus } from '@/lib/search-options';
+import type { IndexOperations, SearchStatus } from '@/lib/search-options';
 
 const muted = 'text-xs leading-5 text-slate-600 dark:text-slate-400';
 const button = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-sm hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-slate-800';
@@ -21,6 +21,50 @@ function Coverage({label, value, total, unit}: {label: string; value?: number; t
       </div>
     </dd>
   </div>;
+}
+
+function storeSize(bytes: number | null) {
+  if (bytes === null) return 'Unknown';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return value.toLocaleString(undefined, {maximumFractionDigits: 1}) + ' ' + units[unit];
+}
+
+function Operations({data}: {data: IndexOperations}) {
+  const number = (value: number | null) => value?.toLocaleString() ?? 'Unknown';
+  const health = data.health === 'green' ? ['Green', 'All shards are allocated.', 'text-emerald-700 dark:text-emerald-300']
+    : data.health === 'yellow' ? ['Yellow', 'Some replicas are unavailable.', 'text-amber-800 dark:text-amber-300']
+    : data.health === 'red' ? ['Red', 'Some primary shards are unavailable.', 'text-red-700 dark:text-red-300']
+    : ['Unknown', 'Shard health is unavailable.', ''];
+  const metrics = [
+    ['Active / total shards', number(data.active_shards) + ' / ' + number(data.total_shards)],
+    ['Unassigned shards', number(data.unassigned_shards)],
+    ['Index storage', storeSize(data.store_bytes)],
+    ['Documents', number(data.documents)],
+    ['Deleted documents', number(data.deleted_documents)],
+    ['Shard queries', number(data.search_queries)],
+    ['Indexing operations', number(data.index_operations)],
+  ];
+  return <section aria-label="Index operations" className="mt-4 space-y-2 border-t pt-3 dark:border-slate-700">
+    <h3 className="text-sm font-semibold">Index operations</h3>
+    <p className={muted}>Entire PCP index, including replicas for storage and shard queries. {health[1]}</p>
+    <dl className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950 sm:grid-cols-4">
+      <div>
+        <dt className={muted}>Index health</dt>
+        <dd className={`font-semibold ${health[2]}`}>{health[0]}</dd>
+      </div>
+      {metrics.map(([label, value]) => <div key={label} className="min-w-0">
+        <dt className={muted}>{label}</dt>
+        <dd className="font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</dd>
+      </div>)}
+    </dl>
+    <p className={muted}>
+      Primary document counts include nested passages. Deleted documents await a merge.
+      Shard queries and primary indexing operations accumulate and can reset when shards move.
+      {Object.values(data).includes(null) && ' Some measurements are unavailable.'}
+    </p>
+  </section>;
 }
 
 export function SearchIndexStatus({compact}: {compact: boolean}) {
@@ -98,6 +142,7 @@ export function SearchIndexStatus({compact}: {compact: boolean}) {
             OpenSearch Dashboards <ExternalLink size={13} aria-hidden />
           </a>}
         </div>
+        {data.operations && <Operations data={data.operations} />}
       </>}
     </div>
   </section>;
