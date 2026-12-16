@@ -196,7 +196,11 @@ for _ in {1..60}; do
 done
 search_ready || { echo 'Isolated OpenSearch failed to start' >&2; exit 1; }
 echo 'Isolated OpenSearch is ready.'
-docker exec -d "$APP" npm run start -- -H 127.0.0.1 -p 3000
+# Browsers share this container's loopback. The separate notification
+# worker needs the app interface on this build's internal network.
+[[ $(docker network inspect "$ID" --format '{{.Internal}}') == true ]]
+[[ -z $(docker port "$APP") ]]
+docker exec -d "$APP" npm run start -- -H 0.0.0.0 -p 3000
 export PCP_UI_BASE=http://127.0.0.1:3000
 export PCP_TEST_DATABASE_URL="$DATABASE_URL"
 run_check() {
@@ -231,7 +235,10 @@ for _ in {1..15}; do
   if docker exec "$WORKER" node scripts/notification-worker.js --healthcheck; then break; fi
   sleep 1
 done
-docker exec "$WORKER" node scripts/notification-worker.js --healthcheck
+docker exec "$WORKER" node scripts/notification-worker.js --healthcheck || {
+  echo 'Notification CI failed. The isolated worker did not complete an authenticated dispatch poll.' >&2
+  exit 1
+}
 docker rm -f "$WORKER" >/dev/null
 echo "Verified the isolated notification worker authenticated to the app before reporting ready."
 run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
