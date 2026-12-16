@@ -1,11 +1,14 @@
 const postgres = require('postgres');
 const { readProjectVersion } = require('../../scripts/project-version');
+const { startupVersionCovers } = require('../../scripts/deploy-init');
 
 // Startup skips migrations already in the ledger. Check the installed shape
-// too, in one read-only snapshot. Only a boolean leaves the database.
+// and the highest started release in one read-only snapshot. No user data
+// or secrets leave the database. Never lower a marker after rollback.
 async function runtimeDatabaseReady(sql, version) {
   const [state] = await sql`
-    SELECT EXISTS (SELECT FROM public.app_instance WHERE id='instance_1' AND version=${version})
+    SELECT (SELECT version FROM public.notification_runtime WHERE id='instance_1') AS startup_version,
+      EXISTS (SELECT FROM public.app_instance WHERE id='instance_1' AND initialized_at IS NOT NULL AND version=${version})
       AND EXISTS (SELECT FROM public.ui_auth WHERE id='ui_1')
       AND EXISTS (SELECT FROM public.schema_migrations
         WHERE version='048_session_stats_timing' AND checksum='session_stats_timing_v1')
@@ -31,17 +34,22 @@ async function runtimeDatabaseReady(sql, version) {
           AND a.attnum>0 AND NOT a.attisdropped AND NOT a.attnotnull AND a.attgenerated=''
           AND c.conname='session_stats_timing_action' AND c.contype='c' AND c.convalidated
       ) AS ready`;
-  return state?.ready === true;
+  return state?.ready === true && startupVersionCovers(state.startup_version, version);
+}
+
+function releaseMatches(health, version, commit) {
+  return health?.status === 'ok' && health.version === version
+    && typeof commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)
+    && health.build?.commit === commit;
 }
 
 async function main() {
   const response = await fetch('http://127.0.0.1:3000/api/v1/health', {
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(10000), redirect: 'error',
   });
   const health = await response.json();
   const version = readProjectVersion();
-  if (!response.ok || health.version !== version
-      || health.build?.commit !== process.env.PCP_BUILD_COMMIT) {
+  if (!response.ok || !releaseMatches(health, version, process.env.PCP_BUILD_COMMIT)) {
     throw new Error('Health identity mismatch: PCP.Jenkins/verify — HTTP status, software version or commit differs from deployed image');
   }
   if (!process.env.DATABASE_URL) throw new Error('Missing database connection');
@@ -51,11 +59,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential and migrations 048 through 052.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and migrations 048 through 052.');
 }
 
-module.exports = { runtimeDatabaseReady };
+module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential and migrations 048 through 052.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and migrations 048 through 052.');
   process.exitCode = 1;
 });

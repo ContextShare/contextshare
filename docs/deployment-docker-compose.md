@@ -98,6 +98,22 @@ Expected response:
 }
 ```
 
+The app health endpoint reports the running release. To check notification
+dispatch separately, run these commands against the active Compose project.
+
+```bash
+docker compose ps notification-worker
+docker compose exec -T notification-worker node scripts/notification-worker.js --healthcheck
+```
+
+Exit status zero means the worker received a valid dispatch response within
+50 seconds and has seen no subsequent failure. The probe uses a private
+loopback endpoint with no published port and never triggers delivery.
+If it fails, check app health, the internal service name `app` and the shared
+`PCP_INSTANCE_SECRET` configuration without printing or rotating the secret.
+Check **Settings → Notifications** for the outcome of individual attempts.
+An empty queue also counts as a healthy poll.
+
 ## Stop
 
 ```bash

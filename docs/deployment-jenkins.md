@@ -110,6 +110,32 @@ as `personal-context-protocol-app-v0.1.25`. PostgreSQL keeps its upstream
 create a new data directory. OCI labels and `/api/v1/health` expose build
 identity.
 
+### Notification worker readiness
+
+On spark-e004 the release job waits for both `app` and
+`notification-worker` before starting the search indexer. The worker polls
+the internal app service with a derived credential. Its first valid response,
+including an empty queue, makes the worker ready. A failed request clears
+readiness immediately. A missing response expires after 50 seconds from
+the last successful poll. This allows a 10-second idle interval and a
+30-second batch with 10 seconds of scheduling margin.
+
+Compose probes the worker every 10 seconds and allows 45 seconds for startup.
+Three consecutive failed checks after the startup grace period mark the
+worker unhealthy. The probe reads only the worker's in-memory status on
+its own loopback interface. It sends no provider requests, claims no jobs
+and requires no credentials. A restart always requires a new successful poll.
+See [Compose health checks](deployment-docker-compose.md#health-check)
+for the read-only diagnostic command.
+
+Jenkins verifies the running application's exact version and Git commit
+separately from the database. The database check requires an initialized
+`app_instance` at the same version and a valid `notification_runtime`
+version at least as recent. A build or preflight alone cannot initialize a
+fresh startup marker. A rollback may keep a higher marker. Preserve that
+value to prevent repeating upgrade alerts on the next rollout. The check
+never changes the marker or sends a notification.
+
 ## Tests, broker and plugin sync (v0.3.0)
 
 The unit container receives the session-import planner read-only from the

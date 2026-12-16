@@ -609,6 +609,14 @@ function newer(current, previous) {
   return current.length > previous.length;
 }
 
+// A rollback keeps the most recent startup marker. Verification must use
+// the exact ordering that decides whether startup queues a new alert.
+function startupVersionCovers(recorded, running) {
+  const marker = parts(recorded);
+  const current = parts(running);
+  return Boolean(marker && current && !newer(current, marker));
+}
+
 // Runs only from npm start. A build or preflight may write app_instance
 // with the next release before the new process has ever started.
 async function recordStartup(tx, version, group) {
@@ -830,7 +838,7 @@ async function main() {
   }
 }
 
-module.exports = { recordStartup };
+module.exports = { recordStartup, startupVersionCovers };
 if (require.main === module) main().catch((error) => {
   const message = error instanceof Error ? error.message : 'unknown error';
   console.error(`${PROJECT} v${VERSION} deploy initialization failed: database bootstrap / build-start initialization - ${message}`);

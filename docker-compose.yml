@@ -74,7 +74,7 @@ services:
 
   notification-worker:
     image: personal-context-protocol:${PCP_VERSION:-0.4.37}
-    command: ["node", "scripts/notification-worker.js"]
+    command: ["node", "scripts/notification-worker.js", "--compose"]
     depends_on:
       app:
         condition: service_healthy
@@ -82,6 +82,12 @@ services:
       PCP_INSTANCE_SECRET: ${PCP_INSTANCE_SECRET:-local-compose-secret-change-me-32chars}
       PCP_NOTIFICATION_APP_URL: http://app:3000
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "scripts/notification-worker.js", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
 
   # Session transcripts and vectors never need a published host port.
   opensearch:
