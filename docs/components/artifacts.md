@@ -1,10 +1,70 @@
 # Artifacts
 
-Open **Components → Artifacts** or go to `/artifacts`. Choose **All
-attachments** or a session folder. Type part of a filename or session
-title and use **Search files**. Choose a file to see its message number,
-type, size, stored path, and preview where supported. **Download** saves
-a copy. **Open session** takes you to the recording.
+Open **Components → Artifacts** or go to `/artifacts`. Keep project files in
+Git and sync them to your remote. Use **Task files** for short private text
+that belongs to one task. Existing message attachments stay in their
+original store. The page cannot browse your computer or upload a file.
+
+## Private task files
+
+1. Sign in with your personal account and open a task you own. Search by
+   title or use a link such as `/artifacts?task_id=tsk_example`.
+2. Choose **New file**, enter a name and type your text. Use a name ending
+   in `.txt`, `.md` or `.json`. Names begin with a letter or number and can
+   include letters, digits, spaces, periods, underscores and hyphens.
+3. Choose **Save file**. Unsaved text stays in the tab. Save before leaving
+   the page. The editor sends plain text, with no rendering or execution.
+4. Reopen a saved file to edit it, or use its download button. If another tab
+   has saved a newer version, **Save as new file** keeps your draft under a
+   different name. **Reload saved version** discards the draft after you confirm.
+
+Each task allows 32 private files, 64 KiB of UTF-8 text per file, 8 MiB of
+cumulative writes and 1,024 changed saves including creation. Saving unchanged
+text does not count. The editor shows the current version only. Previous
+versions can remain in private storage and backups. Keep credentials out of
+task files.
+
+**Task attachments** lists read-only media, including AstrBot messages,
+when you own both the task and its active private session and the attachment
+still belongs to a message in that session. Open the session for context or
+download the verified attachment. A linked identity, shared board or admin
+role alone gives no access to another account’s task files. Switching off
+Artifacts prevents access through the task editor and its API.
+
+**Task storage** shows whether the server can verify its dedicated writable
+mount. The server stores the bytes under SHA-256 hashes of the owner, task
+and content in `PCP_TASK_ASSET_DIR` (normally `/app/task-assets`). Only
+signed-in administrators see the configured host mapping
+`PCP_TASK_ASSET_HOST_DIR` and filesystem capacity. A missing mount blocks
+editing while existing message attachments remain available.
+
+### Browser API
+
+All requests require the current owner’s browser session, required group
+membership and enabled Artifacts settings. Writes also require the current
+`X-PCP-CSRF` header and JSON. Agent and emergency tokens are rejected.
+Responses are private and uncached.
+
+| Path under `/api/v1/artifacts/tasks` | Operation |
+| --- | --- |
+| `GET ?q=title&page=1` | List 20 owned tasks per page, usage and storage status. |
+| `GET /{task_id}?attachment_page=1` | List private file metadata and up to 20 verified message attachments. |
+| `POST /{task_id}` | Create a file from `{name, content}`. |
+| `GET /{task_id}/{id}` | Read `{file, content}` or add `?download=1` to download it. |
+| `PATCH /{task_id}/{id}` | Save `{version, content}` against the exact current version. |
+| `GET /{task_id}/attachments/{attachment_id}` | Download a read-only attachment after verifying its current binding, size and digest. |
+
+A duplicate name or stale version returns 409. Oversized text returns 413.
+The task limit returns 507 and unavailable storage returns 503. The API has
+no local or server path selector, arbitrary binary upload or delete operation.
+
+## Session attachments
+
+Choose **Attachments**, then **All attachments** or a session folder.
+Type part of a filename or session title and use **Search files**. Choose
+a file to see its message number, type, size, stored path and preview where
+supported. **Download** saves a copy. **Open session** takes you to the
+recording. This separate view follows your existing session permissions.
 
 The explorer shows 20 references at a time. Session folders page separately.
 You can sort by newest, name or largest first. Use **Refresh files** after
@@ -12,23 +72,6 @@ receiving new media or renaming a folder. The breadcrumb follows the
 selected session across folder pages. If it becomes inaccessible, the
 title and preview disappear. See [session files](../session-files.md) for the
 separate recording import and export workflow.
-
-## This device
-
-Use **This device → Open folder** to select a directory, then open a
-subfolder or use the path above the list to go back. **Filter this folder**
-matches entry names. Folder selection requires a browser that supports the
-[directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker)
-over HTTPS. **Open file** works for individual files, including on browsers
-without the directory picker.
-
-The browser lists up to 10,000 names in a folder, 50 per page. Choosing
-a file reads up to 2 MiB of UTF-8 text. Binary content stays closed.
-The file header shows the relative path, size, encoding and line endings.
-Use **Find on page** to search the open text, including across lines.
-The view does not upload files, persist handles or issue OpenSearch
-lookups. The browser can remember its own picker permissions. Switching
-back to **Attachments** closes the local selection.
 
 ## Read the storage map
 
