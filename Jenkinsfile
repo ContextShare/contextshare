@@ -62,15 +62,24 @@ pipeline {
       steps { sh 'timeout 15m bash deploy/jenkins/approval_test.sh' }
     }
     stage('Deploy guard tests') {
-      steps { sh 'timeout 5m bash deploy/jenkins/test_check_storage.sh' }
+      steps {
+        sh 'timeout 2m python3 deploy/jenkins/test_release_head.py'
+        sh 'timeout 5m bash deploy/jenkins/test_check_storage.sh'
+      }
     }
     stage('Database backup') {
       when { expression { env.TEST_ONLY == 'false' } }
-      steps { sh 'timeout 10m bash deploy/jenkins/backup_database.sh "$BACKUP_DIR"' }
+      steps {
+        sh 'timeout 1m bash deploy/jenkins/check_release_head.sh'
+        sh 'timeout 10m bash deploy/jenkins/backup_database.sh "$BACKUP_DIR"'
+      }
     }
     stage('Deploy full stack') {
       when { expression { env.TEST_ONLY == 'false' } }
-      steps { sh 'bash deploy/jenkins/deploy.sh "$WORKSPACE/$DEPLOY_ENV"' }
+      steps {
+        sh 'timeout 1m bash deploy/jenkins/check_release_head.sh'
+        sh 'bash deploy/jenkins/deploy.sh "$WORKSPACE/$DEPLOY_ENV"'
+      }
     }
     stage('Sync channel plugins') {
       when { expression { env.TEST_ONLY == 'false' } }
