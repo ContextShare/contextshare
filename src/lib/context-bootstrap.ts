@@ -40,7 +40,8 @@ export async function levelOne(
   // never cause a transcript to be reinjected on every prompt.
   const revision = contextHash(JSON.stringify([
     home.id, home.taskId, run, scope.instance.id, manifest.revision, offset, changes.map(row => row.id),
-    scope.sources.filter(s => s.task_id===home.taskId).map(s => s.id),
+    scope.sources.filter(s => s.task_id===home.taskId).map(s =>
+      s.id===home.id ? [s.id] : [s.id, s.title.slice(0,180), s.summary?.slice(0,240)]),
     continuation?.source_id, continuation?.revision, continuation?.state,
   ]));
   const rulesRevision = contextHash(JSON.stringify([home.id, home.taskId, run, scope.instance.id, rules?.digest, rules?.status]));

@@ -133,15 +133,29 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
       ), targets AS (
         SELECT DISTINCT session_id,t.id
         FROM measured CROSS JOIN LATERAL jsonb_array_elements_text(other_tasks) t(id)
+      ), reads AS (
+        -- Discovery contributes to bandwidth, but titles alone cannot signal
+        -- drift. Count the two dimensions independently to avoid overlap.
+        SELECT * FROM measured WHERE kind IN ('detail','history')
+      ), widths AS (
+        SELECT session_id, bool_or(wide) AS breadth FROM (
+          SELECT session_id, count(DISTINCT t.id)>=${thresholds.otherTasks} AS wide
+            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(other_tasks) t(id) GROUP BY session_id
+          UNION ALL
+          SELECT session_id, count(DISTINCT s.id)>=${thresholds.otherSessions} AS wide
+            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(other_sessions) s(id) GROUP BY session_id
+        ) dimensions GROUP BY session_id
       ), totals AS (
         SELECT session_id,count(*) AS requests,sum(bytes) AS bytes,
-          sum(task_bytes) AS task_bytes,sum(session_bytes) AS session_bytes
+          sum(task_bytes) AS task_bytes,sum(session_bytes) AS session_bytes,
+          greatest(sum(task_bytes) FILTER (WHERE kind IN ('detail','history')),
+            sum(session_bytes) FILTER (WHERE kind IN ('detail','history'))) AS external_bytes
         FROM measured GROUP BY session_id
       ), signals AS (
-        SELECT totals.*,coalesce(n,0)>=${thresholds.otherTasks} AS breadth,
-          task_bytes>=${thresholds.otherTaskBytes} AS volume,
-          bytes>=${thresholds.shareMinimumBytes} AND task_bytes*100>=bytes*${thresholds.sharePercent} AS share
-        FROM totals LEFT JOIN (SELECT session_id,count(*) AS n FROM targets GROUP BY session_id) b USING (session_id)
+        SELECT totals.*,coalesce(widths.breadth,false) AS breadth,
+          coalesce(external_bytes,0)>=${thresholds.otherTaskBytes} AS volume,
+          bytes>=${thresholds.shareMinimumBytes} AND coalesce(external_bytes,0)*100>=bytes*${thresholds.sharePercent} AS share
+        FROM totals LEFT JOIN widths USING (session_id)
       ), kinds AS (
         SELECT kind,count(*) AS requests,sum(bytes) AS bytes FROM measured GROUP BY kind
       ), levels AS (

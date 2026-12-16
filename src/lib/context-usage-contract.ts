@@ -8,6 +8,7 @@ export type ContextWarning = 'breadth' | 'volume' | 'share';
 // These are inspection prompts. They never affect retrieval permissions.
 export const contextThresholds = {
   otherTasks: 5,
+  otherSessions: 5,
   otherTaskBytes: 256 * 1024,
   shareMinimumBytes: 32 * 1024,
   sharePercent: 50,
