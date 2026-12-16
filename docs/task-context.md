@@ -1,7 +1,20 @@
 # Task context inheritance and read-only history
 
-Updated for server 0.4.39 and Codex plugin 0.4.18. See [Session lifecycle](session-lifecycle.md)
+Updated for server 0.4.39 and Codex plugin 0.4.19. See [Session lifecycle](session-lifecycle.md)
 for setup, implemented APIs, failure handling and adapter boundaries.
+
+## When a session moves
+
+Recording and shared reading have separate checks. A verified upload can
+coexist with disabled shared context. Check **Context access** on the current
+task and its nearest policy. A policy on the current task starts a new
+boundary. It can authorize that task without opening its parent or siblings.
+Children inherit the boundary until they have a policy of their own.
+
+After a move, a historical continuation outside the current task and its
+direct parent cannot supply a preview. Retain the original history. Use the
+current task ID for a handoff. Never transfer a context token to another
+session.
 
 ## Intended experience
 

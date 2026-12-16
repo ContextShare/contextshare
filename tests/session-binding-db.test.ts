@@ -167,4 +167,41 @@ describe.skipIf(!enabled)('immutable native thread registration (PostgreSQL)',()
     expect(await raw`SELECT ended_at IS NOT NULL AS retired FROM session_writer_runs WHERE session_id=${source.session_id}
       AND owner_key='plugin:old'`).toEqual([{retired:true}]);
   });
+  it('restores a moved thread only inside its new explicit task boundary', async () => {
+    const original=identity();
+    const source=await (await start('a',original)).json();
+    expect((await upload('a',{...original,messages:[
+      {role:'user',content:'History from a separate project',external_id:'old-project'},
+    ]})).status).toBe(200);
+    const launch={...identity(),resume_from:source.session_id,expected_parent:source.task_id};
+    const target=await (await start('b',launch)).json();
+    await raw`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES
+      ('isolated-root','Parent',NULL,'u'),('isolated-home','Home','isolated-root','u'),
+      ('isolated-sibling','Neighbor','isolated-root','u')`;
+    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('isolated-root','u',true,'["a"]')`;
+    await raw`UPDATE sessions SET task_id='isolated-home' WHERE id=${target.session_id}`;
+    const { db } = await import('../src/lib/db');
+    const { pluginInstances } = await import('../src/lib/schema');
+    const { eq } = await import('drizzle-orm');
+    const { contextScope, contextManifest } = await import('../src/lib/task-context');
+    const [reader]=await db.select().from(pluginInstances).where(eq(pluginInstances.id,'b'));
+    const read=()=>contextScope(reader,target.session_id,launch.run_id);
+    expect(await read()).toBeNull();
+    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('isolated-home','u',true,'["a","b"]')`;
+    const scope=await read();
+    expect(scope?.ancestors.map(t=>t.id)).toEqual(['isolated-home']);
+    expect(scope?.siblings).toEqual([]);
+    const manifest=await contextManifest(scope!);
+    expect(manifest.continuation).toBeUndefined();
+    expect(manifest.sources.map(s=>s.id)).toEqual([target.session_id]);
+    expect(manifest.briefs.map(t=>t.task_id)).toEqual(['isolated-home']);
+    expect(await raw`SELECT instance_ids FROM task_context_policies WHERE task_id='isolated-root'`)
+      .toEqual([{instance_ids:['a']}]);
+    expect(await raw`SELECT source_id FROM session_continuations WHERE destination_id=${target.session_id}`)
+      .toEqual([{source_id:source.session_id}]);
+    await raw`UPDATE task_context_policies SET enabled=false, revision=revision+1 WHERE task_id='isolated-home'`;
+    expect(await read()).toBeNull();
+  });
 });
