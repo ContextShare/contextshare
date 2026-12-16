@@ -25,12 +25,20 @@ export async function contextScope(instance: Connection, homeId: string, run: st
     lineage.push(row);seen.add(current);current=row.parentId;
     if(lineage.length>32) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
   }
-  if(!lineage.length) return null;
-  const policies=await db.execute<ContextPolicy>(sql`SELECT * FROM task_context_policies WHERE owner_user_id=${instance.ownerUserId}`);
+  if(!lineage.length || (current && seen.has(current))) return null;
+  // A previous owner's policy remains a boundary after a transfer. Never
+  // treat it as absent or load its connection list or launch binding.
+  const policies=await db.execute<{task_id:string;owner_matches:boolean;revision:number;permitted:boolean}>(sql`
+    SELECT p.task_id, p.owner_user_id=t.owner_user_id AS owner_matches, p.revision,
+      p.enabled AND p.owner_user_id=t.owner_user_id AND jsonb_typeof(p.instance_ids)='array'
+        AND p.instance_ids ? ${instance.id} AS permitted
+    FROM task_context_policies p JOIN tasks t ON t.id=p.task_id
+    WHERE t.owner_user_id=${instance.ownerUserId}`);
   const byTask=new Map(policies.map(p=>[p.task_id,p]));
   const boundary = lineage.findIndex(t => byTask.has(t.id));
   const policy = boundary < 0 ? undefined : byTask.get(lineage[boundary].id);
-  const shared = policy ? policy.enabled && policy.instance_ids.includes(instance.id) : accountDevice(instance);
+  if (policy && !policy.owner_matches) return null;
+  const shared = policy ? policy.permitted : accountDevice(instance);
   const [link]=accountDevice(instance) ? await db.execute<{source_id:string;parent_id:string}>(sql`
     SELECT c.source_id,c.parent_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
     WHERE c.destination_id=${homeId} AND c.owner_user_id=${instance.ownerUserId}
