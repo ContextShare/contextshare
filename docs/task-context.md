@@ -58,7 +58,10 @@ description in the effective prompt.
 | L3 | All other tasks in this root or sharing an owned active project, even across roots | Broaden discovery when L2 is insufficient |
 | Task ID | The requested task's description, revisions, session handles and recent turns | Read a known task directly, regardless of root or project |
 
-L2 and L3 list at most 50 distinct tasks per page. A task with zero eligible
+L2 and L3 list up to 50 entries per page. Tasks come first. Eligible
+sessions in a shared project without an assigned task follow in L3's
+`project_sessions` array. Open them using the session ID alone. Every
+read rechecks project membership and returns only conversational turns. A task with zero eligible
 sessions can still have a useful description. Use the returned `next_offset`.
 A task detail page contains up to ten sessions and at most 64 KiB of JSON.
 Use a session's `history_url` to read earlier conversational turns. Parent,

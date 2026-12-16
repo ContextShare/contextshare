@@ -68,39 +68,74 @@ function discovery(scope: Grant, level: Level) {
       UNION
       SELECT s.task_id,s.project_id FROM sessions s WHERE ${eligibleSession(owner)}
         AND s.task_id IS NOT NULL AND s.project_id IS NOT NULL
+    ), home_projects AS (
+      SELECT p.id FROM projects p WHERE p.owner_user_id=${owner} AND NOT p.archived
+      AND p.id IN (SELECT project_id FROM memberships WHERE task_id=${scope.home.taskId})
     ), shared_projects AS (
-      SELECT m.task_id FROM memberships m
-      JOIN projects p ON p.id=m.project_id AND p.owner_user_id=${owner} AND NOT p.archived
-      WHERE p.id IN (SELECT project_id FROM memberships WHERE task_id=${scope.home.taskId})
+      SELECT task_id FROM memberships WHERE project_id IN (SELECT id FROM home_projects)
     )`,
     relation: sql`CASE WHEN endpoint.root_id=origin.root_id THEN 'tree' ELSE 'project' END`,
     filter: sql`(endpoint.root_id=origin.root_id OR t.id IN (SELECT task_id FROM shared_projects))`,
   };
 }
 
+// Project-only sessions cannot be opened via a task detail. Include them in
+// the L3 cursor after tasks. Enforce the same origin, project and session
+// predicates when reading a transcript, even for a previously known ID.
+function projectSessions(scope:Grant) {
+  const owner = account(scope);
+  return sql`CROSS JOIN pcp_bridge_endpoint(${owner},${scope.home.taskId}) origin
+    WHERE ${eligibleSession(owner)} AND s.task_id IS NULL
+      AND s.project_id IN (SELECT id FROM home_projects)
+      AND (origin.allowed IS NULL OR origin.allowed ? ${scope.instance.id})`;
+}
+
+export async function projectContextSource(scope:Grant,sessionId:string) {
+  if (!sessionId || sessionId.includes('\0') || !scope.ruleReader || !accountDevice(scope.instance)) throw inaccessible();
+  const {cte}=discovery(scope,'L3');
+  const [source]=await db.execute<{id:string;title:string;state:string|null;confirmed_at:Date|null}>(sql`
+    ${cte} SELECT s.id,left(s.title,180) AS title,r.state,r.confirmed_at
+    FROM sessions s LEFT JOIN sync_receipts r ON r.session_id=s.id
+    ${projectSessions(scope)} AND s.id=${sessionId}`);
+  if (!source) throw inaccessible();
+  return {...source,task_id:null,relation:'project' as const};
+}
+
 export async function listContextTasks(token: string, level: Level, offset: number) {
   const scope = await resolveContextGrant(token,'membership');
   const ownerId = account(scope);
   const {cte, relation, filter} = discovery(scope, level);
-  const found = await db.execute<Row>(sql`${cte}
+  const found = await db.execute<Row & {standalone:boolean}>(sql`${cte}
     SELECT t.id,left(t.title,180) AS title,${relation} AS relation,
-      (SELECT count(*)::int FROM sessions s WHERE s.task_id=t.id AND ${eligibleSession(ownerId)}) AS session_count
+      (SELECT count(*)::int FROM sessions s WHERE s.task_id=t.id AND ${eligibleSession(ownerId)}) AS session_count,
+      false AS standalone
     ${eligibleTasks(scope)} AND t.id<>${scope.home.taskId} AND ${filter}
-    ORDER BY t.id LIMIT ${taskLimit + 1} OFFSET ${offset}`);
-  const tasks = found.slice(0, taskLimit);
-  // Project tags and policies on other roots may change without altering
-  // the home grant. Recheck the page against current membership.
+    ${level==='L3' ? sql`UNION ALL
+      SELECT s.id,left(s.title,180),'project',0,true FROM sessions s ${projectSessions(scope)}` : sql``}
+    ORDER BY standalone,id LIMIT ${taskLimit + 1} OFFSET ${offset}`);
+  const page = found.slice(0,taskLimit);
+  const tasks = page.filter(row=>!row.standalone).map(({standalone:_,...task})=>task);
+  const unassigned = page.filter(row=>row.standalone).map(({id,title})=>({
+    id,title,history_url:'/api/v1/agent/context/sources/'+encodeURIComponent(id)+'/messages',
+  }));
   const current = await resolveContextGrant(token,'membership');
   const check = discovery(current, level);
+  // Project membership can change without changing this grant.
   if (found.length) {
     const stillVisible = await db.execute(sql`${check.cte} SELECT t.id ${eligibleTasks(current)}
-      AND t.id IN ${idList(found.map(t => t.id))} AND ${check.filter}`);
+      AND t.id IN ${idList(found.filter(row=>!row.standalone).map(t=>t.id))} AND ${check.filter}
+      ${level==='L3' ? sql`UNION ALL SELECT s.id FROM sessions s ${projectSessions(current)}
+        AND s.id IN ${idList(found.filter(row=>row.standalone).map(s=>s.id))}` : sql``}`);
     if (stillVisible.length !== found.length) throw new LifecycleError('CONTEXT_SCOPE_CHANGED', 403);
   }
   const response = {level, home_session_id:scope.home.id, task_id:scope.home.taskId, tasks,
+    ...(unassigned.length ? {project_sessions:unassigned} : {}),
     next_offset:found.length > taskLimit ? offset + taskLimit : null};
   await recordContextUsage({ownerId, sessionId:scope.home.id, taskId:scope.home.taskId,
-    kind:'list', level, response, references:tasks.map(t => ({taskId:t.id, value:t}))});
+    kind:'list', level, response, references:[
+      ...tasks.map(t => ({taskId:t.id, value:t})),
+      ...unassigned.map(s=>({taskId:null,sessionId:s.id,value:s})),
+    ]});
   return response;
 }
 

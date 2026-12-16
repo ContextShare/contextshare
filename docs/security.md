@@ -13,7 +13,9 @@ Every read rechecks the active writer, credential, device and applicable
 policies. Changes to membership invalidate the grant. A manual lookup can
 retry once after reauthorization unless it carries a frozen snapshot.
 
-A direct transcript contains conversation turns only. Historical descriptions
+A direct transcript contains conversation turns only. L3 also covers
+personal sessions without a task in an active project belonging to the
+same owner and shared with the home task. Each page rechecks the relationship. Historical descriptions
 are limited to owner-attributed versions. Reading a task never changes the
 active Rules path. The usage ledger records counts and byte sizes, with
 source identifiers hashed separately for each owner.

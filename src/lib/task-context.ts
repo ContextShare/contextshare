@@ -11,9 +11,9 @@ import { activeTaskBridges } from './task-bridges';
 export const contextHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ContextPolicy = {task_id:string;owner_user_id:string;instance_ids:string[];enabled:boolean;revision:number;launch_key:string|null};
 
-type Relation = 'lineage' | 'continuation' | 'sibling' | 'tree' | 'bridge' | 'direct';
+type Relation = 'lineage' | 'continuation' | 'sibling' | 'tree' | 'bridge' | 'direct' | 'project';
 export const conversationOnly = (source: { relation: Relation }) =>
-  source.relation === 'tree' || source.relation === 'bridge' || source.relation === 'direct';
+  source.relation === 'tree' || source.relation === 'bridge' || source.relation === 'direct' || source.relation === 'project';
 // Use the same visibility rule for history snapshots and scoped text search.
 export const conversationTurn = sql`m.role IN ('user','assistant','correction')`;
 
