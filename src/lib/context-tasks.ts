@@ -262,7 +262,8 @@ export async function readContextTask(token: string, taskId: string, offset: num
             ORDER BY m.ordinal DESC LIMIT 3) item) AS recent
       FROM sessions s LEFT JOIN sync_receipts r ON r.session_id=s.id
       WHERE s.task_id=${taskId} AND ${eligibleSession(ownerId)}
-      ORDER BY s.updated_at DESC,s.id LIMIT ${sessionLimit + 1} OFFSET ${offset}`);
+      -- A heartbeat on an unseen session must not move it behind the reader.
+      ORDER BY s.created_at DESC,s.id LIMIT ${sessionLimit + 1} OFFSET ${offset}`);
     return {task:offset ? undefined : {...current, revisions:versions.slice(0,4), revisions_truncated:versions.length>4,
       versions_url:taskPath(taskId)+'?versions=1',
       description_url:current.description_truncated ? taskPath(taskId)+'?revision=current' : undefined}, rows};

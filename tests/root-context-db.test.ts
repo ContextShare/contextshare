@@ -276,9 +276,13 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     const cursor = '?snapshot='+first.snapshot+'&after='+first.next_after;
     const rest = await read(page(access,'solo',cursor));
     expect([...first.messages,...rest.messages].map(m=>m.role)).toEqual(['user','assistant','correction']);
+    const selected = '?snapshot='+first.snapshot+'&ordinal=2';
+    expect((await read(page(access,'solo',selected))).message.role).toBe('user');
+    expect((await page(access,'solo','?snapshot='+first.snapshot+'&ordinal=3')).status).toBe(404);
     expect((await page(access,'solo','?task_id=home')).status).toBe(404);
     await sql`UPDATE projects SET archived=true WHERE id='p'`;
     expect((await page(access,'solo',cursor)).status).toBe(404);
+    expect((await page(access,'solo',selected)).status).toBe(404);
     await sql`UPDATE projects SET archived=false WHERE id='p'`;
     await sql`DELETE FROM task_projects WHERE task_id='home' AND project_id='p'`;
     expect((await page(access,'solo',cursor)).status).toBe(404);
@@ -451,6 +455,78 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect((await get('versions=1')).status).toBe(404);
   });
 
+  it('bounds escaped transcript JSON and continues at the last delivered ordinal', async () => {
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT 'cap-'||n,'s-left',n*3,'assistant',repeat(chr(1),32768),now() FROM generate_series(1,3) n`;
+    const access = await token();
+    let query = '?limit=50';
+    for (const ordinal of [3,6,9]) {
+      const result = await read(page(access,'s-left',query));
+      expect(Buffer.byteLength(JSON.stringify(result),'utf8')).toBeLessThanOrEqual(256*1024);
+      expect(result.messages).toHaveLength(1);
+      expect(result.messages[0]).toMatchObject({ordinal,truncated:false});
+      expect(result.messages[0].content).toHaveLength(32768);
+      expect(result.next_after).toBe(ordinal===9 ? null : ordinal);
+      query = '?snapshot='+result.snapshot+'&after='+result.next_after;
+    }
+    const reads = await sql`SELECT details_json->>'through' AS last FROM events
+      WHERE session_id='s-home' AND action='context.history_read' ORDER BY created_at`;
+    expect(reads.map(r=>r.last)).toEqual(['3','6','9']);
+  });
+
+  it('retrieves just one full turn in Unicode windows from its original frozen transcript', async () => {
+    const long = '🪴'.repeat(32767)+'漢'+'語'.repeat(32768)+'tail';
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
+      ('long','s-left',1,'user',${long},now()),('hidden-tool','s-left',2,'tool','Tool data',now()),
+      ('short','s-left',3,'assistant','Other turn',now())`;
+    const access = await token();
+    const direct = '?task_id=left';
+    const first = await read(page(access,'s-left',direct));
+    expect(first.messages[0]).toMatchObject({ordinal:1,truncated:true});
+    expect(first.messages[0].content).toBe('🪴'.repeat(32767)+'漢');
+    const cursor = direct+'&snapshot='+first.snapshot;
+    const text = cursor+'&ordinal=1';
+    await sql`UPDATE messages SET content='Changed later' WHERE id='long'`;
+    const start = await read(page(access,'s-left',text));
+    expect(start).toMatchObject({offset:0,next_offset:32768,snapshot:first.snapshot,message:first.messages[0]});
+    expect(start).not.toHaveProperty('messages');
+    expect(JSON.stringify(start)).not.toMatch(/Tool data|Other turn|Changed later/);
+    await sql`DELETE FROM messages WHERE id='long'`;
+    const mid = await read(page(access,'s-left',text+'&offset='+start.next_offset));
+    expect(mid).toMatchObject({offset:32768,next_offset:65536,message:{ordinal:1,truncated:true}});
+    const end = await read(page(access,'s-left',text+'&offset='+mid.next_offset));
+    expect(end).toMatchObject({offset:65536,next_offset:null,message:{ordinal:1,content:'tail',truncated:false}});
+    expect(start.message.content+mid.message.content+end.message.content).toBe(long);
+    expect((await page(access,'s-left',cursor+'&ordinal=2')).status).toBe(404);
+    expect((await page(access,'s-left',cursor+'&ordinal=4')).status).toBe(404);
+    expect((await page(access,'s-deep','?snapshot='+first.snapshot+'&ordinal=2')).status).toBe(400);
+    for (const bad of ['?ordinal=1','?offset=1',cursor+'&offset=0',cursor+'&ordinal=0',cursor+'&ordinal=1.5',
+      text+'&after=0',text+'&limit=1',text+'&ordinal=2',text+'&offset=-1',text+'&offset=2147483647',
+      text+'&offset=4&offset=5',text+'&snapshot='+first.snapshot]) {
+      expect((await page(access,'s-left',bad)).status).toBe(400);
+    }
+    expect((await page(await token(),'s-left',text)).status).toBe(400);
+  });
+
+  it('requires a fresh grant for missing tails of old prefix-only snapshots', async () => {
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      VALUES ('older','s-left',1,'user',repeat('a',32768)||'tail',now())`;
+    const access = await token();
+    const first = await read(page(access,'s-left'));
+    await sql`UPDATE context_history_snapshots SET rows_json=jsonb_set(
+      jsonb_set(rows_json,'{0,content}',to_jsonb(left(rows_json#>>'{0,content}',32768))),
+      '{0,truncated}','true') WHERE grant_hash=${hash(access)} AND source_id='s-left'`;
+    const cursor = '?snapshot='+first.snapshot;
+    expect((await read(page(access,'s-left',cursor))).messages).toEqual(first.messages);
+    const tail = '&ordinal=1&offset=32768';
+    const changed = await page(access,'s-left',cursor+tail);
+    expect(changed.status).toBe(409);
+    expect((await changed.json()).code).toBe('CONTEXT_SNAPSHOT_CHANGED');
+    const fresh = await token();
+    const next = await read(page(fresh,'s-left'));
+    expect((await read(page(fresh,'s-left','?snapshot='+next.snapshot+tail))).message.content).toBe('tail');
+  });
+
   it('opens a long tool-heavy source without copying tool bodies and rejects changed rows on a frozen page', async () => {
     await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       SELECT 'large-'||n,'s-left',n,CASE n WHEN 1 THEN 'user' WHEN 20001 THEN 'assistant' ELSE 'tool' END,
@@ -468,11 +544,33 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     const last=await read(page(bearer,'s-left',cursor));
     expect(last.messages.map((m:{content:string})=>m.content)).toEqual(['Last']);
     expect(last.next_after).toBeNull();
+    const select='?task_id=left&snapshot='+first.snapshot+'&ordinal=';
+    expect((await read(page(bearer,'s-left',select+'20001&offset=1'))).message.content).toBe('ast');
+    expect((await page(bearer,'s-left',select+'2')).status).toBe(404);
+    expect((await page(bearer,'s-left',select+'20002')).status).toBe(404);
     await sql`UPDATE messages SET content='Edited' WHERE id='large-20001'`;
     const changed=await page(bearer,'s-left',cursor);
     expect(changed.status).toBe(409);
     expect((await changed.json()).code).toBe('CONTEXT_SNAPSHOT_CHANGED');
+    expect((await page(bearer,'s-left',select+'20001')).status).toBe(409);
+    await sql`DELETE FROM messages WHERE id='large-1'`;
+    expect((await page(bearer,'s-left',select+'1')).status).toBe(409);
   }, 30_000);
+
+  it('keeps task session pages stable when the oldest unseen session becomes active', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,created_at,updated_at)
+      SELECT 'new-'||n,'New session','third','owner',now()+n*interval '1 second',now()+n*interval '1 second'
+      FROM generate_series(1,10) n`;
+    const access = await token();
+    const first = await read(task(access,'third'));
+    expect(first.next_offset).toBe(10);
+    expect(first.sessions.some((s:{id:string})=>s.id==='s-third')).toBe(false);
+    await sql`UPDATE sessions SET updated_at=now()+interval '1 day' WHERE id='s-third'`;
+    const second = await read(task(access,'third',first.next_offset));
+    expect(second.next_offset).toBeNull();
+    expect(second.sessions.map((s:{id:string})=>s.id)).toEqual(['s-third']);
+    expect(new Set([...first.sessions,...second.sessions].map(s=>s.id)).size).toBe(11);
+  });
 
   it('bounds UTF-8 task history and resumes every session after shortening a full page', async () => {
     for (let i=0; i<5; i++) await sql`UPDATE tasks SET description=repeat(chr(1),5000)||${i}::text WHERE id='third'`;
@@ -534,6 +632,47 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     }
     expect((await page(await token('s-root'),'s-deep')).status).toBe(200);
     expect((await page(await token('s-cousin'),'s-home')).status).toBe(200);
+  });
+
+  it('drops locked sources from active grants, fresh manifests, publication links and search', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,mode)
+      VALUES ('previous','Previous','home','owner','exact')`;
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      VALUES ('previous-turn','previous',1,'user','Earlier turn',now())`;
+    await sql`INSERT INTO task_published_briefs(task_id,revision,publisher,body)
+      VALUES ('home',1,'owner','{"goal":"Home","sources":["previous-turn"]}')`;
+    const access = await token();
+    const initial = await read(index.GET(request(access,'?level=L1')));
+    expect(initial.briefs[0].publication.sources).toHaveLength(1);
+    const {snapshot} = await read(page(access,'previous'));
+    await sql`UPDATE sessions SET mode='locked' WHERE id IN ('previous','s-deep')`;
+    expect((await page(access,'previous','?snapshot='+snapshot)).status).toBe(403);
+    expect((await page(access,'previous')).status).toBe(401);
+    const fresh = await token();
+    const l1 = await read(index.GET(request(fresh,'?level=L1')));
+    expect(l1.briefs[0].publication.sources).toEqual([]);
+    expect(l1.sources.map((s:{id:string})=>s.id).sort()).toEqual(['s-home','scoped']);
+    const all = await read(index.GET(request(fresh)));
+    expect(all.sources.some((s:{id:string})=>['previous','s-deep'].includes(s.id))).toBe(false);
+    rank.mockResolvedValue({ids:['previous','s-deep'],semantic:false});
+    expect((await read(find(fresh,'needle'))).matches).toEqual([]);
+    expect((await page(fresh,'previous')).status).toBe(404);
+    expect((await page(fresh,'s-deep')).status).toBe(404);
+  });
+
+  it('withdraws a selected continuation when its only source is locked', async () => {
+    await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES ('s-home','s-left','left','owner','win32')`;
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled) VALUES ('home','owner',false)`;
+    const access = await token();
+    expect((await read(index.GET(request(access,'?level=L1')))).continuation.source_id).toBe('s-left');
+    await sql`UPDATE sessions SET mode='locked' WHERE id='s-left'`;
+    expect((await page(access,'s-left')).status).toBe(403);
+    expect(await issue()).toEqual({enabled:false});
+    await sql`DELETE FROM task_context_policies WHERE task_id='home'`;
+    const fresh = await token();
+    expect((await read(index.GET(request(fresh,'?level=L1')))).continuation).toBeUndefined();
+    expect((await page(fresh,'s-left')).status).toBe(404);
   });
 
   it('pages every eligible source and keeps history snapshots private to the latest grant', async () => {
