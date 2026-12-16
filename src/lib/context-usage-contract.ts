@@ -1,0 +1,29 @@
+export const contextKinds = ['L1', 'list', 'detail', 'history', 'search'] as const;
+export const contextLevels = ['L1', 'L2', 'L3', 'direct'] as const;
+export type ContextKind = typeof contextKinds[number];
+export type ContextLevel = typeof contextLevels[number];
+export type ContextWarning = 'breadth' | 'volume' | 'share';
+
+// Apply these independently to each home session over the selected window.
+// These are inspection prompts. They never affect retrieval permissions.
+export const contextThresholds = {
+  otherTasks: 5,
+  otherTaskBytes: 256 * 1024,
+  shareMinimumBytes: 32 * 1024,
+  sharePercent: 50,
+} as const;
+
+type Count = {requests: number; bytes: number};
+export type ContextUsage = Count & {
+  days: number;
+  status: 'unmeasured' | 'measured' | 'warning';
+  reasons: ContextWarning[];
+  other_task_bytes: number;
+  other_session_bytes: number;
+  other_tasks: number;
+  other_sessions: number;
+  home_sessions: number;
+  warning_sessions: number;
+  by_kind: Array<Count & {kind: ContextKind}>;
+  by_level: Array<Count & {level: ContextLevel}>;
+};
