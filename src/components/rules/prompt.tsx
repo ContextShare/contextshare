@@ -22,8 +22,10 @@ function PromptText({ prompt }: { prompt: Extract<TaskPrompt, { text: string }> 
         {prompt.policy ? 'Approved connections only · policy rev ' + prompt.policy.revision : 'Account devices · default sharing'}
       </p>
       <p className={small}>
-        {prompt.policy ? 'Inheritance starts at the nearest sharing policy.' : 'Inheritance starts at the top of your task branch.'}
-        {prompt.policy?.repositoryBound && ' This policy also handles repository launches.'}
+        {prompt.policy
+          ? 'This preview follows the nearest configured sharing policy. It does not check whether any approved connection currently has access.'
+          : 'Inheritance starts at the top of your task branch.'}
+        {prompt.policy?.repositoryBound && ' This policy has a repository launch binding.'}
       </p>
     </div>
     <div>

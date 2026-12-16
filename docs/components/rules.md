@@ -35,8 +35,9 @@ owner and ancestry model as task briefs. It does not replay a session.
   outside the prompt.
 - Default sharing follows the current owner’s task branch. The nearest
   explicit sharing policy sets a new root. Only an eligible connection
-  can receive the restricted context. A policy with sharing disabled
-  yields no prompt. Cycles, paths longer than 32 tasks and invalid
+  can receive the restricted context. The preview describes the configured
+  scope. A configured connection can be inactive or revoked. A policy with
+  sharing disabled or a different owner yields no prompt. Cycles, paths longer than 32 tasks and invalid
   publications also withhold the prompt.
 - A repository launch binding identifies where new work can start. It
   does not import repository files. Project tags and similar titles
