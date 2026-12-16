@@ -147,6 +147,8 @@ echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium 
 run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT
 echo "Stats and Components CI passed for $GIT_COMMIT (synthetic turns and packaged CLI)"
+run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
+  -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT
 docker exec "$APP" node deploy/jenkins/verify_runtime.js
 [[ $(admin_fingerprint pcp_test) == "$before_admin" ]] || { echo 'Settings credential changed on startup' >&2; exit 1; }
 echo 'Verified Settings credential preservation across restore, migration replay and runtime startup.'
