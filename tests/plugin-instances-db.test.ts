@@ -185,6 +185,23 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     await raw`UPDATE plugin_instances SET credential_expires_at=now()-interval '1 second' WHERE id=${upload.id}`;
     expect((await checkin.POST(req({},upload.token))).status).toBe(401);
   });
+  it('keeps a mixed legacy Codex prompt intact when a clean replay would duplicate it',async()=>{
+    const writer=await pair('projection-upgrade');
+    const sample={external_id:'old-id',role:'user',provider:'codex',provider_timestamp:'2026-01-01T00:00:00.000Z',
+      content:'Keep my request\n<pcp_context>historical block</pcp_context>\nAnd this line'};
+    const body={native_id:crypto.randomUUID(),fingerprint,messages:[sample]};
+    const original=await sync.POST(req(body,writer.token));
+    expect(original.status).toBe(200);
+    const {session_id}=await original.json();
+    const clean={...sample,external_id:'new-id',content:'Keep my request\nAnd this line'};
+    const replay=(m:typeof sample)=>sync.POST(req({...body,messages:[m]},writer.token));
+    const collision=await replay(clean);
+    expect(collision.status).toBe(409);
+    expect((await collision.json()).code).toBe('MESSAGE_ID_CONTENT_CONFLICT');
+    expect(await raw`SELECT content FROM messages WHERE session_id=${session_id}`).toMatchObject([{content:sample.content}]);
+    expect((await replay({...clean,provider_timestamp:'2026-01-01T00:00:01.000Z'})).status).toBe(200);
+    expect((await replay(sample)).status).toBe(200);
+  });
   it('protects the original upload binding from temporary grants for the same or a different UUID',async()=>{
     const {POST:authorize}=await import('../src/app/api/v1/connections/authorize/route');
     const source=await pair('permanent-source');

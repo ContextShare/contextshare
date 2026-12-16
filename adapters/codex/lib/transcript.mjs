@@ -9,6 +9,9 @@ import { statsBudgetMs, statsScope, uploadSessionStats } from './stats-sync.mjs'
 
 const digest = text => createHash('sha256').update(text).digest('hex');
 const modelName = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._:/+-]{0,99}$/i.test(value) && value !== 'unknown' ? value : undefined;
+// Version the message projection separately from the raw rollout hash.
+// A pre-filter proof cannot vouch for the new list of visible prompts.
+const projection = 2;
 const hiddenPart = /^<(environment_context|subagent_notification|permissions instructions|system-reminder|turn_aborted|user_instructions)(?=[\s>])/;
 
 // The native prompt can also flatten several text parts into one string.
@@ -203,7 +206,7 @@ async function verifySnapshot(cfg, base, lease, snapshot, request, scope, timeou
       checked.sync?.source_fingerprint !== base.fingerprint || checked.sync?.state !== 'synced') {
     throw Error('REMOTE_TRANSCRIPT_MISMATCH');
   }
-  return { fingerprint: base.fingerprint, bytes, baseUrl: cfg.baseUrl, instance_id: cfg.instanceId,
+  return { projection, fingerprint: base.fingerprint, bytes, baseUrl: cfg.baseUrl, instance_id: cfg.instanceId,
     session_id: checked.session_id, turns: messages.length, verified_at: Date.now(),
     ...(lease && { run_id: lease.runId }), ...(scope && { stats_revision: scope.revision }),
     ...(checked.stats_version === 1 && { stats_version: 1 }),
@@ -262,15 +265,17 @@ async function retryStats(cfg, hook, lease, receipt, request) {
 
 export async function receiptMatches(cfg, hook, remoteId, retry) {
   const receipt = await json(receiptPath(cfg, hook.session_id), null);
-  if (!receipt || receipt.baseUrl !== cfg.baseUrl || receipt.instance_id !== cfg.instanceId ||
+  if (receipt?.projection !== projection || receipt.baseUrl !== cfg.baseUrl || receipt.instance_id !== cfg.instanceId ||
       receipt.session_id !== remoteId || !await matchesSource(cfg, hook, receipt)) return false;
   if (retry) await retryStats(cfg, hook, retry.lease, receipt, retry.request).catch(() => {});
   return true;
 }
 
-const recentProof = (cfg, lease, proof) => !lease?.force && proof?.baseUrl === cfg.baseUrl &&
+const activeProof = (cfg, lease, proof) => !lease?.force && proof?.baseUrl === cfg.baseUrl &&
   proof.instance_id === cfg.instanceId && (!lease || proof.session_id === lease.remoteId) &&
   proof.verified_at <= Date.now() && Date.now() - proof.verified_at < 300_000;
+
+const recentProof = (cfg,lease,proof) => proof?.projection===projection && activeProof(cfg,lease,proof);
 
 // An active transcript may grow while the last batches are still in flight.
 // Reuse only a matching, recently verified message prefix on that same run.
@@ -324,7 +329,11 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
       const base = { native_id: id, fingerprint, ...(lease ? {run_id:lease.runId} : {}) };
       const hintFile = join(cfg.stateDir, 'transfer-prefix', id + '.json');
       // An expired receipt for this exact file and a forced close replay all rows.
-      const prefix = recent ? messages.length : old?.fingerprint === fingerprint ? 0 :
+      // A just-upgraded writer can validate the new IDs and digest remotely
+      // before uploading any content. A mismatch follows the normal repair.
+      const upgrading = old && old.projection===undefined && old.fingerprint===fingerprint &&
+        activeProof(cfg,lease,old) && (!lease || old.run_id===lease.runId);
+      const prefix = recent || upgrading ? messages.length : old?.fingerprint === fingerprint ? 0 :
         await previousPrefix(cfg, lease, hintFile, messages);
       let result;
       try {
@@ -335,7 +344,7 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
       }
       const { receipt, statsLease } = result;
       if (lease?.status === 'active' && !lease.force && messages.length >= 20) {
-        await atomic(hintFile, JSON.stringify({ instance_id: cfg.instanceId, baseUrl: cfg.baseUrl,
+        await atomic(hintFile, JSON.stringify({ projection, instance_id: cfg.instanceId, baseUrl: cfg.baseUrl,
           run_id: lease.runId, session_id: lease.remoteId, verified_at: receipt.verified_at,
           count: messages.length, digest: messageDigest(messages, messages.length, true) })).catch(() => {});
       }

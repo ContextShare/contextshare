@@ -195,6 +195,23 @@ test('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint a
   assert.equal(await receiptMatches(cfg, hook, lease.remoteId), false);
 });
 
+test('a legacy raw fingerprint needs a fresh remote proof without replaying matching content', async t => {
+  const {cfg,hook,file,receipt,calls,lease,sync}=await fixture(t);
+  await writeFile(file,lines([meta,message('user','Existing request')]));
+  const {projection,...legacy}=await sync();
+  assert.equal(projection,2);
+  await atomic(receipt,JSON.stringify(legacy));
+  calls.length=0;
+  assert.equal(await receiptMatches(cfg,hook,lease.remoteId),false);
+  assert.equal((await sync()).projection,2);
+  assert.deepEqual(calls.map(c=>c.route),['sync']);
+  assert.deepEqual(calls[0].body.messages,[]);
+  assert.equal(calls[0].body.expected_ids.length,1);
+  assert.equal(await receiptMatches(cfg,hook,lease.remoteId),true);
+  await sync();
+  assert.equal(calls.length,1);
+});
+
 test('receipt retry respects consent and identity, then an expired snapshot must replay its messages', async t => {
   const { cfg, hook, file, receipt, calls, lease, request, sync } = await fixture(t);
   const text = lines([meta, record('event_msg', 0, { type: 'task_started' }), message('user', 'First')]);

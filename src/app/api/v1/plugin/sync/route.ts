@@ -22,6 +22,24 @@ const bodySchema = z.object({ native_id:nativeId.optional(),adapter:adapter.opti
   expected_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expected_ids: z.array(z.string().min(1).max(200)).max(20000).optional(),
 }).strict().refine(body => Boolean(body.expected_ids) === Boolean(body.expected_hash) && (!body.expected_ids || body.messages.length === 0));
+// Old Codex releases could hash a user turn together with an injected
+// context block. Replaying its clean ID must not append a second copy or
+// rewrite an existing message. A conflict preserves the original for review.
+function oldPrompt(content:string) {
+  const open=/^[ \t]*<pcp_context(?=[\s>])/gm, close='</pcp_context>';
+  let offset=0, text='', match;
+  while ((match=open.exec(content))) {
+    const end=content.indexOf(close,open.lastIndex);
+    if(end<0) return;
+    text+=content.slice(offset,match.index);
+    offset=end+close.length;
+    if(content[offset]==='\r') offset++;
+    if(content[offset]==='\n') offset++;
+    open.lastIndex=offset;
+  }
+  if(offset) return (text+content.slice(offset)).trim();
+}
+
 export async function POST(request: NextRequest) {
   const instance = await authenticatePlugin(request);
   if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);
@@ -48,7 +66,14 @@ export async function POST(request: NextRequest) {
     const byExternal = new Map(recorded.filter(row => row.externalMessageId).map(row => [row.externalMessageId!, row]));
     for (const alias of aliases) { const row = byId.get(alias.messageId); if (row) byExternal.set(alias.externalId, row); }
     const incoming = new Map<string, string>();
-    const collision = b.messages.some(message => {
+    const unseen = b.messages.filter(m=>m.provider==='codex' && !byExternal.has(m.external_id));
+    const reprojected = unseen.length>0 && (b.adapter??'codex')==='codex' && recorded.some(row=>{
+      if (row.provider!=='codex' || !row.content.includes('<pcp_context')) return false;
+      const text=oldPrompt(row.content);
+      return !!text && unseen.some(m=>m.role===row.role && m.content===text &&
+        (row.providerTimestamp?.getTime()??null)===(m.provider_timestamp ? Date.parse(m.provider_timestamp) : null));
+    });
+    const collision = reprojected || b.messages.some(message => {
       const row = byExternal.get(message.external_id);
       const shape = JSON.stringify([message.role, message.content]);
       const duplicate = incoming.has(message.external_id) && incoming.get(message.external_id) !== shape;

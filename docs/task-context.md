@@ -96,7 +96,11 @@ The Codex watcher notices a compaction even when no new session starts.
 The next successful prompt restores both the task and its Rules once.
 Opening a task manually does not consume this refresh. A malformed reply
 leaves both due for delivery. The transcript writer strips PCP hook blocks
-before computing message hashes and deriving summaries.
+before computing message hashes and deriving summaries. On upgrade the
+watcher rechecks the projected message IDs against the server, even when
+the file fingerprint matches. An older mixed prompt with the same role,
+timestamp and text after removing injected PCP blocks is a sync conflict.
+PCP preserves the recorded message for review and avoids a duplicate.
 
 Only the first task detail page includes the description and four recent
 version previews. Continue the session list using its own offset. To read
