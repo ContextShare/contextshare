@@ -212,6 +212,94 @@ test('failed final upload retains closing state and retries without releasing or
   const retried=await runLifecycle(cfg,hook,request,{poll:true,confirmWriter:async()=>false});
   assert.equal(retried.runId,first.runId);assert.equal(retried.status,'closed');
 });
+test('SessionEnd during an upload survives the lock and forces one final proof even when the file is unchanged',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();await transcript();
+  hook.task_title='Close a busy watcher';
+  const end={...hook,hook_event_name:'SessionEnd'};
+  const first=await runLifecycle(cfg,hook,async(url,opts)=>{
+    if(JSON.parse(opts.body).expected_ids){
+      const before=await readFile(lifecycleFile(cfg,id),'utf8');
+      assert.equal(await runLifecycle(cfg,end,request),undefined);
+      assert.equal(await readFile(lifecycleFile(cfg,id),'utf8'),before);
+    }
+    return request(url,opts);
+  });
+  assert.equal(first.status,'active');
+  calls.length=0;
+  const poll=()=>runLifecycle(cfg,{session_id:id},request,{poll:true});
+  const closed=await poll();
+  assert.equal(closed.status,'closed');assert.equal(closed.runId,first.runId);
+  assert.equal(calls.at(-2).body.expected_ids.length,1);
+  assert.equal(calls.at(-1).body.action,'end');
+  assert.ok(calls.every(c=>c.body.run_id===first.runId));
+  await poll();await runLifecycle(cfg,end,request);
+  assert.equal(calls.filter(c=>c.body.action==='end').length,1);
+});
+test('late bytes during a deferred final sync keep the same run closing until a fresh proof succeeds',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();await transcript();
+  const first=await runLifecycle(cfg,{...hook,task_title:'Verify late messages'},request);
+  await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request));
+  const appendDuringProof=async(url,opts)=>{
+    if(JSON.parse(opts.body).expected_ids){
+      await appendFile(hook.transcript_path,JSON.stringify({type:'response_item',payload:{type:'message',role:'assistant',content:'Final reply'}})+'\n');
+    }
+    return request(url,opts);
+  };
+  await assert.rejects(runLifecycle(cfg,{session_id:id},appendDuringProof,{poll:true}),/FINAL_SYNC_NOT_CONFIRMED/);
+  assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id))).status,'closing');
+  assert.ok(!calls.some(c=>c.body.action==='end'));
+  const retried=await runLifecycle(cfg,{session_id:id},request,{poll:true});
+  assert.equal(retried.runId,first.runId);assert.equal(retried.status,'closed');
+  assert.equal(calls.at(-2).body.expected_ids.length,2);
+  assert.equal(calls.at(-1).body.action,'end');
+});
+test('SessionEnd never creates a run or closes a different enrollment, owner, session or run',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();await transcript();
+  const end={...hook,hook_event_name:'SessionEnd'};
+  await runLifecycle(cfg,end,request);
+  await assert.rejects(readFile(lifecycleFile(cfg,id)),{code:'ENOENT'});
+  const first=await runLifecycle(cfg,{...hook,task_title:'Scope deferred closes'},request);
+  calls.length=0;
+  await runLifecycle({...cfg,baseUrl:'http://localhost:4000'},end,request);
+  await runLifecycle({...cfg,instanceId:'another'},end,request);
+  await runLifecycle(cfg,{session_id:id},request,{poll:true});
+  assert.equal(calls.length,0);
+  const file=lifecycleFile(cfg,id);
+  for(const change of [{owner:{fd:'new',path:'other'}},{remoteId:'ses_other'},{runId:'01a26797-4086-7f02-919f-aa29fb245141'}]){
+    await writeFile(file,JSON.stringify(first));
+    await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,end,request));
+    await writeFile(file,JSON.stringify({...first,...change}));
+    await runLifecycle(cfg,{session_id:id},request,{poll:true,confirmWriter:async()=>true});
+    assert.equal(JSON.parse(await readFile(file)).status,'active');
+  }
+  assert.ok(!calls.some(c=>c.body.action==='end'));
+});
+test('a new prompt supersedes a deferred close from an earlier writer without a process handle',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();await transcript();
+  const first=await runLifecycle(cfg,{...hook,task_title:'Reopen a Windows thread'},request);
+  await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request));
+  const active=await runLifecycle(cfg,{...hook,hook_event_name:'UserPromptSubmit',prompt:'Continue'},request);
+  assert.equal(active.runId,first.runId);
+  await runLifecycle(cfg,{session_id:id},request,{poll:true});
+  assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id))).status,'active');
+  assert.ok(!calls.some(c=>c.body.action==='end'));
+});
+test('closing waits for a transcript and refuses a lease rebound to another remote session',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();
+  const first=await runLifecycle(cfg,{...hook,task_title:'Wait for the rollout'},request);
+  await assert.rejects(runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request),/FINAL_SYNC_NOT_CONFIRMED/);
+  await transcript();
+  const poll={session_id:id,transcript_path:hook.transcript_path};
+  const wrongSession=async(url,opts)=>Response.json({...await (await request(url,opts)).json(),session_id:'ses_other'});
+  await assert.rejects(runLifecycle(cfg,poll,wrongSession,{poll:true}),/REMOTE_TRANSCRIPT_MISMATCH/);
+  const retained=JSON.parse(await readFile(lifecycleFile(cfg,id)));
+  assert.equal(retained.status,'closing');assert.equal(retained.remoteId,first.remoteId);
+  assert.ok(!calls.some(c=>c.body.action==='end'));
+  const closed=await runLifecycle(cfg,poll,request,{poll:true});
+  assert.equal(closed.status,'closed');assert.equal(closed.runId,first.runId);
+  assert.equal(calls.at(-2).body.expected_ids.length,1);
+  assert.equal(calls.at(-1).body.action,'end');
+});
 test('writer conflict stays blocked in background, separate read token stays out of hook output',async()=>{
   const {cfg,hook,request,calls}=await fixture();
   hook.task_title='Prevent concurrent writes';

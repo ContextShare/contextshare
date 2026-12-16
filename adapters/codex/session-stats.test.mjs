@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from './bin/pcp-instance.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
+import { maxStatsEvents, sessionEventCollector, sessionEvents, timedEvents } from './lib/session-stats.mjs';
 import { parseRollout, parseTranscript, syncTranscript } from './lib/transcript.mjs';
 import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 import { atomic, observations } from './lib/instance.mjs';
@@ -27,6 +28,31 @@ const snapshot = (at, total, last = usage, extra) => marker('token_count', at, {
 const text = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
 const rollout = rows => parseRollout(text(rows), id, { stats: true });
 const base = [meta, marker('task_started', 0), message('user', 1)];
+
+test('incremental stats preserve original ordinals, pairing and timing without reading tool outputs', () => {
+  const rows = [...base, item('function_call', 2, { name: 'wait_agent', call_id: 'private-id' }),
+    item('function_call_output', 3, { call_id: 'private-id' }), marker('turn_completed', 4, { time_to_first_token_ms: 1 })];
+  Object.defineProperty(rows[4].payload, 'output', { get: () => assert.fail('unexpected output read') });
+  const visible = new Map([[0, 'skipped'], [2, 'visible']]);
+  const timing = { actions: new Map(), extra: [] }, collector = sessionEventCollector(id, timing);
+  for (let i = 1; i < rows.length; i++) collector.add(rows[i], i, visible.get(i));
+  const events = collector.finish();
+  assert.deepEqual(events, sessionEvents(id, rows, visible, 1));
+  assert.deepEqual(events.map(row => row.sequence), [1, 2, 3]);
+  assert.equal(events[2].end_ms, epoch + 3);
+  assert.deepEqual(timedEvents(events, timing).map(row => row.action), [undefined, undefined, 'agent_wait', 'turn_ttft']);
+  assert.doesNotMatch(JSON.stringify(events), /private-/);
+});
+
+test('many response IDs linked to one message cannot grow the attribution set indefinitely', () => {
+  const collector = sessionEventCollector(id), info = { last_token_usage: usage };
+  collector.add(marker('turn_started', 0), 0);
+  collector.add(message('user', 1, { id: 'ref' }), 1, 'visible');
+  for (let i = 0; i <= maxStatsEvents; i++) {
+    collector.add(marker('token_count', null, { message_id: 'ref', info, response_id: String(i) }), i + 2);
+  }
+  assert.equal(collector.finish(), undefined);
+});
 
 test('message IDs, visibility and transcript payloads are unchanged by optional stats', () => {
   const rows = [...base, message('assistant', 2, { channel: 'analysis' }),

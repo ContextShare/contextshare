@@ -80,7 +80,8 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
   if (prior?.complete === true && prior.fingerprint === receipt.fingerprint &&
       (!timing || prior.stats_timing_version === 1)) return;
 
-  const rollout = collect();
+  const rollout = await collect();
+  if (!rollout || Date.now() >= deadline) return;
   const events = timing && rollout.timedEvents ? rollout.timedEvents : rollout.events;
   if (!events || events.length > maxStatsEvents) return;
   const accepted = new Set(Array.isArray(prior?.accepted) ? prior.accepted : []);

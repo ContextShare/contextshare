@@ -1,9 +1,10 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { join, relative, basename, isAbsolute } from 'node:path';
+import { join } from 'node:path';
+import { matchesSource, scan, source, visitText } from './rollout-reader.mjs';
+export { source };
 import { createHash } from 'node:crypto';
 import { redactSecrets } from './redact.mjs';
 import { atomic, call, diagnostic, locked, json } from './instance.mjs';
-import { sessionEvents, timedEvents } from './session-stats.mjs';
+import { sessionEventCollector, timedEvents } from './session-stats.mjs';
 import { statsBudgetMs, statsScope, uploadSessionStats } from './stats-sync.mjs';
 
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -15,74 +16,104 @@ export function spawnParent(meta) {
       parent === meta.id || (meta.parent_thread_id && meta.parent_thread_id !== parent)) return;
   return parent;
 }
-export function parseRollout(text, id, { stats = false } = {}) {
-  const records = text.split('\n').filter(x => x.trim()).map(line => JSON.parse(line));
-  const meta = records.find(r => r.type === 'session_meta')?.payload;
-  if (meta?.id !== id) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
-  const parent = spawnParent(meta);
-  // Forked workers replay the parent's messages before their first native turn.
-  // The history ordinal is not a JSONL line number. Wait for the turn boundary.
-  let inherited = !!meta.source?.subagent && !!(meta.forked_from_id || meta.subagent_history_start_ordinal != null);
-  const visible = stats ? new Map() : undefined;
-  let start = stats && (meta.source?.subagent || meta.forked_from_id || meta.subagent_history_start_ordinal != null)
-    ? records.length : 0;
-  const seen = new Map(), messages = [];
-  let turnModel;
-  for (const [sequence, record] of records.entries()) {
+function parser(id, stats, header) {
+  const seen = new Map(), messages = [], timing = {actions: new Map(), extra: []};
+  let bytes = 0, turnModel, inherited, pendingStart, meta, events, replay = false;
+  function initialize(p) {
+    if (p?.id !== id) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
+    const fork = !!p.forked_from_id || p.subagent_history_start_ordinal != null;
+    inherited = !!p.source?.subagent && fork;
+    pendingStart = !!p.source?.subagent || fork;
+    const nickname = p.agent_nickname || p.source?.subagent?.thread_spawn?.agent_nickname;
+    meta = { parent: spawnParent(p), nickname: typeof nickname === 'string' ? nickname.slice(0, 256) : undefined };
+    if (stats) events = sessionEventCollector(id, timing);
+  }
+  if (header) initialize(header);
+
+  function message(record) {
     const p = record.payload;
-    if (inherited) {
-      if (record.type !== 'event_msg' || !['task_started','turn_started'].includes(p?.type)) continue;
-      inherited = false;
-    }
-    if (record.type === 'event_msg' && ['task_started','turn_started'].includes(p?.type)) {
-      turnModel = undefined;
-      if (start === records.length) start = sequence;
-    }
     if (record.type === 'turn_context') {
       turnModel = modelName(p?.model);
-      continue;
+      return;
     }
-    if (record.type !== 'response_item' || p?.type !== 'message' || !['user','assistant'].includes(p.role) || p.channel === 'analysis' || p.recipient) continue;
+    if (record.type !== 'response_item' || p?.type !== 'message' || !['user','assistant'].includes(p.role) || p.channel === 'analysis' || p.recipient) return;
     const text = (typeof p.content === 'string' ? p.content : (p.content || []).filter(c => ['input_text','output_text','text'].includes(c.type)).map(c => c.text || '').join('\n')).trim();
-    if (!text || /^<(environment_context|subagent_notification|permissions instructions|system-reminder|turn_aborted|user_instructions|pcp_context)[ >]/.test(text)) continue;
+    if (!text || /^<(environment_context|subagent_notification|permissions instructions|system-reminder|turn_aborted|user_instructions|pcp_context)[ >]/.test(text)) return;
     const time = Date.parse(record.timestamp) || null;
     const hash = digest(JSON.stringify(['codex', id, p.role, time, text]));
     const occurrence = seen.get(hash) || 0; seen.set(hash, occurrence + 1);
     const content = redactSecrets(text).text;
     if (content.length > 100000) throw Error('TRANSCRIPT_MESSAGE_TOO_LARGE');
-    // Model metadata must not change the stable message identity on replay.
+    bytes += Buffer.byteLength(content);
+    if (messages.length >= 20000 || bytes > 64 * 1024 * 1024) throw Error('TRANSCRIPT_TOO_LARGE');
     const model = p.role === 'assistant' && (modelName(p.model) || turnModel);
-    messages.push({ external_id: `${hash}:${occurrence}`, role: p.role, content, provider: 'codex',
+    const external_id = `${hash}:${occurrence}`;
+    // Copy a trimmed slice so a short message cannot pin its whole record.
+    messages.push({ external_id, role: p.role, content: (' ' + content).slice(1), provider: 'codex',
       ...(model && { base_model: model }),
       ...(time && time >= 946684800000 ? { provider_timestamp: new Date(time).toISOString() } : {}) });
-    visible?.set(sequence, messages.at(-1).external_id);
+    return external_id;
   }
-  if (messages.length > 20000) throw Error('TRANSCRIPT_TOO_LARGE');
-  const rollout = {messages, parent, nickname: meta.agent_nickname || meta.source?.subagent?.thread_spawn?.agent_nickname};
-  if (stats) {
-    // Optional metadata must never break the ordinary message parser.
-    try {
-      const timing = {actions: new Map(), extra: []};
-      rollout.events = sessionEvents(id, records, visible, start, timing);
-      // The server confirms capabilities after transcript verification. Keep
-      // both projections free of raw data without parsing the source twice.
-      const enhanced = timedEvents(rollout.events, timing);
-      if (enhanced !== rollout.events) rollout.timedEvents = enhanced;
+
+  function add(record, sequence) {
+    if (!meta) {
+      if (record?.type !== 'session_meta') return;
+      initialize(record.payload);
+      // Legacy exports may put the header after earlier events. Replay those
+      // only with the ancestry policy known, without retaining their raw data.
+      if (sequence > 0) replay = record.payload;
     }
-    catch { /* Retry projection from the same verified source on the next poll. */ }
+    if (replay) return;
+    if (record.type === 'event_msg' && ['task_started','turn_started'].includes(record.payload?.type)) {
+      inherited = pendingStart = false;
+      turnModel = undefined;
+    }
+    if (inherited) return;
+    const visible = message(record);
+    if (events && !pendingStart) {
+      try { events.add(record, sequence, visible); }
+      catch { events = undefined; }
+    }
   }
-  return rollout;
+
+  function finish() {
+    if (!meta) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
+    const rollout = { messages, ...meta };
+    if (events) {
+      try {
+        rollout.events = events.finish();
+        const enhanced = timedEvents(rollout.events, timing);
+        if (enhanced !== rollout.events) rollout.timedEvents = enhanced;
+      } catch { /* Optional telemetry must not block transcript verification. */ }
+    }
+    return rollout;
+  }
+  return { add, finish, get replay() { return replay; } };
+}
+
+export function parseRollout(text, id, { stats = false } = {}) {
+  let reader = parser(id, stats);
+  visitText(text, reader.add);
+  if (reader.replay) {
+    reader = parser(id, stats, reader.replay);
+    visitText(text, reader.add);
+  }
+  return reader.finish();
+}
+
+export async function readRollout(cfg, hook, { stats = false } = {}) {
+  const file = await source(cfg, hook);
+  const id = hook.session_id;
+  let reader = parser(id, stats);
+  const proof = await scan(file, reader.add);
+  if (reader.replay) {
+    reader = parser(id, stats, reader.replay);
+    if ((await scan(file, reader.add)).fingerprint !== proof.fingerprint) throw Error('SOURCE_CHANGED');
+  }
+  return { ...proof, ...reader.finish(), id, file };
 }
 export function parseTranscript(text, id) {
   return parseRollout(text, id).messages;
-}
-export async function source(cfg, hook) {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(hook.session_id || '')) throw Error('INVALID_SESSION_ID');
-  const root = await realpath(join(cfg.codexHome, 'sessions'));
-  const file = await realpath(hook.transcript_path), rel = relative(root, file);
-  if (rel.startsWith('..') || isAbsolute(rel) || !basename(file).endsWith(`-${hook.session_id}.jsonl`)) throw Error('TRANSCRIPT_OUTSIDE_CODEX');
-  if ((await stat(file)).size > 64 * 1024 * 1024) throw Error('TRANSCRIPT_TOO_LARGE');
-  return file;
 }
 export async function track(cfg, hook) {
   const file = await source(cfg, hook);
@@ -91,17 +122,32 @@ export async function track(cfg, hook) {
 }
 const receiptPath = (cfg, id) => join(cfg.stateDir, 'receipts', id + '.json');
 
-async function verifySnapshot(cfg, base, lease, messages, request, scope, timeout) {
+// Produce the server's canonical JSON array digest without constructing a
+// second transcript-sized string. Prefix hints also cover model metadata.
+function messageDigest(messages, count = messages.length, full = false) {
+  const hash = createHash('sha256').update('[');
+  for (let i = 0; i < count; i++) {
+    const m = messages[i];
+    if (i) hash.update(',');
+    hash.update(JSON.stringify(full ? m : [m.external_id, m.role, m.content]));
+  }
+  return hash.update(']').digest('hex');
+}
+
+async function verifySnapshot(cfg, base, lease, snapshot, request, scope, timeout) {
+  const { messages, bytes } = snapshot;
   const checked = await call(cfg, 'sync', { ...base, messages: [],
     expected_ids: messages.map(m => m.external_id),
-    expected_hash: digest(JSON.stringify(messages.map(m => [m.external_id, m.role, m.content]))) }, request, timeout);
-  if (!checked.verified || checked.external_key !== (lease?.externalKey || cfg.deviceId + ':codex:' + base.native_id) ||
+    expected_hash: messageDigest(messages) }, request, timeout);
+  if (!checked.verified || !checked.session_id || (lease && checked.session_id !== lease.remoteId) ||
+      checked.external_key !== (lease?.externalKey || cfg.deviceId + ':codex:' + base.native_id) ||
       checked.sync?.source_fingerprint !== base.fingerprint || checked.sync?.state !== 'synced') {
     throw Error('REMOTE_TRANSCRIPT_MISMATCH');
   }
-  return { fingerprint: base.fingerprint, baseUrl: cfg.baseUrl, instance_id: cfg.instanceId, session_id: checked.session_id,
-    turns: messages.length, verified_at: Date.now(), ...(lease && { run_id: lease.runId }),
-    ...(scope && { stats_revision: scope.revision }), ...(checked.stats_version === 1 && { stats_version: 1 }),
+  return { fingerprint: base.fingerprint, bytes, baseUrl: cfg.baseUrl, instance_id: cfg.instanceId,
+    session_id: checked.session_id, turns: messages.length, verified_at: Date.now(),
+    ...(lease && { run_id: lease.runId }), ...(scope && { stats_revision: scope.revision }),
+    ...(checked.stats_version === 1 && { stats_version: 1 }),
     ...(scope && checked.stats_version === 1 && checked.stats_timing_version === 1 && { stats_timing_version: 1 }) };
 }
 
@@ -126,80 +172,121 @@ async function reportStats(cfg, id, lease, receipt, collect, request, deadline) 
   }
 }
 
-// A changed opt-in or a previously unavailable server feature needs a new
-// verification, not another transcript upload. Never renew an idle lease here.
-async function retryStats(cfg, id, lease, receipt, file, text, request) {
+// Optional statistics are collected only when consent, the server capability
+// and the verified source all agree and the upload is still outstanding.
+async function collectStats(cfg, hook, proof) {
+  const data = await readRollout(cfg, hook, { stats: true });
+  if (data.fingerprint === proof.fingerprint) return data;
+}
+
+async function retryStats(cfg, hook, lease, receipt, request) {
+  const id = hook.session_id;
   const deadline = Date.now() + statsBudgetMs;
   const scope = await statsScope(cfg, id, lease);
   if (!scope || !receipt.turns || receipt.session_id !== lease.remoteId) return receipt;
   let rollout;
   if (receipt.run_id !== lease.runId || receipt.stats_revision !== scope.revision ||
       (receipt.stats_version !== 1 && Date.now() - receipt.verified_at >= 60_000)) {
-    rollout = parseRollout(text, id, { stats: true });
+    rollout = await collectStats(cfg, hook, receipt);
     const timeout = Math.min(deadline - Date.now(), 6000, Date.parse(lease.expiresAt) - Date.now());
-    if (timeout <= 0) return receipt;
+    if (!rollout || timeout <= 0) return receipt;
     const base = { native_id: id, run_id: lease.runId, fingerprint: receipt.fingerprint };
-    const next = await verifySnapshot(cfg, base, lease, rollout.messages, request, scope, timeout);
-    if (next.session_id !== lease.remoteId || digest(await readFile(file, 'utf8')) !== base.fingerprint) return receipt;
+    const next = await verifySnapshot(cfg, base, lease, rollout, request, scope, timeout);
+    if (!await matchesSource(cfg, hook, next)) return receipt;
     await atomic(receiptPath(cfg, id), JSON.stringify(next));
     receipt = next;
   }
   await reportStats(cfg, id, lease, receipt,
-    () => rollout ?? parseRollout(text, id, { stats: true }), request, deadline);
+    () => rollout ?? collectStats(cfg, hook, receipt), request, deadline);
   return receipt;
 }
+
 export async function receiptMatches(cfg, hook, remoteId, retry) {
   const receipt = await json(receiptPath(cfg, hook.session_id), null);
   if (!receipt || receipt.baseUrl !== cfg.baseUrl || receipt.instance_id !== cfg.instanceId ||
-      receipt.session_id !== remoteId) return false;
-  const file = await source(cfg, hook), text = await readFile(file, 'utf8');
-  if (receipt.fingerprint !== digest(text)) return false;
-  if (retry) await retryStats(cfg, hook.session_id, retry.lease, receipt, file, text, retry.request).catch(() => {});
+      receipt.session_id !== remoteId || !await matchesSource(cfg, hook, receipt)) return false;
+  if (retry) await retryStats(cfg, hook, retry.lease, receipt, retry.request).catch(() => {});
   return true;
 }
-export async function syncTranscript(cfg, hook, request = fetch, lease) {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(hook.session_id || '')) throw Error('INVALID_SESSION_ID');
-  return locked(join(cfg.stateDir, `${hook.session_id}.lock`), async () => {
+
+const recentProof = (cfg, lease, proof) => !lease?.force && proof?.baseUrl === cfg.baseUrl &&
+  proof.instance_id === cfg.instanceId && (!lease || proof.session_id === lease.remoteId) &&
+  proof.verified_at <= Date.now() && Date.now() - proof.verified_at < 300_000;
+
+// An active transcript may grow while the last batches are still in flight.
+// Reuse only a matching, recently verified message prefix on that same run.
+// This is a transfer hint, never a receipt. The entire message set must pass
+// the ordinary remote verification and a stable local rehash on every retry.
+async function previousPrefix(cfg, lease, file, messages) {
+  if (!lease || lease.status !== 'active' || lease.force || messages.length < 20) return 0;
+  const hint = await json(file, null).catch(() => null);
+  if (!hint || hint.run_id !== lease.runId || !recentProof(cfg, lease, hint) ||
+      !Number.isSafeInteger(hint.count) || hint.count < 20 || hint.count > messages.length) return 0;
+  return messageDigest(messages, hint.count, true) === hint.digest ? hint.count : 0;
+}
+
+async function transfer(cfg, base, lease, snapshot, request, scope, from) {
+  let statsLease = lease;
+  const { messages } = snapshot;
+  for (let i = from; i < messages.length; i += 20) {
+    if (lease) {
+      const heartbeat = await call(cfg, 'lifecycle', { native_id: base.native_id, run_id: lease.runId, action: 'heartbeat' }, request);
+      if (heartbeat?.session_id === lease.remoteId && heartbeat?.lease?.run_id === lease.runId && heartbeat?.lease?.expires_at) {
+        statsLease = { ...lease, expiresAt: heartbeat.lease.expires_at };
+      }
+    }
+    await call(cfg, 'sync', { ...base, messages: messages.slice(i, i + 20) }, request);
+  }
+  const receipt = await verifySnapshot(cfg, base, lease, snapshot, request, scope);
+  return { receipt, statsLease };
+}
+
+export async function syncTranscript(cfg, hook, request = fetch, lease, prepared) {
+  const id = hook.session_id;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '')) throw Error('INVALID_SESSION_ID');
+  return locked(join(cfg.stateDir, `${id}.lock`), async () => {
     try {
-      const file = await source(cfg, hook), text = await readFile(file, 'utf8'), fingerprint = digest(text);
-      const receiptFile = receiptPath(cfg, hook.session_id);
+      const snapshot = prepared ?? await readRollout(cfg, hook);
+      if (snapshot.id !== id || snapshot.file !== await source(cfg, hook)) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
+      const { messages, fingerprint } = snapshot;
+      const receiptFile = receiptPath(cfg, id);
       const old = await json(receiptFile, null);
-      const recent = !lease?.force && old?.fingerprint === fingerprint && old.baseUrl === cfg.baseUrl &&
-        old.instance_id === cfg.instanceId && (!lease || old.session_id === lease.remoteId) && Date.now() - (old.verified_at || 0) < 300000;
+      const recent = old?.fingerprint === fingerprint && recentProof(cfg, lease, old);
       if (recent && (!lease || old.run_id === lease.runId)) {
-        return retryStats(cfg, hook.session_id, lease, old, file, text, request).catch(() => old);
+        if (prepared && !await matchesSource(cfg, hook, old)) throw Error('SOURCE_CHANGED');
+        return retryStats(cfg, hook, lease, old, request).catch(() => old);
       }
-      const scope = await statsScope(cfg, hook.session_id, lease).catch(() => undefined);
-      const started = Date.now();
-      const rollout = parseRollout(text, hook.session_id, { stats: !!scope });
-      const { messages } = rollout;
-      const preparation = Date.now() - started;
       if (!messages.length && !lease) return;
-      const base = { native_id: hook.session_id, fingerprint, ...(lease ? {run_id:lease.runId} : {}) };
-      let statsLease = lease;
-      // A new run on a recent identical snapshot must verify its own run ID.
-      // Only changed, expired or final snapshots need the full message replay.
-      for (let i = 0; !recent && i < messages.length; i += 20) {
-        if (lease) {
-          const heartbeat = await call(cfg, 'lifecycle', { native_id: hook.session_id, run_id: lease.runId, action: 'heartbeat' }, request);
-          if (heartbeat?.session_id === lease.remoteId && heartbeat?.lease?.run_id === lease.runId && heartbeat?.lease?.expires_at) {
-            statsLease = { ...lease, expiresAt: heartbeat.lease.expires_at };
-          }
-        }
-        await call(cfg, 'sync', { ...base, messages: messages.slice(i, i + 20) }, request);
+      const scope = await statsScope(cfg, id, lease).catch(() => undefined);
+      const base = { native_id: id, fingerprint, ...(lease ? {run_id:lease.runId} : {}) };
+      const hintFile = join(cfg.stateDir, 'transfer-prefix', id + '.json');
+      // An expired receipt for this exact file and a forced close replay all rows.
+      const prefix = recent ? messages.length : old?.fingerprint === fingerprint ? 0 :
+        await previousPrefix(cfg, lease, hintFile, messages);
+      let result;
+      try {
+        result = await transfer(cfg, base, lease, snapshot, request, scope, prefix);
+      } catch (error) {
+        if (!prefix || error.code !== 'REMOTE_TRANSCRIPT_MISMATCH') throw error;
+        result = await transfer(cfg, base, lease, snapshot, request, scope, 0);
       }
-      const receipt = await verifySnapshot(cfg, base, lease, messages, request, scope);
-      if (digest(await readFile(file, 'utf8')) !== fingerprint) {
+      const { receipt, statsLease } = result;
+      if (lease?.status === 'active' && !lease.force && messages.length >= 20) {
+        await atomic(hintFile, JSON.stringify({ instance_id: cfg.instanceId, baseUrl: cfg.baseUrl,
+          run_id: lease.runId, session_id: lease.remoteId, verified_at: receipt.verified_at,
+          count: messages.length, digest: messageDigest(messages, messages.length, true) })).catch(() => {});
+      }
+      if (!await matchesSource(cfg, hook, receipt).catch(() => false)) {
         await call(cfg, 'sync', { ...base, messages: [] }, request);
-        await diagnostic(cfg, 'SOURCE_CHANGED', hook.session_id); return;
+        await diagnostic(cfg, 'SOURCE_CHANGED', id); return;
       }
       await atomic(receiptFile, JSON.stringify(receipt));
-      await diagnostic(cfg, 'SYNC_CONFIRMED', hook.session_id);
-      if (scope && preparation < statsBudgetMs) {
-        await reportStats(cfg, hook.session_id, statsLease, receipt, () => rollout, request,
-          Date.now() + statsBudgetMs - preparation);
+      await diagnostic(cfg, 'SYNC_CONFIRMED', id);
+      if (scope) {
+        await reportStats(cfg, id, statsLease, receipt, () => collectStats(cfg, hook, receipt), request,
+          Date.now() + statsBudgetMs);
       }
       return receipt;
-    } catch (e) { await diagnostic(cfg, 'SYNC_FAILED', hook.session_id); throw e; }
+    } catch (e) { await diagnostic(cfg, 'SYNC_FAILED', id); throw e; }
   });
 }

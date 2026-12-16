@@ -57,7 +57,7 @@ function toolName(name) {
   if (!scalar(name)) return 'other';
   const tool = name.replace(/^functions\./, '');
   if (['exec_command', 'write_stdin', 'apply_patch', 'read_file', 'list_dir',
-    'search', 'web', 'browser', 'agent', 'approval', 'plan', 'mcp', 'image'].includes(tool)) return tool;
+    'search', 'web', 'browser', 'agent', 'approval', 'plan', 'mcp', 'image'].includes(tool)) return copyId(tool);
   if (['shell', 'shell_command'].includes(tool)) return 'exec_command';
   if (['spawn_agent', 'send_input', 'wait_agent', 'close_agent', 'resume_agent'].includes(tool)) return 'agent';
   if (['view_image', 'image_gen'].includes(tool)) return 'image';
@@ -102,9 +102,13 @@ function firstTokenInterval(round, payload, startedAt) {
   return {start_ms: start, end_ms: start + duration};
 }
 
+// A parser can return a small slice of a much larger source string. Copy
+// only bounded identifiers retained for pairing, never the record itself.
+const copyId = value => Buffer.from(value, 'utf16le').toString('utf16le');
+
 // Visibility and stable external IDs come from the transcript parser itself.
 // Record ordinals are local to the rollout and never used as message IDs.
-export function sessionEvents(id, records, visible, from, timing) {
+export function sessionEventCollector(id, timing) {
   const events = [];
   const calls = new Map(), messages = new Map(), measuredResponses = new Set();
   let round, turn, anchor, cumulative, startedAt;
@@ -118,25 +122,28 @@ export function sessionEvents(id, records, visible, from, timing) {
     const row = event('model', sequence, [action, sequence, round.key], messageKey);
     timing.extra.push({...row, state: 'complete', action, ...times});
   }
-  for (let sequence = from; sequence < records.length; sequence++) {
-    if (events.length > maxStatsEvents) return;
-    const record = records[sequence], p = record.payload;
-    if (!p || p.channel === 'analysis') continue;
+  // Multiple response IDs can target the same message without creating
+  // new rows. Bound that set separately and withhold incomplete projections.
+  const overLimit = () => events.length > maxStatsEvents || measuredResponses.size > maxStatsEvents;
+  function add(record, sequence, visibleId) {
+    if (overLimit()) return;
+    const p = record.payload;
+    if (!p || p.channel === 'analysis') return;
     const marker = record.type === 'event_msg';
     const item = record.type === 'response_item';
     if (marker && ['turn_started', 'task_started'].includes(p.type)) {
-      if (round && turn && turn === p.turn_id) continue;
-      turn = scalar(p.turn_id) ? p.turn_id : undefined;
+      if (round && turn && turn === p.turn_id) return;
+      turn = scalar(p.turn_id) ? copyId(p.turn_id) : undefined;
       round = event('round', sequence, [sequence, turn]);
-      startedAt = p.started_at;
+      startedAt = Number.isInteger(p.started_at) ? p.started_at : undefined;
       begin(round, record);
       anchor = undefined;
       calls.clear();
       messages.clear();
       measuredResponses.clear();
-      continue;
+      return;
     }
-    if (turn && p.turn_id != null && turn !== p.turn_id) continue;
+    if (turn && p.turn_id != null && turn !== p.turn_id) return;
     if (marker && ['task_complete', 'turn_complete', 'turn_completed', 'turn_aborted'].includes(p.type)) {
       if (round) {
         finish(round, record, p.type === 'turn_aborted' ? 'cancelled' : 'complete');
@@ -148,41 +155,40 @@ export function sessionEvents(id, records, visible, from, timing) {
       calls.clear();
       messages.clear();
       measuredResponses.clear();
-      continue;
+      return;
     }
-    const key = visible.get(sequence);
-    if (key) {
+    if (visibleId) {
       if (round && !round.message_key) {
-        round.message_key = key;
+        round.message_key = visibleId;
         events.push(round);
       }
-      anchor = key;
-      const row = event('message', sequence, key, key);
+      anchor = visibleId;
+      const row = event('message', sequence, visibleId, visibleId);
       finish(row, record);
       const direct = usage(p.usage ?? p.token_usage);
       if (direct && !measuredResponses.has(p.response_id)) {
         row.usage = direct;
-        if (scalar(p.response_id)) measuredResponses.add(p.response_id);
+        if (scalar(p.response_id)) measuredResponses.add(copyId(p.response_id));
       }
       events.push(row);
       for (const ref of new Set([p.id, p.item_id, p.message_id])) {
         // An ambiguous identifier cannot establish per-message attribution.
-        if (scalar(ref)) messages.set(ref, messages.has(ref) ? undefined : row);
+        if (scalar(ref)) messages.set(copyId(ref), messages.has(ref) ? undefined : row);
       }
-      continue;
+      return;
     }
     if (marker && p.type === 'token_count') {
       const total = usage(p.info?.total_token_usage);
       if (total) {
         const snapshot = JSON.stringify(total);
-        if (snapshot === cumulative) continue;
+        if (snapshot === cumulative) return;
         cumulative = snapshot;
       }
       // A cumulative snapshot alone cannot identify the cost of one request.
       const last = usage(p.info?.last_token_usage);
       const response = p.response_id ?? p.info?.response_id;
-      if (!round || !anchor || !last || measuredResponses.has(response)) continue;
-      if (scalar(response)) measuredResponses.add(response);
+      if (!round || !anchor || !last || measuredResponses.has(response)) return;
+      if (scalar(response)) measuredResponses.add(copyId(response));
       const ref = p.message_id ?? p.item_id ?? p.info?.message_id ?? p.info?.item_id;
       const linked = messages.get(ref);
       if (linked) {
@@ -193,15 +199,15 @@ export function sessionEvents(id, records, visible, from, timing) {
         row.usage = last;
         events.push(row);
       }
-      continue;
+      return;
     }
-    if (!round || !anchor) continue;
+    if (!round || !anchor) return;
     // RolloutItem::Compacted is the durable completion marker. The optional
     // legacy context_compacted notification can refer to the same operation.
     if (record.type === 'compacted') {
       const end = timestamp(record);
       if (end !== undefined) timingEvent('compaction', sequence, anchor, {end_ms: end});
-      continue;
+      return;
     }
     const target = messages.get(p.message_id)?.message_key ?? anchor;
     if (item && p.type === 'web_search_call') {
@@ -210,12 +216,12 @@ export function sessionEvents(id, records, visible, from, timing) {
       if (p.status === 'in_progress') begin(row, record);
       else finish(row, record);
       events.push(row);
-      continue;
+      return;
     }
-    if (!scalar(p.call_id)) continue;
+    if (!scalar(p.call_id)) return;
     const nativeTool = marker && nativeTools.get(p.type);
     if (nativeTool || (item && ['function_call', 'custom_tool_call'].includes(p.type))) {
-      if (calls.has(p.call_id)) continue;
+      if (calls.has(p.call_id)) return;
       const row = event('tool', sequence, [sequence, p.call_id], target);
       row.tool = nativeTool || toolName(p.name);
       begin(row, record);
@@ -223,7 +229,7 @@ export function sessionEvents(id, records, visible, from, timing) {
         const action = toolAction(p);
         if (action && (action.action !== 'sleep' || row.start_ms !== undefined)) timing.actions.set(row.key, action);
       }
-      calls.set(p.call_id, row);
+      calls.set(copyId(p.call_id), row);
       events.push(row);
     } else if ((marker && nativeEnds.has(p.type)) ||
         (item && ['function_call_output', 'custom_tool_call_output'].includes(p.type))) {
@@ -239,7 +245,15 @@ export function sessionEvents(id, records, visible, from, timing) {
       }
     }
   }
-  return events;
+  return { add, finish: () => overLimit() ? undefined : events };
+}
+
+export function sessionEvents(id, records, visible, from, timing) {
+  const collector = sessionEventCollector(id, timing);
+  for (let sequence = from; sequence < records.length; sequence++) {
+    collector.add(records[sequence], sequence, visible.get(sequence));
+  }
+  return collector.finish();
 }
 
 // A v1-only server must see the original event keys and original tool labels.

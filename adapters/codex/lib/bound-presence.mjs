@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, readdir, stat, unlink } from 'node:fs/promises';
+import { matchesSource } from './rollout-reader.mjs';
+import { readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, call, json, locked } from './instance.mjs';
 import { completedTurn, currentActivity, findThreadWriter, writerIsLive } from './local-activity.mjs';
@@ -84,8 +85,9 @@ export async function refreshActivity(cfg, id, settings, request = fetch, depend
       const receipt = await json(join(cfg.stateDir, 'receipts', `${id}.json`), null);
       if (hook && receipt?.baseUrl === cfg.baseUrl && receipt.instance_id === settings.instance_id &&
           (!windows || (receipt.run_id === windows.writer && receipt.session_id === windows.session))) {
-        const bytes = await readFile(hook.transcript_path).catch(() => null);
-        if (bytes && createHash('sha256').update(bytes).digest('hex') === receipt.fingerprint) sourceFingerprint = receipt.fingerprint;
+        if (hook.session_id === id && await matchesSource(cfg, hook, receipt).catch(() => false)) {
+          sourceFingerprint = receipt.fingerprint;
+        }
       }
       lease = { run, start: !acknowledged || suspended, state: sourceFingerprint ? 'synced' : 'unsynced', activity: status };
     }

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
+import { readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, json, locked, diagnostic } from './instance.mjs';
 import { failureReason, loseContext } from './context-state.mjs';
-import { parseRollout, receiptMatches, source, syncTranscript, track } from './transcript.mjs';
+import { readRollout, receiptMatches, syncTranscript, track } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -13,6 +13,34 @@ import { repositoryKey } from './launch.mjs';
 
 const validId=id=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '');
 export const lifecycleFile=(cfg,id)=>join(cfg.stateDir,'lifecycle',`${id}.json`);
+
+// A watcher can hold the lifecycle lock for an entire upload. Persist an end
+// request separately so even a writer without a /proc handle can be closed.
+// Never copy the context grant (or other lifecycle secrets) into this file.
+function endFile(cfg, id, state) {
+  if (!validId(state?.runId) || !cfg.instanceId || state.instanceId !== cfg.instanceId ||
+      state.baseUrl !== cfg.baseUrl || !['starting','active','closing','releasing'].includes(state.status)) return;
+  const revision = validId(state.writerRevision) ? '-' + state.writerRevision : '';
+  return join(cfg.stateDir, 'pending-ends', id + '-' + state.runId + revision + '.json');
+}
+
+async function requestEnd(cfg, hook) {
+  const id = hook.session_id, state = await json(lifecycleFile(cfg, id), null);
+  const file = endFile(cfg, id, state);
+  if (!file || (hook.transcript_path && state.transcript_path && hook.transcript_path !== state.transcript_path)) return;
+  const { baseUrl, instanceId, runId, remoteId, owner, writerRevision } = state;
+  const intent = { baseUrl, instanceId, runId, remoteId, writerRevision, fd: owner?.fd, path: owner?.path,
+    transcript_path: hook.transcript_path ?? state.transcript_path };
+  await atomic(file, JSON.stringify(intent));
+  return intent;
+}
+
+function matchesEnd(state, intent) {
+  return intent && intent.baseUrl === state.baseUrl && intent.instanceId === state.instanceId &&
+    intent.runId === state.runId && (!intent.remoteId || intent.remoteId === state.remoteId) &&
+    intent.writerRevision === state.writerRevision && intent.fd === state.owner?.fd && intent.path === state.owner?.path &&
+    (!intent.transcript_path || !state.transcript_path || intent.transcript_path === state.transcript_path);
+}
 
 // A prompt can time out while another process owns the lifecycle file.
 // Signal the missed refresh without touching that writer's file or lock.
@@ -51,8 +79,8 @@ export function resumeMarker(prompt) {
   const match=/^PCP-RESUME (ses_[\w-]{1,128})(?: (tsk_[\w-]{1,128}|-) ([a-f0-9]{64}))?$/.exec(prompt?.trim());
   if(match)return {source:match[1],parent:match[2]==='-'?undefined:match[2],revision:match[3]};
 }
-export async function metadata(cfg,hook) {
-  const rollout = hook.transcript_path ? parseRollout(await readFile(await source(cfg,hook),'utf8'),hook.session_id) : {messages:[]};
+export async function metadata(cfg,hook,snapshot) {
+  const rollout = hook.transcript_path ? snapshot ?? await readRollout(cfg,hook) : {messages:[]};
   const parent = rollout.parent || hook.parentNativeId;
   const nickname = typeof rollout.nickname === 'string' && taskTitle(`Subagent: ${rollout.nickname}`);
   const title = taskTitle(hook.task_title) || await threadTitle(cfg, hook.session_id) ||
@@ -74,9 +102,16 @@ export async function metadata(cfg,hook) {
 export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWriter=writerIsLive,git,recover,launchTicket}={}) {
   const id=hook.session_id;if(!validId(id))throw Error('INVALID_SESSION_ID');
   const starting=['SessionStart','UserPromptSubmit'].includes(hook.hook_event_name);
+  const ending=hook.hook_event_name==='SessionEnd';
+  const requested=ending && await requestEnd(cfg,hook);
+  if(ending && !requested)return;
   return withLifecycleLock(cfg,id,starting && !poll && !recover && !launchTicket,async()=>{
     const file=lifecycleFile(cfg,id);
     let state=await json(file,null);
+    const pending=endFile(cfg,id,state);
+    const intent=requested || (poll && pending && await json(pending,null));
+    const close=pending && matchesEnd(state,intent);
+    if(ending && !close)return;
     if(recover && (state || !await confirmWriter(recover.owner)))return;
     if(state && (state.baseUrl!==cfg.baseUrl || state.instanceId!==cfg.instanceId)){
       if(poll)return;
@@ -90,15 +125,19 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     }
     if(owner && state.owner && owner.fd!==state.owner.fd && await confirmWriter(state.owner))throw Error('LOCAL_SESSION_ALREADY_ACTIVE');
     if(owner)state.owner=owner;
+    // A fresh prompt may reuse the same server run on Windows. A delayed
+    // SessionEnd from the previous writer must not close that resumed thread.
+    if(starting && !poll)state.writerRevision=randomUUID();
     if(starting && !state.remoteId){
       state.projectKey ??= recover?.projectKey ?? await repositoryKey(hook.cwd,git);
       const parent=hook.parent_session_id || hook.parent_thread_id;
       if(validId(parent) && parent!==id)state.parentNativeId=parent;
     }
-    if(hook.transcript_path)state.transcript_path=hook.transcript_path;
+    if(close && intent.transcript_path)state.transcript_path=intent.transcript_path;
+    else if(hook.transcript_path)state.transcript_path=hook.transcript_path;
     if(hook.task_title && state.status==='starting')state.taskTitle=taskTitle(hook.task_title);
     // Windows has no /proc writer handle. Unknown liveness is not an end event.
-    if(state.status!=='releasing' && (hook.hook_event_name==='SessionEnd' || (poll && state.owner && !await confirmWriter(state.owner))))state.status='closing';
+    if(state.status!=='releasing' && (close || (poll && state.owner && !await confirmWriter(state.owner))))state.status='closing';
     const current={...hook,parentNativeId:state.parentNativeId,task_title:state.taskTitle,transcript_path:state.transcript_path};
     const checkChanges=poll && state.status==='active' && !state.owner;
     if(checkChanges && !current.transcript_path)return;
@@ -110,6 +149,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     // create. Older companion watchers already skip blocked runs.
     if(launchTicket)state.status='blocked';
     if(!checkChanges)await atomic(file,JSON.stringify(state));
+    if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
     if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
     try {
       // Leave idle leases to expire; a changed rollout must reacquire the same run.
@@ -118,7 +158,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
         await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'end'},request);
         state.status='closed';state.context=null;delete state.lastError;await atomic(file,JSON.stringify(state));return state;
       }
-      const {marker,parent,...meta}=await metadata(cfg,current);
+      if(state.status==='closing' && !current.transcript_path)throw Error('FINAL_SYNC_NOT_CONFIRMED');
+      const snapshot=current.transcript_path ? await readRollout(cfg,current) : undefined;
+      const {marker,parent,...meta}=await metadata(cfg,current,snapshot);
       if(parent)state.parentNativeId=parent;
       const submitted=resumeMarker(hook.prompt);
       if(submitted && (submitted.source!==marker?.source || (state.remoteId && state.resume?.source!==submitted.source)))throw Error('FRESH_SESSION_REQUIRED');
@@ -133,13 +175,14 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       }
       const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
+      if(state.status==='closing' && state.remoteId && result.session_id!==state.remoteId)throw Error('REMOTE_TRANSCRIPT_MISMATCH');
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
       await atomic(file,JSON.stringify(state));
       if(launchTicket)await track(cfg,current);
       if(current.transcript_path) {
-        const receipt=await syncTranscript(cfg,current,request,{...state,force:state.status==='closing'});
-        if(!receipt)throw Error('FINAL_SYNC_NOT_CONFIRMED');
+        const receipt=await syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot);
+        if(!receipt || (state.status==='closing' && (receipt.run_id!==state.runId || receipt.session_id!==state.remoteId)))throw Error('FINAL_SYNC_NOT_CONFIRMED');
       }
       if(state.status==='closing') {
         state.status='releasing';state.context=null;await atomic(file,JSON.stringify(state));
