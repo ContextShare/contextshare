@@ -7,7 +7,7 @@ export function Mapping({ data }: { data: ArtifactListing }) {
   const capacity = s.capacity_bytes;
   const available = s.available_bytes;
   const locations = [
-    {icon: Files, name: 'Attachment references', value: data.references.toLocaleString(), detail: bytes(data.bytes) + ' across ' + data.sessions.toLocaleString() + ' sessions'},
+    {icon: Files, name: 'Attachment references', value: data.references.toLocaleString(), detail: bytes(data.bytes) + ' across ' + data.sessions.toLocaleString() + (data.sessions === 1 ? ' session' : ' sessions')},
     {icon: Boxes, name: 'Stored objects', value: data.objects.toLocaleString(), detail: 'Shared by matching content'},
     {icon: HardDrive, name: 'Container mount', value: !s.configured ? 'Unconfigured' : s.mounted === null ?
         'Unverified' : s.mounted ? 'Mounted' : 'No separate mount', detail: s.container ?? 'Storage path unavailable'},
