@@ -246,7 +246,7 @@ export function SessionStats({ open, onOpenChange, busy, timeline, entries = emp
           {notice&&<p className={styles.notice} role="status">{notice}</p>}
           <div className={styles.filters}>
             <label className={styles.search}><Search size={14} aria-hidden />
-              <input type="search" value={query} maxLength={150} placeholder="Filter events" aria-label="Filter session stats"
+              <input type="search" value={query} maxLength={150} placeholder="Filter" aria-label="Filter session stats"
                 onChange={e=>{setQuery(e.target.value);clear()}} />
             </label>
             <select aria-label="Event kind" value={kind} onChange={e=>{setKind(e.target.value);clear()}}>

@@ -56,7 +56,7 @@ export function ActivityInspector({items,selected,entries,selection,origin,group
     requestAnimationFrame(()=>header.current?.focus({preventScroll:true}));
   }
   const times=(e:ActivityEvent)=>{
-    if(e.startMs===null)return 'Time unavailable';
+    if(e.startMs===null)return missing;
     const start=intervalLabel(e.startMs-origin);
     return e.endMs===null||e.endMs===e.startMs?start:start+' – '+intervalLabel(e.endMs-origin);
   };

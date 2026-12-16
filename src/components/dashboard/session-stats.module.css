@@ -160,7 +160,8 @@
   .plot {padding:0 7px}
   .filters,.zoom {padding-inline:7px;gap:5px}
   .filters select {max-width:42%;padding-inline:4px}
-  .filters .search {min-width:80px}
+  .filters .search {min-width:86px}
+  .filters button {padding-inline:6px}
   .summary {padding:6px 7px}
   .summary summary {gap:1px 11px}
   .summary summary strong {font-size:12px;margin-left:1px}
