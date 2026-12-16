@@ -207,10 +207,10 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
   };
 }
 
-function healthFor(session: { projectId: string | null; lastMessageAt: Date | null }, taskPrimaryProjectId: string | null): TaskSession['health'] {
+function healthFor(session: { projectId: string | null; lastMessageAt: Date | null }, taskProjectIds: ReadonlySet<string>): TaskSession['health'] {
   const staleMs = 30 * 24 * 60 * 60 * 1000;
   if (!session.lastMessageAt || Date.now() - session.lastMessageAt.getTime() > staleMs) return 'stale';
-  if (taskPrimaryProjectId && session.projectId && session.projectId !== taskPrimaryProjectId) return 'drift';
+  if (taskProjectIds.size && session.projectId && !taskProjectIds.has(session.projectId)) return 'drift';
   return 'healthy';
 }
 
@@ -290,7 +290,7 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt))
     .limit(500);
 
-  const primaryProjectId = meta.primaryProject.get(id) ?? null;
+  const taskProjectIds = new Set(task.project_ids);
 
   const sessionsOut: TaskSession[] = [];
   for (const s of sessionRows) {
@@ -310,7 +310,7 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
       title: s.title,
       context_title: s.context_title,
       external_key: s.external_key,
-      health: healthFor({ projectId: s.project_id, lastMessageAt: s.last_message_at }, primaryProjectId),
+      health: healthFor({ projectId: s.project_id, lastMessageAt: s.last_message_at }, taskProjectIds),
       run_count: Number(run[0]?.n ?? 0),
       hosted_machine: hostedMachine,
       codex_thread_id: native,

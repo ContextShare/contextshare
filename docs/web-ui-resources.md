@@ -223,6 +223,12 @@ task. Returns `{ success, id, title, topic_id, parent_id }`.
 project_id, project_name, resume_code, session_url }`; `resources` rows are
 `{ id, title, url, kind (doc|remote|local), source (agent|human), created_at }`.
 
+The task session badge displays `drift` as **Project mismatch**. It means
+the task has linked projects and the session belongs to a different project.
+Any linked project counts as a match. A session without a project has no
+mismatch. Missing message timestamps and activity older than 30 days take
+precedence and return `stale`. Stats evaluates context usage separately.
+
 `PATCH` accepts `{ title?, description?, expected_description?, topic_id?,
 parent_id?, completed?, priority?, expected_turns?, due_at?, position? }`.
 To protect concurrent edits, send the original `expected_description` with

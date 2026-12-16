@@ -243,6 +243,31 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     const nested=await lifecycle.POST(req({native_id:randomUUID(),run_id:randomUUID(),action:'start',title:'Verify inherited delivery',project_key,parent_native_id:identity.native_id}));
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${(await nested.json()).task_id}`)[0].parent_id).toBe(id);
   });
+  it('checks session project membership against all linked projects and keeps stale precedence',async()=>{
+    const {taskDetail}=await import('../src/lib/task-views');
+    const actor={kind:'user' as const,userId:'u1',isAdmin:false,displayName:'One'};
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+      ('badge_main','git:example.test/badge/main','Main','u1'),
+      ('badge_extra','git:example.test/badge/extra','Extra','u1'),
+      ('badge_other','git:example.test/badge/other','Other','u1')`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('badge_task','Review memberships','u1')`;
+    await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES
+      ('badge_task','badge_main',true),('badge_task','badge_extra',false)`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,project_id,last_message_at) VALUES
+      ('s_main','Main','badge_task','u1','badge_main',now()),
+      ('s_extra','Extra','badge_task','u1','badge_extra',now()),
+      ('s_other','Other','badge_task','u1','badge_other',now()),
+      ('s_unassigned','Unassigned','badge_task','u1',null,now()),
+      ('s_silent','Silent','badge_task','u1','badge_other',null),
+      ('s_inactive','Inactive','badge_task','u1','badge_other',now()-interval '31 days')`;
+    const health=async()=>Object.fromEntries((await taskDetail(actor,'badge_task'))!.sessions.map(s=>[s.id,s.health]));
+    const expected={s_main:'healthy',s_extra:'healthy',s_other:'drift',s_unassigned:'healthy',s_silent:'stale',s_inactive:'stale'};
+    expect(await health()).toEqual(expected);
+    await raw`UPDATE task_projects SET is_primary=false WHERE task_id='badge_task'`;
+    expect(await health()).toEqual(expected);
+    await raw`DELETE FROM task_projects WHERE task_id='badge_task'`;
+    expect(await health()).toEqual({...expected,s_other:'healthy'});
+  });
   it('opens visible legacy Codex imports without granting continuation or guessing native IDs',async()=>{
     const {taskDetail}=await import('../src/lib/task-views');
     const {sessionActions}=await import('../src/lib/task-types');
