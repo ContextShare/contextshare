@@ -439,7 +439,8 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     await expect(cli('claude','revision','target','current','--cursor='+'b'.repeat(28)))
       .rejects.toMatchObject({stderr:expect.stringContaining('The task description changed')});
     await cli('claude','versions','target');
-    expect(grants).toBe(1);
+    expect(grants).toBe(0);
+    expect(reads.map(r=>r.token)).toEqual(Array(3).fill('Bearer '+token(0)));
   },15_000);
 
   it('refuses ambiguous task selectors and invalid offsets before contacting PCP',async()=>{
