@@ -260,6 +260,57 @@ async function checkDetails(page, name, phone = false) {
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-task-id') === id, key(name));
 }
 
+async function checkDense(page) {
+  // Stress the renderer without adding rows to the fixture database.
+  const tasks = [], references = [];
+  for (let i = 0; i < 23; i++) {
+    const base = 'tsk_overview_' + String(i).padStart(2,'0');
+    const add = (id,parent_id,completed) => tasks.push({id,parent_id,title:id,completed,projects:[],
+      session_count:0,updated_at:'2026-01-01T00:00:00.000Z'});
+    add(base,null,false);
+    for (const status of ['doing','done']) {
+      let parent = base;
+      for (let level = 1; level <= 10; level++) {
+        const id = base + '_' + status + level;
+        add(id,parent,status==='done');
+        references.push({from:base,to:id,type:'inherited_brief',revision:1});
+        parent = id;
+      }
+    }
+  }
+  await page.route(endpoint, route => route.fulfill({json:{tasks,references}}));
+  await page.goto(host+'/stats');
+  const diagram = graph(page);
+  await diagram.waitFor();
+  await button(forest(page), 'Fit forest').click();
+  const canvas = diagram.locator('canvas');
+  await canvas.waitFor();
+  await diagram.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('[aria-label="Task dependency graph"] canvas');
+    return canvas && canvas.width > 300 &&
+      canvas.getContext('2d').getImageData(Math.floor(canvas.width/2),Math.floor(canvas.height/2),1,1).data[3] > 0;
+  });
+  assert.ok((await diagram.locator('[data-task-id]').count()) <= 2);
+  const box = await diagram.boundingBox();
+  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  await role(details(page),'heading','tsk_overview_11').waitFor();
+  await canvas.waitFor({state:'detached'});
+  const focus = diagram.locator(node('tsk_overview_11'));
+  await focus.waitFor();
+  const rect = await focus.boundingBox();
+  assert.ok(rect.width > 150);
+  await button(forest(page),'Task list').click();
+  assert.equal(await forest(page).locator('[data-task-id]').count(),25);
+  await button(forest(page),'Next tasks').click();
+  const next = forest(page).locator('[data-task-id]').first();
+  const selected = await next.getAttribute('data-task-id');
+  await next.click();
+  await button(forest(page),'Graph').click();
+  await graph(page).locator(node(selected)+'[aria-pressed="true"]').waitFor();
+  await noOverflow(page);
+}
+
 async function verify(browser, sql) {
   phase = 'desktop forest and analytics order';
   const page = await open(browser, false);
@@ -315,6 +366,9 @@ async function verify(browser, sql) {
   await page.getByRole('button', {name: 'View prompt for ' + title('root'), exact: true, pressed: true}).waitFor();
   await button(page, 'View prompt for ' + title('branch')).waitFor();
   assert.ok((await page.locator('pre[aria-label="Full PCP task prompt"]').textContent()).includes(secret));
+  phase = '483-task overview, center marker, list pagination and focus restoration';
+  await checkDense(page);
+  console.log('Verified a 483-task overview, marker zoom, list pagination and task focus after switching views.');
   await page.context().close();
 
   phase = '320px forest and project filter';

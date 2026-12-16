@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ForestTask, StatsForest } from '../src/lib/stats-forest';
-import { clampCamera, fit, makeModel, projectsOf, scaleAt } from '../src/components/stats/forest/model';
+import { card, clampCamera, fit, makeModel, pitch, projectsOf, scaleAt } from '../src/components/stats/forest/model';
+import { hitTask, sceneFor, wireIndices } from '../src/components/stats/forest/scene';
 
 function task(id: string, parent_id: string | null = null, completed = false, project?: string): ForestTask {
   return {id, title: id, parent_id, completed, updated_at:'2026-01-01T00:00:00.000Z', session_count: 0,
@@ -39,7 +40,47 @@ describe('Stats task forest interactions', () => {
     expect(model.height*view.zoom).toBeLessThanOrEqual(size.height+.01);
     expect(fit(model,size,true).zoom).toBeGreaterThan(view.zoom);
     expect(clampCamera({...view,x:-999999,y:999999},model)).toMatchObject({
-      x:model.center-model.width/2,y:model.height/2});
+      x:model.center-model.width/2,y:model.middle+model.height/2});
+  });
+  it('fills the available height for an asymmetric tree without clipping cards', () => {
+    const model = makeModel(data,'X');
+    const size = {width:1050,height:465};
+    const view = fit(model,size);
+    expect(view.y).toBe(-pitch.y/2);
+    expect(view.zoom).toBeGreaterThan(.85);
+    for (const n of model.nodes) {
+      expect((Math.abs(n.y-view.y)+card.height/2)*view.zoom).toBeLessThan(size.height/2);
+    }
+    const branch = makeModel({tasks:[task('one'),task('two','one'),task('three','two')],references:[
+      {from:'one',to:'two',type:'inherited_brief',revision:1},
+      {from:'one',to:'two',type:'source_session',revision:null},
+      {from:'one',to:'two',type:'linked_session',revision:null},
+      {from:'one',to:'three',type:'inherited_brief',revision:1},
+    ]},'');
+    expect(new Set(branch.wires.map(w=>w.path)).size).toBe(6);
+    expect(new Set(branch.wires.filter(w=>w.from==='one' && w.to==='two')
+      .map(w=>w.path.split(' C')[0])).size).toBe(4);
+  });
+  it('supports a dense overview with hit testing and bounded neighborhoods on zoom', () => {
+    const tasks = Array.from({length:1101}, (_,i) => task('task-'+i, i ? 'task-0' : null));
+    const references = tasks.slice(1).map(n=>({from:'task-0',to:n.id,type:'inherited_brief' as const,revision:2}));
+    const model = makeModel({tasks,references},'');
+    const size = {width:960,height:440};
+    const fitted = fit(model,size);
+    const full = sceneFor(model,fitted,size);
+    expect(full.overview).toBe(true);
+    expect(full.visible.length).toBe(tasks.length);
+    expect(Array.from(wireIndices(model,full.near))).toHaveLength(2200);
+    const target = model.byId.get('task-0')!;
+    const point = {x:size.width/2,y:size.height/2+(target.y-fitted.y)*fitted.zoom};
+    expect(hitTask(full.near,fitted,size,point)).toBe(target);
+    expect(hitTask(full.near,fitted,size,{x:0,y:0})).toBeUndefined();
+    const closeup = sceneFor(model,{x:model.byId.get('task-1')!.x, y:0, zoom:1},size);
+    expect(closeup.overview).toBe(false);
+    expect(closeup.near.length).toBeLessThan(10);
+    const localWires = Array.from(wireIndices(model,closeup.near));
+    expect(localWires).toHaveLength(closeup.near.length*2);
+    expect(Array.from(wireIndices(model,[target,closeup.near[0]]))).toHaveLength(2200);
   });
   it('retains the task under the cursor on zoom and handles empty projects', () => {
     const view = {x:50, y:23, zoom:.75};
