@@ -1,6 +1,6 @@
 {
   "name": "pcp",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "description": "Sync Codex sessions, report installed capabilities and ask the owner for work decisions on the PCP Approvals board.",
   "hooks": "./hooks/hooks.json",
   "skills": "./skills/"
