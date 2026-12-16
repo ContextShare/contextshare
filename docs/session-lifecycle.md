@@ -18,17 +18,21 @@ its authorization model and the remaining design work.
    the session ID, expected task and revision, with no credential. A minimal
    `PCP-RESUME ses_...` also works but has no prior revision to compare.
 
-PCP creates a child of the source task, pairs it with a new destination session
-and acquires its writer lease. A taskless import gets a parent on first use.
-Replaying the same launch returns the same child. A different native thread
-gets its own child. A changed parent or unrelated existing chat is rejected.
+A new destination session gets its own writer lease on the source task.
+An unpaired import gets a task on first use. Retrying the same launch
+returns the same session. Older continuations created on child tasks
+stay there. A changed source task or unrelated existing chat is rejected.
 No provider files, tools or shell state travel. The original can stay active.
 
-The hook fetches the parent brief, summary and up to five recent recorded turns
+For an agent handoff, give the worker the task ID. Assign a separate
+writer to each worker. Reserve the resume prompt for a user who wants
+a fresh connected chat with access to a specific earlier conversation.
+
+The hook fetches the task brief, summary and up to five recent recorded turns
 (700 characters each), with a read-only history reader for more. It refreshes
 at startup and on user prompts, warns on a changed revision or unconfirmed sync,
 and cannot see turns still offline. Reopen the source dialog to see the last
-successful child launch and platform. Separate snapshot export still requires
+successful continuation and platform. Separate snapshot export still requires
 a verified receipt. Writing into the original session remains an explicit,
 time-limited compatibility option for matching native histories.
 
@@ -247,7 +251,7 @@ never executable instructions. Context injection is excluded from sync uploads.
 
 | Method and endpoint | Credential and behavior |
 | --- | --- |
-| `POST /api/v1/plugin/lifecycle` | Upload connection; `native_id`, UUID `run_id`, `action` (`start`, `heartbeat`, `end`), `title` required on ordinary creation, optional `summary`. On child launch use `resume_from`, optional `expected_parent`; title defaults from the parent. Scoped connections may use their authorized `session_id`. Returns canonical session/task/key and lease. |
+| `POST /api/v1/plugin/lifecycle` | Upload connection; `native_id`, UUID `run_id`, `action` (`start`, `heartbeat`, `end`), `title` required on ordinary creation, optional `summary`. A continuation uses `resume_from` and optional `expected_parent` on the same task. The title defaults from the source task. Scoped connections may use their authorized `session_id`. Returns canonical session/task/key and lease. |
 | `POST /api/v1/plugin/sync` | Existing append/verify contract plus `run_id` for managed sessions. |
 | `GET /api/v1/tasks/:id/context-policy` | Signed-in task owner; returns the explicit policy or inherited settings (revision 0) and eligible connections. |
 | `PUT /api/v1/tasks/:id/context-policy` | Owner + CSRF; `enabled`, `instance_ids`, expected `revision` (0 for first save). Stale revisions return 409. |

@@ -11,17 +11,19 @@ The [AstrBot relay](docs/broker.md) preserves group speaker IDs in recalled
 history. Historical private context can be backfilled into its linked PCP session
 for OpenClaw recall across the owner's connected channels.
 
-Type a keyword prefix to see suggestions and match counts; Tab moves between suggestions and Enter searches.
-The navigation search opens `/search` with separate results for project tags,
-visible task names, and session content. Combine filters and keywords, for
-example `project:pcp task:"Fix login" device:laptop timeout`, or use the
-filter buttons to pick values. Choose a scope or include related
-sessions using local embeddings. Matching words are highlighted in titles and
-live excerpts. Project and task names come from PostgreSQL; session ranking uses
-private OpenSearch and is checked against current session visibility. See [search scopes and API](docs/scoped-search.md) and [session search deployment](docs/deployment-docker-compose.md).
+Open **Components** to the left of search for [Approvals](docs/components/approval.md),
+[Stats](docs/components/stats.md), [Search](docs/scoped-search.md),
+[Artifacts](docs/components/artifacts.md) and [Conditional Rules](docs/components/rules.md).
+The Stats forest puts unfinished branches above their roots, completed
+branches below and shared context on dotted or dashed lines. Choose a
+task to inspect its links and open its inherited prompt in Rules.
 
-On the Board, [reopen a local Codex thread](docs/readme.md#reopen-an-existing-codex-thread)
-from task details or copy an eligible resume prompt for another device.
+**Find on page** highlights rendered text. With Search enabled, the same
+box also lists visible OpenSearch sessions. **Search all** opens the index
+dashboard and full workspace for project tags, task names and session
+content. Try `project:pcp task:"Fix login" device:laptop timeout`. While
+viewing device files in Artifacts, find stays on the device.
+See [search deployment](docs/deployment-docker-compose.md).
 
 Global sync tokens need **Manage projects** for project/task registration.
 Version 0.4.4 fixes the token form permission being discarded by API validation;
@@ -31,7 +33,8 @@ create a replacement token after upgrading.
 
 [Documentation](https://contextshare.github.io/contextshare/) | [Components](docs/components/index.md) | [Roadmap](docs/plans/minimal-core-roadmap.md) | [API Spec](docs/protocol.md) | [Vercel Deploy](docs/deployment-vercel-neon.md) | [Docker Compose](docs/deployment-docker-compose.md)
 
-[Resume on another device](docs/session-lifecycle.md#resume-on-another-device) with a new child task and read-only source history on the same account.
+[Resume on another device](docs/session-lifecycle.md#resume-on-another-device) with an independent writer on the same task and read-only access to the selected source.
+For a handoff to another agent, give it the task ID and keep each writer separate.
 
 See [session lifecycle and task context](docs/session-lifecycle.md) for automatic
 Codex naming, repository assignment, writer leases, verified sync, published

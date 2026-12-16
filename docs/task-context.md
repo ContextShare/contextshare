@@ -67,11 +67,14 @@ readable sources = current task relationship set
                  intersect connection/run read grant
 ```
 
-For [child-task resume](session-lifecycle.md#resume-on-another-device) an enrolled
-device can select a session owned by its account. The selected source provides
-the preview. Normal task sharing applies independently. When a policy denies
-wider access, the child gets just its own and the parent brief, plus the selected
-source history. Reparenting, disconnecting or archiving invalidates the link.
+For a [cross-device continuation](session-lifecycle.md#resume-on-another-device),
+an enrolled device can select a session owned by its account. The new
+session shares its task and has an independent writer. The selected
+source provides a preview and read-only history. Normal task sharing
+applies independently. If broader sharing is disabled, the continuation
+has just the current task brief and selected history. Older child-task
+continuations can also include the source parent brief. Moving the
+source to a different task or archiving it invalidates the relationship.
 
 Context reads require a separate grant, never an upload or resume token.
 Task visibility does not imply visibility of

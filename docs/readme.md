@@ -54,20 +54,28 @@ The [AstrBot relay](broker.md) preserves group speaker IDs in recalled
 history. Historical private context can be backfilled into its linked PCP session
 for OpenClaw recall across the owner's connected channels.
 
-Type a keyword prefix to see suggestions and match counts; Tab moves between suggestions and Enter searches.
-The navigation search opens `/search` with separate results for project tags,
-visible task names, and session content. Choose a scope or include related
-sessions using local embeddings. Matching words are highlighted in titles and
-live excerpts. Project and task names come from PostgreSQL; session ranking uses
-private OpenSearch and is checked against current session visibility. See [search scopes and API](scoped-search.md) and [session search deployment](deployment-docker-compose.md).
+Open **Components** to the left of search for [Approvals](components/approval.md),
+[Stats](components/stats.md), [Search](scoped-search.md),
+[Artifacts](components/artifacts.md) and [Conditional Rules](components/rules.md).
+The Stats forest puts unfinished branches above their roots, completed
+branches below and shared context on dotted or dashed lines. Choose a
+task to inspect its links and open its inherited prompt in Rules.
+
+**Find on page** highlights rendered text. With Search enabled, the same
+box also lists visible OpenSearch sessions. **Search all** opens the index
+dashboard and full workspace for project tags, task names and session
+content. Try `project:pcp task:"Fix login" device:laptop timeout`. While
+viewing device files in Artifacts, find stays on the device.
+See [search deployment](deployment-docker-compose.md).
 
 Global sync tokens need **Manage projects** for project/task registration.
 Version 0.4.4 fixes the token form permission being discarded by API validation;
 create a replacement token after upgrading.
 
 To [resume on another device](session-lifecycle.md#resume-on-another-device),
-copy a resume prompt into a fresh connected chat. PCP creates a child task
-with read-only source context, using the destination's own session identity.
+copy a resume prompt into a fresh connected chat. PCP uses the same task,
+an independent destination session and read-only source context.
+For agent handoffs use the task ID and keep separate writers.
 
 The [session lifecycle](session-lifecycle.md) implements generated session/task
 names, exclusive writer leases, verified sync and shutdown, and automatic parent
@@ -287,8 +295,8 @@ changes deploy from `main` through the existing Jenkins pipeline. See the
 
 Open **Components → Approvals** to review a [waiting request](approval-adapter.md).
 **Approve all recommended** previews the eligible choices in the current filter.
-Confirm the list to apply them. Use **Components → Stats** to compare personal
-sessions, then choose **View timeline** to [inspect actions](components/stats.md)
+Confirm the list to apply them. Open **Components → Stats** for the task forest.
+Under **Session analytics** compare personal sessions, then choose **View timeline** to [inspect actions](components/stats.md)
 on the session clock. The report includes project trends, action and token
 charts and a paged session table. Profile keeps basic session counts and
 account controls. Use [Conditional Rules](components/rules.md) for a task’s

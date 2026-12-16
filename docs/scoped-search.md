@@ -7,14 +7,15 @@ Enter or the down arrow advances to the next match. Shift+Enter or the
 up arrow goes back. Use the arrow buttons on touchscreens. Escape closes
 find and clears the highlights. Matching ignores case, treats punctuation
 literally and skips form values, hidden content and the navigation bar.
-The scan stops at 2,000 matches or two million characters. A limited scan
+The scan stops at 2,000 matches or 2,228,224 UTF-16 code units. A limited scan
 is marked in the count. Older browsers can show just the current selection.
 
 When Search is enabled, the same term also goes to PCP for a separate
 **OpenSearch sessions** list after a short pause. Selecting a result opens
 its session. **Search all** opens the full workspace. With Search disabled,
 find stays on the device. Enabling Search does not send a term typed while
-it was off. Index failures leave local matches usable.
+it was off. Index failures leave local matches usable. While **This device**
+is selected in Artifacts, find operates locally even with Search enabled.
 
 ## Search dashboard
 
@@ -30,7 +31,9 @@ complete counts. It does not test model inference or cluster-wide health.
 
 The dashboard and navigation preview sample at most the 5,000 newest
 visible sessions by creation time. They label a limited sample. Full
-searches keep their existing scope. Members see owned and linked sessions.
+searches keep their existing scope. If access to a session changes during a
+lookup, stale counts and suggestions are withheld. Authorized project and
+task matches can still be returned if the session index fails. Members see owned and linked sessions.
 Administrators have the same visibility as in the session viewer. The
 browser receives no cluster address, node information, vectors or raw
 OpenSearch responses. The backend uses the configured session index only.
