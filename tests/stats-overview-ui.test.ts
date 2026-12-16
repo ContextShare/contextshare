@@ -116,9 +116,20 @@ describe('Stats overview markup', () => {
     expect(html).toContain('No dated measurements');
     expect(html).toContain('No actions recorded.');
     expect(html).toContain('Unmeasured');
+    expect(html).not.toContain('additional tokens');
     expect(html).not.toContain('data-slice=');
     const empty = render({ ...data, page: 1, sessions: [], total: 0 });
     expect(empty).toContain('No recent personal sessions');
     expect(empty).not.toContain('View timeline');
+  });
+
+  it('explains the measured difference between plotted tokens and the active session totals', () => {
+    const data = sample();
+    data.summary.usage = {...usage, total: 125};
+    const html = render(data);
+    expect(html).toContain('100</strong> tokens plotted');
+    expect(html).toContain('25 additional tokens are in the session totals');
+    data.trend.projects = [];
+    expect(render(data)).toContain('125 additional tokens are in the session totals');
   });
 });
