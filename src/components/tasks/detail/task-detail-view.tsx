@@ -99,6 +99,39 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
     setBusy(false);
   }
 
+  async function saveDescription(description: string, expected: string) {
+    const consequence = 'Unable to save the task description';
+    const moduleProcess = 'task detail view / description update';
+    setBusy(true);
+    setStatus('');
+    setError('');
+    try {
+      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
+        body: JSON.stringify({ description, expected_description: expected }),
+      });
+      const data = await readJsonResponse(res, { consequence, moduleProcess, fallbackCause: 'task endpoint did not return JSON' });
+      const conflict = res.status === 409 && data.code === 'TASK_DESCRIPTION_CONFLICT' &&
+        (data.current_description === null || typeof data.current_description === 'string');
+      if (!conflict && (!res.ok || data.error || !data.success)) {
+        setError(data.error || diagnosticMessage({ consequence, moduleProcess, cause: 'the server did not confirm the save' }));
+        return false;
+      }
+      // Keep an authoritative value for discard or a failed detail reload.
+      // A response from a previous drawer must never update a different task.
+      const current: string = conflict ? (data.current_description ?? '') : description;
+      setDetail(previous => previous?.task.id === id
+        ? { ...previous, task: { ...previous.task, description: current || null } } : previous);
+      if (conflict) return { current };
+      setStatus('Description updated.');
+      await load();
+      return true;
+    } catch (err) {
+      setError(diagnosticMessage({ consequence, moduleProcess, cause: errorCause(err) }));
+      return false;
+    } finally { setBusy(false); }
+  }
+
   async function saveTitle() {
     const next = titleDraft.trim();
     setEditingTitle(false);
@@ -322,8 +355,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
                   disabled={busy}
                 />
               </label>
-              <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''}
-                onSave={description => patchTask({description}, 'Description updated.')} />
+              <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''} onSave={saveDescription} />
             </div>
           </header>
 
