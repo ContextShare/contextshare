@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// Run the same command that Claude Code and OpenCode display. Jenkins mounts
-// the core and Codex libraries read-only and all state lives in this fixture.
+// Run the native hooks and the commands they display. Jenkins mounts the
+// adapters read-only and all state lives in this fixture.
 const run = promisify(execFile);
 const base = '/api/v1/agent/context';
 const adapters = {claude:randomUUID(),opencode:'ses_fixture1'};
@@ -19,6 +19,7 @@ const expires = () => new Date(Date.now()+600_000).toISOString();
 
 describe('shared context CLI for Claude Code and OpenCode', () => {
   let server:Server, dir:string, grants:number;
+  let conditional:boolean;
   const reads:Array<{url:string; token?:string; l1?:string; rules?:string}> = [];
   const errors:string[] = [];
   const stateFile = (adapter:Adapter) => join(dir,adapter,adapters[adapter]+'.json');
@@ -27,6 +28,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
   beforeEach(async () => {
     dir=await mkdtemp(join(tmpdir(),'pcp-adapter-context-'));
     reads.length=errors.length=grants=0;
+    conditional=false;
     server=createServer((req,res)=>{
       req.resume();
       const send = (value:unknown,status=200) => {
@@ -40,12 +42,13 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       const prior=req.headers['x-pcp-rules-revision'] as string | undefined;
       reads.push({url,token:req.headers.authorization,l1,rules:prior});
       const code=errors.shift();
-      if (code) return send({code},403);
+      if (code) return send({code},code==='CONTEXT_SNAPSHOT_CHANGED' ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400 : 403);
       if (req.headers['x-pcp-context-level']==='L1' || url.startsWith(base+'?level=L1')) {
         return send({level:'L1',task_id:'home',home_session_id:'home_session',
           revision,rules_revision:rules,unchanged:l1===revision,rules_unchanged:prior===rules,
           briefs:l1===revision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
-          rules:prior===rules ? undefined : {status:'ready',text:'Published task rule'}});
+          rules:prior===rules ? undefined : conditional && !url.includes('&path=')
+            ? {status:'paths_required',text:null} : {status:'ready',text:'Published task rule'}});
       }
       return send({url});
     });
@@ -68,9 +71,11 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     await rm(dir,{recursive:true,force:true});
   });
 
-  async function node(args:string[]) {
-    const result=await run(process.execPath,args,{timeout:6_000,encoding:'utf8',
+  async function node(args:string[],input?:string) {
+    const pending=run(process.execPath,args,{timeout:6_000,encoding:'utf8',
       env:{NODE_ENV:'test',PATH:process.env.PATH,PCP_INSTANCE_CONFIG:join(dir,'instance.json')}});
+    if (input!==undefined) pending.child.stdin?.end(input);
+    const result=await pending;
     expect(result.stderr).toBe('');
     expect(result.stdout).not.toMatch(/pcpi_|pcpc_/);
     return result.stdout.trim();
@@ -84,6 +89,92 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       "import {taskContext} from './adapters/core/task-context.mjs'; console.log(await taskContext("+input+") ?? '')"]);
   }
 
+  async function claude(event:string,source?:string) {
+    const input=JSON.stringify({session_id:adapters.claude,hook_event_name:event,source});
+    const text=await node(['adapters/claude-code/hooks/task-context.mjs'],input);
+    if (!text) return '';
+    const result=JSON.parse(text).hookSpecificOutput;
+    expect(result.hookEventName).toBe(event);
+    return result.additionalContext;
+  }
+
+  it('reloads Claude context once on startup, compaction and resume, including a blocked compact hook',async()=>{
+    await hook('claude');
+    for (const source of ['startup','compact','resume']) {
+      expect(await claude('SessionStart',source)).toContain('First task brief');
+      expect(reads.at(-1)).toMatchObject({l1:undefined,rules:undefined});
+      expect(await claude('UserPromptSubmit')).toBe('');
+      expect(reads.at(-1)).toMatchObject({l1:revision,rules});
+    }
+    const lock=stateFile('claude')+'.lock';
+    await writeFile(lock,String(process.pid));
+    expect(await claude('SessionStart','compact')).toContain('PCP is busy');
+    await unlink(lock);
+    await cli('claude','level','L1');
+    expect(await claude('UserPromptSubmit')).toContain('Published task rule');
+    expect(await claude('UserPromptSubmit')).toBe('');
+  },20_000);
+
+  it('refreshes OpenCode on first transform, matching compaction and a new plugin instance',async()=>{
+    await hook('opencode');
+    const result=await node(['--input-type=module','--eval',`
+      import {PcpTaskContext} from './adapters/opencode/task-context.mjs';
+      const options={client:{session:{get:async()=>({data:{}})}}};
+      const sessionID=${JSON.stringify(adapters.opencode)};
+      let plugin=await PcpTaskContext(options);
+      const responses=[];
+      async function transform(){
+        const output={system:[]};
+        await plugin['experimental.chat.system.transform']({sessionID},output);
+        responses.push(output.system);
+      }
+      const compact=id=>plugin.event({event:{type:'session.compacted',properties:{sessionID:id}}});
+      await transform();
+      await transform();
+      await compact('ses_unrelated');
+      await transform();
+      await compact(sessionID);
+      await transform();
+      await transform();
+      plugin=await PcpTaskContext(options);
+      await transform();
+      await transform();
+      await plugin.event({event:{type:'server.instance.disposed'}});
+      console.log(JSON.stringify(responses));
+    `]);
+    const responses=JSON.parse(result) as string[][];
+    expect(responses.map(r=>r.length)).toEqual([1,0,0,1,0,1,0]);
+    for (const text of responses.flat()) {
+      expect(text).toContain('First task brief');
+      expect(text).toContain('Published task rule');
+    }
+    expect(await state('opencode')).toBeNull();
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('reads conditional Rules using only literal paths for %s',async adapter=>{
+    conditional=true;
+    expect(await hook(adapter)).toContain('level L1 [offset] --path REPO_RELATIVE_FILE');
+    const files=['src/features/決定.ts','docs/a b#key&offset=2+test.md'];
+    const selected=await cli(adapter,'level','L1','12','--path',files[0],'--path='+files[1]);
+    expect(JSON.parse(selected).rules.text).toBe('Published task rule');
+    const url=new URL(reads.at(-1)!.url,'https://fixture.invalid');
+    expect(url.pathname).toBe(base);
+    expect([...url.searchParams]).toEqual([['level','L1'],['offset','12'],...files.map(f=>['path',f])]);
+    expect(reads.at(-1)).toMatchObject({l1:undefined,rules:undefined});
+    expect(await hook(adapter)).toBe('');
+    for(const file of files) expect(JSON.stringify(await state(adapter))).not.toContain(file);
+    expect(JSON.parse(await cli(adapter,'manifest','--path','src/a.ts')).url).toBe(base+'?offset=0&path=src%2Fa.ts');
+  },15_000);
+
+  it('rejects invalid selections locally and omits the private path from diagnostics',async()=>{
+    for(const args of [
+      ['level','L1','--path','../private-file'],['level','L3','--path','private-file'],
+      ['level','L1','--path','a','--path=a'],['manifest','--path','src/*'],['level','L1','1','2'],
+      ['level','L1',...Array.from({length:257},(_,i)=>'--path=src/f'+i)],
+    ]) await expect(cli('claude',...args)).rejects.toMatchObject({code:1,stdout:'',stderr:expect.not.stringContaining('private-file')});
+    expect(reads).toHaveLength(0);
+  },15_000);
+
   it.each(['claude','opencode'] as const)('binds a first page and a cursor independently for %s', async adapter=>{
     const history=(...args:string[])=>cli(adapter,'history',...args);
     const source=base+'/sources/sid/messages?after=';
@@ -93,6 +184,51 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(JSON.parse(await history('sid','0','','target')).url).toBe(source+'0&task_id=target');
     expect(JSON.parse(await history('sid')).url).toBe(source+'0');
     expect(grants).toBe(0);
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('reads one truncated turn using the existing snapshot for %s',async adapter=>{
+    const snapshot=randomUUID();
+    const message=(...args:string[])=>cli(adapter,'message','sid',snapshot,...args);
+    const source=base+'/sources/sid/messages?snapshot='+snapshot+'&ordinal=15&offset=';
+    expect(JSON.parse(await message('15')).url).toBe(source+'0');
+    expect(JSON.parse(await message('15','32768','--task','target')).url).toBe(source+'32768&task_id=target');
+    expect(JSON.parse(await message('--task=target','15','0')).url).toBe(source+'0&task_id=target');
+    expect(reads.map(r=>r.token)).toEqual(Array(3).fill('Bearer '+token(0)));
+    expect(grants).toBe(0);
+    expect(await hook(adapter)).toContain('message SESSION_ID SNAPSHOT_ID ORDINAL');
+  },15_000);
+
+  it('refuses malformed single-turn selectors before reading context',async()=>{
+    const snapshot=randomUUID();
+    for(const args of [
+      [],['sid'],['sid',snapshot],['sid','invalid','1'],['sid',snapshot,'0'],
+      ['sid',snapshot,'-1'],['sid',snapshot,'1.2'],['sid',snapshot,'9007199254740992'],
+      ['sid',snapshot,'1','-2'],['sid',snapshot,'1','2','target'],['sid',snapshot,'1','--limit','2'],
+      ['sid',snapshot,'1','--after','2'],['sid',snapshot,'1','--task','a','--task','b'],
+    ]) await expect(cli('opencode','message',...args)).rejects.toMatchObject({code:1,stdout:''});
+    expect(reads).toHaveLength(0);
+    expect(grants).toBe(0);
+  },20_000);
+
+  it('never replays a single message on a different snapshot or revokes a good grant for an old cursor',async()=>{
+    const snapshot=randomUUID();
+    const message=()=>cli('claude','message','sid',snapshot,'15','32768','--task','target');
+    const expired={code:1,stdout:'',stderr:expect.stringContaining('snapshot has expired')};
+    errors.push('INVALID_CONTEXT_SNAPSHOT');
+    await expect(message()).rejects.toMatchObject(expired);
+    expect((await state('claude')).grant.access_token).toBe(token(0));
+    errors.push('CONTEXT_SNAPSHOT_CHANGED');
+    await expect(message()).rejects.toMatchObject(expired);
+    expect((await state('claude')).grant).toBeNull();
+    await expect(message()).rejects.toMatchObject(expired);
+    expect(reads).toHaveLength(2);
+    expect(grants).toBe(0);
+    await cli('claude','history','sid','--task','target');
+    expect(grants).toBe(1);
+    errors.push('CONTEXT_SCOPE_CHANGED');
+    await expect(message()).rejects.toMatchObject(expired);
+    expect(grants).toBe(1);
+    expect(reads).toHaveLength(4);
   },15_000);
 
   it('pages discovery, task details, versions and long revisions independently',async()=>{

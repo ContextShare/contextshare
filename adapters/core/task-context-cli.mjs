@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
-import { taskContext } from './task-context.mjs';
+import { contextQuery } from '../codex/lib/context.mjs';
+import { contextRoot, taskContext } from './task-context.mjs';
 
 const enc = encodeURIComponent;
 function entity(value) {
@@ -12,33 +13,49 @@ function offset(value = '0') {
   return value;
 }
 
-function history(args) {
+function history(args, single) {
   const {positionals,values} = parseArgs({args,allowPositionals:true,options:{task:{type:'string',multiple:true}}});
-  const [source,after,snapshot,legacyTask] = positionals;
   const named = values.task ?? [];
-  if (positionals.length>4 || named.length>1 || (named.length && legacyTask!==undefined)) throw Error('INVALID_TASK');
+  if (positionals.length>4 || named.length>1) throw Error('INVALID_TASK');
+  if (single) {
+    const [source,snapshot,ordinal,start] = positionals;
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(snapshot) || !Number(offset(ordinal)))
+      throw Error('INVALID_MESSAGE');
+    return `/sources/${entity(source)}/messages?snapshot=${snapshot}&ordinal=${ordinal}&offset=${offset(start)}` +
+      (named.length ? '&task_id='+entity(named[0]) : '');
+  }
+  const [source,after,snapshot,legacyTask] = positionals;
+  if (named.length && legacyTask!==undefined) throw Error('INVALID_TASK');
   const task = named[0] ?? legacyTask;
   return `/sources/${entity(source)}/messages?after=${offset(after)}` +
     (snapshot ? '&snapshot='+enc(snapshot) : '') + (task!==undefined ? '&task_id='+entity(task) : '');
 }
 
-function command(action,args) {
+function listing(id,action,args) {
+  const {positionals,values} = parseArgs({args,allowPositionals:true,options:{path:{type:'string',multiple:true}}});
+  const level=action==='level' ? positionals.shift() : undefined;
+  if ((action==='level' && !level) || positionals.length>1) throw Error('INVALID_ARGS');
+  // Share the exact path, count and duplicate checks with the Codex client.
+  // No local file is opened and only the requested paths go on the wire.
+  const query=contextQuery([id,...(level ? ['--level',level] : []),'--offset',offset(positionals[0]),
+    ...(values.path ?? []).map(file=>'--path='+file)]);
+  return query.path.slice(contextRoot.length);
+}
+
+function command(id,action,args) {
   const [value,parameter,start] = args;
-  if (action==='history') return {path:history(args)};
-  const max = action==='revision' ? 3 : ['level','task','versions'].includes(action) ? 2 : 1;
+  if (action==='history' || action==='message') return {path:history(args,action==='message')};
+  if (action==='level' || action==='manifest') return {path:listing(id,action,args)};
+  const max = action==='revision' ? 3 : ['task','versions'].includes(action) ? 2 : 1;
   if (args.length > max) throw Error('INVALID_ARGS');
   switch (action) {
     case 'title':
       if (!value?.trim()) throw Error('INVALID_TITLE');
       return {title:value};
-    case 'level':
-      if (!['L1','L2','L3'].includes(value)) throw Error('INVALID_LEVEL');
-      return {path:(value==='L1' ? '' : '/tasks')+'?level='+value+'&offset='+offset(parameter)};
     case 'task': return {path:`/tasks/${entity(value)}?offset=${offset(parameter)}`};
     case 'versions': return {path:`/tasks/${entity(value)}?versions=1&offset=${offset(parameter)}`};
     case 'revision': return {path:`/tasks/${entity(value)}?revision=${entity(parameter)}` +
       (start===undefined ? '' : '&offset='+offset(start))};
-    case 'manifest': return {path:'?offset='+offset(value)};
     case 'search': return {path:'/search?q='+enc(value || '')};
     default: throw Error('INVALID_ACTION');
   }
@@ -46,7 +63,7 @@ function command(action,args) {
 
 try {
   const [adapter,id,action,...args] = process.argv.slice(2);
-  const input = command(action,args);
+  const input = command(id,action,args);
   console.log(await taskContext({adapter,id,...input}) || 'No shared brief.');
 } catch (error) {
   // Argument parser errors can echo identifiers or search text. Never print them.

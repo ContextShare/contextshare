@@ -5,6 +5,8 @@ edits and a compact index of sessions on the same task. Later prompts
 recheck permission and use separate revision identifiers for that history
 and the published Rules. If neither has changed, the hook adds no text.
 A new session start after compaction can restore the current context.
+The writer's own automatic title and summary updates stay available on
+demand without replaying the task on every prompt.
 
 ## Choose the smallest useful read
 
@@ -20,6 +22,8 @@ the task ID for a handoff. Keep each agent on its own session and writer.
 | Find an earlier description | `--task TASK_ID --versions` |
 | Read one description | `--task TASK_ID --revision REVISION_ID` |
 | Read a session on that task | `SESSION_ID --task TASK_ID` |
+| Read an unassigned project session found in L3 | `SESSION_ID` |
+| Continue a truncated turn | `SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset 32768 [--task TASK_ID]` |
 
 Use `--offset NEXT_OFFSET` to continue a list or description. For a
 transcript use the returned ordinal and snapshot. A new grant cannot

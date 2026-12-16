@@ -68,7 +68,15 @@ Use a session's `history_url` to read earlier conversational turns. Parent,
 sibling and project histories stay out of automatic L1 delivery.
 The first L1 page keeps the current session first, then lists newest sessions
 by creation time. Editing an older session on a later page leaves the first
-page unchanged. Use the returned offset to see that edit.
+page unchanged. Use the returned offset to see that edit. Direct task pages
+also use creation time and ID, so a heartbeat cannot move a session to a
+page you already read.
+
+When this writer updates its own generated task title or summary, L1 keeps
+its receipt. An explicit L1 read still includes the latest metadata. The
+versions endpoint retains these generated edits. A manual change to the task,
+a new publication or a visible change on another same-task session refreshes
+L1. A Rules change can arrive independently.
 
 Only the first task detail page includes the description and four recent
 version previews. Continue the session list using its own offset. To read
@@ -104,12 +112,16 @@ node pcp-context.mjs THREAD_ID --task TASK_ID --versions
 node pcp-context.mjs THREAD_ID --task TASK_ID --revision REVISION_ID
 node pcp-context.mjs THREAD_ID SESSION_ID --task TASK_ID
 node pcp-context.mjs THREAD_ID SESSION_ID 20 SNAPSHOT_ID --task TASK_ID
+node pcp-context.mjs THREAD_ID SESSION_ID --snapshot SNAPSHOT_ID --ordinal 21 --offset 32768 --task TASK_ID
 ```
 
 The optional Claude Code and OpenCode commands accept `level L2`,
 `level L3`, `task TASK_ID`, `versions TASK_ID`, `revision TASK_ID REVISION_ID`
 and `history SESSION_ID --task TASK_ID`. Add the returned offset after
-the task or revision for another page.
+the task or revision for another page. Use `level L1 --path docs/guide.md`
+for a conditional selection. To continue a long turn use
+`message SESSION_ID SNAPSHOT_ID ORDINAL OFFSET [--task TASK_ID]`.
+Omit `--task` for a session in L3's `project_sessions`.
 
 ## Authorization and lifecycle
 
@@ -248,11 +260,20 @@ continue only where it does not depend on the missing context.
 
 The first history page freezes a source for the current grant. Pass its UUID
 and the returned ordinal to continue. For up to 20,000 rows and 32 MiB the
-snapshot contains frozen message text, truncated at 32,768 characters per
-message. Larger sources up to 100,000 rows use a compact index. Appends stay
+snapshot contains frozen message text. Larger sources up to 100,000 rows
+use a compact index. Appends stay
 outside the snapshot. Reading a changed or deleted indexed row returns
 `409 CONTEXT_SNAPSHOT_CHANGED`. Start a fresh grant and read the first page
 again. Revocation and grant rotation invalidate both kinds of snapshot.
+
+Each JSON history reply is limited to 256 KiB. Continue with the returned
+`next_after` even if the page was shorter than requested. A truncated
+message contains its first 32,768 Unicode characters. Select the same
+`snapshot` with `ordinal=N&offset=32768` instead of `after` and `limit`
+on the messages endpoint. This returns just `message`, its `offset` and the
+next character offset alongside the source and snapshot. Continue until
+`next_offset` is null. Keep the same task ID if one was used. A legacy
+snapshot that lacks the remaining text requires a new grant.
 
 ## Related implemented documentation
 
