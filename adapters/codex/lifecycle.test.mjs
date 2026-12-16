@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp,mkdir,writeFile,readFile,appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runLifecycle,lifecycleFile } from './lib/lifecycle.mjs';
-import { refreshContext,hookContext } from './lib/context.mjs';
+import { runLifecycle,lifecycleFile,withLifecycleLock } from './lib/lifecycle.mjs';
+import { refreshContext,hookContext,readBoundContext } from './lib/context.mjs';
+import { failedHook } from './hooks/instance-hook.mjs';
 import { parseTranscript } from './lib/transcript.mjs';
 import { diagnose } from './lib/doctor.mjs';
 const id='01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
@@ -26,6 +27,56 @@ async function fixture(){
   }
   return {cfg,hook,calls,request,transcript};
 }
+test('a failed prompt sync drops the grant under the lifecycle lock until a verified refresh', async () => {
+  const {cfg,hook,request,transcript}=await fixture();
+  await transcript();
+  hook.task_title='Recover a failed prompt';
+  await runLifecycle(cfg,hook,request);
+  await refreshContext(cfg,id,request);
+  hook.hook_event_name='UserPromptSubmit';
+  await appendFile(hook.transcript_path,JSON.stringify({type:'response_item',payload:{type:'message',role:'user',content:'Continue'}})+'\n');
+  const offline=(url,opts)=>url.endsWith('/sync') ? Response.json({code:'private server details'},{status:503}) : request(url,opts);
+  await assert.rejects(runLifecycle(cfg,hook,offline), error=>{
+    const output=failedHook(hook,error);
+    assert.match(output.systemMessage,/retry/);
+    assert.match(output.hookSpecificOutput.additionalContext,/Do not use inherited goals/);
+    assert.doesNotMatch(JSON.stringify(output),/private server details|pcpc_|pcpi_/);
+    return true;
+  });
+  const state=JSON.parse(await readFile(lifecycleFile(cfg,id),'utf8'));
+  assert.equal(state.context,null);
+  assert.equal(state.contextLoss.reason,'temporary');
+  await runLifecycle(cfg,hook,request);
+  await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context',request),/CONTEXT_TEMPORARY/);
+  assert.equal((await refreshContext(cfg,id,request)).revision,'rev');
+  assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id),'utf8')).contextLoss,undefined);
+});
+
+test('failed startup and prompt hooks retain writer and resume guidance without leaking error details', () => {
+  for (const event of ['SessionStart','UserPromptSubmit']) {
+    const payload={hook_event_name:event,session_id:id};
+    const error=Error('private diagnostics');
+    const guard=failedHook(payload,error);
+    assert.equal(guard.hookSpecificOutput.hookEventName,event);
+    assert.match(guard.hookSpecificOutput.additionalContext,/Do not use inherited goals/);
+    assert.doesNotMatch(JSON.stringify(guard),/private diagnostics/);
+    const resume=failedHook({...payload,prompt:'PCP-RESUME ses_source'},error);
+    assert.match(resume.systemMessage,/resume incomplete/);
+    assert.deepEqual(resume.hookSpecificOutput,guard.hookSpecificOutput);
+    const locked=failedHook(payload,Object.assign(error,{code:'SESSION_LOCKED'}));
+    assert.match(locked.systemMessage,/writer lock/);
+    assert.deepEqual(locked.hookSpecificOutput,guard.hookSpecificOutput);
+  }
+  assert.equal(failedHook({hook_event_name:'Stop'},Error('offline')),undefined);
+});
+
+test('bounded contention retry never replays a lifecycle operation that returned no value',async()=>{
+  const {cfg}=await fixture();
+  let count=0;
+  const value=await withLifecycleLock(cfg,id,true,async()=>{count++;});
+  assert.equal(value,undefined);
+  assert.equal(count,1);
+});
 test('failed board launch cannot become a background task and only confirmed threads are tracked',async()=>{
   const {cfg,hook,calls,request,transcript}=await fixture();await transcript();
   const launchTicket='d'.repeat(64);

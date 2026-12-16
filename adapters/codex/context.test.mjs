@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic, json, load } from './lib/instance.mjs';
 import { lifecycleFile } from './lib/lifecycle.mjs';
+import { diagnose } from './lib/doctor.mjs';
 import { contextQuery, hookContext, refreshContext, readBoundContext } from './lib/context.mjs';
 
 const root = '/api/v1/agent/context';
@@ -22,7 +23,7 @@ async function fixture(t) {
   const id = randomUUID(), baseUrl = 'https://fixture.invalid';
   const configFile = join(dir, 'instance.json'), settingsFile = join(dir, 'settings.json');
   const settings = { device_id: 'device', instance_id: 'pin_one', config: { sync_enabled: true } };
-  await write(configFile, { stateDir: dir, baseUrl, token: 'pcpi_' + 'a'.repeat(64) });
+  await write(configFile, { stateDir: dir, codexHome:dir, baseUrl, token: 'pcpi_' + 'a'.repeat(64) });
   await write(settingsFile, settings);
   const cfg = { ...await load(configFile), instanceId: settings.instance_id, deviceId: settings.device_id };
   const file = lifecycleFile(cfg, id);
@@ -56,6 +57,133 @@ function withheld(output) {
   assert.match(output.hookSpecificOutput.additionalContext, /Do not use inherited goals or read history/);
   assert.doesNotMatch(JSON.stringify(output), /Current brief|pcpc_|pcp-context\.mjs/);
 }
+
+const scopeChanged = () => Response.json({code:'CONTEXT_SCOPE_CHANGED', error:'private server details'}, {status:403});
+const mint = '/api/v1/plugin/context-grants';
+
+test('a hook retries a scope race with a fresh grant and never publishes the rejected snapshot', async t => {
+  const f = await fixture(t);
+  const fresh = 'pcpc_' + 'c'.repeat(64);
+  const reads = [];
+  f.intercept = async (path, options) => {
+    if (path === mint && reads.length) return Response.json({...f.grant, access_token:fresh});
+    if (path !== root) return;
+    reads.push(options.headers.authorization);
+    if (reads.length === 1) return scopeChanged();
+    return Response.json({...f.manifest, briefs:[{title:'Verified replacement'}]});
+  };
+  const output = await f.hook();
+  assert.deepEqual(f.calls, [mint, root, mint, root]);
+  assert.deepEqual(reads, ['Bearer ' + f.grant.access_token, 'Bearer ' + fresh]);
+  assert.match(output.hookSpecificOutput.additionalContext, /Verified replacement/);
+  assert.equal(output.systemMessage, undefined);
+  assert.equal((await f.local()).context.token, fresh);
+  assert.doesNotMatch(JSON.stringify(output), /private server details|pcpc_|Current brief/);
+});
+
+test('only a 403 scope change on the initial hook manifest can trigger one retry', async t => {
+  for (const [status, code, attempts] of [
+    [403, 'CONTEXT_SCOPE_CHANGED', 2], [401, 'CONTEXT_SCOPE_CHANGED', 1],
+    [403, 'CONTEXT_ACCOUNT_REJECTED', 1], [403, 'private server details', 1],
+    [404, 'CONTEXT_NOT_ACCESSIBLE', 1], [503, 'CONTEXT_FAILED', 1],
+  ]) {
+    const f = await fixture(t);
+    f.intercept = path => path === root ? Response.json({code}, {status}) : undefined;
+    withheld(await f.hook());
+    assert.deepEqual(f.calls, Array(attempts).fill([mint, root]).flat());
+    assert.equal((await f.local()).context, null);
+    assert.doesNotMatch(JSON.stringify(await f.local()), /private server details/);
+  }
+  const f = await fixture(t);
+  f.intercept = scopeChanged;
+  withheld(await f.hook());
+  assert.deepEqual(f.calls, [mint]);
+  f.calls.length = 0;
+  f.intercept = path => path === root ? scopeChanged() : undefined;
+  assert.equal((await f.refresh({notify:false})).enabled, false);
+  assert.deepEqual(f.calls, [mint, root]);
+});
+
+test('startup configuration errors still emit one safe, consumable context guard', async t => {
+  const f = await fixture(t);
+  const entry = fileURLToPath(new URL('./hooks/session-start.mjs', import.meta.url));
+  await atomic(f.cfg.configFile, 'malformed private configuration');
+  for (const hook_event_name of ['SessionStart', 'UserPromptSubmit']) {
+    const output = execFileSync(process.execPath, [entry], {
+      input:JSON.stringify({hook_event_name, session_id:f.id}),
+      env:{PCP_INSTANCE_CONFIG:f.cfg.configFile}, timeout:5000, encoding:'utf8',
+    });
+    withheld(JSON.parse(output));
+    assert.doesNotMatch(output, /private configuration|pcpi_/);
+  }
+});
+
+test('a changed session, disabled device or missing selected source cannot be recovered by switching scope', async t => {
+  for (const change of ['session', 'device', 'source', 'disabled']) {
+    const f = await fixture(t);
+    const replacement = {...f.state, runId:randomUUID()};
+    f.intercept = async path => {
+      if (f.calls.length === 2) {
+        if (change === 'session') await write(f.file, replacement);
+        if (change === 'device') await write(f.settingsFile, {...f.settings, config:{sync_enabled:false}});
+        return scopeChanged();
+      }
+      if (change === 'source' && path === root) return Response.json({...f.manifest, continuation:null});
+      if (change === 'disabled' && f.calls.length === 3) return Response.json({enabled:false});
+    };
+    withheld(await f.hook());
+    assert.deepEqual(f.calls, change === 'source' ? [mint, root, mint, root] :
+      change === 'disabled' ? [mint, root, mint] : [mint, root]);
+    if (change === 'session') {
+      assert.deepEqual(await f.local(), replacement);
+      withheld(hookContext('SessionStart', f.id, await f.refresh({session:f.state})));
+      assert.deepEqual(f.calls,[mint, root]);
+    }
+    assert.ok(!(await f.local()).context);
+  }
+});
+
+test('a CLI manifest, cursor or history read never silently starts a replacement snapshot', async t => {
+  for (const path of [root, root + '?offset=50', history + '&snapshot=rev']) {
+    const f = await fixture(t);
+    await f.hook();
+    f.calls.length = 0;
+    f.intercept = scopeChanged;
+    await assert.rejects(f.read(path), /CONTEXT_TEMPORARY/);
+    assert.deepEqual(f.calls, [path.split('?')[0]]);
+    assert.equal((await f.local()).context, null);
+    assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'scope_changed');
+  }
+});
+
+test('one outage and one restriction notice per interruption, with only allowlisted doctor reasons', async t => {
+  const f = await fixture(t);
+  await f.hook();
+  for (const [status, message] of [[503,/retry/], [403,/authorize/], [503], [403]]) {
+    f.intercept = () => Response.json({code:'private server details'}, {status});
+    const output = await f.hook();
+    withheld(output);
+    if (message) assert.match(output.systemMessage, message);
+    else assert.equal(output.systemMessage, undefined);
+  }
+  await write(f.file, {...await f.local(), contextLoss:{reason:'private server details'}});
+  const report = await diagnose(f.cfg, f.id);
+  assert.equal(report.context_reason, 'invalid');
+  assert.doesNotMatch(JSON.stringify(report), /private server details|pcpc_|pcpi_/);
+  f.intercept = undefined;
+  await f.hook();
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+});
+
+test('the continuation prompt distinguishes same-task sessions from historical child tasks', async t => {
+  const f = await fixture(t);
+  assert.match((await f.hook()).hookSpecificOutput.additionalContext, /Continuing a child task/);
+  f.manifest.continuation.parent_id = f.state.taskId;
+  await write(f.file, {...f.state, resume:{...f.state.resume, parent:f.state.taskId}});
+  const output = (await f.hook()).hookSpecificOutput.additionalContext;
+  assert.match(output, /Continuing the same task/);
+  assert.doesNotMatch(output, /child task/);
+});
 
 test('resume metadata alone never raises a disabled-scope alert, and every blocked prompt stays restricted', async t => {
   const f = await fixture(t);
