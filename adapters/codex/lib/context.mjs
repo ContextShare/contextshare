@@ -259,7 +259,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
       state.context = {binding:expected,busyRevision:revision,seen};
       if (!await save()) return { enabled: false, reason: 'binding' };
     } else if (grant && grant !== previous) {
-      if (notify && data.continuation) {
+      if (notify && data.continuation && !data.continuation.binding_only) {
         const source = data.continuation;
         const previousRevision = state.seenRevision ?? state.resume?.revision;
         data.stale = Boolean(previousRevision && source.revision !== previousRevision);
