@@ -283,14 +283,14 @@ to each profile or session while syncing transcripts; the server stores sync set
 receipts and diagnostic codes.
 Plugin archives are published from version tags through GitHub Releases. Server
 changes deploy from `main` through the existing Jenkins pipeline. See the
-[Codex 0.4.13 release guide](releases/codex-0.4.13.md) for installation and limitations.
+[Codex 0.4.14 release guide](releases/codex-0.4.14.md) for installation and limitations.
 
 Open **Components → Approvals** to review a [waiting request](approval-adapter.md).
 **Approve all recommended** previews the eligible choices in the current filter.
 Confirm the list to apply them. Use **Components → Stats** to compare personal
 sessions, then choose **View timeline** to [inspect actions](components/stats.md)
 on the session clock. Profile keeps basic session counts and account controls.
-Codex 0.4.13 can report timings, tool categories and provider token counts
+Codex 0.4.14 can report timings, tool categories and provider token counts
 after device opt-in. Model and reasoning settings stay local. During first
 setup a signed-in user approves the device and the plugin stores its private
 credential without manual copying. Existing connections survive upgrades. Marketplace-only

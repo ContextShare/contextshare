@@ -863,3 +863,29 @@ Append what this round actually did below:
   upgraded from 0.4.12 without replacing the existing device enrollment.
 - Component builds passed all 58 tests. Each of the five public repositories
   has its own webhook and package job. Messaging stays in contextshare.
+
+### December 15, 2026 — Activity lanes and Windows presence (0.4.36)
+
+- Choose Components → Stats for personal reports. Profile now has account
+  controls and session counts. The stateless contextstats 0.3.0 library
+  projects the records authorized and stored by PCP core. Component
+  Jenkins build 3 passed 23 tests. The five component jobs passed 64 in total.
+- The session clock groups actions and shows measured waits, including
+  explicit subagent waits. Drag to select, scroll to zoom and open an
+  event to inspect the recorded tool or jump to its linked message.
+  Missing duration, usage and unexplained gaps remain Unmeasured.
+- Approve all recommended previews eligible choices across the current
+  filter. A separate confirmation applies only the reviewed revisions.
+  Check the PCP root rules for continuing work during an owner decision.
+- Jenkins 95 passed 677 application and database tests, 198 adapter
+  and protocol tests and 476 display checks. Isolated browser exercises
+  also verified the owner-only Stats report and the active highlighting
+  and clearing of a simulated Windows turn. The migration verifier checks
+  the 048 marker, timing column and validated constraint during deployment.
+- The Windows release runner passed 26 lifecycle, activity and watcher
+  upgrade checks before publication. The pcp-codex-v0.4.14 archive at
+  8289f52 matched the Jenkins checksum. A new prompt is required after
+  restarting Codex. The full desktop app was not operated on a real thread.
+- Deploy only through the guarded pipeline after it verifies the database
+  and both application bind directory archives. Leave enrollment, task
+  bindings and existing measurement preferences unchanged.
