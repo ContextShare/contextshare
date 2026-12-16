@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import type { StatsOverview } from '@/lib/stats-overview';
-import { axisStep, linePath, measures, projectLines, utcDays, type TokenMeasure } from './chart-data';
+import { axisStep, linePath, measures, projectLines, sumMeasured, utcDays, type TokenMeasure } from './chart-data';
 import { control, count, field, panel, quiet } from './display';
 
 type Line = ReturnType<typeof projectLines>[number];
@@ -127,7 +127,7 @@ function Plot({ lines, dates, cursor, inspect, measure }: {
   </div>;
 }
 
-export function ProjectTrend({ trend, days }: Pick<StatsOverview, 'trend' | 'days'>) {
+export function ProjectTrend({ trend, days, summary }: Pick<StatsOverview, 'trend' | 'days' | 'summary'>) {
   const [measure, setMeasure] = useState<TokenMeasure>('total');
   const [pinned, setPinned] = useState<Id[] | null>(null);
   const [day, setDay] = useState<string>();
@@ -135,6 +135,10 @@ export function ProjectTrend({ trend, days }: Pick<StatsOverview, 'trend' | 'day
   const lines = useMemo(() => projectLines(trend, dates, measure), [trend, dates, measure]);
   const selected = pinned?.map(id => lines.find(line => line.id === id)).filter((line): line is Line => !!line);
   const shown = selected?.length ? selected : lines.slice(0, colors.length);
+  const plotted = sumMeasured(shown.map(line => line.total));
+  const dated = sumMeasured(lines.map(line => line.total));
+  const recorded = summary.usage[measure];
+  const outside = recorded === null ? null : recorded - (dated ?? 0);
   const latest = dates.reduce((last, _, i) => shown.some(line => line.values[i] !== null) ? i : last, -1);
   const cursor = day && dates.includes(day) ? dates.indexOf(day) : Math.max(0, latest);
   const inspect = (i: number) => setDay(dates[Math.max(0, Math.min(dates.length - 1, i))]);
@@ -150,6 +154,12 @@ export function ProjectTrend({ trend, days }: Pick<StatsOverview, 'trend' | 'day
       Tokens per UTC day · {displayDate(dates[0], true)} – {displayDate(dates[days - 1], true)}.
       Only dated usage within this window appears here. Gaps mean no measurement was reported.
     </p>
+    {(plotted !== null || !!outside) && <p className={quiet + ' mt-1 text-xs leading-5 tabular-nums'}>
+      {plotted !== null && <><strong>{count(plotted)}</strong> {plotted === 1 ? 'token' : 'tokens'} plotted
+        {dated !== plotted && <> of {count(dated)} across all projects</>}. </>}
+      {outside !== null && outside > 0 && <>{count(outside)} additional {outside === 1 ? 'token is' : 'tokens are'} in
+        the session totals with no date or a date outside this window.</>}
+    </p>}
     <ProjectFilter lines={lines} ids={shown.map(line => line.id)} choose={ids => { setPinned(ids); setDay(undefined); }} />
     {latest < 0 ? <p role="status" className={quiet + ' my-9 text-center text-sm'}>
       No dated measurements for this selection.

@@ -46,7 +46,7 @@ export function Overview({ children, ...comparison }: ComparisonProps & { childr
   </section>;
   return <>
     <Totals summary={data.summary} total={data.total} />
-    <ProjectTrend trend={data.trend} days={data.days} />
+    <ProjectTrend trend={data.trend} days={data.days} summary={data.summary} />
     <div className="grid gap-4 lg:grid-cols-2">
       <Actions actions={data.actions} />
       <Tokens summary={data.summary} total={data.total} />
