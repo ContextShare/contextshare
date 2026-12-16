@@ -134,7 +134,10 @@ Each lookup checks the live writer, owner, device and applicable policies
 on both ends. A level or a task ID alone grants no access across accounts.
 The same controls apply after search and before returning a transcript.
 Archived and group sessions stay out of the index. Session-scoped credentials
-cannot use global task lookup. An expired grant requires a fresh authorization.
+cannot use global task lookup. An expired grant requires a fresh authorization. After verified L1 delivery,
+a prompt can reuse a valid grant for the same writer and home binding. Each
+check still reauthorizes at the server. This avoids an extra round trip and
+keeps paged reads on their current snapshot while the grant remains valid.
 
 For a [cross-device continuation](session-lifecycle.md#resume-on-another-device),
 an enrolled device can select a session owned by its account. The new

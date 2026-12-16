@@ -73,13 +73,43 @@ export function contextQuery(args) {
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const validGrant = grant => /^pcpc_[a-f0-9]{64}$/.test(grant?.token) && Date.parse(grant.expires_at) > Date.now();
+export const validContextToken = (token, expiry, margin=0) =>
+  /^pcpc_[a-f0-9]{64}$/.test(token) && Date.parse(expiry) > Date.now()+margin;
+const validGrant = grant => validContextToken(grant?.token,grant?.expires_at);
 const binding = state => createHash('sha256').update(JSON.stringify([
   state.baseUrl, state.instanceId, state.externalKey, state.runId, state.remoteId, state.taskId,
   state.resume?.source, state.resume?.parent,
 ])).digest('hex');
 
 const digest = value => typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
+// The credentials and writer identity are never stored in this fingerprint.
+// Codex's short-lived writerRevision changes on every prompt, so it fences
+// in-flight operations separately from this persistent run identity.
+export const contextWriter = (cfg, identity) => createHash('sha256')
+  .update(JSON.stringify([cfg.baseUrl,cfg.token,identity])).digest('hex');
+
+export function contextHome(value) {
+  const source=value?.continuation;
+  const id = field => typeof field==='string' && !!field;
+  if (!id(value?.home_session_id) || !id(value?.task_id) ||
+      (source!=null && (!id(source.source_id) || !id(source.parent_id)))) return;
+  return createHash('sha256').update(JSON.stringify([
+    value.home_session_id,value.task_id,source?.source_id,source?.parent_id,
+  ])).digest('hex');
+}
+
+// A manifest read or an older server's grant alone cannot authorize reuse
+// on the next prompt. The same grant must have delivered a bound L1.
+export function deliveredL1(grant, seen, writer) {
+  return grant?.writer===writer && digest(grant.home) && grant.delivered===true &&
+    digest(seen?.l1) && digest(seen?.rules);
+}
+
+export function retryContextRead(error, reused) {
+  return (error.status===403 && error.code==='CONTEXT_SCOPE_CHANGED') ||
+    (reused && error.status===401 && error.code==='CONTEXT_TOKEN_REJECTED');
+}
+
 export function bootstrapHeaders(previous) {
   return { 'x-pcp-context-level':'L1',
     ...(digest(previous?.l1) && {'x-pcp-l1-revision':previous.l1}),
@@ -104,8 +134,9 @@ export async function readContext(cfg, token, path, request = fetch, validators)
   });
   if (!response.ok) {
     const error = Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
-    if ([400,403,409].includes(response.status)) {
+    if ([400,401,403,409].includes(response.status)) {
       const body = await response.json().catch(() => null);
+      if (response.status === 401 && body?.code === 'CONTEXT_TOKEN_REJECTED') error.code = body.code;
       if (response.status === 403 && body?.code === 'CONTEXT_SCOPE_CHANGED') error.code = body.code;
       if (response.status === 409 && body?.code === 'CONTEXT_SNAPSHOT_CHANGED') error.code = body.code;
       if (response.status === 400 && body?.code === 'INVALID_CONTEXT_SNAPSHOT') error.code = body.code;
@@ -168,8 +199,8 @@ function queryError(path, error) {
   if (path.startsWith(root + '/sources/') || path.startsWith(root + '/tasks/')) return error;
 }
 
-// Hooks always obtain a fresh grant. Only explicit CLI reads may reuse one to
-// keep paginated history on a single snapshot. A CLI probe cannot dismiss an alert.
+// Each read rechecks access on the server. A verified grant can keep a
+// history snapshot alive across prompts. CLI probes cannot dismiss alerts.
 async function contextAccess(cfg, id, request, { path, notify, disabled, session, reset }) {
   if (!uuid.test(id)) throw Error('INVALID_SESSION_ID');
   const result = await withLifecycleLock(cfg, id, !path, async () => {
@@ -178,6 +209,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     if (!active(cfg, state, id)) return { enabled: false, reason: 'binding' };
     const expected = binding(state);
     const writer = state.writerRevision;
+    const owner = contextWriter(cfg,[expected,state.owner?.fd,state.owner?.path]);
     if (session && (binding(session) !== expected || session.writerRevision !== writer))
       return { enabled: false, reason: 'binding' };
     const stillCurrent = () => current(cfg, file, expected, writer);
@@ -199,10 +231,12 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     if (path && revision !== previous?.busyRevision) return { enabled: false, reason: 'busy' };
     const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
     const manifestRequest = !path || path === root || path.startsWith(root + '?');
-    const reuse = path && validGrant(previous) && previous.binding === expected &&
-      (snapshot || Date.parse(previous.expires_at) > Date.now() + 10000);
+    const continuous = !state.contextLoss && previous?.binding===expected && previous.busyRevision===revision &&
+      (!previous.writer || previous.writer===owner);
+    const reuse = continuous && validContextToken(previous.token,previous.expires_at,snapshot ? 0 : 10000) &&
+      (path || (notify && deliveredL1(previous,previous.seen,owner)));
     if (snapshot && !reuse) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
-    const seen = !reset && previous?.binding===expected ? previous.seen : undefined;
+    const seen = !reset && continuous ? previous.seen : undefined;
     let grant = reuse ? previous : null, data, invalidQuery;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -218,10 +252,11 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           }
           const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request, 10000);
           if (issued?.enabled === false) return unavailable('disabled');
-          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected, busyRevision: revision, seen };
+          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected, busyRevision: revision,
+            writer:owner, home:contextHome(issued?.binding), seen };
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
           bound = Object.hasOwn(issued, 'binding');
-          if (bound && !boundToHome(issued.binding, state)) return unavailable('invalid');
+          if (bound && (!grant.home || !boundToHome(issued.binding, state))) return unavailable('invalid');
           if (!await stillCurrent()) return unavailable('binding');
         }
         try {
@@ -237,8 +272,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
         } catch (error) {
           // Membership can change between issuance and the read. Recheck
           // local ownership before one retry. Frozen history stays pinned.
-          if (!attempt && (path || notify) && !snapshot &&
-              error.status === 403 && error.code === 'CONTEXT_SCOPE_CHANGED') {
+          if (!attempt && (path || notify) && !snapshot && retryContextRead(error,reuse)) {
             grant = null;
             continue;
           }
@@ -247,11 +281,14 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           if (!bound) grant = null;
         }
         if (manifestRequest && !invalidQuery) {
-          if (!matches(data, state)) return unavailable('invalid');
+          if (!matches(data,state) || (grant.home && grant.home!==contextHome(data))) return unavailable('invalid');
           try {
             const receipt = bootstrapReceipt(data, path ? undefined : seen);
             // Only a prompt delivery acknowledges Rules and history.
-            if (!path) grant.seen = receipt;
+            if (!path) {
+              grant.seen = receipt;
+              grant.delivered = Boolean(notify && grant.home && receipt);
+            }
           } catch { return unavailable('invalid'); }
         }
         break;
@@ -263,9 +300,9 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     if (invalidQuery?.message === 'CONTEXT_SNAPSHOT_CHANGED') {
       // An indexed transcript was edited or deleted. Discard this token so
       // an explicit new read can start over. Keep the last prompt receipts.
-      state.context = {binding:expected,busyRevision:revision,seen};
+      state.context = {binding:expected,writer:owner,busyRevision:revision,seen};
       if (!await save()) return { enabled: false, reason: 'binding' };
-    } else if (grant && grant !== previous) {
+    } else if (grant && (!path || grant !== previous)) {
       if (notify && data.continuation && !data.continuation.binding_only) {
         const source = data.continuation;
         const previousRevision = state.seenRevision ?? state.resume?.revision;

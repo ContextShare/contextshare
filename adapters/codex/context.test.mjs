@@ -191,6 +191,112 @@ function withheld(output) {
 const scopeChanged = () => Response.json({code:'CONTEXT_SCOPE_CHANGED', error:'private server details'}, {status:403});
 const mint = '/api/v1/plugin/context-grants';
 
+test('one bound L1 grant survives prompt writer markers, Rule changes and a live history cursor',async t=>{
+  const f=await fixture(t);
+  f.grant.binding=homeBinding(f);
+  let current=levelResponse(f);
+  const headers=[];
+  f.intercept=(path,options)=>{
+    if (path===mint) return;
+    const h=options.headers;
+    assert.equal(h.authorization,'Bearer '+f.grant.access_token);
+    if (path!==root) return;
+    const seen=h['x-pcp-l1-revision'], rules=h['x-pcp-rules-revision'];
+    headers.push([seen,rules]);
+    const unchanged=seen===current.revision, rules_unchanged=rules===current.rules_revision;
+    return Response.json({...current,unchanged,rules_unchanged,
+      ...(unchanged && {briefs:[],history:[],sources:[]}),...(rules_unchanged && {rules:undefined})});
+  };
+  assert.match((await f.hook()).hookSpecificOutput.additionalContext,/Only the current task/);
+  await f.read();
+  const state={...await f.local(),writerRevision:randomUUID()};
+  await write(f.file,state);
+  assert.equal((await f.refresh({session:state})).unchanged,true);
+  await f.read(history+'&snapshot=frozen');
+  current={...current,rules_revision:'3'.repeat(64),rules:{status:'ready',text:'Revised Rules'}};
+  const output=(await f.hook()).hookSpecificOutput.additionalContext;
+  assert.match(output,/Revised Rules/);
+  assert.doesNotMatch(output,/Only the current task/);
+  assert.equal(await f.hook(),undefined);
+  current={...current,revision:'4'.repeat(64),continuation:{...current.continuation,revision:'new',state:'queued'}};
+  assert.match((await f.hook()).systemMessage,/unconfirmed/);
+  assert.equal(await f.hook(),undefined);
+  const updated=await f.local();
+  assert.equal(updated.seenRevision,'new');
+  assert.equal(updated.unconfirmedRevision,'new');
+  assert.deepEqual(updated.context.seen,{l1:current.revision,rules:current.rules_revision});
+  assert.deepEqual(headers.at(-1),[current.revision,current.rules_revision]);
+  const restarted=await f.refresh({reset:true});
+  assert.equal(restarted.unchanged,false);
+  assert.deepEqual(headers.at(-1),[undefined,undefined]);
+  const route=history.split('?')[0];
+  assert.deepEqual(f.calls,[mint,root,route,root,route,root,root,root,root,root]);
+});
+
+test('automatic reuse requires a verified grant, live writer, matching identity and both receipts',async t=>{
+  for (const change of ['no binding','no L1','only CLI','partial','expiry','run','owner','loss','busy','credential']) {
+    const f=await fixture(t);
+    if(change!=='no binding')f.grant.binding=homeBinding(f);
+    f.intercept=route=>route===root && change!=='no L1' ? Response.json(levelResponse(f)) : undefined;
+    if(change==='only CLI')await f.read(root+'?level=L1');
+    else await f.hook();
+    const local=await f.local();
+    if(change==='partial')delete local.context.seen.rules;
+    if(change==='expiry')local.context.expires_at=new Date(Date.now()+3000).toISOString();
+    if(change==='run')local.runId=randomUUID();
+    if(change==='owner')local.owner={fd:6,path:'synthetic'};
+    if(change==='loss')local.contextLoss={reason:'temporary'};
+    if(change==='busy')await write(join(f.cfg.stateDir,'context-busy',f.id+'-'+local.runId+'.json'),randomUUID());
+    if(change==='credential') {
+      f.cfg.token='pcpi_'+'d'.repeat(64);
+      await write(f.cfg.configFile,{...await json(f.cfg.configFile),token:f.cfg.token});
+    }
+    await write(f.file,local);
+    f.calls.length=0;
+    await f.hook();
+    assert.deepEqual(f.calls,[mint,root],change);
+  }
+});
+
+test('only an explicit rejection of a reused token or scope change can reauthorize an ordinary read',async t=>{
+  const rejected=()=>Response.json({code:'CONTEXT_TOKEN_REJECTED'},{status:401});
+  for (const mode of ['prompt','CLI','scope','twice','ordinary','snapshot','cold','wrong status']) {
+    const f=await fixture(t);
+    f.grant.binding=homeBinding(f);
+    const initial=levelResponse(f);
+    f.intercept=route=>route===root ? Response.json(initial) : undefined;
+    if(mode!=='cold')await f.hook();
+    f.calls.length=0;
+    const fresh='pcpc_'+'c'.repeat(64);
+    const tokens=[];
+    f.intercept=async(route,options)=>{
+      if(route===mint) {
+        if(mode==='cold')return;
+        assert.equal((await f.local()).context,null);
+        return Response.json({...f.grant,access_token:fresh});
+      }
+      tokens.push(options.headers.authorization);
+      if(mode==='ordinary')return Response.json({code:'CONTEXT_ACCOUNT_REJECTED'},{status:401});
+      if(mode==='wrong status')return Response.json({code:'CONTEXT_TOKEN_REJECTED'},{status:403});
+      if(mode==='scope' && tokens.length===1)return scopeChanged();
+      if(tokens.length===1 || mode==='twice')return rejected();
+      if(route===root)return Response.json({...initial,unchanged:true,rules_unchanged:true,briefs:[],sources:[],rules:undefined});
+    };
+    if(mode==='CLI')assert.equal((await f.read()).messages.length,1);
+    else if(mode==='snapshot')await assert.rejects(f.read(history+'&snapshot=frozen'),/CONTEXT_NOT_ENABLED/);
+    else if(['prompt','scope'].includes(mode))assert.equal(await f.hook(),undefined);
+    else withheld(await f.hook());
+    const route=['CLI','snapshot'].includes(mode) ? history.split('?')[0] : root;
+    const retried=['prompt','CLI','scope','twice'].includes(mode);
+    assert.deepEqual(f.calls,mode==='cold' ? [mint,root] : retried ? [route,mint,route] : [route],mode);
+    assert.deepEqual(tokens,['Bearer '+f.grant.access_token,...(retried ? ['Bearer '+fresh] : [])]);
+    if (retried && mode!=='twice') {
+      assert.equal((await f.local()).context.token,fresh);
+      assert.deepEqual((await f.local()).context.seen,{l1:initial.revision,rules:initial.rules_revision});
+    } else assert.equal((await f.local()).context,null);
+  }
+});
+
 test('a cold CLI read requests only its selected endpoint when the grant identifies the home task',async t=>{
   for (const path of [root,root+'?level=L1',root+'/tasks?level=L2',root+'/tasks/tsk_X?versions=1',
     root+'/tasks/tsk_X?revision=current',root+'/search?q=term',history]) {

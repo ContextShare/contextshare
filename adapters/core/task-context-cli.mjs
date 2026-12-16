@@ -13,16 +13,16 @@ function offset(value = '0') {
   return value;
 }
 
-function history(args, single) {
+function history(id, args, single) {
   const {positionals,values} = parseArgs({args,allowPositionals:true,options:{task:{type:'string',multiple:true}}});
   const named = values.task ?? [];
   if (positionals.length>4 || named.length>1) throw Error('INVALID_TASK');
   if (single) {
     const [source,snapshot,ordinal,start] = positionals;
-    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(snapshot) || !Number(offset(ordinal)))
-      throw Error('INVALID_MESSAGE');
-    return `/sources/${entity(source)}/messages?snapshot=${snapshot}&ordinal=${ordinal}&offset=${offset(start)}` +
-      (named.length ? '&task_id='+entity(named[0]) : '');
+    if (!source || source.includes('\0') || !snapshot || !ordinal) throw Error('INVALID_MESSAGE');
+    const query=contextQuery([id,source,'--snapshot',snapshot,'--ordinal',ordinal,'--offset',offset(start),
+      ...(named.length ? ['--task',named[0]] : [])]);
+    return query.path.slice(contextRoot.length);
   }
   const [source,after,snapshot,legacyTask] = positionals;
   if (named.length && legacyTask!==undefined) throw Error('INVALID_TASK');
@@ -44,7 +44,7 @@ function listing(id,action,args) {
 
 function command(id,action,args) {
   const [value,parameter,start] = args;
-  if (action==='history' || action==='message') return {path:history(args,action==='message')};
+  if (action==='history' || action==='message') return {path:history(id,args,action==='message')};
   if (action==='level' || action==='manifest') return {path:listing(id,action,args)};
   const max = action==='revision' ? 3 : ['task','versions'].includes(action) ? 2 : 1;
   if (args.length > max) throw Error('INVALID_ARGS');

@@ -20,6 +20,7 @@ const expires = () => new Date(Date.now()+600_000).toISOString();
 describe('shared context CLI for Claude Code and OpenCode', () => {
   let server:Server, dir:string, grants:number;
   let conditional:boolean;
+  let binding:{home_session_id:string;task_id:string}|undefined, currentRevision:string, currentRules:string;
   const reads:Array<{url:string; token?:string; l1?:string; rules?:string}> = [];
   const errors:string[] = [];
   const stateFile = (adapter:Adapter) => join(dir,adapter,adapters[adapter]+'.json');
@@ -29,6 +30,9 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     dir=await mkdtemp(join(tmpdir(),'pcp-adapter-context-'));
     reads.length=errors.length=grants=0;
     conditional=false;
+    binding=undefined;
+    currentRevision=revision;
+    currentRules=rules;
     server=createServer((req,res)=>{
       req.resume();
       const send = (value:unknown,status=200) => {
@@ -36,18 +40,19 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       };
       const url=req.url ?? '/';
       if (url==='/api/v1/plugin/lifecycle') return send({session_id:'home_session',task_id:'home'});
-      if (url==='/api/v1/plugin/context-grants') return send({enabled:true,access_token:token(++grants),expires_at:expires()});
+      if (url==='/api/v1/plugin/context-grants') return send({enabled:true,access_token:token(++grants),expires_at:expires(),binding});
       if (!url.startsWith(base)) return send({},404);
       const l1=req.headers['x-pcp-l1-revision'] as string | undefined;
       const prior=req.headers['x-pcp-rules-revision'] as string | undefined;
       reads.push({url,token:req.headers.authorization,l1,rules:prior});
       const code=errors.shift();
-      if (code) return send({code},code==='CONTEXT_SNAPSHOT_CHANGED' ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400 : 403);
+      if (code) return send({code},code==='CONTEXT_SNAPSHOT_CHANGED' ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400
+        : code==='CONTEXT_TOKEN_REJECTED' ? 401 : 403);
       if (req.headers['x-pcp-context-level']==='L1' || url.startsWith(base+'?level=L1')) {
         return send({level:'L1',task_id:'home',home_session_id:'home_session',
-          revision,rules_revision:rules,unchanged:l1===revision,rules_unchanged:prior===rules,
-          briefs:l1===revision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
-          rules:prior===rules ? undefined : conditional && !url.includes('&path=')
+          revision:currentRevision,rules_revision:currentRules,unchanged:l1===currentRevision,rules_unchanged:prior===currentRules,
+          briefs:l1===currentRevision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
+          rules:prior===currentRules ? undefined : conditional && !url.includes('&path=')
             ? {status:'paths_required',text:null} : {status:'ready',text:'Published task rule'}});
       }
       return send({url});
@@ -97,6 +102,81 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(result.hookEventName).toBe(event);
     return result.additionalContext;
   }
+
+  it.each(['claude','opencode'] as const)('keeps a live snapshot while revalidating a bound L1 on every %s prompt',async adapter=>{
+    binding={home_session_id:'home_session',task_id:'home'};
+    expect(await hook(adapter)).toContain('First task brief');
+    await cli(adapter,'history','sid');
+    expect(await hook(adapter)).toBe('');
+    await cli(adapter,'history','sid','20','frozen');
+    currentRules='c'.repeat(64);
+    const rulesOnly=await hook(adapter);
+    expect(rulesOnly).toContain('Published task rule');
+    expect(rulesOnly).not.toContain('First task brief');
+    currentRevision='d'.repeat(64);
+    const historyOnly=await hook(adapter);
+    expect(historyOnly).toContain('First task brief');
+    expect(historyOnly).not.toContain('Published task rule');
+    expect(await hook(adapter)).toBe('');
+    expect(reads.map(r=>r.token)).toEqual(Array(7).fill('Bearer '+token(1)));
+    expect(reads.at(-1)).toMatchObject({l1:currentRevision,rules:currentRules});
+    expect((await state(adapter)).seen).toEqual({l1:currentRevision,rules:currentRules});
+    expect(grants).toBe(1);
+  },15_000);
+
+  it('avoids automatic reuse for legacy, unconfirmed, stale or differently bound grants',async()=>{
+    await hook('claude');
+    await hook('claude');
+    expect(grants).toBe(2);
+    binding={home_session_id:'home_session',task_id:'home'};
+    await hook('claude');
+    expect(grants).toBe(3);
+    for (const change of ['receipt','expiry','run','loss']) {
+      const saved=await state('claude');
+      if(change==='receipt')delete saved.seen.rules;
+      if(change==='expiry')saved.grant.expires_at=new Date(Date.now()+2000).toISOString();
+      if(change==='run')saved.run_id=randomUUID();
+      if(change==='loss')saved.contextLoss={reason:'temporary'};
+      await writeFile(stateFile('claude'),JSON.stringify(saved));
+      const before=grants;
+      await hook('claude');
+      expect(grants).toBe(before+1);
+    }
+    binding.task_id='wrong';
+    const before=reads.length;
+    await expect(hook('opencode')).rejects.toMatchObject({code:1});
+    expect(reads).toHaveLength(before);
+    expect((await state('opencode')).grant).toBeNull();
+  },15_000);
+
+  it('renews only rejected reused grants or changed scope once and never retries a frozen read',async()=>{
+    binding={home_session_id:'home_session',task_id:'home'};
+    await hook('claude');
+    for(const failure of ['CONTEXT_TOKEN_REJECTED','CONTEXT_SCOPE_CHANGED']) {
+      const before=grants;
+      errors.push(failure);
+      expect(await hook('claude')).toBe('');
+      expect(reads.slice(-2).map(r=>r.token)).toEqual(['Bearer '+token(before),'Bearer '+token(before+1)]);
+      expect(grants).toBe(before+1);
+    }
+    errors.push('CONTEXT_TOKEN_REJECTED');
+    await expect(cli('claude','history','sid','20','frozen')).rejects.toMatchObject({code:1});
+    expect(grants).toBe(3);
+    expect((await state('claude')).grant).toBeNull();
+    errors.push('CONTEXT_TOKEN_REJECTED');
+    await expect(hook('claude')).rejects.toMatchObject({code:1});
+    expect(grants).toBe(4);
+    await hook('claude');
+    expect(grants).toBe(5);
+    errors.push('CONTEXT_ACCOUNT_REJECTED');
+    await expect(hook('claude')).rejects.toMatchObject({code:1});
+    expect(grants).toBe(5);
+    expect((await state('claude')).grant).toBeNull();
+    await hook('claude');
+    errors.push('CONTEXT_TOKEN_REJECTED','CONTEXT_TOKEN_REJECTED');
+    await expect(hook('claude')).rejects.toMatchObject({code:1});
+    expect(grants).toBe(7);
+  },20_000);
 
   it('reloads Claude context once on startup, compaction and resume, including a blocked compact hook',async()=>{
     await hook('claude');
@@ -202,7 +282,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     const snapshot=randomUUID();
     for(const args of [
       [],['sid'],['sid',snapshot],['sid','invalid','1'],['sid',snapshot,'0'],
-      ['sid',snapshot,'-1'],['sid',snapshot,'1.2'],['sid',snapshot,'9007199254740992'],
+      ['sid',snapshot,'-1'],['sid',snapshot,'1.2'],['sid',snapshot,'01'],['sid',snapshot,'2147483648'],
       ['sid',snapshot,'1','-2'],['sid',snapshot,'1','2','target'],['sid',snapshot,'1','--limit','2'],
       ['sid',snapshot,'1','--after','2'],['sid',snapshot,'1','--task','a','--task','b'],
     ]) await expect(cli('opencode','message',...args)).rejects.toMatchObject({code:1,stdout:''});

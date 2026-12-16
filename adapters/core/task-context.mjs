@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { atomic, call, json, load, locked } from '../codex/lib/instance.mjs';
 import { repositoryKey } from '../codex/lib/launch.mjs';
 import { formatLevelOne } from '../codex/lib/context-format.mjs';
-import { readContext, bootstrapReceipt } from '../codex/lib/context.mjs';
+import {
+  readContext, bootstrapReceipt, contextHome, contextWriter, deliveredL1, retryContextRead, validContextToken,
+} from '../codex/lib/context.mjs';
 import { taskTitle } from '../codex/lib/task-title.mjs';
 
 export const contextRoot='/api/v1/agent/context';
@@ -40,28 +42,59 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
   return withRunLock(file+'.lock',automatic,async()=>{
     const state=await json(file,null) ?? {run_id:randomUUID(),adapter,native_id:id,project_key:await repositoryKey(cwd),parent_native_id:parent};
     const identity={adapter,native_id:id,run_id:state.run_id};
+    const checkRun=async()=>{
+      const latest=await json(file,null);
+      if (latest?.run_id!==identity.run_id || latest.adapter!==adapter || latest.native_id!==id) throw Error('CONTEXT_RUN_CHANGED');
+      if (cfg.configFile) {
+        const current=await load(cfg.configFile);
+        if(current.baseUrl!==cfg.baseUrl || current.stateDir!==cfg.stateDir || current.token!==cfg.token)
+          throw Error('CONTEXT_CONNECTION_CHANGED');
+      }
+    };
     if(end){
       if(state.registered)await call(cfg,'lifecycle',{...identity,action:'end'},request);
       await atomic(file,'null');return;
     }
     const cli=`node '${fileURLToPath(new URL('./task-context-cli.mjs',import.meta.url)).replaceAll("'","'\\''")}' ${adapter} ${id}`;
     const generation=automatic ? await json(marker,null) : null;
-    const previous=automatic && (state.generation ?? null)===generation ? state.seen : undefined;
     await atomic(file,JSON.stringify(state));
     const name=taskTitle(title);
     if(!state.registered && !name)return `<pcp_context>First name this task: ${cli} title 'Short descriptive action and target'. Do not copy the prompt or include secrets.</pcp_context>`;
-    await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
+    const session=await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
+    await checkRun();
+    if(!session?.session_id || !session.task_id)throw Error('CONTEXT_BINDING_INVALID');
+    const writer=contextWriter(cfg,[adapter,id,state.run_id,session.session_id,session.task_id,session.external_key]);
+    if (state.contextLoss || (state.writer && state.writer!==writer) || (state.grant?.writer && state.grant.writer!==writer)) {
+      state.grant=null;
+      delete state.seen;
+    }
+    state.writer=writer;
+    const previous=automatic && (state.generation ?? null)===generation ? state.seen : undefined;
     state.registered=true;
     await atomic(file,JSON.stringify(state));
     const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
-    const reusable = state.grant?.access_token && Date.parse(state.grant.expires_at)>Date.now()+5000;
+    const reusable = validContextToken(state.grant?.access_token,state.grant?.expires_at,snapshot ? 0 : 10000) &&
+      state.grant.enabled!==false && (path || (automatic && deliveredL1(state.grant,state.seen,writer)));
     if (snapshot && !reusable) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
     let result;
     for (let attempt=0; attempt<2; attempt++) {
-      if (!reusable || !path || attempt) {
-        const grant=await call(cfg,'context-grants',identity,request);
-        state.grant=grant.enabled?grant:null;
-        if (!state.grant) delete state.seen;
+      if (!reusable || attempt) {
+        if(state.grant) {
+          state.grant=null;
+          await atomic(file,JSON.stringify(state));
+        }
+        const issued=await call(cfg,'context-grants',identity,request);
+        await checkRun();
+        if(issued?.enabled===false) {
+          state.grant=null;
+          delete state.seen;
+        } else {
+          const home=contextHome(issued?.binding);
+          if (issued?.enabled!==true || !validContextToken(issued.access_token,issued.expires_at) ||
+              (Object.hasOwn(issued,'binding') && (!home || issued.binding.home_session_id!==session.session_id ||
+                issued.binding.task_id!==session.task_id))) throw Error('CONTEXT_BINDING_INVALID');
+          state.grant={enabled:true,access_token:issued.access_token,expires_at:issued.expires_at,writer,home};
+        }
         await atomic(file,JSON.stringify(state));
       }
       if (!state.grant) {
@@ -71,8 +104,8 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
       try {
         result=await readContext(cfg,state.grant.access_token,contextRoot+(path || ''),request,
           path===undefined ? previous ?? {} : undefined);
-        break;
       } catch (error) {
+        await checkRun();
         // A changed source set invalidates this grant. Reauthorize once,
         // without replaying a frozen cursor under a different grant.
         if (error.code==='INVALID_CONTEXT_SNAPSHOT') throw Error('CONTEXT_SNAPSHOT_EXPIRED');
@@ -81,12 +114,25 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
           await atomic(file,JSON.stringify(state));
           throw Error('CONTEXT_SNAPSHOT_EXPIRED');
         }
-        if (error.status!==403 || error.code!=='CONTEXT_SCOPE_CHANGED') throw error;
+        const retry=retryContextRead(error,reusable && !attempt);
+        if (!retry && !automatic) throw error;
         state.grant=null;
+        if (automatic && (!retry || attempt)) delete state.seen;
         await atomic(file,JSON.stringify(state));
         if (snapshot) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
-        if (attempt) throw error;
+        if (!retry || attempt) throw error;
+        continue;
       }
+      await checkRun();
+      if (!validContextToken(state.grant.access_token,state.grant.expires_at)) throw Error('CONTEXT_GRANT_EXPIRED');
+      const manifest=path===undefined || path.startsWith('?');
+      if (manifest && state.grant.home && contextHome(result)!==state.grant.home) {
+        state.grant=null;
+        delete state.seen;
+        await atomic(file,JSON.stringify(state));
+        throw Error('CONTEXT_BINDING_INVALID');
+      }
+      break;
     }
     if(path!==undefined)return JSON.stringify(result);
     if(result.level==='L1') {
@@ -103,7 +149,9 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
       // the receipt. Other manual reads return above with the receipt intact.
       if (automatic) {
         state.seen=seen;
+        state.grant.delivered=Boolean(state.grant.home && seen);
         state.generation=generation;
+        delete state.contextLoss;
         await atomic(file,JSON.stringify(state));
       }
       return output?.hookSpecificOutput.additionalContext;

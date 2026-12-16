@@ -113,7 +113,9 @@ function cli(args,denied=false) {
 async function verify() {
   const {refreshContext,hookContext} = await import(pathToFileURL(resolve('adapters/codex/lib/context.mjs')));
   const headers = [];
+  let grants=0;
   async function request(url,options) {
+    if(url===api('plugin/context-grants')) grants++;
     assert.equal(new URL(url).origin,host);
     if (url===api('agent/context')) {
       const h = new Headers(options.headers);
@@ -149,6 +151,7 @@ async function verify() {
   assert.deepEqual(before.l1,{requests:1,bytes:bytes(first),history:1,last_history_at,rules_only:0,unchanged:0,
     full_bytes:bytes(first),history_saved_bytes:0,rules_saved_bytes:0});
   const next = await refreshContext(cfg,native,request);
+  assert.equal(grants,1);
   assert.deepEqual(headers[1],['L1',first.revision,first.rules_revision]);
   assert.equal(next.unchanged,true);
   assert.equal(next.rules_unchanged,true);
@@ -265,6 +268,12 @@ async function verify() {
   assert.equal(preview.content,'🌱'.repeat(32768));
   assert.equal(preview.truncated,true);
   assert.ok(bytes(projectPage)<=256*1024);
+  phase = 'keep the frozen cursor through a prompt refresh';
+  const stillCurrent=await refreshContext(cfg,native,request);
+  assert.equal(stillCurrent.unchanged,true);
+  assert.equal(stillCurrent.rules_unchanged,true);
+  assert.equal(hookContext('UserPromptSubmit',native,stillCurrent),undefined);
+  assert.equal(grants,1);
   const part=cli([standalone,'--snapshot',projectPage.snapshot,'--ordinal',String(preview.ordinal),'--offset','32768']);
   assert.equal(part.message.content,'Shared project turn');
   assert.equal(part.next_offset,null);
@@ -272,11 +281,12 @@ async function verify() {
   assert.equal(part.snapshot,projectPage.snapshot);
   console.log('Verified a frozen, Unicode-safe long turn using only the requested remainder.');
   const bySession=await usage();
-  assert.equal(bySession.requests,latest.requests+2);
+  assert.equal(bySession.requests,latest.requests+3);
   assert.equal(bySession.other_tasks,latest.other_tasks);
   assert.equal(bySession.other_sessions,2);
   assert.equal(bySession.external_content_bytes,latest.external_content_bytes+Buffer.byteLength(preview.content+part.message.content));
-  assert.equal(bySession.l1.requests,latest.l1.requests);
+  assert.equal(bySession.l1.requests,latest.l1.requests+1);
+  console.log('Verified three authorized L1 reads with one grant and a stable transcript cursor.');
   console.log('Verified project-only sessions on demand and measured external text without a task.');
   console.log('Verified task version and description reads without a session list or L1 preflight.');
 }
