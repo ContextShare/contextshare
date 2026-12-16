@@ -212,14 +212,15 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
     summary:s.summary?.slice(0,level==='L1' ? 240 : 1000),history_url:`/api/v1/agent/context/sources/${encodeURIComponent(s.id)}/messages`}));
   if (!level) await db.insert(events).values({id:createId('evt'),sessionId:scope.home.id,action:'context.delivered',actor:'context-reader',detailsJson:{revision,source_ids:sources.map(s=>s.id)}});
   const source=scope.resume;
-  const preview=source && await resumePreview(source.id,scope.home.ownerUserId!,source.task_id);
-  if(source && !preview) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
-  // An older continuation may point at a parent. Its binding is needed to
-  // verify the run, while the transcript stays behind an explicit read.
-  const binding=source && preview ? {source_id:source.id,parent_id:source.task_id,
-    revision:preview.revision,state:preview.state} : undefined;
+  // A legacy parent continuation only proves the run binding. Do not read,
+  // hash or send any part of its transcript during automatic L1 requests.
+  const parentOnly=level==='L1' && source && source.task_id!==scope.home.taskId;
+  const binding=source && parentOnly ? {source_id:source.id,parent_id:source.task_id,
+    revision:contextHash(JSON.stringify([source.id,source.task_id])),binding_only:true,state:null} : undefined;
+  const preview=source && !parentOnly ? await resumePreview(source.id,scope.home.ownerUserId!,source.task_id) : undefined;
+  if(source && !parentOnly && !preview) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
   return {home_session_id:scope.home.id,task_id:scope.home.taskId,revision,briefs:ordered,
-    continuation:level==='L1' && source?.task_id!==scope.home.taskId ? binding
+    continuation:parentOnly ? binding
       : source && {source_id:source.id,parent_id:source.task_id,title:source.title,summary:source.summary?.slice(0,900),...preview},
     siblings:scope.siblings.slice(offset,offset+50).map(t=>({id:t.id,title:t.title.slice(0,200),completed:t.completed})),sources,
     next_offset:Math.max(scope.sources.length,scope.siblings.length)>offset+limit ? offset+limit : null,

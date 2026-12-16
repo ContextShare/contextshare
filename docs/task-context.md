@@ -126,8 +126,9 @@ an enrolled device can select a session owned by its account. The new
 session shares its task and has an independent writer. The selected
 source provides a preview and read-only history. Normal task sharing
 applies independently. If broader sharing is disabled, the continuation
-has just the current task brief and selected history. Older child-task
-continuations can also include the source parent brief. Moving the
+has just the current task brief and selected history. For older child-task
+continuations, L1 returns only a parent binding with no preview. An
+explicit compatibility manifest can include the source parent brief. Moving the
 source to a different task or archiving it invalidates the relationship.
 
 Context reads require a separate grant, never an upload or resume token.

@@ -59,10 +59,10 @@ export async function levelOne(
   };
   const withRules = unchanged ? {
     ...full, unchanged:true, briefs:[], history:[], sources:[], next_offset:null, notice:undefined,
-    continuation: continuation && {
+    continuation: continuation && ('binding_only' in continuation ? continuation : {
       source_id: continuation.source_id, parent_id: continuation.parent_id,
       revision: continuation.revision, state: continuation.state,
-    },
+    }),
   } : full;
   const payload = sameRules ? {...withRules, rules_unchanged:true, rules:undefined} : withRules;
   await recordContextUsage({
