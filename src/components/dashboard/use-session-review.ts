@@ -163,5 +163,5 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
   }, [id, open, includeDecisionWaits, revision, denied]);
 
   // Drop old waits in this render, before the replacement request starts.
-  return { ...review, decisionWaits: includeDecisionWaits ? review.decisionWaits : empty.decisionWaits, refresh, disabled };
+  return { ...review, decisionWaits: includeDecisionWaits ? review.decisionWaits : empty.decisionWaits, refresh, revision, disabled };
 }

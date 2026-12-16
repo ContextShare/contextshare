@@ -289,8 +289,8 @@ export function SessionStats({ sessionId, open, onOpenChange, busy, timeline, en
             <ActivityInspector items={items} selected={selected} entries={metadata} selection={selection}
               origin={domain?.[0]??0} grouped={!!group} open={inspect} back={back} returnToChart={returnToChart} jump={choose}/>
           </div>
-          <div className="px-3 pb-2"><ContextUsagePanel sessionId={sessionId} /></div>
         </>}
+      <div className="px-3 pb-2"><ContextUsagePanel sessionId={sessionId} /></div>
     </div>}
   </section>;
 }

@@ -40,7 +40,7 @@ export function Details({model,node,close,jump}: Props) {
     <div className={'space-y-1 text-xs ' + quiet}>
       <Measurements task={task} />
       {task.projects.length > 0 && <p className="break-words">{task.projects.map(project => project.name).join(' · ')}</p>}
-      <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} · Updated {new Date(task.updated_at).toLocaleDateString()}</p>
+      <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} currently assigned · Updated {new Date(task.updated_at).toLocaleDateString()}</p>
       <code className="block break-all">{task.id}</code>
     </div>
     <ContextUsagePanel taskId={task.id} />

@@ -7,7 +7,7 @@ const host = 'http://127.0.0.1:3000';
 const endpoint = host+'/api/v1/stats/context-usage';
 const { PCP_TEST_DATABASE_URL:database, PCP_UI_BASE, GIT_COMMIT, PCP_OTHER_SESSION } = process.env;
 const owner = 'ctx_'+randomUUID(), task = 'tsk_'+owner, empty = task+'_empty';
-const [home,steady,unknown,locked] = Array.from({length:4},()=> 'ses_'+randomUUID());
+const [home,steady,unknown,locked,minimal,below] = Array.from({length:6},()=> 'ses_'+randomUUID());
 const earlier = Array.from({length:5},()=> 'ses_'+randomUUID());
 const session = randomBytes(32).toString('hex'), csrf = randomBytes(32).toString('hex');
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -28,6 +28,8 @@ async function seed(sql) {
     await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class) VALUES
       (${home},'Context reader',${task},${owner},'trusted'),
       (${steady},'Local reader',${task},${owner},'trusted'),
+      (${minimal},'Empty refresh',${task},${owner},'trusted'),
+      (${below},'Own history',${task},${owner},'trusted'),
       (${unknown},'No evidence',${empty},${owner},'trusted'),
       (${locked},'Locked recording',${empty},${owner},'trusted')`;
     await tx`UPDATE sessions SET mode='locked' WHERE id=${locked}`;
@@ -36,7 +38,7 @@ async function seed(sql) {
       const history = kind==='history';
       const data = {task_id:task,kind,level,bytes,other_task_bytes,other_session_bytes,other_tasks,other_sessions};
       const json = tx.json(id===steady ? {v:1,...data} : {v:2,...data,l1,
-        content_bytes:history ? 300000 : 0,external_content_bytes:history ? 300000 : 0,
+        content_bytes:history ? 300000 : 0,external_content_bytes:history && (tasks.length || sessions.length) ? 300000 : 0,
         read_tasks:history ? other_tasks : [],read_sessions:history ? other_sessions : []});
       await tx`INSERT INTO events(id,session_id,action,actor,details_json,created_at)
         VALUES (${'evt_'+randomUUID()},${id},'context.usage',${'user:'+owner},${json},now()-${days}::int*interval '1 day')`;
@@ -48,6 +50,8 @@ async function seed(sql) {
     await event(home,'list','L3',30000,20000,0,[2,3,4,5],[],1);
     await event(home,'history','direct',340000,270000,320000,[1],[1,2],1);
     await event(steady,'L1','L1',100000,0,0,[],[],14);
+    await event(minimal,'L1','L1',0,0,0,[],[],60,{result:'unchanged',no_content:true,full_bytes:6000,history_saved_bytes:5000,rules_saved_bytes:1000});
+    await event(below,'history','direct',340000,0,0,[],[],60);
     for (const [index,id] of earlier.entries()) {
       await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class,created_at)
         VALUES (${id},${'Earlier reader '+(index+1)},${task},${owner},'trusted',now()-interval '100 days')`;
@@ -79,6 +83,7 @@ async function checkScope() {
   const overview = await read('?days=30');
   assert.equal(overview.bytes,500000);
   assert.equal(overview.home_sessions,2);
+  assert.equal(overview.content_sessions,1);
   assert.equal(overview.warning_sessions,1);
   assert.equal(overview.other_tasks,5);
   assert.equal(overview.other_sessions,2);
@@ -98,6 +103,14 @@ async function checkScope() {
   assert.equal(selected.other_session_bytes,320000);
   assert.equal((await read('?task_id='+task+'&days=7')).bytes,400000);
   assert.equal((await read('?session_id='+steady)).status,'measured');
+  const zero = await read('?days=90&session_id='+minimal);
+  assert.equal(zero.status,'measured');
+  assert.equal(zero.bytes,0);
+  assert.equal(zero.content_sessions,0);
+  const evaluated = await read('?days=90&session_id='+below);
+  assert.equal(evaluated.status,'measured');
+  assert.equal(evaluated.content_sessions,1);
+  assert.equal(evaluated.warning_sessions,0);
   assert.equal((await read('?task_id='+empty)).status,'unmeasured');
   assert.ok(!Object.hasOwn(overview,'warning_page'));
   await read('?warning_page=0',session,400);
@@ -159,6 +172,9 @@ async function verify(browser,touch) {
   const overview = region(page,'Context usage overview');
   await exact(overview,'7 requests · 500,000 bytes').waitFor();
   assert.match(await overview.innerText(),/Partial coverage/);
+  await exact(overview,'Drift evaluated in 1 of 2 sessions with recorded requests.').waitFor();
+  await exact(overview,'Share of response bytes').waitFor();
+  assert.match(await overview.innerText(),/window uses request dates/);
   await exact(overview,'60%').waitFor();
   await exact(overview,'64%').waitFor();
   const warning = overview.getByRole('status');
@@ -206,9 +222,16 @@ async function verify(browser,touch) {
   await activate(button(row('Context reader'),'Details'));
   const selected = region(compare,'Session context usage');
   await exact(selected,'6 requests · 400,000 bytes').waitFor();
+  await exact(selected,'Includes requests across all task assignments.').waitFor();
   await exact(selected,'1 other task · 2 other sessions').waitFor();
   await breakdown(selected,touch);
+  await activate(button(row('Local reader'),'Details'));
+  await exact(selected,'1 request · 100,000 bytes').waitFor();
+  assert.match(await selected.innerText(),/Drift · Unmeasured · Older records contain traffic counts only/);
+  assert.doesNotMatch(await selected.innerText(),/No drift threshold|Partial coverage/);
+  assert.equal(await selected.getByRole('status').count(),0);
   await activate(button(row('No evidence'),'Details'));
+  await selected.getByText(/No context requests were recorded/).waitFor();
   await exact(selected,'Unmeasured').waitFor();
   assert.equal(await selected.getByRole('status').count(),0);
   assert.equal(await exact(selected,'Context breakdown').count(),0);
@@ -225,6 +248,8 @@ async function verify(browser,touch) {
   await activate(button(forest,'Inspect Measured task'));
   const taskPanel = region(forest,'Task context usage');
   await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
+  assert.match(await taskPanel.innerText(),/Requests count under this task even if the session later moved/);
+  await exact(taskPanel,'Drift evaluated in 1 of 2 sessions with recorded requests.').waitFor();
   assert.equal(await timeline(taskPanel).getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_task='+task);
   await breakdown(taskPanel,touch);
   const refreshed = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
@@ -247,9 +272,11 @@ async function verify(browser,touch) {
   const dashboard = host+'/dashboard?session='+home;
   const full = dashboard+'&stats=1&stats_days='+days;
   await page.waitForURL(full+(touch ? '&stats_task='+task : ''));
-  const sessionPanel = region(region(page,'Session stats panel'),'Session context usage');
+  const dock = region(page,'Session stats panel');
+  const sessionPanel = region(dock,'Session context usage');
   await exact(sessionPanel,'Session · Last '+days+' days').waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+  await role(dock,'searchbox','Filter session stats').waitFor();
   await breakdown(sessionPanel,touch);
   if (touch) {
     assert.equal(await role(sessionPanel,'link',task).getAttribute('href'),'/tasks/'+task);
@@ -275,6 +302,35 @@ async function verify(browser,touch) {
   }
   await page.goto(dashboard+'&stats=1&stats_days='+(touch ? '07' : '90&stats_days=7'));
   await exact(sessionPanel,'Session · Last 30 days').waitFor();
+  await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+
+  phase = device+' measured empty responses and below-threshold history';
+  await page.goto(host+'/dashboard?session='+minimal+'&stats=1&stats_days=90');
+  await exact(sessionPanel,'1 request · 0 bytes').waitFor();
+  await exact(sessionPanel,'No response body to apportion.').waitFor();
+  assert.match(await sessionPanel.innerText(),/Drift · Unmeasured · No direct history text was measured/);
+  assert.match(await sessionPanel.innerText(),/6,000 bytes avoided \(100%\)/);
+  assert.doesNotMatch(await sessionPanel.innerText(),/Other tasks|Other sessions|No drift threshold/);
+  await page.goto(host+'/dashboard?session='+below+'&stats=1&stats_days=90');
+  await exact(sessionPanel,'No drift threshold reached for the measured text.').waitFor();
+  assert.match(await sessionPanel.innerText(),/0 bytes from other tasks or sessions \(0%\)/);
+  assert.equal(await sessionPanel.getByRole('status').count(),0);
+
+  phase = device+' independent transcript failure and manual refresh';
+  const review = host+'/api/v1/sessions/'+home+'/review';
+  await page.route(review,route=>route.fulfill({status:503,contentType:'application/json',body:'{}'}));
+  await page.goto(full);
+  const failed = dock.getByRole('alert').filter({hasText:'Unable to load messages'});
+  await failed.waitFor();
+  await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+  assert.match(await sessionPanel.getByRole('status').innerText(),/Possible drift in 1 of 1 session/);
+  await page.unroute(review);
+  const retried = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
+    new URL(response.url()).searchParams.get('session_id')===home);
+  await activate(button(dock,'Refresh session stats'));
+  assert.equal((await retried).status(),200);
+  await failed.waitFor({state:'hidden'});
+  await role(dock,'searchbox','Filter session stats').waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
   await context.close();
 }

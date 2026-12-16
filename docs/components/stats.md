@@ -10,7 +10,14 @@ bytes than opening full sessions. Reads do not prove the model used the data.
 
 Core records measurements without message contents, queries or credentials.
 Stats reads these events on demand. The default window is 30 days.
-Missing records remain **Unmeasured**.
+The session context report loads independently of the transcript. You can
+read it while the timeline loads or if the transcript request fails.
+**Refresh session stats** refreshes both.
+
+Drift coverage counts sessions with direct history text among sessions
+with recorded requests. A session with only traffic records or no records
+shows **Unmeasured** for drift. A below-threshold result applies only to
+the measured text. Missing records cannot establish what a session read.
 
 **L1 savings** compares the actual response body with the full page and
 Rules for the same request without revision validators. The report separates
@@ -19,10 +26,12 @@ A home response can contain just a task brief and session list.
 
 An unchanged check normally returns a small JSON receipt. Clients can opt
 into an empty HTTP 204 response when there is no continuation. Stats counts
-that check as one measured request with **0 bytes** returned. The Rules savings
-stay the same as for the JSON receipt. History savings include the omitted
-receipt. Returned bytes plus both savings always equal the full response
-size. Headers, compression and model token costs fall outside this measurement.
+that check as one measured request with **0 bytes** returned. If all checks
+return zero bytes, there is no response body to divide into shares. The
+Rules savings stay the same as for the JSON receipt. History savings
+include the omitted receipt. Returned bytes plus both savings always
+equal the full response size. Headers, compression and model token
+costs fall outside this measurement.
 
 A session can raise a warning after reading five other tasks or five other
 sessions, receiving 256 KiB of external text, or receiving at least half of
@@ -54,8 +63,11 @@ forest** updates the selected task’s context summary as well as the tree.
 
 The warning window uses the time of each context request. A session can
 appear here even if its last message falls outside the comparison table's
-activity window. Task reports use the task that owned each request at the
-time. PCP checks current ownership on each page and hides locked, archived
+activity window. The forest lists the current count of sessions assigned
+to a task. Its context report covers requests made under that task, even
+by sessions that later moved, and excludes subtasks. A session report
+includes all assignments unless opened from a task warning.
+PCP checks current ownership on each page and hides locked, archived
 and group sessions. The list identifies your receiving sessions and keeps
 source names, source identifiers and message contents private.
 

@@ -118,23 +118,29 @@ function FlaggedSessions({ value, single, taskId, pending, change }: Pages) {
 function Metrics(props: Pages) {
   const { value } = props;
   if (value.status === 'unmeasured') return <p className={quiet}>
-    <strong>Unmeasured</strong> · No context requests were recorded in this window.
+    Drift · <strong>Unmeasured</strong> · No context requests were recorded in this window.
   </p>;
   const warned = value.status === 'warning';
   return <>
     <p className="font-medium">{requests(value.requests)} · {bytes(value.bytes)}</p>
     <p className={quiet}>Uncompressed server responses. Client receipt and model use are unconfirmed.</p>
-    {value.legacy_requests > 0 && <p className={quiet}>
+    {value.legacy_requests > 0 && value.legacy_requests < value.requests && <p className={quiet}>
       Partial coverage · Older versions recorded only traffic for {requests(value.legacy_requests)}.
     </p>}
     <HomeContext data={value.l1} />
-    <div className="flex flex-wrap gap-x-4 gap-y-1">
-      <span>Other tasks <strong>{share(value.other_task_bytes, value.bytes) ?? 'Unmeasured'}</strong></span>
-      <span>Other sessions <strong>{share(value.other_session_bytes, value.bytes) ?? 'Unmeasured'}</strong></span>
-    </div>
-    {value.content_reads ? <p>Direct history · {requests(value.content_reads)} with text · {bytes(value.content_bytes)} total ·{' '}
-      {bytes(value.external_content_bytes)} from other tasks or sessions ({share(value.external_content_bytes, value.content_bytes)})</p>
-      : <p className={quiet}>Direct history text · Unmeasured</p>}
+    {value.bytes ? <div className="flex flex-wrap gap-x-4 gap-y-1">
+      <span className={quiet}>Share of response bytes</span>
+      <span>Other tasks <strong>{share(value.other_task_bytes, value.bytes)}</strong></span>
+      <span>Other sessions <strong>{share(value.other_session_bytes, value.bytes)}</strong></span>
+    </div> : <p className={quiet}>No response body to apportion.</p>}
+    {value.content_reads > 0 && <p>Direct history · {requests(value.content_reads)} with text · {bytes(value.content_bytes)} total ·{' '}
+      {bytes(value.external_content_bytes)} from other tasks or sessions ({share(value.external_content_bytes, value.content_bytes)})</p>}
+    {value.content_sessions ? <>
+      {!props.single && <p className={quiet}>Drift evaluated in {count(value.content_sessions)} of {count(value.home_sessions)}{' '}
+        {value.home_sessions === 1 ? 'session' : 'sessions'} with recorded requests.</p>}
+      {!warned && <p className="font-medium">No drift threshold reached for the measured text.</p>}
+    </> : <p className={quiet}>Drift · <strong>Unmeasured</strong> · {value.legacy_requests === value.requests
+      ? 'Older records contain traffic counts only.' : 'No direct history text was measured.'}</p>}
     {warned && <div role="status" className="rounded-md bg-amber-50 p-2 text-amber-950 dark:bg-amber-950 dark:text-amber-100">
       <p className="flex items-start gap-1.5 font-semibold"><AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
         Possible drift in {count(value.warning_sessions)} of {count(value.content_sessions)} {value.content_sessions === 1 ? 'session' : 'sessions'} with direct history text
@@ -230,10 +236,14 @@ function UsageReport({ sessionId, taskId, path, days }: { sessionId?: string; ta
       <strong className="text-sm">Context usage</strong>
       <span className={quiet}>{scope || 'All sessions'} · Last {days} days</span>
     </div>
-    {sessionId && taskId && value && value !== 'error' && <p className={quiet}>
-      Only context requests made under <Link className="underline" prefetch={false}
-        href={'/tasks/'+encodeURIComponent(taskId)}>{taskId}</Link>. The timeline covers the whole session.{' '}
-      <AllTaskContext sessionId={sessionId} days={days} />
+    {value && value !== 'error' && <p className={quiet}>
+      {sessionId && taskId ? <>
+        Only context requests made under <Link className="underline" prefetch={false}
+          href={'/tasks/'+encodeURIComponent(taskId)}>{taskId}</Link>. The timeline covers the whole session.{' '}
+        <AllTaskContext sessionId={sessionId} days={days} />
+      </> : taskId ? 'Requests count under this task even if the session later moved. Subtasks are excluded.'
+        : sessionId ? 'Includes requests across all task assignments.'
+        : 'The window uses request dates, regardless of when each session last sent a message.'}
     </p>}
     {value === 'error'
       ? <p role="alert">Context measurements are unavailable. <button type="button" className={link}
