@@ -30,7 +30,7 @@ that already applies unconditionally stays out of the diff, even if a
 matching path rule repeats it. The comparison uses the same resolution
 and never fetches a Git diff. Hover or focus either view button for a
 description. **Full prompt** (or **All rules** in the project library)
-restores the full view. Copy always includes the complete resolved text.
+restores the full view. Copy actions include all matching Rules in either view.
 
 The library orders shared defaults, project rules, matching directory
 rules, then task additions from the policy root to the selected leaf.
@@ -84,7 +84,15 @@ registered repository, current name, source file and commit, active
 revision, matched path or task ancestry. When several sources contribute
 identical rules, one label opens all their details. **Copy prompt** keeps
 the original text and blank lines exactly, omitting the visual labels and
-tooltips. A blocked preview may still show authorized task text separately.
+tooltips. **Copy Rules only** keeps the matching instructions in the same
+order and leaves out the task descriptions and briefs. It works in the full
+view and in Path diff. A blocked preview may still show authorized task
+text separately, with both copy actions unavailable.
+
+The full preview is for manual review. Automatic history starts with L1
+for the current task. Choose **How agents load context** to check what L2
+and L3 can list or when to use a known task ID. History reads do not add
+another task's Rules. See [task history](../task-context.md).
 
 On a phone, choosing a task moves focus to the prompt. Tap a label again
 or press Escape to dismiss source details. **Back to tasks** or Escape

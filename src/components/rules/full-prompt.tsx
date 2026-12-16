@@ -34,7 +34,7 @@ function Section({ part, alternate }: {part: PromptSection; alternate: boolean})
 type Props = {task?: TaskContext; project?: RuleProject; report?: RuleResolution; blocked?: boolean};
 
 export function FullPrompt({ task, project, report, blocked = false }: Props) {
-  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'rules' | 'failed'>('idle');
   const [diff, setDiff] = useState(false);
   if (report && (blocked || report.projectId !== project?.id)) return null;
   const text = report ? fullPrompt(report, task) : task?.text;
@@ -43,10 +43,11 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
   const comparable = !!report?.paths?.length && rules.every(p => p.addedByPath !== undefined);
   const changed = comparable && diff;
   const parts = changed ? rules.filter(p => p.addedByPath) : [...rules, ...(task ? taskSections(task) : [])];
-  async function copyText(value: string) {
+  const instructions = task && !blocked ? report?.text : null;
+  async function copyText(value: string, target: 'copied' | 'rules' = 'copied') {
     try {
       await navigator.clipboard.writeText(value);
-      setCopy('copied');
+      setCopy(target);
     } catch { setCopy('failed'); }
   }
   const title = changed ? 'Instructions added by selected paths' :
@@ -64,13 +65,30 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
     </div>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-medium">{title}</h3>
-      {!blocked && text && <button type="button" className={button} onClick={() => void copyText(text)} aria-label={action}>
-        {copy === 'copied' ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
-        <span aria-live="polite">{copy === 'copied' ? 'Copied' : action}</span>
-      </button>}
+      {!blocked && text && <div className="flex flex-wrap gap-2">
+        {instructions && <button type="button" className={button} aria-label="Copy Rules only"
+          onClick={() => void copyText(instructions, 'rules')}>
+          {copy === 'rules' ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
+          <span aria-live="polite">{copy === 'rules' ? 'Rules copied' : 'Copy Rules only'}</span>
+        </button>}
+        <button type="button" className={button} onClick={() => void copyText(text)} aria-label={action}>
+          {copy === 'copied' ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
+          <span aria-live="polite">{copy === 'copied' ? 'Copied' : action}</span>
+        </button>
+      </div>}
     </div>
+    {task && !blocked && <div className="flex items-center gap-1">
+      <p className={note}>The full preview includes parent briefs. Automatic history starts with this task only.</p>
+      <Help name="How agents load context">
+        <p><strong>Rules</strong> follow this branch from root to task. Each child can add and revise its own instructions. Automatic delivery has a separate setting.</p>
+        <p><strong>L1</strong> loads the task description, recent edits and same-task sessions at startup. It refreshes after changes or compaction.</p>
+        <p><strong>L2</strong> lists the parent, immediate siblings and approved shortcuts on demand.</p>
+        <p><strong>L3</strong> lists the same root and shared projects on demand.</p>
+        <p>A task ID opens permitted history across your account. Reading it keeps this task’s Rules in effect.</p>
+      </Help>
+    </div>}
     {copy === 'failed' && <p role="alert" className={note}>Clipboard access failed. {changed ? 'Open the full view to select the complete text.' : 'Select the prompt text below to copy it.'}</p>}
-    {changed && <p className={note}>Compared with No changed files. Copy includes the full text.</p>}
+    {changed && <p className={note}>Compared with No changed files. Copy actions include all matching Rules.</p>}
     {parts.length && text ? <>
       <p className={note}>Hover, focus or tap a section label to inspect its source.{!blocked && !changed && ' Copy includes only the original text.'}</p>
       <pre key={title} aria-label={title} tabIndex={0}
