@@ -108,7 +108,7 @@ type Source = {id:string; task_id:string; title:string; state:string|null; confi
 
 export async function directContextSource(scope: Grant, taskId: string, sessionId: string) {
   const owner = account(scope);
-  if (!taskId || !sessionId) throw inaccessible();
+  if (!taskId || !sessionId || taskId.includes('\0') || sessionId.includes('\0')) throw inaccessible();
   const [source] = await db.execute<Source>(sql`
     SELECT s.id,s.task_id,left(s.title,180) AS title,r.state,r.confirmed_at
     FROM sessions s LEFT JOIN sync_receipts r ON r.session_id=s.id
@@ -129,6 +129,7 @@ type SessionExcerpt = {
 export async function readContextTask(token: string, taskId: string, offset: number) {
   const scope = await resolveContextGrant(token);
   const ownerId = account(scope);
+  if (!taskId || taskId.includes('\0')) throw inaccessible();
   const {task, rows} = await db.transaction(async tx => {
     const [current] = await tx.execute<TaskText & {updated_at:Date}>(sql`
       SELECT t.id,left(t.title,180) AS title,length(t.title)>180 AS title_truncated,

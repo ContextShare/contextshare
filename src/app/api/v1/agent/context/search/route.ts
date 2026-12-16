@@ -29,7 +29,7 @@ export async function GET(request:NextRequest){
     const token=request.headers.get('authorization')?.replace(/^Bearer /,'') || '';
     const scope=await resolveContextGrant(token);
     const q=request.nextUrl.searchParams.get('q')?.trim();
-    if(!q || q.length>500)throw new LifecycleError('INVALID_CONTEXT_QUERY',400);
+    if(!q || q.length>500 || q.includes('\0'))throw new LifecycleError('INVALID_CONTEXT_QUERY',400);
     const indexed = new Set(scope.sources.filter(s=>!conversationOnly(s)).map(s=>s.id));
     const conversations = scope.sources.filter(conversationOnly).map(s=>s.id);
     const [ranked, visible] = await Promise.all([
