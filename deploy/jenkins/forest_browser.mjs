@@ -177,6 +177,19 @@ async function checkGraph(page) {
   await diagram.locator(node(root) + '[data-completed="false"]').waitFor();
   await diagram.locator(node(leaf) + '[data-completed="true"]').waitFor();
   await checkLayout(diagram);
+  for (const name of ['root','bridge']) {
+    const item = inspect(diagram,name);
+    assert.equal(await item.getAttribute('data-marker'),'root');
+    assert.ok((await item.innerText()).includes(title(name)));
+  }
+  for (const name of ['branch','leaf','blocked']) {
+    const item = inspect(diagram,name);
+    assert.equal(await item.getAttribute('data-marker'),'point');
+    assert.equal(await item.getAttribute('aria-expanded'),'false');
+    assert.equal((await item.textContent()).trim(),'');
+    const rect = await item.boundingBox();
+    assert.ok(Math.abs(rect.width-rect.height)<1 && rect.width<32);
+  }
   const color = element => getComputedStyle(element).backgroundColor;
   assert.notEqual(await inspect(diagram, 'leaf').evaluate(color), await inspect(diagram, 'blocked').evaluate(color));
   for (const [a,b] of [[root,branch], [branch,leaf], [root,blocked]]) {
@@ -207,6 +220,37 @@ async function checkGraph(page) {
   await inheritedText.waitFor({state:'attached'});
   assert.notEqual(await inheritedText.getAttribute('d'), await continued.getAttribute('d'));
   await noOverflow(page);
+}
+
+async function checkPreview(page) {
+  const diagram = graph(page);
+  await diagram.scrollIntoViewIfNeeded();
+  const marker = inspect(diagram,'leaf');
+  const hint = diagram.getByRole('tooltip');
+  await marker.hover();
+  await hint.waitFor();
+  assert.equal(await hint.getAttribute('id'),await marker.getAttribute('aria-describedby'));
+  const text = await hint.textContent();
+  for (const term of [title('leaf'),'Completed','Level 2','1 session']) assert.ok(text.includes(term));
+  assert.ok(!text.includes(secret));
+  assert.equal(await details(page).count(),0);
+  const area = await diagram.boundingBox(), popup = await hint.boundingBox();
+  assert.ok(popup.x>=area.x && popup.x+popup.width<=area.x+area.width &&
+    popup.y>=area.y && popup.y+popup.height<=area.y+area.height);
+  await page.keyboard.press('Escape');
+  await hint.waitFor({state:'hidden'});
+  await marker.click();
+  const card = button(diagram,'Collapse '+title('leaf'));
+  await card.waitFor();
+  assert.equal(await card.getAttribute('data-marker'),'expanded');
+  assert.equal(await card.getAttribute('aria-expanded'),'true');
+  assert.ok((await card.innerText()).includes(title('leaf')));
+  await role(details(page),'heading',title('leaf')).waitFor();
+  await card.click();
+  await details(page).waitFor({state:'detached'});
+  await marker.waitFor();
+  assert.equal(await marker.getAttribute('data-marker'),'point');
+  await button(forest(page),'Fit forest').click();
 }
 
 async function checkZoom(page) {
@@ -252,6 +296,14 @@ async function checkDetails(page, name, phone = false) {
   await prompt.waitFor();
   await page.waitForFunction(() => document.querySelector('[data-forest-details]')?.contains(document.activeElement));
   await role(card, 'heading', title(name)).waitFor();
+  const inGraph = await graph(page).count();
+  if (inGraph) {
+    const marker = graph(page).locator(node(key(name)));
+    assert.equal(await marker.getAttribute('aria-expanded'),'true');
+    assert.equal(await marker.getAttribute('data-marker'),name==='root' ? 'root' : 'expanded');
+    assert.ok((await marker.textContent()).includes(title(name)));
+    assert.equal(await graph(page).locator('[data-marker="expanded"]').count(),name==='root' ? 0 : 1);
+  }
   if (name === 'leaf') {
     await button(card, 'Inherited brief · rev 2 · from ' + title('root')).waitFor();
     await button(card, 'Inherited description · from ' + title('branch')).waitFor();
@@ -265,6 +317,7 @@ async function checkDetails(page, name, phone = false) {
   else await close.press('Enter');
   await prompt.waitFor({state: 'hidden'});
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-task-id') === id, key(name));
+  if (inGraph && name!=='root') assert.equal(await inspect(graph(page),name).getAttribute('data-marker'),'point');
 }
 
 async function checkRouting(page) {
@@ -293,7 +346,7 @@ async function checkRouting(page) {
   const diagram = graph(page);
   await diagram.locator(node('a8')).waitFor();
   await button(forest(page),'Fit forest').click();
-  const counts = await diagram.evaluate(element => {
+  const countCollisions = () => diagram.evaluate(element => {
     const boxes = [...element.querySelectorAll('[data-task-id]')].map(n=>n.getBoundingClientRect());
     const lines = [...element.querySelectorAll('path[data-edge]')];
     let overlaps = 0;
@@ -307,7 +360,11 @@ async function checkRouting(page) {
     }
     return {nodes:boxes.length,lines:lines.length,overlaps};
   });
-  assert.deepEqual(counts,{nodes:tasks.length,lines:tasks.length-2+references.length,overlaps:0});
+  const expected = {nodes:tasks.length,lines:tasks.length-2+references.length,overlaps:0};
+  assert.deepEqual(await countCollisions(),expected);
+  await diagram.locator(node('a7')).click();
+  await role(details(page),'heading','a7').waitFor();
+  assert.deepEqual(await countCollisions(),expected);
   await page.unroute(endpoint);
 }
 
@@ -356,6 +413,9 @@ async function checkDense(page) {
   });
   assert.ok((await diagram.locator('[data-task-id]').count()) <= 2);
   const box = await diagram.boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await diagram.getByRole('tooltip').filter({hasText:'tsk_overview_11'}).waitFor();
+  assert.equal(await details(page).count(),0);
   await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
   await role(details(page),'heading','tsk_overview_11').waitFor();
   await canvas.waitFor({state:'detached'});
@@ -380,11 +440,14 @@ async function verify(browser, sql) {
   const panel = forest(page);
   phase = 'graph layout and shared context visibility';
   await checkGraph(page);
+  phase = 'root labels, hover hint and point expansion';
+  await checkPreview(page);
   phase = 'zoom controls';
   await checkZoom(page);
   phase = 'task details and keyboard reopening';
   await inspect(graph(page), 'root').press('ArrowUp');
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-task-id') === id, blocked);
+  await graph(page).getByRole('tooltip').filter({hasText:title('blocked')}).waitFor();
   await page.keyboard.press('Enter');
   await checkDetails(page, 'blocked');
   phase = 'task search keyboard navigation';
@@ -433,7 +496,7 @@ async function verify(browser, sql) {
   await checkRouting(page);
   phase = '483-task overview, tree navigation, center marker, list pagination and focus restoration';
   await checkDense(page);
-  console.log('Verified clear wire paths, 483-task overview, root navigation, marker zoom, list pagination and task focus.');
+  console.log('Verified root labels, expandable points, previews, clear wires, 483-task overview, root navigation, zoom, list pagination and focus.');
   await page.context().close();
 
   phase = '320px forest and project filter';

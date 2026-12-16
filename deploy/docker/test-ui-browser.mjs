@@ -49,7 +49,6 @@ const components = {
 };
 const core = {
   Sessions: '/dashboard', Projects: '/projects', Connections: '/settings#installed-plugins',
-  Source: 'https://github.com/ContextShare/contextshare',
 };
 
 async function navEntry(page, name) {
@@ -169,13 +168,25 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
       check(label + 'phone Menu replaces Components and fits the viewport',
         await menu.getAttribute('aria-expanded') === 'true' && await menu.getAttribute('aria-controls') === 'pcp-nav-menu' &&
         await reachable(mobilePanel) &&
-        await mobilePanel.getByRole('link').count() === 4);
+        await mobilePanel.getByRole('link').count() === Object.keys(core).length);
       if (width === original.width) await shot('menu');
     }
     for (const [name, href] of Object.entries(core)) {
       const entry = await navEntry(page, name);
       check(label + name + ' core destination', await entry.getAttribute('href') === href);
     }
+    const footer = role(page, 'contentinfo', 'Site footer');
+    const source = role(footer, 'link', 'Source code');
+    check(label + 'has one source link in a single-line footer outside the header',
+      await nav.locator('a[href*="github.com"]').count() === 0 && await footer.count() === 1 &&
+      await source.isVisible() && await source.getAttribute('href') === 'https://github.com/ContextShare/contextshare' &&
+      await footer.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1 &&
+          el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight <= 45 &&
+          Array.from(el.querySelectorAll('a')).filter(a => a.offsetWidth).every(a =>
+            Math.abs(a.getBoundingClientRect().top - rect.top) < 7);
+      }));
     check(label + 'core links do not duplicate components', await nav.locator('a[href="/approvals"]').count() === 0 &&
       await nav.locator('#pcp-nav-menu a[href="/rules"]').count() === 0);
     if (small) {

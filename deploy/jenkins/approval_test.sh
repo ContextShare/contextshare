@@ -87,6 +87,7 @@ docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   -e PCP_SEARCH_URL="$PCP_TEST_SEARCH_URL" -e PCP_TEST_SEARCH_INDEX="$SEARCH" \
   -e PCP_BLOB_DIR=/app/blobs -e PCP_BLOB_HOST_DIR="$ROOT/blobs" \
   -e PCP_RULES_DELIVERY="owner-sha256:$(sha reviewer)" \
+  -e PCP_SMTP_ALLOWED_HOSTS=smtp.example.test \
   -e PCP_TASK_ASSET_DIR=/app/task-assets -e PCP_TASK_ASSET_HOST_DIR="$ROOT/task-assets" \
   -e DATABASE_URL -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
   -e PCP_BREAK_GLASS_ADMIN_LOGIN=1 -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 1000 >/dev/null
@@ -113,6 +114,49 @@ admin_fingerprint() {
 before_admin=$(admin_fingerprint before_approval)
 docker exec "$DB" pg_dump -U postgres -Fc -f /tmp/prior.dump before_approval
 docker exec "$DB" pg_restore -U postgres -d pcp_test --exit-on-error /tmp/prior.dump
+# Exercise the last shipped schema too. Use a distinct restored database so
+# the pre-Approval fixture below still tests all intervening migrations.
+echo 'Restoring the 0.4.37 notification schema for a versioned startup check.'
+git archive e74fd1ede1cd6ee52d75caac359ba31ca0962928 VERSION scripts/deploy-init.js scripts/project-version.js drizzle |
+  docker exec -i "$APP" sh -c 'mkdir /app/previous051 && tar -xf - -C /app/previous051'
+docker exec -e BASE_URL -w /app/previous051 "$APP" sh -c 'DATABASE_URL=$BASE_URL node scripts/deploy-init.js' >/dev/null
+docker exec -i "$DB" psql -U postgres -d before_approval -v ON_ERROR_STOP=1 <<'SQL'
+UPDATE app_instance SET version='0.4.37' WHERE id='instance_1';
+INSERT INTO notification_settings(user_id,id,nickname,bark_key,subscriptions)
+  VALUES ('reviewer','previous','Fixture','synthetic-no-destination',ARRAY['task.created']);
+SQL
+docker exec "$DB" createdb -U postgres upgrade_test
+docker exec "$DB" pg_dump -U postgres -Fc -f /tmp/prior051.dump before_approval
+docker exec "$DB" pg_restore -U postgres -d upgrade_test --exit-on-error /tmp/prior051.dump
+upgrade_init() {
+  docker exec -e BASE_URL "$APP" sh -c 'DATABASE_URL=${BASE_URL%/*}/upgrade_test node scripts/deploy-init.js "$@"' sh "$@" >/dev/null
+}
+upgrade_init
+docker exec -i "$DB" psql -U postgres -d upgrade_test -v ON_ERROR_STOP=1 <<'SQL'
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM notification_runtime WHERE id='instance_1' AND version='0.4.37')
+     OR NOT EXISTS (SELECT FROM notification_settings WHERE user_id='reviewer' AND id='previous'
+       AND nickname='Fixture' AND provider='bark' AND enabled AND bark_key='synthetic-no-destination'
+       AND subscriptions=ARRAY['task.created'])
+  THEN RAISE EXCEPTION 'Preflight changed runtime baseline or existing Bark settings'; END IF;
+END $$;
+UPDATE notification_runtime SET version='0.4.36' WHERE id='instance_1';
+INSERT INTO notification_settings(user_id,id,nickname,provider,subscriptions)
+  VALUES ('reviewer','web','Web','web',ARRAY['pcp.upgraded']);
+SQL
+upgrade_init
+upgrade_init --startup
+upgrade_init --startup
+docker exec -i "$DB" psql -U postgres -d upgrade_test -v ON_ERROR_STOP=1 <<'SQL'
+DO $$ BEGIN
+  IF (SELECT count(*) FROM notification_inbox i JOIN app_instance a ON i.object_id=a.version
+      WHERE i.kind='pcp.upgraded' AND i.user_id='reviewer') <> 1
+      OR EXISTS (SELECT FROM notification_deliveries)
+  THEN RAISE EXCEPTION 'Repeated startup did not preserve exactly one opt-in upgrade alert'; END IF;
+END $$;
+SQL
+[[ $(admin_fingerprint upgrade_test) == "$before_admin" ]] || { echo 'Prior administrator credential changed' >&2; exit 1; }
+echo 'Verified 051 restore, Bark preservation and one upgrade reminder across repeated startups.'
 for run in 1 2; do
   echo "Migrating restored fixture (pass $run)"
   docker exec "$APP" node scripts/deploy-init.js >/dev/null
@@ -128,7 +172,7 @@ DO \$\$ BEGIN
                       AND column_name='action' AND is_nullable='YES')
       OR NOT EXISTS (SELECT FROM users WHERE id='reviewer' AND component_preferences='{}'::jsonb)
       OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences', '048_session_stats_timing',
-        '049_session_health', '050_task_assets', '051_conditional_rules')) <> 6
+        '049_session_health', '050_task_assets', '051_conditional_rules','052_notification_providers')) <> 7
   THEN RAISE EXCEPTION 'Component migrations did not preserve the fixture'; END IF;
 END \$\$;
 INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('other','https://id.test','other','Other reviewer');
@@ -184,16 +228,18 @@ run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_U
 run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
   -e PCP_TEST_BLOB_HASH -e PCP_TEST_BLOB_BYTES -e GIT_COMMIT
-for component in rules forest search; do
+for component in rules forest search task_checklist; do
   run_check "deploy/jenkins/${component}_browser.mjs" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
     -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT
 done
+run_check deploy/jenkins/settings_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_DATABASE_URL -e GIT_COMMIT -e PCP_ADMIN_TOKEN
+run_check deploy/jenkins/notifications_browser.mjs -e PCP_TEST_DATABASE_URL -e GIT_COMMIT
 docker exec "$APP" node deploy/jenkins/verify_runtime.js
 [[ $(admin_fingerprint pcp_test) == "$before_admin" ]] || { echo 'Settings credential changed on startup' >&2; exit 1; }
 echo 'Verified Settings credential preservation across restore, migration replay and runtime startup.'
 
-# The legacy manager test needs a throwaway admin token. Only give it to that check.
+# The legacy manager and Settings recovery checks use only this job’s throwaway token.
 run_check deploy/docker/test-session-sync.mjs -e PCP_BASE_URL="$PCP_UI_BASE" -e PCP_ADMIN_TOKEN
 run_check deploy/docker/test-connections-browser.mjs -e PCP_TEST_DATABASE_URL
 

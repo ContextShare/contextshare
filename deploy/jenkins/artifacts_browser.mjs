@@ -240,15 +240,13 @@ async function check(phone) {
   page.setDefaultTimeout(12000);
   page.on('pageerror', () => errors.push('browser exception'));
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1);
+  let storageReads = 0;
+  page.on('request', req => { if (req.url() === api + 'artifacts/storage') storageReads++; });
   await page.goto(host + '/artifacts');
   await role(page,'heading','Artifacts').waitFor();
   await taskFiles(page,phone);
-  const map = role(page,'region','Attachment storage');
-  await map.getByText('Mounted', {exact:true}).waitFor();
-  await map.getByText('Storage map', {exact:true}).click();
-  await map.getByText('Container directory',{exact:true}).waitFor();
-  assert.equal(await map.getByText('Configured host directory').count(),0);
-  assert.ok(await fits(), 'Storage map exceeds viewport');
+  assert.equal(await page.getByText(/Configured host directory|Container directory|Shared filesystem|Storage map/).count(),0);
+  assert.equal(await page.getByRole('region',{name:/^(Task|Attachment) storage$/}).count(),0);
   const folders = role(page,'navigation','Session folders');
   await folders.getByRole('button',{name:/Files for release review/}).click();
   await click(page, 'Next files');
@@ -268,7 +266,9 @@ async function check(phone) {
   await role(pane,'img','pixel-03.png').waitFor();
   await page.waitForFunction(() => document.querySelector('img[alt="pixel-03.png"]')?.naturalWidth===1);
   assert.equal(await role(pane,'link','Open session').getAttribute('href'),'/dashboard?session='+sid);
-  assert.ok((await pane.innerText()).includes(hash.slice(0,2)+'/'+hash));
+  assert.ok((await pane.innerText()).includes(hash));
+  assert.ok(!(await pane.innerText()).includes(hash.slice(0,2)+'/'+hash));
+  assert.equal(storageReads,0);
   assert.ok(await fits(), 'File details exceed viewport');
   const [download] = await Promise.all([page.waitForEvent('download'),role(pane,'link','Download').click()]);
   const stream = await download.createReadStream();
@@ -297,15 +297,20 @@ try {
   await request(taskPath,PCP_OTHER_SESSION,404);
   const folder = await (await request(taskPath,PCP_UI_SESSION,200)).json();
   assert.equal(folder.task.attachment_count,21);
-  assert.equal(folder.storage.container,'/app/task-assets');
-  assert.equal(folder.storage.mounted,true);
-  assert.equal(folder.storage.host,null);
+  assert.deepEqual(folder.storage,{configured:true,mounted:true});
+  await request('artifacts/storage', null, 401);
+  const storage = await (await request('artifacts/storage',PCP_UI_SESSION,200)).json();
+  assert.equal(storage.task.container,'/app/task-assets');
+  assert.equal(storage.attachments.container,'/app/blobs');
+  for (const map of [storage.task, storage.attachments]) {
+    assert.equal(map.host, null);
+    assert.equal(map.capacity_bytes, null);
+    assert.equal(map.mounted,true);
+  }
   assert.ok(!JSON.stringify(folder).includes('Private file context fixture'));
   const scoped = 'artifacts?session=' + sid;
   const listing = await (await request(scoped, PCP_UI_SESSION, 200)).json();
-  assert.equal(listing.storage.container, '/app/blobs');
-  assert.equal(listing.storage.host, null);
-  assert.equal(listing.storage.mounted, true);
+  assert.deepEqual(listing.storage,{configured:true,mounted:true});
   assert.equal(listing.total,21);
   assert.deepEqual(listing.selected_folder,{id:sid,title,count:21});
   assert.equal(listing.files.length,20);

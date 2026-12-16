@@ -19,9 +19,15 @@ const project = 'rules-test-' + suffix, mirror = randomUUID();
 const repository = 'git:example.test/owner/' + project;
 const mirrorText = 'Use the local checkout fixture ' + suffix + '.';
 const mirrorHash = createHash('sha256').update(mirrorText, 'utf8').digest('hex');
+const sharedText = 'Follow the shared standards for ' + suffix + '.';
+const sharedHash = createHash('sha256').update(sharedText, 'utf8').digest('hex');
+const defaultText = 'Keep the checkout offline for ' + suffix + '.';
+const defaultHash = createHash('sha256').update(defaultText, 'utf8').digest('hex');
+const unconditional = [sharedText, mirrorText, defaultText].join('\n\n');
 const projectText = 'Keep <strong>this instruction</strong> literal.';
 const taskText = 'Verify the two synthetic cart entries.';
-const details = 'Keep this literal <strong>text</strong>.\n' + 'Q'.repeat(900) + ' Last line.';
+const details = 'Keep this literal <strong>text</strong>. \u{20000}\n\n3. ' + title('leaf') + ' [' + leaf + ']\nTask description\n' +
+  'Q'.repeat(900) + ' Last line.';
 const errors = [];
 let phase = 'runtime identity';
 
@@ -39,13 +45,21 @@ async function seed(sql) {
   await sql.begin(async tx => {
     await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
       VALUES (${project},${repository},${title('project')},${tx.json([repository.slice(4)])},'reviewer')`;
+    const shared = randomUUID(), defaults = randomUUID();
     await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
-      VALUES (${mirror},'reviewer',${project},${repository},'git','AGENTS.md')`;
-    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${mirrorHash},${mirrorText})`;
+      VALUES (${mirror},'reviewer',${project},${repository},'git','AGENTS.md'),
+        (${shared},'reviewer',${project},${repository},'shared','standards/AGENTS.md'),
+        (${defaults},'reviewer',${project},${repository},'addition',NULL)`;
+    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${mirrorHash},${mirrorText}),
+      ('reviewer',${sharedHash},${sharedText}), ('reviewer',${defaultHash},${defaultText})`;
     const commit = 'a'.repeat(40);
     await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale)
       VALUES ('reviewer',${mirror},1,${title('mirror')},'mirror',${mirrorHash},'[]',
-        ${tx.json({repository,commit,path:'AGENTS.md',parentCommit:commit})},'Isolated source')`;
+        ${tx.json({repository,commit,path:'AGENTS.md',parentCommit:commit})},'Isolated source'),
+        ('reviewer',${shared},1,${title('shared')},'mirror',${sharedHash},'[]',
+          ${tx.json({repository:'git:example.test/common/standards',commit:'b'.repeat(40),path:'AGENTS.md',parentCommit:commit})},
+          'Shared source'),
+        ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default')`;
     await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,description,generated_description) VALUES
       (${root},${title('root')},NULL,'reviewer','Replaced root description',NULL),
       (${branch},${title('branch')},${root},'reviewer','Generated context','Generated context'),
@@ -69,7 +83,7 @@ const prompt = page => page.locator('pre[aria-label="Full PCP task prompt"]');
 
 async function open(browser, phone) {
   const ctx = await browser.newContext(phone
-    ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+    ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }
     : { viewport: { width: 1280, height: 850 } });
   const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
   await ctx.addCookies([
@@ -146,15 +160,70 @@ async function addRule(page, task) {
   return active;
 }
 
+async function help(page, trigger, expected, interaction = 'focus', within) {
+  await trigger.scrollIntoViewIfNeeded();
+  await trigger[interaction]();
+  const tip = page.getByRole('tooltip').filter({hasText: expected[0]});
+  await tip.waitFor();
+  assert.equal(await trigger.getAttribute('aria-describedby'), await tip.getAttribute('id'));
+  const content = await tip.textContent();
+  for (const text of expected) assert.ok(content.includes(text));
+  assert.ok(await tip.evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.left >= 0 && bounds.bottom <= window.innerHeight + 1 &&
+      bounds.right <= window.innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
+  }));
+  if (within) await within(content);
+  if (interaction === 'tap') await trigger.tap();
+  else await page.keyboard.press('Escape');
+  await tip.waitFor({state: 'detached'});
+}
+
+async function checkSources(page, assembled) {
+  phase = 'source-colored sections, hover, focus and original prompt bytes';
+  const view = prompt(page);
+  const parts = view.locator('[data-prompt-section]');
+  const headers = await parts.evaluateAll(nodes => nodes.map(node => {
+    const label = node.querySelector('[data-label]');
+    return {
+      kind: node.dataset.promptSection, color: getComputedStyle(node).backgroundColor,
+      visible: !!label?.dataset.label && label.getBoundingClientRect().height > 0 &&
+        !['none', 'normal', '""'].includes(getComputedStyle(label, '::before').content) &&
+        label.closest('button').getAttribute('aria-label').includes(label.dataset.label),
+    };
+  }));
+  assert.deepEqual(headers.map(h => h.kind), ['shared','git','project','path','addition','context','brief','brief','brief']);
+  assert.equal(new Set(headers.map(h => h.color)).size, headers.length);
+  assert.ok(headers.every(h => h.visible));
+  const source = i => parts.nth(i).getByRole('button');
+  await help(page, source(0), ['Shared Git mirror', 'git:example.test/common/standards', 'b'.repeat(40), 'a'.repeat(40)], 'hover');
+  await page.mouse.move(0, 0);
+  await help(page, source(1), ['Git mirror', 'AGENTS.md', repository, 'a'.repeat(40)]);
+  await help(page, source(2), ['Project addition', title('default'), repository]);
+  await help(page, source(3), ['Matched file · src/view.tsx', 'src/**', 'rev 2']);
+  await help(page, source(4), ['Task addition', title('root'), title('branch'), title('leaf')]);
+  await help(page, source(6), ['Inherited task', 'Published brief · rev 1', root]);
+  await help(page, source(8), ['Selected task', title('root'), title('branch'), leaf], 'focus', async () => {
+    assert.equal(await view.textContent(), assembled);
+    assert.equal(await view.locator('strong').count(), 0);
+  });
+  assert.equal(await view.textContent(), assembled);
+}
+
 async function paths(page, mode) {
-  await role(page, 'combobox', 'Path preview').selectOption(mode);
+  const modeField = role(page, 'combobox', 'Path preview');
+  await modeField.selectOption(mode);
+  assert.ok(await modeField.getAttribute('title'));
+  assert.equal(await modeField.locator('option[title]').count(), 3);
   const apply = button(page, 'Preview selection');
   if (mode === 'files') {
     const files = role(page, 'textbox', 'Changed file paths');
     await files.fill('../not-in-repo');
     assert.ok(await apply.isDisabled());
+    await help(page, button(page, 'About preview selection'), ['without saving any changes', 'Your files stay on your device']);
     await files.fill('src/view.tsx');
   }
+  assert.match(await apply.getAttribute('title'), /without saving/);
   await apply.click();
 }
 
@@ -174,13 +243,17 @@ async function projectRules(page) {
   await history.press('Escape');
   await history.waitFor({state: 'hidden'});
   const active = await addRule(page, false);
-  assert.equal(await resolved(page).textContent(), mirrorText);
+  assert.equal(await resolved(page).textContent(), unconditional);
+  await help(page, button(page, 'About path preview'),
+    ['No changed files', 'Specific files', 'Files unknown', 'docs/setup.md', 'docs/**', 'never reads or uploads'], 'hover');
+  assert.equal(await button(page, 'Path diff').count(), 0);
   await paths(page, 'unknown');
   await instructions(page).getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await resolved(page).count(), 0);
   assert.equal(await button(page, 'Copy project rules').count(), 0);
+  assert.equal(await button(page, 'Path diff').count(), 0);
   await paths(page, 'files');
-  assert.equal(await resolved(page).textContent(), mirrorText + '\n\n' + projectText);
+  assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
   assert.equal(await resolved(page).locator('strong').count(), 0);
   await entry(page, 'cart').getByText(/src\/view.tsx matches/).waitFor();
   return active;
@@ -190,6 +263,7 @@ async function linkedPrompt(page, original) {
   phase = 'private task link and exact root-to-leaf prompt copy';
   await promptFor(page, 'root').click();
   await role(page, 'combobox', 'Project for task').selectOption(project);
+  await help(page, button(page, 'About project selection'), ['linked project', 'requires confirmation']);
   await button(page, 'Link project').click();
   await change(page, button(page, 'Confirm link'));
   await button(page, 'Unlink project').waitFor();
@@ -200,15 +274,31 @@ async function linkedPrompt(page, original) {
   await page.getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await button(page, 'Copy prompt').count(), 0);
   assert.equal(await page.locator('pre[aria-label="Task text without project rules"]').textContent(), original);
+  assert.equal(await page.locator('pre [data-prompt-section="git"]').count(), 0);
   await paths(page, 'files');
-  const assembled = [mirrorText, projectText, taskText, original].join('\n\n');
+  const assembled = [unconditional, projectText, taskText, original].join('\n\n');
   assert.equal(await prompt(page).textContent(), assembled);
+  await checkSources(page, assembled);
   // Compare a synthetic write inside this isolated page. Never use the host clipboard.
   await page.evaluate(expected => {
     Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
       writeText: async text => { if (text !== expected) throw new Error('Prompt mismatch'); },
     }});
   }, assembled);
+  phase = 'path diff tooltips, additions and complete prompt copy';
+  const diff = button(page, 'Path diff');
+  await help(page, diff, ['Compare with No changed files', 'Copy still includes the full text'], 'hover');
+  await diff.click();
+  assert.equal(await diff.getAttribute('aria-pressed'), 'true');
+  const additions = page.locator('pre[aria-label="Instructions added by selected paths"]');
+  assert.equal(await additions.textContent(), projectText);
+  assert.equal(await prompt(page).count(), 0);
+  await help(page, additions.getByRole('button'), ['Matched file · src/view.tsx', 'src/**']);
+  await button(page, 'Copy full prompt').click();
+  await page.getByText('Copied', {exact: true}).waitFor();
+  await help(page, button(page, 'Full prompt'), ['task briefs from parent to child', 'in copy order']);
+  await button(page, 'Full prompt').press('Enter');
+  assert.equal(await prompt(page).textContent(), assembled);
   await button(page, 'Copy prompt').click();
   await page.getByText('Copied', {exact: true}).waitFor();
   const inherited = await expand(page, 'cart');
@@ -239,7 +329,7 @@ async function revisionChecks(page, active) {
   assert.equal(restored.id, active.id);
   assert.equal(restored.revision, 3);
   await row.locator('summary').filter({hasText: 'draft rev 3'}).waitFor();
-  assert.equal(await resolved(page).textContent(), mirrorText + '\n\n' + projectText);
+  assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
   await expand(page, 'cart');
   await button(row, 'Retire').click();
   const retire = role(page, 'dialog', 'Retire rule');
@@ -247,7 +337,11 @@ async function revisionChecks(page, active) {
   const retired = await change(page, button(retire, 'Confirm retirement'));
   assert.equal(retired.revision, 4);
   await row.locator('summary').filter({hasText: 'retired'}).waitFor();
-  assert.equal(await resolved(page).textContent(), mirrorText);
+  assert.equal(await resolved(page).textContent(), unconditional);
+  await button(page, 'Path diff').click();
+  await page.getByText('These paths add no instructions.', {exact: true}).waitFor();
+  await button(page, 'All rules').click();
+  assert.equal(await resolved(page).textContent(), unconditional);
 
   phase = 'concurrent revision from a second personal session';
   await expand(page, 'cart');
@@ -308,6 +402,7 @@ async function verify(browser, sql) {
   assert.ok(tree.tasks.every(t => Object.keys(t).sort().join() === 'completed,id,parentId,title'));
   assert.ok(!JSON.stringify(tree).includes(foreign));
   const result = await read(owner, leaf);
+  assert.ok(result.sources.every(s => Number.isSafeInteger(s.length) && s.length > 0));
   assert.deepEqual(result.sources.map(s => s.kind), ['published', 'generated', 'description']);
   assert.deepEqual(result.sources.map(s => s.id), [root, branch, leaf]);
   assert.ok(result.text.includes(goal) && result.text.includes(details));
@@ -316,6 +411,7 @@ async function verify(browser, sql) {
 
   phase = 'desktop selection and keyboard navigation';
   const page = await open(browser, false);
+  await help(page, button(page, 'About Rules views'), ['Project library', 'Task prompts']);
   const active = await projectRules(page);
   await button(page, 'Task prompts').press('Enter');
   await button(page, 'View prompt for ' + title('sibling') + ' 43').waitFor();
@@ -367,6 +463,7 @@ async function verify(browser, sql) {
   const phone = await open(browser, true);
   await phone.setViewportSize({width: 320, height: 680});
   await role(phone, 'region', 'Your projects').getByRole('button').filter({hasText: title('project')}).tap();
+  await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
   await expand(phone, 'mirror');
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   await button(instructions(phone), 'New project rule').tap();
@@ -377,6 +474,15 @@ async function verify(browser, sql) {
   await button(phone, 'Task prompts').tap();
   await promptFor(phone, 'leaf').tap();
   await prompt(phone).waitFor();
+  assert.equal(await prompt(phone).textContent(), restricted.text);
+  phase = 'dark phone source details within policy and viewport';
+  assert.ok(await phone.evaluate(() => document.documentElement.classList.contains('dark')));
+  const briefs = prompt(phone).locator('[data-prompt-section="brief"]');
+  assert.equal(await briefs.count(), 2);
+  await help(phone, briefs.first().getByRole('button'), ['Inherited task', branch, 'Generated summary'], 'tap',
+    async text => { assert.ok(!text.includes(root) && !text.includes(title('root'))); });
+  await help(phone, briefs.last().getByRole('button'), [title('branch'), title('leaf'), leaf], 'tap',
+    async text => { assert.ok(!text.includes(root) && !text.includes(title('root'))); });
   assert.equal(await prompt(phone).textContent(), restricted.text);
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   await button(phone, 'Close prompt').tap();
@@ -404,7 +510,7 @@ async function main() {
     try {
       await browser?.close();
       await sql`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
-      await sql`DELETE FROM rule_bodies b WHERE owner_id='reviewer' AND digest=${mirrorHash}
+      await sql`DELETE FROM rule_bodies b WHERE owner_id='reviewer' AND digest IN (${mirrorHash},${sharedHash},${defaultHash})
         AND NOT EXISTS (SELECT 1 FROM rule_revisions r WHERE r.owner_id=b.owner_id AND r.digest=b.digest)`;
       await sql`DELETE FROM tasks WHERE id IN (${root}, ${foreign})`;
     } finally { await sql.end({ timeout: 3 }); }

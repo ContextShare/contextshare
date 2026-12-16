@@ -95,7 +95,7 @@ async function checkIndexOperations() {
     stage = 'admin index operations on mobile';
     const page = await newPage(true, session, proof);
     await page.bringToFront();
-    await page.goto(host + '/search');
+    await page.goto(host + '/settings#search');
     const panel = role(page, 'region', 'Index operations');
     await panel.getByText('Green', {exact: true}).waitFor();
     for (const text of ['1 / 1', 'Index storage', 'Deleted documents', 'Shard queries', 'Indexing operations']) {
@@ -183,7 +183,7 @@ try {
   await apiRead('search/quick', 503, {q: word});
   browser = await chromium.launch({headless: true, args: ['--no-sandbox']});
   const page = await newPage();
-  await page.goto(host + '/search');
+  await page.goto(host + '/settings#search');
   const report = role(page, 'region', 'OpenSearch');
   await report.getByText('Unavailable', {exact: true}).waitFor();
   const offline = await newPage(true);
@@ -227,11 +227,20 @@ try {
   await report.getByText('Indexed messages', {exact: true}).waitFor();
   assert.equal(await report.getByRole('link').count(), 0);
   assert.equal(await role(report, 'region', 'Index operations').count(), 0);
+  stage = 'search queries without index diagnostics';
+  let reports = 0;
+  const countReports = req => { if (req.url() === api('search/status')) reports++; };
+  page.on('request', countReports);
+  await role(page, 'link', 'Open Search').click();
+  await page.waitForURL(host + '/search');
   const search = role(page, 'combobox', 'Search PCP');
   await search.fill(word);
   await search.press('Enter');
   await role(page, 'link', title).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('q'), word);
+  assert.equal(await report.count(), 0);
+  assert.equal(reports, 0);
+  page.off('request', countReports);
 
   stage = 'isolated index administrator';
   await checkIndexOperations();
@@ -261,6 +270,9 @@ try {
   await checkFind(page, false);
   await page.goto(host + '/search');
   await page.getByText('Search is off.', {exact: false}).waitFor();
+  assert.equal(await report.count(), 0);
+  await role(page, 'link', 'Search settings').click();
+  await role(page, 'heading', 'Search settings').waitFor();
   assert.equal(await report.count(), 0);
   assert.equal(reads, 0);
   assert.deepEqual(errors, []);

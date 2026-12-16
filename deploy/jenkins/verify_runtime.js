@@ -11,11 +11,13 @@ async function runtimeDatabaseReady(sql, version) {
         WHERE version='048_session_stats_timing' AND checksum='session_stats_timing_v1')
       AND (SELECT count(*) FROM public.schema_migrations WHERE (version,checksum) IN (
         ('049_session_health','session_health_v1'),('050_task_assets','task_assets_v1'),
-        ('051_conditional_rules','conditional_rules_v1'))) = 3
+        ('051_conditional_rules','conditional_rules_v1'),('052_notification_providers','notification_providers_v1'))) = 4
       AND NOT EXISTS (
         SELECT FROM (VALUES ('session_outcomes','evidence_hash'), ('session_health_revisions','generation'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
-          ('rule_revisions','paths'),('rule_task_projects','project_id'),('rule_deliveries','manifest')
+          ('rule_revisions','paths'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
+          ('notification_settings','provider'),('notification_settings','enabled'),('notification_inbox','event_id'),
+          ('notification_smtp_rate','last_test_at'),('notification_history','provider'),('notification_runtime','version')
         ) required(rel,col)
         WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
           WHERE a.attrelid=to_regclass('public.' || required.rel) AND a.attname=required.col
@@ -49,11 +51,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential and migrations 048 through 051.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential and migrations 048 through 052.');
 }
 
 module.exports = { runtimeDatabaseReady };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential and migrations 048 through 051.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential and migrations 048 through 052.');
   process.exitCode = 1;
 });
