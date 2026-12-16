@@ -981,3 +981,10 @@ the owner inbox at `/api/v1/approvals`, its signed-in latest message view at
 `/api/v1/approvals/:id/context` and the bound writer endpoint at
 `/api/v1/plugin/approvals`. A browser login and the original active writer
 have distinct roles.
+
+## Component data and owner changes
+
+See the [component API reference](protocol-components.md) for the
+private project and task rule library, path previews, publication,
+task files and session outcome checks. Git mirrors remain separate
+from published additions.

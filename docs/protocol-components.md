@@ -186,3 +186,41 @@ contains `{lane, count, timed, duration_ms}` for each observed activity.
 `timed` counts events with a placed interval. Each lane's duration sums its
 per-session interval unions. Concurrent lanes can overlap, so their totals
 cannot be added to obtain elapsed time.
+
+## Private conditional rules
+
+The library at `/api/v1/rules/library` requires the current personal
+OIDC session, enabled component, group membership and a matching owner.
+Every POST and PUT also requires the session CSRF header. Responses are
+private and uncached. Unowned project metadata is admin-only. Even an
+administrator cannot read another owner's rule bodies.
+
+- GET with optional `task_id` lists available repositories and applicable
+  bindings. Add `project_id` and `rule_id` for the newest 64 revisions.
+- POST takes `projectId`, nullable `taskId` and `paths`. An empty array
+  previews unconditional rules. Null leaves conditional rules unresolved.
+  Supply up to 256 concrete files to preview matches. The response contains
+  the text, byte count, revision and match details, digest and any issues.
+- PUT supports `bind` and `unbind` for private task links, `save` for
+  drafts, and `publish` or `retire` for reviewed decisions. Send the
+  last revision and a rationale. New drafts start with a null ID and base
+  revision zero. A stale change returns 409. A draft can contain 64 KiB of
+  UTF-8 text and up to 16 exact or recursive directory conditions.
+
+When `PCP_RULES_DELIVERY=true`, an active context grant can resolve
+published additions on its authorized project. Repeat `path` on the
+context manifest GET for conditional matches. The server rechecks current
+task ownership, project identity, sharing scope and component preferences.
+The digest and ordered references are recorded without prompt bodies.
+
+## Private task files and session health
+
+[Task files](components/artifacts.md) use `GET /api/v1/artifacts/tasks`
+for paged folders and GET or POST on `/api/v1/artifacts/tasks/:task` for
+listing or creation. GET or PATCH a file by ID under the task. Saves use
+a version check. The attachment download route rechecks the private
+session and task ownership. No device file API is exposed.
+
+[Session outcomes](session-health.md) use GET and PUT on
+`/api/v1/sessions/:id/health`, with a revision required for owner changes.
+The read-only batch route `/api/v1/sessions/health` accepts up to 50 IDs.

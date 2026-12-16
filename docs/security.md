@@ -265,3 +265,16 @@ project, device binding and current session visibility before returning one
 recorded message. This read also works for a visible closed question. It
 cannot read an archived, locked, group or reassigned session. It issues no
 agent grant and never copies the message into a notification or decision.
+
+## Private project instructions and task files
+
+The Rules library rechecks personal sign-in, CSRF, group, preferences,
+project identity, task ancestry and ownership. Every draft and publication
+has a separate revision. Git mirrors never execute or enter automatic
+delivery. Path filters cannot authorize a reader. Import only reviewed,
+secret-free Markdown and preserve the original Git checkout.
+
+The [Artifacts](components/artifacts.md) editor accepts small private text
+files on a dedicated bind. Git stays the main repository. Device access,
+arbitrary host paths and edits to existing attachment blobs are unavailable.
+Session health suggestions carry no authority to close a task.

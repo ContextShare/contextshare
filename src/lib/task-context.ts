@@ -7,6 +7,7 @@ import { resumePreview } from './session-continuation';
 import { LifecycleError } from './session-writer-lock';
 import { createId } from './auth';
 import { pluginConfigSchema } from './plugin-contract';
+import { deliveredRules } from './rules/delivery';
 export const contextHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ContextPolicy = {task_id:string;owner_user_id:string;instance_ids:string[];enabled:boolean;revision:number;launch_key:string|null};
 
@@ -63,7 +64,7 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   const resume=sources.find(s=>s.id===link?.source_id && s.task_id===link?.parent_id);
   if(!shared && !resume) return null;
   const scopeHash=contextHash(JSON.stringify([policy?.task_id,policy?.revision,resume?.id,home.taskId,related.map(t=>[t.id,t.parentId]).sort(),sources.map(s=>[s.id,s.task_id])]));
-  return {home,policy,resume,ancestors,siblings,sources,scopeHash,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
+  return {home,policy,resume,ancestors,siblings,sources,scopeHash,ruleReader:shared ? instance.ownerUserId : null,expiresAt:new Date(Math.min(instance.credentialExpiresAt!.getTime(),Date.now()+600000))};
 }
 export async function mintContextGrant(instance: Connection, homeId: string, run: string) {
   const scope=await contextScope(instance,homeId,run);
@@ -86,7 +87,7 @@ export async function resolveContextGrant(token: string) {
   if(!scope || scope.scopeHash!==grant.scope_hash) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
   return {...scope,instance,run:grant.run_id};
 }
-export async function contextManifest(scope: NonNullable<Awaited<ReturnType<typeof contextScope>>>, offset=0) {
+export async function contextManifest(scope: NonNullable<Awaited<ReturnType<typeof contextScope>>>, offset=0, paths: string[] | null=null) {
   const ids=scope.ancestors.map(t=>t.id);
   const list=sql`(${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`;
   const briefs=await db.execute<{task_id:string;id:string;generated:boolean}>(sql`SELECT DISTINCT ON (task_id) task_id,r.id::text,generated FROM task_context_revisions r WHERE task_id IN ${list} ORDER BY task_id,r.id DESC`);
@@ -102,13 +103,21 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
     const publication=p && {...p.body,revision:p.revision,sources:p.refs.filter(ref=>scope.sources.some(s=>s.id===ref.session_id))};
     return {task_id:t.id,revision:b?.id ?? null,title:t.title,description:t.description,generated:b?.generated ?? false,publication};
   });
-  const revision=contextHash(JSON.stringify(ordered));
+  const rules=await deliveredRules(scope.home,scope.ruleReader,ordered.map(b=>b.task_id),paths);
+  // Existing Codex readers render brief fields and cap the total hook bytes.
+  // Keep conditional notices visible and preserve the full read on demand.
+  const effective=rules ? ordered.map((brief,index)=>index===ordered.length-1 ? {
+    ...brief, owner_rules:rules.status==='ready' ? rules.text : rules.status==='paths_required'
+      ? 'Conditional rules need a fresh manifest with the affected repository paths before work proceeds.'
+      : 'Rules are unavailable. Check the Rules preview before affected work proceeds.',
+  } : brief) : ordered;
+  const revision=contextHash(JSON.stringify(rules ? [effective,rules.digest] : effective));
   const sources=scope.sources.slice(offset,offset+50).map(s=>({...s,summary:s.summary?.slice(0,1000),history_url:`/api/v1/agent/context/sources/${encodeURIComponent(s.id)}/messages`}));
   await db.insert(events).values({id:createId('evt'),sessionId:scope.home.id,action:'context.delivered',actor:'context-reader',detailsJson:{revision,source_ids:sources.map(s=>s.id)}});
   const source=scope.resume;
   const preview=source && await resumePreview(source.id,scope.home.ownerUserId!,source.task_id);
   if(source && !preview) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
-  return {home_session_id:scope.home.id,task_id:scope.home.taskId,revision,briefs:ordered,
+  return {home_session_id:scope.home.id,task_id:scope.home.taskId,revision,briefs:effective,...(rules ? {rules}:{}),
     continuation:source && {source_id:source.id,parent_id:source.task_id,title:source.title,summary:source.summary?.slice(0,900),...preview},
     siblings:scope.siblings.slice(offset,offset+50).map(t=>({id:t.id,title:t.title.slice(0,200),completed:t.completed})),sources,
     next_offset:Math.max(scope.sources.length,scope.siblings.length)>offset+50 ? offset+50 : null,
