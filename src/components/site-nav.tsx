@@ -7,7 +7,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { ChevronDown, Code2, FolderGit2, KeyRound, LayoutGrid, Menu, MessageSquare, X } from 'lucide-react';
 import { refreshComponentSettings, useComponentEnabled } from '@/lib/use-component-settings';
 import { ComponentNavigation, componentIsActive } from './component-navigation';
-import { SessionSearch } from './session-search';
+import { PageFind } from './page-find';
 import { AccountMenu } from './account-menu';
 import { ThemeToggle } from './theme-toggle';
 import { csrfCookie, fetchSignedInUser, signOut, SignedInUser } from '@/lib/client-auth';
@@ -145,7 +145,8 @@ export function SiteNav() {
         {user && <NavDisclosure key={pathname} components active={componentIsActive(pathname, personal)}>
           <ComponentNavigation pathname={pathname} personal={personal} />
         </NavDisclosure>}
-        {user && searchEnabled && pathname !== '/search' && <div className="min-w-0 flex-1 md:max-w-sm"><SessionSearch compact /></div>}
+        {user && (pathname !== '/search' || !searchEnabled) &&
+          <PageFind key={pathname + ':' + user.user_id} indexed={searchEnabled} />}
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           <CoreLinks pathname={pathname} signedIn={!!user} />
           <div className={user ? 'hidden sm:block' : ''}><ThemeToggle /></div>

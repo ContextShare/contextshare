@@ -1,5 +1,63 @@
 # Scoped search (web UI only)
 
+## Find on the current page
+
+Type in the signed-in navigation bar to highlight visible page text.
+Enter or the down arrow advances to the next match. Shift+Enter or the
+up arrow goes back. Use the arrow buttons on touchscreens. Escape closes
+find and clears the highlights. Matching ignores case, treats punctuation
+literally and skips form values, hidden content and the navigation bar.
+The scan stops at 2,000 matches or two million characters. A limited scan
+is marked in the count. Older browsers can show just the current selection.
+
+When Search is enabled, the same term also goes to PCP for a separate
+**OpenSearch sessions** list after a short pause. Selecting a result opens
+its session. **Search all** opens the full workspace. With Search disabled,
+find stays on the device. Enabling Search does not send a term typed while
+it was off. Index failures leave local matches usable.
+
+## Search dashboard
+
+Open **Components → Search** to see index coverage and run a query. This
+page uses the full query box in place of the usual header field. **Refresh**
+checks the index again. **Responding** means a scoped index query returned
+complete counts. It does not test model inference or cluster-wide health.
+
+- Indexed sessions compares current visible session IDs with index documents.
+- Indexed messages counts stored message ordinals against recorded messages.
+  Edits and deletions can take time to reconcile, so counts may differ.
+- Embeddings ready counts indexed sessions marked ready for vector lookup.
+
+The dashboard and navigation preview sample at most the 5,000 newest
+visible sessions by creation time. They label a limited sample. Full
+searches keep their existing scope. Members see owned and linked sessions.
+Administrators have the same visibility as in the session viewer. The
+browser receives no cluster address, node information, vectors or raw
+OpenSearch responses. The backend uses the configured session index only.
+
+Administrators may set `PCP_SEARCH_DASHBOARDS_URL` to an HTTPS URL with no
+embedded credentials, query string or fragment. Only a signed-in Casdoor
+administrator sees this optional **OpenSearch Dashboards** link. There is
+no default link. The destination needs its own authentication and access
+controls. PCP sends no credentials and does not provision this service.
+
+## Web API
+
+All four endpoints use browser authentication and private, non-cacheable
+responses. POST requests require the normal CSRF proof for cookie sessions.
+Account and server Search switches apply to all four endpoints. Requests
+made while disabled return HTTP 503 with `SEARCH_DISABLED`.
+
+`GET /api/v1/search/status` accepts no parameters. It returns `state`
+(`available`, `unconfigured` or `unavailable`), `checked_at`, `limited`,
+`visible` session and message counts, and `indexed` counts for `sessions`,
+`messages` and `ready`. Missing, partial or timed-out index counters give
+`indexed: null`. Only eligible administrators can receive `dashboards_url`.
+
+`POST /api/v1/search/quick` accepts only a `q` string of 1–500 characters.
+It returns `limited` and up to five `{id, title}` results. These are plain
+keyword matches. PostgreSQL rechecks access and supplies current titles.
+
 `POST /api/v1/search` accepts `q` (1–500 characters), optional `scope`
 (`all`, `projects`, `tasks`, `sessions`), and `mode` (`keyword`, `hybrid`).
 An existing request with only `q` still searches sessions in hybrid mode.

@@ -6,6 +6,7 @@ import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 import { keywordPattern, scopeLabels, searchScopes, type SearchHit, type SearchMode, type SearchResults, type SearchScope } from '@/lib/search-options';
 import { searchUrl, SessionSearch } from './session-search';
+import { SearchIndexStatus } from './search-status';
 import { parseSearch, type SearchQuery } from '@/lib/search-query';
 
 function Highlight({ text, pattern }: { text: string; pattern: RegExp }) {
@@ -37,6 +38,13 @@ export function SearchWorkspace(props: SearchProps) {
   const { settings, failed } = useComponentSettingsState();
   const search = settings?.components.find(item => item.id === 'contextsearch');
   const [anonymous, setAnonymous] = useState(false);
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const check = () => setVisible(!document.hidden);
+    check();
+    document.addEventListener('visibilitychange', check);
+    return () => document.removeEventListener('visibilitychange', check);
+  }, []);
   useEffect(() => {
     if (settings || failed) return;
     const auth = uiAuthHeaders();
@@ -45,7 +53,7 @@ export function SearchWorkspace(props: SearchProps) {
 
   // Unmount the entire form and result set on revocation. This also cancels
   // pending suggestions and prevents a prior search reappearing on re-enable.
-  if (enabled) return <ActiveSearch {...props} />;
+  if (enabled) return <ActiveSearch {...props} visible={visible} />;
   return <div className="space-y-4 px-4 py-8 sm:px-6">
     <h1 className="text-2xl font-semibold">Search PCP</h1>
     {failed ? <p role="alert">Search is unavailable.{' '}
@@ -58,7 +66,7 @@ export function SearchWorkspace(props: SearchProps) {
   </div>;
 }
 
-function ActiveSearch({ q, scope, mode }: SearchProps) {
+function ActiveSearch({ q, scope, mode, visible }: SearchProps & {visible: boolean}) {
   const [data, setData] = useState<SearchResults | null>(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -69,6 +77,7 @@ function ActiveSearch({ q, scope, mode }: SearchProps) {
   }
   const valid = !!parsed;
   useEffect(() => {
+    if (!visible) { setData(null); setError(''); return; }
     if (!valid) return;
     const controller = new AbortController();
     async function load() {
@@ -76,6 +85,7 @@ function ActiveSearch({ q, scope, mode }: SearchProps) {
         const response = await fetch('/api/v1/search', { method: 'POST', cache: 'no-store', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify({ q, scope, mode }) });
         const body = await response.json();
+        if (body.code === 'SEARCH_DISABLED' || [401,403].includes(response.status)) refreshComponentSettings();
         // A scoped 503 still contains usable sibling counts and retry details.
         if (!response.ok && !(response.status === 503 && body.counts)) throw new Error(body.error || 'Unable to load search results.');
         if (!controller.signal.aborted) setData(body);
@@ -85,13 +95,14 @@ function ActiveSearch({ q, scope, mode }: SearchProps) {
     }
     void load();
     return () => controller.abort();
-  }, [q, scope, mode, valid, retry]);
+  }, [q, scope, mode, valid, retry, visible]);
   const alert = error || Object.values(data?.categoryErrors ?? {}).join(' ');
   const pattern = (indexedWords = false) => new RegExp(`(${parsed?.text ? keywordPattern(parsed.text, indexedWords) : '(?!)'})`, 'iu');
   const linkClass = (active: boolean) => `block rounded-md px-3 py-2 text-sm ${active ? 'bg-sky-100 font-semibold text-sky-900 dark:bg-sky-950 dark:text-sky-200' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`;
-  return <div className="space-y-5 px-4 py-8 sm:px-6">
+  return <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
     <h1 className="text-2xl font-semibold">Search PCP</h1>
     <SessionSearch query={q} scope={scope} mode={mode} showFilters />
+    {visible && <SearchIndexStatus compact={valid} />}
     {!!parsed?.filters.length && <div aria-label="Active filters" className="flex flex-wrap gap-2">
       {parsed.filters.map(({ start, end }) => {
         const label = q.slice(start, end);
