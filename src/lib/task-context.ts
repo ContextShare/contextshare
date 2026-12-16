@@ -83,7 +83,8 @@ export async function contextScope(instance: Connection, homeId: string, run: st
     SELECT c.source_id,c.parent_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
     WHERE c.destination_id=${homeId} AND c.owner_user_id=${instance.ownerUserId}
       AND c.parent_id IN (${lineage[0].id},${lineage[1]?.id ?? null})
-      AND s.task_id=c.parent_id AND s.owner_user_id=c.owner_user_id AND NOT s.archived AND s.class<>'group'`) : [];
+      AND s.task_id=c.parent_id AND s.owner_user_id=c.owner_user_id AND NOT s.archived AND s.class<>'group'
+      AND s.mode<>'locked'`) : [];
   if(!shared && !link) return null;
   const task = lineage[0];
   const sharedPath = shared ? lineage.slice(0, boundary < 0 ? lineage.length : boundary + 1) : [];
@@ -121,7 +122,8 @@ export async function contextScope(instance: Connection, homeId: string, run: st
     updated_at:sessions.updatedAt,
     state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt}).from(sessions).leftJoin(syncReceipts,and(metadata,eq(syncReceipts.sessionId,sessions.id)))
     .where(and(sql`${sessions.taskId} IN (SELECT jsonb_array_elements_text(${JSON.stringify([...taskIds])}::text::jsonb))`,
-      eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),ne(sessions.sessionClass,'group'))).orderBy(sessions.id);
+      eq(sessions.ownerUserId,instance.ownerUserId),eq(sessions.archived,false),
+      ne(sessions.sessionClass,'group'),ne(sessions.mode,'locked'))).orderBy(sessions.id);
   const sources = candidates.flatMap(s => {
     const relation: Relation | undefined = link && s.id === link.source_id && s.task_id === link.parent_id
       ? 'continuation' : s.task_id ? readable.get(s.task_id) : undefined;
@@ -188,24 +190,32 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
   }
   const ids=scope.ancestors.map(t=>t.id);
   const list=sql`(${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`;
-  const briefs=await db.execute<{task_id:string;id:string|null;generated:boolean;description:string|null}>(sql`
-    SELECT t.id AS task_id,r.id::text,r.generated,t.description FROM tasks t
+  const briefs=await db.execute<{task_id:string;id:string|null;generated:boolean;description:string|null;paired:boolean;auto_title:boolean;title:string}>(sql`
+    SELECT t.id AS task_id,r.id::text,r.generated,t.description,t.title,
+      coalesce(t.external_key=${scope.home.externalKey},false) AS paired,
+      coalesce(t.title=t.generated_title,false) AS auto_title FROM tasks t
     LEFT JOIN LATERAL (SELECT id,generated FROM task_context_revisions
       WHERE task_id=t.id ORDER BY id DESC LIMIT 1) r ON true
     WHERE t.id IN ${list} AND t.owner_user_id=${scope.home.ownerUserId}`);
   const published=await db.execute<{task_id:string;revision:number;body:object;refs:{session_id:string;message_id:string;ordinal:number}[]}>(sql`
     SELECT DISTINCT ON (b.task_id) b.task_id,b.revision,b.body-'sources' AS body,
-      (SELECT coalesce(jsonb_agg(jsonb_build_object('message_id',m.id,'ordinal',m.ordinal,'session_id',s.id)),'[]')
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('message_id',m.id,'ordinal',m.ordinal,'session_id',s.id) ORDER BY s.id,m.ordinal,m.id),'[]')
        FROM messages m JOIN sessions s ON s.id=m.session_id WHERE s.task_id=b.task_id AND b.body->'sources' ? m.id
-       AND s.owner_user_id=b.publisher AND NOT s.archived AND s.class<>'group') AS refs
+       AND s.owner_user_id=b.publisher AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked') AS refs
     FROM task_published_briefs b WHERE b.task_id IN ${list} AND b.publisher=${scope.home.ownerUserId}
     ORDER BY b.task_id,b.revision DESC`);
   const ordered=[...scope.ancestors].reverse().map(t=>{
     const b=briefs.find(b=>b.task_id===t.id), p=published.find(p=>p.task_id===t.id);
     const publication=p && {...p.body,revision:p.revision,sources:p.refs.filter(ref=>scope.sources.some(s=>s.id===ref.session_id))};
-    return {task_id:t.id,revision:b?.id ?? null,title:t.title,description:b?.description ?? null,generated:b?.generated ?? false,publication};
+    return {task_id:t.id,revision:b?.id ?? null,title:b?.title ?? t.title,description:b?.description ?? null,generated:b?.generated ?? false,publication};
   });
-  const revision=contextHash(JSON.stringify(ordered));
+  // Automatic title and summary writes from this exact task/session pair
+  // echo the writer's own request. Keep the latest values in explicit reads,
+  // but do not let those writes reinsert the entire prompt on every turn.
+  const own = level==='L1' && briefs[0]?.paired;
+  const revision=contextHash(JSON.stringify(own ? ordered.map(b=>[
+    b.task_id, briefs[0].auto_title ? null : b.title, b.generated ? null : b.description, b.publication,
+  ]) : ordered));
   const limit=level==='L1' ? 12 : 50;
   const sources=scope.sources.slice(offset,offset+limit).map(({created:_,...s})=>({...s,
     title:level==='L1' ? s.title.slice(0,180) : s.title,

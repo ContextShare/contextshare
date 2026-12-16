@@ -24,6 +24,16 @@ export async function taskChanges(scope: Scope) {
       AND v.after_snapshot_json->>'owner_user_id'=t.owner_user_id
       AND (v.before_snapshot_json->>'title',v.before_snapshot_json->>'description')
         IS DISTINCT FROM (v.after_snapshot_json->>'title',v.after_snapshot_json->>'description')
+      -- The writer already has the current request. Keep the three latest
+      -- independent edits in L1. The complete version list remains on demand.
+      AND NOT COALESCE((
+        v.action='task.updated' AND v.actor=${'plugin:'+scope.instance.id}
+        AND v.after_snapshot_json->>'external_key'=${scope.home.externalKey}
+        AND (NOT (v.changed_fields_json ? 'title') OR
+          v.after_snapshot_json->>'title'=v.after_snapshot_json->>'generated_title')
+        AND (NOT (v.changed_fields_json ? 'description') OR
+          v.after_snapshot_json->>'description'=v.after_snapshot_json->>'generated_description')
+      ),false)
     ORDER BY v.created_at DESC,v.id DESC LIMIT 3`);
   return Array.from(rows);
 }
@@ -40,7 +50,7 @@ export async function levelOne(
   // never cause a transcript to be reinjected on every prompt.
   const revision = contextHash(JSON.stringify([
     home.id, home.taskId, run, scope.instance.id, manifest.revision, offset, changes.map(row => row.id),
-    manifest.next_offset, scope.sources.filter(s => s.task_id===home.taskId).length,
+    manifest.next_offset,
     manifest.sources.map(s => s.id===home.id ? [s.id] : [s.id, s.title, s.summary]),
     continuation?.source_id, continuation?.parent_id,
     continuation && continuation.parent_id===home.taskId ? [continuation.revision, continuation.state] : null,

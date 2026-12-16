@@ -210,6 +210,49 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(await read(token,selected,receipts(next))).toMatchObject({unchanged:true,sources:[]});
   });
 
+  it('suppresses the active writer’s generated task rewrites while retaining explicit history, owner edits and publications', async () => {
+    const {db} = await import('../src/lib/db');
+    const {updateLifecycleMetadata} = await import('../src/lib/session-lifecycle');
+    const key = 'device-one:codex:'+randomUUID();
+    await sql`UPDATE sessions SET task_id=NULL WHERE task_id='leaf' AND id<>'s-leaf'`;
+    await sql`UPDATE sessions SET external_key=${key},generated_title=title,
+      generated_summary=context_summary WHERE id='s-leaf'`;
+    await sql`UPDATE tasks SET external_key=${key},generated_title=title,
+      description='First request',generated_description='First request' WHERE id='leaf'`;
+    const write=(n:number)=>db.transaction(tx=>updateLifecycleMetadata(tx,'s-leaf',
+      {title:'Automatic heading '+n,summary:'Latest request '+n},'plugin:reader'));
+    const token=await grant();
+    const initial=await read(token);
+    expect(initial.briefs[0].description).toBe('First request');
+    for (let n=1;n<=4;n++) {
+      await write(n);
+      expect(await read(token,selected,receipts(initial))).toMatchObject({
+        unchanged:true,rules_unchanged:true,history:[],sources:[],briefs:[],
+      });
+    }
+    const explicit=await read(token);
+    expect(explicit.briefs[0]).toMatchObject({description:'Latest request 4',generated:true});
+    expect(explicit.history).toEqual(initial.history);
+    expect(explicit.revision).toEqual(initial.revision);
+    const [versions]=await sql`SELECT count(*)::int AS n FROM task_versions
+      WHERE task_id='leaf' AND actor='plugin:reader' AND action='task.updated'`;
+    expect(versions.n).toBe(4);
+    await sql`INSERT INTO task_published_briefs(task_id,publisher,revision,body)
+      VALUES ('leaf','owner',1,'{"goal":"Published result"}')`;
+    const published=await read(token,selected,receipts(initial));
+    expect(published.unchanged).toBe(false);
+    expect(published.briefs[0].publication.goal).toBe('Published result');
+    await write(5);
+    expect((await read(token,selected,receipts(published))).unchanged).toBe(true);
+    await sql`UPDATE tasks SET description='A specific owner goal' WHERE id='leaf'`;
+    const edited=await read(token,selected,receipts(published));
+    expect(edited.unchanged).toBe(false);
+    expect(edited.briefs[0].description).toBe('A specific owner goal');
+    await write(6);
+    expect((await read(token,selected,receipts(edited))).unchanged).toBe(true);
+    expect((await read(token)).briefs[0].description).toBe('A specific owner goal');
+  });
+
   it('measures refresh traffic without counting the same-task continuation as repeated history', async () => {
     await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
       VALUES ('s-leaf','before','leaf','owner','win32')`;
