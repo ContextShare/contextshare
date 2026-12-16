@@ -4,7 +4,7 @@ import { card, clampCamera, fit, makeModel, markerSize, pitch, point, projectsOf
 import { hitTask, sceneFor, wireIndices } from '../src/components/stats/forest/scene';
 
 function task(id: string, parent_id: string | null = null, completed = false, project?: string): ForestTask {
-  return {id, title: id, parent_id, completed, updated_at:'2026-01-01T00:00:00.000Z', session_count: 0,
+  return {id, title: id, parent_id, completed, updated_at:'2026-01-01T00:00:00.000Z', session_count: 0, health: 'unmeasured', round_count: null,
     projects: project ? [{id:project, name:project}] : []};
 }
 const data: StatsForest = {
@@ -26,7 +26,7 @@ describe('Stats task forest interactions', () => {
       expect(markerSize(n)).toBe(n.depth ? point : card);
       expect(markerSize(n,'done')).toBe(n.depth && n.task.id!=='done' ? point : card);
     }
-    expect(pitch.x).toBeGreaterThan((point.width+card.width)/2);
+    expect(pitch.x/2).toBeGreaterThan(point.width);
     expect(pitch.x).toBeLessThan(card.width);
     const done = initial.byId.get('done')!;
     const camera = {x:done.x,y:done.y,zoom:1};
@@ -66,8 +66,8 @@ describe('Stats task forest interactions', () => {
     const model = makeModel(data,'X');
     const size = {width:1050,height:465};
     const view = fit(model,size);
-    expect(view.y).toBe(-pitch.y/2);
-    expect(view.zoom).toBeGreaterThan(.85);
+    expect(view.y).toBe(-pitch.y);
+    expect(view.zoom).toBeCloseTo(size.height/(5*pitch.y+point.height+56));
     for (const n of model.nodes) {
       expect((Math.abs(n.y-view.y)+card.height/2)*view.zoom).toBeLessThan(size.height/2);
     }
@@ -97,10 +97,47 @@ describe('Stats task forest interactions', () => {
     expect(hitTask(full.near,fitted,size,{x:0,y:0})).toBeUndefined();
     const closeup = sceneFor(model,{x:model.byId.get('task-1')!.x, y:0, zoom:1},size);
     expect(closeup.overview).toBe(false);
-    expect(closeup.near.length).toBeLessThan(10);
+    // With a 28px minimum pitch, a 480px half-screen plus the card
+    // margin can contain up to 25 points along the left edge.
+    expect(closeup.near.length).toBeGreaterThan(10);
+    expect(closeup.near.length).toBeLessThanOrEqual(25);
     const localWires = Array.from(wireIndices(model,closeup.near));
     expect(localWires).toHaveLength(closeup.near.length*2);
     expect(Array.from(wireIndices(model,[target,closeup.near[0]]))).toHaveLength(2200);
+  });
+  it('fits measured siblings on a phone and reclaims room after closing a card', () => {
+    const tasks = [task('root'), ...[90,10,90,70,15,65,70,1].map((round_count,i) =>
+      ({...task('s'+i,'root'),round_count})),{...task('child','s0'),round_count:0}];
+    const source = {tasks,references:[]};
+    const model = makeModel(source,'');
+    expect(model.byId.get('s0')!.y).toBeCloseTo(-1.9*pitch.y);
+    expect(model.byId.get('s1')!.y).toBeCloseTo(-1.1*pitch.y);
+    expect(model.byId.get('child')!.y).toBe(-3*pitch.y);
+    expect(model.width).toBeLessThan(440);
+    for (const task of tasks) {
+      const selected = task.id;
+      const expanded = makeModel(source,'',selected);
+      expect(expanded.byId.get(selected)).toEqual(model.byId.get(selected));
+      for (const node of expanded.nodes) {
+        const shape = markerSize(node,selected);
+        for (const other of expanded.nodes) {
+          if (node===other) continue;
+          const neighbor = markerSize(other,selected);
+          const x = Math.abs(node.x-other.x), y = Math.abs(node.y-other.y);
+          expect(x >= (shape.width+neighbor.width)/2+4 || y >= (shape.height+neighbor.height)/2+4).toBe(true);
+        }
+      }
+    }
+    expect(makeModel({...source,tasks:[...tasks].reverse()},'').nodes).toEqual(model.nodes);
+  });
+  it('starts close to the root of the most recent work on a phone', () => {
+    const tasks = [task('another'),task('root'),task('first','root'),task('done','root',true),
+      {...task('second','first'),updated_at:'2026-02-10T12:00:00Z'}];
+    const model = makeModel({tasks,references:[]},'');
+    const view = fit(model,{width:286,height:360},true);
+    expect(view.x).toBe(model.byId.get('root')!.x);
+    expect(view.y).toBe(0);
+    expect(card.width*view.zoom).toBeGreaterThan(150);
   });
   it('retains the task under the cursor on zoom and handles empty projects', () => {
     const view = {x:50, y:23, zoom:.75};

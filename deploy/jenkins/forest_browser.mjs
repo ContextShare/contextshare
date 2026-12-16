@@ -88,7 +88,7 @@ async function checkScope() {
   const child = data.tasks.find(task => task.id === leaf);
   assert.ok(Number.isFinite(Date.parse(child.updated_at)));
   assert.deepEqual(child, {id: leaf, title: title('leaf'), parent_id: branch, completed: true, session_count: 1,
-    projects: [{id: project, name: label}], updated_at: child.updated_at});
+    round_count: null, health: 'unmeasured', projects: [{id: project, name: label}], updated_at: child.updated_at});
   const refs = data.references.filter(ref => ref.from.startsWith(key('')) || ref.to.startsWith(key('')));
   const [from, to] = [root, bridge].sort();
   const expected = [
@@ -232,6 +232,7 @@ async function checkPreview(page) {
   assert.equal(await hint.getAttribute('id'),await marker.getAttribute('aria-describedby'));
   const text = await hint.textContent();
   for (const term of [title('leaf'),'Completed','Level 2','1 session']) assert.ok(text.includes(term));
+  assert.match(text,/unmeasured/i);
   assert.ok(!text.includes(secret));
   assert.equal(await details(page).count(),0);
   const area = await diagram.boundingBox(), popup = await hint.boundingBox();
@@ -320,12 +321,48 @@ async function checkDetails(page, name, phone = false) {
   if (inGraph && name!=='root') assert.equal(await inspect(graph(page),name).getAttribute('data-marker'),'point');
 }
 
+// Only synthetic fixtures use this check. Report indexes and geometry so
+// Jenkins can diagnose an overlap without logging any task or request data.
+async function checkClearance(diagram, tasks, references) {
+  const result = await diagram.evaluate((element,ids) => {
+    const elements = [...element.querySelectorAll('[data-task-id]')];
+    const boxes = elements.map(n => n.getBoundingClientRect());
+    const lines = [...element.querySelectorAll('path[data-edge]')];
+    const index = i => ids.indexOf(elements[i].dataset.taskId);
+    const box = i => [index(i), ...['x','y','width','height'].map(k=>Math.round(boxes[i][k]))];
+    for (let i=0; i<boxes.length; i++) {
+      const a = boxes[i];
+      for (let j=0; j<i; j++) {
+        const b = boxes[j];
+        if (a.left < b.right-1 && b.left < a.right-1 && a.top < b.bottom-1 && b.top < a.bottom-1) {
+          return {overlap:{markers:[box(j),box(i)]}};
+        }
+      }
+    }
+    for (const line of lines) {
+      const matrix = line.getScreenCTM(), length = line.getTotalLength();
+      const edge = {kind:line.dataset.edge==='parent' ? 'parent' : 'context',
+        from:ids.indexOf(line.dataset.from),to:ids.indexOf(line.dataset.to)};
+      if (!(length>0 && matrix)) return {overlap:{emptyWire:edge}};
+      for (let i=1; i<length; i+=3) {
+        const {x,y} = line.getPointAtLength(i).matrixTransform(matrix);
+        const hit = boxes.findIndex(b=>x>b.left+1 && x<b.right-1 && y>b.top+1 && y<b.bottom-1);
+        if (hit!==-1) return {overlap:{edge,point:[Math.round(x),Math.round(y)],marker:box(hit)}};
+      }
+    }
+    return {nodes:boxes.length,lines:lines.length};
+  },tasks.map(t=>t.id));
+  if (result.overlap) console.error('Task graph failed its clearance check in the forest browser fixture. ' +
+    'Overlapping markers or invalid wire geometry ' + JSON.stringify(result.overlap));
+  assert.deepEqual(result,{nodes:tasks.length,lines:tasks.filter(t=>t.parent_id).length+references.length});
+}
+
 async function checkRouting(page) {
   // A row of three followed by a row of two puts roots over the gap
   // between children. A long wire must avoid every intermediate card.
   const tasks = [], references = [];
   const add = (id,parent_id,completed=false) => tasks.push({id,parent_id,title:id,completed,
-    session_count:1,projects:[],updated_at:'2026-01-01T00:00:00.000Z'});
+    session_count:1,round_count:null,health:'unmeasured',projects:[],updated_at:'2026-01-01T00:00:00.000Z'});
   add('a',null);
   for (const part of ['a2','a3','a4']) add(part,'a');
   add('a5','a4');
@@ -346,25 +383,10 @@ async function checkRouting(page) {
   const diagram = graph(page);
   await diagram.locator(node('a8')).waitFor();
   await button(forest(page),'Fit forest').click();
-  const countCollisions = () => diagram.evaluate(element => {
-    const boxes = [...element.querySelectorAll('[data-task-id]')].map(n=>n.getBoundingClientRect());
-    const lines = [...element.querySelectorAll('path[data-edge]')];
-    let overlaps = 0;
-    for (const line of lines) {
-      const matrix = line.getScreenCTM();
-      const length = line.getTotalLength();
-      for (let i=1; i<length; i+=3) {
-        const {x,y} = line.getPointAtLength(i).matrixTransform(matrix);
-        if (boxes.some(b=>x>b.left+1 && x<b.right-1 && y>b.top+1 && y<b.bottom-1)) overlaps++;
-      }
-    }
-    return {nodes:boxes.length,lines:lines.length,overlaps};
-  });
-  const expected = {nodes:tasks.length,lines:tasks.length-2+references.length,overlaps:0};
-  assert.deepEqual(await countCollisions(),expected);
+  await checkClearance(diagram,tasks,references);
   await diagram.locator(node('a7')).click();
   await role(details(page),'heading','a7').waitFor();
-  assert.deepEqual(await countCollisions(),expected);
+  await checkClearance(diagram,tasks,references);
   await page.unroute(endpoint);
 }
 
@@ -374,7 +396,7 @@ async function checkDense(page) {
   for (let i = 0; i < 23; i++) {
     const base = 'tsk_overview_' + String(i).padStart(2,'0');
     const add = (id,parent_id,completed) => tasks.push({id,parent_id,title:id,completed,projects:[],
-      session_count:0,updated_at:'2026-01-01T00:00:00.000Z'});
+      session_count:0,round_count:null,health:'unmeasured',updated_at:'2026-01-01T00:00:00.000Z'});
     add(base,null,false);
     for (const status of ['doing','done']) {
       let parent = base;
@@ -432,6 +454,182 @@ async function checkDense(page) {
   await button(forest(page),'Graph').click();
   await graph(page).locator(node(selected)+'[aria-pressed="true"]').waitFor();
   await noOverflow(page);
+}
+
+function mobileTree() {
+  const tasks = [];
+  const add = (name,parent,round_count,health,completed=false) => tasks.push({
+    id:key(name),title:title(name),parent_id:parent && key(parent),completed,round_count,health,
+    projects:[],session_count:round_count===null ? 0 : 1,
+    updated_at:name==='grandchild' ? '2026-02-01T00:00:00.000Z' : '2026-01-01T00:00:00.000Z',
+  });
+  add('phone',null,null,'unmeasured');
+  const rounds = [10,90,5,85,20,80,25,75,30,45,45,null];
+  rounds.forEach((n,i) => add('point'+String(i).padStart(2,'0'),'phone',n,
+    n===null ? 'unmeasured' : i===1 ? 'failed' : 'working'));
+  add('child','point01',12,'turn_complete');
+  add('grandchild','child',50,'interrupted');
+  add('finished','phone',90,'failed',true);
+  add('archived','phone',10,'working',true);
+  const references = [
+    {from:key('phone'),to:key('child'),type:'inherited_brief',revision:1},
+    {from:key('point00'),to:key('finished'),type:'linked_session',revision:null},
+  ];
+  return {tasks,references};
+}
+
+async function phonePositions(diagram,tasks) {
+  // Measure at the actual fit scale. Verify the center of every point is a
+  // usable target even where an adjacent marker has an enlarged touch area.
+  await diagram.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  const points = await diagram.evaluate((el,ids) => {
+    const markers = [...el.querySelectorAll('[data-task-id]')];
+    const center = id => {
+      const button = markers.find(n=>n.dataset.taskId===id);
+      const b = button.getBoundingClientRect();
+      const x = b.x+b.width/2, y = b.y+b.height/2;
+      return {x,y,scale:b.width/button.offsetWidth,
+        hit:document.elementFromPoint(x,y)?.closest('[data-task-id]')===button};
+    };
+    const origin = center(ids[0]);
+    return ids.map(id => {
+      const {x,y,hit} = center(id);
+      return {x:Math.round((x-origin.x)/origin.scale),y:Math.round((y-origin.y)/origin.scale),hit};
+    });
+  },tasks.map(t=>t.id));
+  const missed = points.findIndex(p=>!p.hit);
+  if (missed>=0) console.error('Unable to reach a fitted point in the phone forest. A marker obscured target ' + missed);
+  assert.equal(missed,-1);
+  return points;
+}
+
+async function checkPhoneGestures(page,width) {
+  phase = width+'px touch drag on the forest';
+  const diagram = graph(page), selector = node(key('phone'));
+  const rootMarker = diagram.locator(selector);
+  const start = await diagram.evaluate(el => {
+    const b = el.getBoundingClientRect();
+    const clear = (x,y) => {
+      const hit = document.elementFromPoint(x,y);
+      return hit && el.contains(hit) && !hit.closest('button');
+    };
+    for (let y=Math.ceil(b.top)+24; y<b.bottom-24; y+=20) {
+      for (let x=Math.ceil(b.left)+70; x<b.right-70; x+=20) {
+        if (clear(x-35,y) && clear(x+35,y)) return {x,y};
+      }
+    }
+  });
+  assert.ok(start);
+  const {x,y} = start;
+  const cd = await page.context().newCDPSession(page);
+  const send = (type,...xs) => cd.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y,id}))});
+  try {
+    const before = await rootMarker.boundingBox();
+    await send('touchStart',x-35);
+    for (let i=1; i<=6; i++) await send('touchMove',x-35+6*i);
+    await send('touchEnd');
+    await page.waitForFunction(({selector,before}) =>
+      document.querySelector(selector).getBoundingClientRect().x > before.x+15, {selector,before});
+    phase = width+'px two-finger pinch zoom';
+    await button(forest(page),'Fit forest').tap();
+    await diagram.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    await send('touchStart',x-35,x+35);
+    for (let i=1; i<=6; i++) await send('touchMove',x-35-i*4,x+35+i*4);
+    await send('touchEnd');
+    await page.waitForFunction(({selector,before}) =>
+      document.querySelector(selector).getBoundingClientRect().width > before.width*1.2, {selector,before});
+    assert.equal(await details(page).count(),0);
+  } finally {
+    await cd.detach();
+  }
+}
+
+async function checkExpandedCard(page,name) {
+  await page.waitForFunction(selector => {
+    const area = document.querySelector('[aria-label="Task dependency graph"]').getBoundingClientRect();
+    const card = document.querySelector(selector)?.getBoundingClientRect();
+    return card && card.width > 150 && card.left >= area.left-1 && card.right <= area.right+1 &&
+      card.top >= area.top-1 && card.bottom <= area.bottom+1;
+  },node(key(name))+'[data-marker="expanded"]');
+}
+
+async function checkMobileTree(page,width) {
+  phase = width+'px initial root and direct children with recent work several levels down';
+  const {tasks,references} = mobileTree();
+  let ordered = tasks;
+  await page.setViewportSize({width,height:780});
+  await page.route(endpoint,route=>route.fulfill({json:{tasks:ordered,references}}));
+  await page.goto(host+'/stats');
+  const diagram = graph(page);
+  const fit = () => button(forest(page),'Fit forest').tap();
+  const long = inspect(diagram,'point01');
+  await long.waitFor();
+  await page.waitForFunction(() => {
+    const graph = document.querySelector('[aria-label="Task dependency graph"]');
+    const area = graph.getBoundingClientRect();
+    const inside = b => b.left >= area.left-1 && b.right <= area.right+1 &&
+      b.top >= area.top-1 && b.bottom <= area.bottom+1;
+    const root = graph.querySelector('[data-marker="root"]').getBoundingClientRect();
+    const points = [...graph.querySelectorAll('[data-marker="point"]')].map(el=>el.getBoundingClientRect()).filter(inside);
+    return inside(root) && root.width > 150 &&
+      points.filter(b=>b.bottom<root.top).length>=4 && points.some(b=>b.top>root.bottom);
+  });
+  await fit();
+  await noOverflow(page);
+  phase = width+'px branch length, generation padding and sibling spacing';
+  const positions = await phonePositions(diagram,tasks);
+  const position = name => positions[tasks.findIndex(t=>t.id===key(name))];
+  const unit = -position('point00').y / 1.1;
+  assert.ok(unit>0 && Math.abs(-position('point01').y/unit-1.9)<.03);
+  assert.ok(-position('child').y >= 3*unit-2 && -position('grandchild').y >= 5*unit-2);
+  assert.ok(position('finished').y > position('archived').y && position('archived').y > 0);
+  const columns = positions.slice(1,13).map(p=>p.x);
+  // The old row occupied 11 intervals of 148 pixels before fit.
+  const span = Math.max(...columns)-Math.min(...columns);
+  assert.ok(span < 11*148/2);
+  await checkClearance(diagram,tasks,references);
+  phase = width+'px health coloring and unmeasured task';
+  const color = name => inspect(diagram,name).evaluate(el=>getComputedStyle(el).backgroundColor);
+  assert.equal(await long.getAttribute('data-rounds'),'90');
+  assert.equal(await long.getAttribute('data-health'),'failed');
+  assert.match(await long.getAttribute('aria-description'),/failed.*90 rounds/i);
+  assert.equal(await inspect(diagram,'point11').getAttribute('data-health'),'unmeasured');
+  assert.match(await inspect(diagram,'point11').getAttribute('aria-description'),/rounds unmeasured/i);
+  assert.notEqual(await color('point01'),await color('point00'));
+  assert.equal(await color('finished'),await color('archived'));
+  phase = width+'px fitted touch expansion with nearby points';
+  await long.tap();
+  await role(details(page),'heading',title('point01')).waitFor();
+  const text = await details(page).innerText();
+  assert.match(text,/90 rounds/i);
+  assert.match(text,/failed/i);
+  await checkExpandedCard(page,'point01');
+  await checkClearance(diagram,tasks,references);
+  await checkDetails(page,'point01',true);
+  phase = width+'px geometry after collapse and reordered refresh';
+  await fit();
+  assert.deepEqual(await phonePositions(diagram,tasks),positions);
+  ordered = [...tasks].reverse();
+  const refreshed = page.waitForResponse(r=>r.url()===endpoint && r.ok());
+  await button(forest(page),'Refresh forest').tap();
+  await refreshed;
+  await page.locator('[aria-labelledby="task-forest"][aria-busy="false"]').waitFor();
+  assert.deepEqual(await phonePositions(diagram,tasks),positions);
+  await checkPhoneGestures(page,width);
+  phase = width+'px refit after pinch zoom';
+  await fit();
+  assert.deepEqual(await phonePositions(diagram,tasks),positions);
+  await noOverflow(page);
+  phase = width+'px search for a deep task after maximum zoom';
+  for (let i=0;i<8;i++) await button(forest(page),'Zoom in').tap();
+  const find = role(forest(page),'searchbox','Find a task');
+  await find.fill(title('grandchild'));
+  await button(forest(page),'Go to '+title('grandchild')).waitFor();
+  await find.press('Enter');
+  await checkExpandedCard(page,'grandchild');
+  await checkDetails(page,'grandchild',true);
+  await page.unroute(endpoint);
+  console.log('Verified the '+width+'px forest. The 12 unfinished siblings span '+span+'px before scaling, previously 1628px.');
 }
 
 async function verify(browser, sql) {
@@ -523,6 +721,8 @@ async function verify(browser, sql) {
   await checkLayout(graph(phone), true);
   await inspect(graph(phone), 'leaf').tap();
   await checkDetails(phone, 'leaf', true);
+  for (const width of [320,390]) await checkMobileTree(phone,width);
+  console.log('Verified 320px and 390px forests with measured branches, health, clear wires, stable refresh, tap, pan and pinch.');
   await phone.context().close();
 }
 

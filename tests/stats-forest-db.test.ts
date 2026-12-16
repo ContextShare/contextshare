@@ -39,7 +39,8 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     web = await import('../src/lib/web-session');
     route = await import('../src/app/api/v1/stats/forest/route');
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name)
-      SELECT id,'https://id.test',id,id FROM unnest(ARRAY['gates','reader','foreign','brief','links','policy','described']) AS u(id)`;
+      SELECT id,'https://id.test',id,id FROM unnest(ARRAY[
+        'gates','reader','foreign','brief','links','policy','described','rounds','signals','anchors']) AS u(id)`;
   }, 30000);
 
   afterAll(async () => {
@@ -65,6 +66,17 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
   async function signedIn(id: string) {
     const {sessionValue} = await web.createWebSession(id);
     return (): Promise<StatsForest> => read(sessionValue);
+  }
+
+  const external = 'a'.repeat(64) + ':1';
+  async function recordRounds(id: string, count: number, terminal = 'complete') {
+    const message = 'internal-' + id;
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
+      VALUES (${message},${id},1,'user','Private transcript',${external},now())`;
+    await raw`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,round_key)
+      SELECT ${id},lpad(to_hex(n),64,'0'),${message},${external},'round',
+        CASE WHEN n=${count}::int THEN ${terminal} ELSE 'complete' END,n,lpad(to_hex(n),64,'0')
+      FROM generate_series(1,${count}::int) AS turns(n)`;
   }
 
   it('requires an owner cookie and current Stats switches, with no accepted query keys', async () => {
@@ -117,15 +129,92 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
       expect(result.tasks).toHaveLength(54);
       expect(result.references).toEqual([]);
       expect(result.tasks).toContainEqual({id:'old-52',title:'Completed task',parent_id:'own',completed:true,
-        session_count:0,projects:[],updated_at:'2019-01-01T00:00:00.000Z'});
+        session_count:0,round_count:null,health:'unmeasured',projects:[],updated_at:'2019-01-01T00:00:00.000Z'});
       for (const id of ['own','second']) {
         expect(result.tasks).toContainEqual({id,title:'Current task',parent_id:null,completed:false,
-          session_count:1,projects:[{id:'active',name:'Active'},{id:'tag',name:'Tag'}],updated_at:expect.any(String)});
+          session_count:1,round_count:null,health:'unmeasured',
+          projects:[{id:'active',name:'Active'},{id:'tag',name:'Tag'}],updated_at:expect.any(String)});
       }
       expect(JSON.stringify(result)).not.toMatch(/hidden-|Private|Unowned|Retired|shared:fixture/);
     }
     await raw`UPDATE sessions SET archived=true WHERE project_id='active'`;
     expect((await load()).tasks.find(t=>t.id==='own')).toMatchObject({session_count:0,projects:[{id:'tag',name:'Tag'}]});
+  });
+
+  it('sums only direct personal rounds and withholds other recordings and their activity even from admins', async () => {
+    const load = await signedIn('rounds');
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
+      ('root-r','Root','rounds',null),('long-r','Long','rounds','root-r'),('short-r','Short','rounds','root-r')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,created_at) VALUES
+      ('hidden-first','Private','rounds','long-r',now()-interval '2 days'),
+      ('hidden-next','Private','rounds','long-r',now()-interval '1 day'),
+      ('hidden-small','Private','rounds','short-r',now())`;
+    await recordRounds('hidden-first',88,'failed');
+    await recordRounds('hidden-next',2);
+    await recordRounds('hidden-small',10,'cancelled');
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,class,archived,principal,mode) VALUES
+      ('masked-group','Private','rounds','long-r','group',false,null,'wild'),
+      ('masked-archived','Private','rounds','long-r','trusted',true,null,'wild'),
+      ('masked-linked','Private','foreign','long-r','trusted',false,'shared:forest','wild'),
+      ('masked-locked','Private','rounds','short-r','trusted',false,null,'locked')`;
+    await raw`INSERT INTO identities(principal,user_id,link_method) VALUES ('shared:forest','rounds','admin')`;
+    for (const suffix of ['group','archived','linked','locked']) await recordRounds('masked-'+suffix,3);
+    await raw`INSERT INTO session_presence(session_id,reporter,run_id,state,activity)
+      SELECT id,'codex','private-run','synced','working' FROM sessions WHERE id LIKE 'masked-%'`;
+    for (const admin of [false,true]) {
+      await raw`UPDATE users SET is_admin=${admin} WHERE id='rounds'`;
+      const result = await load();
+      expect(result.tasks.find(t=>t.id==='root-r')).toMatchObject({session_count:0,round_count:null,health:'unmeasured'});
+      expect(result.tasks.find(t=>t.id==='long-r')).toMatchObject({session_count:2,round_count:90,health:'turn_complete'});
+      expect(result.tasks.find(t=>t.id==='short-r')).toMatchObject({round_count:10,health:'interrupted'});
+      expect(JSON.stringify(result)).not.toMatch(/hidden-|masked-|internal-|private|[a-f0-9]{64}/i);
+    }
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('later','Later','rounds','long-r')`;
+    expect((await load()).tasks.find(t=>t.id==='long-r')).toMatchObject({round_count:90,health:'unmeasured'});
+    await raw`UPDATE sessions SET archived=true WHERE id IN ('later','hidden-next')`;
+    expect((await load()).tasks.find(t=>t.id==='long-r')).toMatchObject({round_count:88,health:'failed'});
+  });
+
+  it('counts each round once across reporters and requires live work beyond idle heartbeats or running timers', async () => {
+    const load = await signedIn('signals');
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('sig','Signals','signals')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES
+      ('sig-a','Earlier','signals','sig'),('sig-b','Later','signals','sig')`;
+    await recordRounds('sig-a',1);
+    await recordRounds('sig-b',2,'running');
+    await raw`INSERT INTO session_presence(session_id,reporter,run_id,state,activity,seen_at) VALUES
+      ('sig-a','codex','first','synced','working',now()-interval '10 seconds'),
+      ('sig-a','opencode','second','synced','idle',now()-interval '5 seconds'),
+      ('sig-b','codex','third','synced','idle',now())`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:3,health:'working'});
+    await raw`UPDATE session_presence SET state='closed' WHERE session_id='sig-a'`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:3,health:'unmeasured'});
+    await raw`UPDATE sessions SET created_at=now()-interval '2 days', last_message_at=null WHERE task_id='sig'`;
+    await raw`UPDATE session_presence SET seen_at=now()-interval '2 minutes' WHERE session_id='sig-b'`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:3,health:'stale'});
+    await raw`UPDATE session_presence SET state='closed' WHERE session_id='sig-b'`;
+    await raw`UPDATE sessions SET archived=true WHERE id='sig-a'`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:2,health:'unmeasured'});
+  });
+
+  it('checks current and imported anchors, and suppresses ambiguous or invalid latest signals', async () => {
+    const load = await signedIn('anchors');
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('anchors-t','Anchors','anchors')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('anchors-s','Private','anchors','anchors-t')`;
+    await recordRounds('anchors-s',2,'cancelled');
+    await raw`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,tool)
+      VALUES ('anchors-s',${'f'.repeat(64)},'internal-anchors-s',${external},'tool','failed',4,'exec_command')`;
+    await raw`UPDATE messages SET external_message_id=null WHERE id='internal-anchors-s'`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:null,health:'unmeasured'});
+    await raw`INSERT INTO message_sync_keys(session_id,external_id,message_id)
+      VALUES ('anchors-s',${external},'internal-anchors-s')`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:2,health:'interrupted'});
+    await raw`UPDATE session_stats SET message_key=${'b'.repeat(64)+':1'} WHERE session_id='anchors-s' AND sequence=2`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:1,health:'unmeasured'});
+    await raw`UPDATE session_stats SET message_key=${external},sequence=1 WHERE session_id='anchors-s' AND sequence=2`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:2,health:'unmeasured'});
+    await raw`UPDATE messages SET external_message_id=${'c'.repeat(64)+':1'} WHERE id='internal-anchors-s'`;
+    expect((await load()).tasks[0]).toMatchObject({round_count:null,health:'unmeasured'});
   });
 
   it('uses only latest owner publications within visible ancestry and never infers a read from a citation', async () => {
