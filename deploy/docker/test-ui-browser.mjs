@@ -400,23 +400,25 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
   if (testVersion) {
     await role(page, 'heading', 'Approvals unavailable').waitFor();
     await page.getByRole('status').filter({ hasText: 'Unsupported core version. Decide locally.' }).waitFor();
-    check('unversioned test image advises local decisions', await button(page, 'Review defaults').count() === 0);
+    check('unversioned test image advises local decisions', await button(page, 'Approve all recommended').count() === 0);
     await shot('approvals');
     return;
   }
   // Neither fixture owns the questions seeded for the separate Approval run.
   const inbox = button(page, 'Inbox 0');
   const history = button(page, 'History 0');
-  await button(page, 'Review defaults').waitFor();
+  const approveAll = button(page, 'Approve all recommended');
+  await approveAll.waitFor();
   await inbox.and(page.locator('[aria-pressed="true"]')).waitFor();
-  check('inbox excludes other owners’ questions', await button(page, 'Review defaults').isDisabled());
+  await page.getByText('0 of 0 eligible', { exact: true }).waitFor();
+  check('inbox excludes other owners’ questions', await approveAll.isDisabled());
   check('signed-in Approval board fits the viewport', await fits(page));
   await shot('approvals');
   await history.click();
   await history.and(page.locator('[aria-pressed="true"]')).waitFor();
-  await button(page, 'Review defaults').waitFor({ state: 'hidden' });
+  await approveAll.waitFor({ state: 'hidden' });
   await inbox.click();
-  await button(page, 'Review defaults').waitFor();
+  await approveAll.waitFor();
   check('Approval history and inbox switch', await inbox.getAttribute('aria-pressed') === 'true');
 }
 
