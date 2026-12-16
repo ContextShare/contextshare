@@ -135,9 +135,9 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
   async function edit(id?: string, write = false) {
     if (pending.current || !folder || !active || document.hidden || !path) return;
     setError(undefined);
-    setConflict(false);
     setNotice('');
     if (!id && !write) {
+      setConflict(false);
       setDraft({name:'',content:''});
       requestAnimationFrame(() => document.getElementById('asset-name')?.focus());
       return;
@@ -155,6 +155,13 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
       if (write) {
         navigate({...location}, 'Saved ' + doc.file.name + ' · Version ' + doc.file.version);
       } else {
+        // Another tab can save after listing or before a conflict reload.
+        // Recheck the folder (including quotas) before enabling another edit.
+        // A newer change during that refresh must still surface as a conflict.
+        if (folder.files.find(file => file.id === doc.file.id)?.version !== doc.file.version) {
+          setLocation(selected => selected === location ? {...selected} : selected);
+        }
+        setConflict(false);
         setDraft({saved:doc,content:doc.content,name:doc.file.name});
         requestAnimationFrame(() => document.getElementById('asset-text')?.focus());
       }
