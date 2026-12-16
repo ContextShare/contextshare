@@ -13,9 +13,9 @@ expose the enabled tools in one dropdown.
 
 ## Core notifications
 
-Notifications belong to PCP core. The 0.4.37 release supports Bark. The
-0.4.38 candidate adds a personal web inbox, SMTP, startup upgrade notices
-and the grouped [notification settings and APIs](../protocol-connections.md#notifications).
+PCP core handles notifications. Version 0.4.38 adds a personal web inbox,
+SMTP and startup upgrade notices alongside Bark. See the
+[notification settings and APIs](../protocol-connections.md#notifications).
 Confirm the installed version in **Settings → Diagnostics**. No chat bridge or
 additional component repository is needed.
 

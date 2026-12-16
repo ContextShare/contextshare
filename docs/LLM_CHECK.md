@@ -920,3 +920,34 @@ Append what this round actually did below:
   GitHub revision before backup and deployment. The new migrations are
   049 through 051. Keep the previous verified bundle until the post-import
   backup has passed its isolated restore.
+
+### December 16, 2026 — Provider notifications and task prompts (0.4.38)
+
+- Use the bell beside the account for the private inbox. In **Settings →
+  Notifications**, choose events for that inbox, each Bark device and
+  verified SMTP separately. Migration 052 preserves existing Bark settings.
+  Subscriptions cover future events. No provider test contacts a real
+  destination in the isolated browser suite.
+- **PCP upgraded** compares the server version at application startup.
+  A fresh install records a baseline. A preflight, unchanged restart or
+  rollback queues no alert. Jenkins restored the 0.4.37 notification
+  schema and verified a single opt-in notice across two 0.4.38 starts.
+  Check the worker's authenticated poll and the startup marker separately
+  from web readiness.
+- Each component has a Settings panel. Look there for storage mapping
+  and OpenSearch diagnostics. The source link is in the global footer.
+  Check root-only task labels, point previews and expansion in Stats.
+- A task links to its Rules prompt. Check rule sources by mouse, keyboard
+  and touch. File conditions and Path diff use repository-relative paths.
+  Refresh an outdated prompt before editing. Reconcile concurrent task
+  description changes without discarding the local draft.
+- Jenkins 123 at `b340b70` passed 593 application and 270 database checks,
+  the adapter and packaging suites and the desktop and phone workflows.
+  The Windows activity check follows the connection in the heading
+  independently of session health. The hosted Windows and Linux jobs
+  published Codex 0.4.17 from `bdc499e` with the same archive digest as
+  Jenkins 118. The plugin retries a changed context scope once and
+  withholds stale briefs. Existing sharing choices stay in effect.
+- Before release, verify the current GitHub revision and the restore of
+  PostgreSQL, media and task files. Keep the instance secret separate.
+  After release, verify the public build, worker readiness and mounts.

@@ -29,7 +29,7 @@ small web UI, and PostgreSQL. Human sign-in still uses the configured
   adapter configuration in core. External chat bridges remain optional.
   Future cross-account context sharing requires explicit grants.
 - Keep [notifications](../components/service-structure.md#core-notifications)
-  in core. The 0.4.37 release supports Bark. The 0.4.38 candidate adds a
+  in core. Version 0.4.38 supports Bark and adds a
   [personal bell](../components/service-structure.md#web-notification-bell),
   [per-user SMTP](../components/service-structure.md#user-configured-smtp)
   and a [server upgrade check](../components/service-structure.md#server-and-plugin-versions).

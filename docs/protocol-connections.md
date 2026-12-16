@@ -53,17 +53,17 @@ sync.
 
 ## Notifications
 
-Version 0.4.37 supports Bark devices. The 0.4.38 candidate adds a web inbox,
-SMTP, per-provider controls and server upgrade alerts. Read `version` from
-`GET /api/v1/health` to identify the running release. On the candidate,
-**Settings → Diagnostics** (`/settings#diagnostics`) shows that version too.
+Version 0.4.38 adds a web inbox, SMTP, per-provider controls and server
+upgrade alerts alongside Bark. Check the running version in
+**Settings → Diagnostics** (`/settings#diagnostics`) or read `version`
+from `GET /api/v1/health`.
 
 Use **Settings → Application Settings → Notifications** (`/settings#notifications`)
 to choose events for the in-app inbox, each Bark device and email separately.
 A saved destination receives only the events selected for it. Existing Bark
 subscriptions survive migration. Adding a subscription applies to future events.
 
-They require a signed-in personal web session. Writes require `X-PCP-CSRF`
+These APIs require a personal web session. Writes require `X-PCP-CSRF`
 and accept at most 16 KiB. Responses are private and uncached. Another user's
 events, unread count, provider settings and tests remain inaccessible even to
 an administrator. The worker endpoint uses separate authentication.
