@@ -305,7 +305,42 @@ async function projectRules(page) {
   return active;
 }
 
-async function linkedPrompt(page, original) {
+async function stalePrompt(page, sql) {
+  const reload = button(page, 'Reload task and prompt');
+  async function checkBlocked() {
+    await reload.waitFor();
+    assert.equal(await prompt(page).count(), 0);
+    assert.equal(await button(page, 'Copy prompt').count(), 0);
+    assert.equal(await instructions(page).count(), 0);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+  }
+
+  phase = 'reject changed ancestor during path preview';
+  await sql`UPDATE tasks SET title=${title('updated-parent')} WHERE id=${branch}`;
+  await paths(page, 'defaults');
+  await checkBlocked();
+  await reload.click();
+  assert.ok((await prompt(page).textContent()).includes(title('updated-parent')));
+
+  phase = 'reject task rule write after the task brief changed';
+  await button(instructions(page), 'New task rule').click();
+  const dialog = role(page, 'dialog', 'New task rule');
+  await role(dialog, 'textbox', 'Rule title').fill(title('stale-draft'));
+  await role(dialog, 'textbox', 'Markdown').fill('An obsolete draft.');
+  await role(dialog, 'textbox', 'Rationale').fill('This change must be rejected.');
+  await sql`UPDATE tasks SET description='Replacement task instructions.' WHERE id=${leaf}`;
+  await change(page, button(dialog, 'Save draft'), 409);
+  await checkBlocked();
+  assert.equal((await sql`SELECT 1 FROM rule_revisions WHERE title=${title('stale-draft')}`).length, 0);
+  await reload.click();
+  assert.ok((await prompt(page).textContent()).includes('Replacement task instructions.'));
+  await sql`UPDATE tasks SET title=${title('branch')} WHERE id=${branch}`;
+  await sql`UPDATE tasks SET description=${details} WHERE id=${leaf}`;
+  await button(page, 'Refresh tasks and prompt').click();
+  await prompt(page).getByText('Last line.', {exact: false}).first().waitFor();
+}
+
+async function linkedPrompt(page, original, sql) {
   phase = 'private task link and exact root-to-leaf prompt copy';
   await promptFor(page, 'root').click();
   await role(page, 'combobox', 'Project for task').selectOption(project);
@@ -349,6 +384,7 @@ async function linkedPrompt(page, original) {
   await page.getByText('Copied', {exact: true}).waitFor();
   const inherited = await expand(page, 'cart');
   assert.equal(await button(inherited, 'Create draft').count(), 0);
+  await stalePrompt(page, sql);
   await promptFor(page, 'root').click();
   await button(page, 'Unlink project').click();
   await change(page, button(page, 'Confirm unlink'));
@@ -476,7 +512,7 @@ async function verify(browser, sql) {
   await button(page, 'Copy prompt').waitFor();
   await prompt(page).press('Escape');
   assert.ok(await promptFor(page, 'leaf').evaluate(element => element === document.activeElement));
-  await linkedPrompt(page, result.text);
+  await linkedPrompt(page, result.text, sql);
 
   phase = 'filter and policy revalidation';
   const search = role(page, 'searchbox', 'Filter tasks');
@@ -493,7 +529,11 @@ async function verify(browser, sql) {
   await prompt(page).waitFor();
   await sql`INSERT INTO task_context_policies(task_id,owner_user_id,instance_ids,enabled,revision)
     VALUES (${branch},'reviewer','["fixture"]',true,7)`;
-  await button(page, 'Refresh tasks and prompt').click();
+  await button(page, 'Refresh library').click();
+  await button(page, 'Reload task and prompt').waitFor();
+  assert.equal(await prompt(page).count(), 0);
+  assert.equal(await button(page, 'Copy prompt').count(), 0);
+  await button(page, 'Reload task and prompt').click();
   await page.getByText('Approved connections only · policy rev 7', { exact: true }).waitFor();
   await page.getByText('This preview follows the nearest configured sharing policy.', { exact: false }).waitFor();
   const restricted = await read(owner, leaf);

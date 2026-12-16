@@ -41,8 +41,10 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(res.stdout).not.toMatch(/Shared foundation|Project direction|owner\/project|Documentation only/);
     return JSON.parse(res.stdout);
   }
-  async function http(who: Login | null, method: 'GET'|'POST'|'PUT', expected: number, payload?: unknown, search = '') {
+  async function http(who: Login | null, method: 'GET'|'POST'|'PUT', expected: number, payload?: unknown,
+    search = '', snapshot?: string) {
     const headers: Record<string, string> = { 'content-type':'application/json' };
+    if (snapshot !== undefined) headers['X-PCP-Task-Snapshot'] = snapshot;
     if (who) {
       headers.cookie = '__Host-pcp_session=' + who.sessionValue;
       headers['X-PCP-CSRF'] = who.csrfValue;
@@ -52,6 +54,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     const data = await res.json();
     expect(res.status, 'Rules returned ' + (data.code ?? res.status)).toBe(expected);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('X-PCP-Task-Snapshot')).toBe(expected === 200 ? snapshot ?? null : null);
     return data;
   }
   const selection = { projectId: 'p1', taskId: 'leaf', paths: ['docs/readme.md'] };
@@ -185,6 +188,68 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     await http(owner,'POST',404,{...selection,taskId:'second'});
     await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'unbind'});
     await http(owner,'POST',200,{...selection,taskId:'second'});
+  });
+  it('binds library reads and changes to the current authorized hierarchy, brief and sharing policy', async () => {
+    const tasks = await import('../src/app/api/v1/rules/tasks/route');
+    const taskId = 'snapshot-leaf', query = '?task_id=' + taskId;
+    const selected = { ...selection, taskId };
+    const current = async () => {
+      const result = await tasks.GET(new NextRequest('https://pcp.test/api/v1/rules/tasks' + query, {
+        headers: {cookie: '__Host-pcp_session=' + owner.sessionValue},
+      }));
+      expect(result.status).toBe(200);
+      expect(result.headers.get('cache-control')).toBe('private, no-store');
+      const header = result.headers.get('X-PCP-Task-Snapshot');
+      expect(header).toMatch(/^[a-f0-9]{64}$/);
+      return header!;
+    };
+    await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
+      ('snapshot-root','Root','owner',NULL),('snapshot-other','Another','owner',NULL),
+      (${taskId},'Leaf','owner','snapshot-root')`;
+    await sql`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
+      VALUES('owner',${taskId},'p1',${repository})`;
+    try {
+      const first = await current();
+      await http(owner,'GET',200,undefined,query,first);
+      await http(owner,'POST',200,selected,'',first);
+      await http(owner,'POST',400,selected,'','malformed');
+      await http(owner,'POST',400,{...selected,taskId:null},'',first);
+      await http(other,'GET',404,undefined,query,first);
+      await http(owner,'POST',404,{...selected,projectId:'hidden'},'',first);
+      await http({...owner,csrfValue:'stale'},'PUT',403,{...draft,taskId},'',first);
+
+      const conflict = {code:'TASK_PROMPT_CHANGED'};
+      await sql`UPDATE tasks SET title='Updated parent' WHERE id='snapshot-root'`;
+      expect(await http(owner,'GET',409,undefined,query,first)).toEqual(conflict);
+      expect(await http(owner,'POST',409,selected,'',first)).toEqual(conflict);
+      expect(await http(owner,'PUT',409,{...draft,taskId},'',first)).toEqual(conflict);
+      expect(await sql`SELECT 1 FROM rule_nodes WHERE task_id=${taskId}`).toHaveLength(0);
+      const renamed = await current();
+      await sql`UPDATE tasks SET description='Updated instructions' WHERE id=${taskId}`;
+      expect(await http(owner,'POST',409,selected,'',renamed)).toEqual(conflict);
+      const edited = await current();
+      await sql`INSERT INTO task_published_briefs(task_id,revision,publisher,body)
+        VALUES (${taskId},1,'owner','{"goal":"Published replacement"}')`;
+      expect(await http(owner,'POST',409,selected,'',edited)).toEqual(conflict);
+      const published = await current();
+      await sql`UPDATE tasks SET parent_id='snapshot-other' WHERE id=${taskId}`;
+      expect(await http(owner,'POST',409,selected,'',published)).toEqual(conflict);
+      const reparented = await current();
+      await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,revision)
+        VALUES(${taskId},'owner',true,'["allowed"]',3)`;
+      expect(await http(owner,'POST',409,selected,'',reparented)).toEqual(conflict);
+      const restricted = await current();
+      await sql`UPDATE tasks SET title='Outside the boundary' WHERE id='snapshot-other'`;
+      expect(await current()).toBe(restricted);
+      await http(owner,'POST',200,selected,'',restricted);
+      await sql`UPDATE task_context_policies SET revision=4 WHERE task_id=${taskId}`;
+      expect(await http(owner,'GET',409,undefined,query,restricted)).toEqual(conflict);
+      const revised = await current();
+      await sql`UPDATE task_context_policies SET enabled=false,revision=5 WHERE task_id=${taskId}`;
+      await http(owner,'POST',404,selected,'',revised);
+    } finally {
+      await sql`DELETE FROM tasks WHERE id IN ('snapshot-leaf','snapshot-root','snapshot-other')`;
+    }
   });
   it('intersects a launch restriction with nearer bindings without resurrecting an outer project', async () => {
     await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'bind'});
