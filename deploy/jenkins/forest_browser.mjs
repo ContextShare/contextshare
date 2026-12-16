@@ -25,7 +25,7 @@ async function seed(sql) {
   await sql.begin(async tx => {
     await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,completed,description) VALUES
       (${root},${title('root')},NULL,'reviewer',false,${secret}),
-      (${branch},${title('branch')},${root},'reviewer',true,NULL),
+      (${branch},${title('branch')},${root},'reviewer',true,${secret}),
       (${leaf},${title('leaf')},${branch},'reviewer',true,NULL),
       (${blocked},${title('blocked')},${root},'reviewer',false,NULL),
       (${bridge},${title('bridge')},NULL,'reviewer',false,NULL),
@@ -94,6 +94,7 @@ async function checkScope() {
   const expected = [
     {from: root, to: branch, type: 'inherited_brief', revision: 2},
     {from: root, to: leaf, type: 'inherited_brief', revision: 2},
+    {from: branch, to: leaf, type: 'inherited_brief', revision: null},
     {from: branch, to: leaf, type: 'source_session', revision: null},
     {from, to, type: 'linked_session', revision: null},
   ];
@@ -199,7 +200,12 @@ async function checkGraph(page) {
   const [from, to] = [root, bridge].sort();
   const neutral = diagram.locator(edge('context', from, to));
   assert.ok(await neutral.evaluate(path => getComputedStyle(path).markerEnd === 'none' && path.getTotalLength() > 0));
-  await diagram.locator(edge('context', branch, leaf)).waitFor({state: 'attached'});
+  const pair = edge('context', branch, leaf);
+  const inheritedText = diagram.locator(pair + '[data-reference="inherited_brief"]');
+  const continued = diagram.locator(pair + '[data-reference="source_session"]');
+  await continued.waitFor({state:'attached'});
+  await inheritedText.waitFor({state:'attached'});
+  assert.notEqual(await inheritedText.getAttribute('d'), await continued.getAttribute('d'));
   await noOverflow(page);
 }
 
@@ -248,6 +254,7 @@ async function checkDetails(page, name, phone = false) {
   await role(card, 'heading', title(name)).waitFor();
   if (name === 'leaf') {
     await button(card, 'Inherited brief · rev 2 · from ' + title('root')).waitFor();
+    await button(card, 'Inherited description · from ' + title('branch')).waitFor();
     await button(card, 'Source session · from ' + title('branch')).waitFor();
   }
   if (name === 'root') await button(card, 'Linked sessions ' + title('bridge')).waitFor();

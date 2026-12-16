@@ -39,7 +39,7 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     web = await import('../src/lib/web-session');
     route = await import('../src/app/api/v1/stats/forest/route');
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name)
-      SELECT id,'https://id.test',id,id FROM unnest(ARRAY['gates','reader','foreign','brief','links','policy']) AS u(id)`;
+      SELECT id,'https://id.test',id,id FROM unnest(ARRAY['gates','reader','foreign','brief','links','policy','described']) AS u(id)`;
   }, 30000);
 
   afterAll(async () => {
@@ -150,6 +150,25 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     expect(result.tasks.find(t=>t.id==='cut')?.parent_id).toBeNull();
     expect(JSON.stringify(result)).not.toMatch(/hidden-|Private/);
     await raw`UPDATE tasks SET parent_id='leaf' WHERE id='top'`;
+    expect((await load()).references).toEqual([]);
+  });
+
+  it('shows descriptions in scope until superseded by a publication and never returns their contents', async () => {
+    const load = await signedIn('described');
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id,description) VALUES
+      ('d1','First','described',null,'Hidden task context'),
+      ('d2','Second','described','d1',E'  \t\n '),('d3','Third','described','d2',null)`;
+    const first = await load();
+    expect(first.references).toEqual(expect.arrayContaining(['d2','d3'].map(to=>({
+      from:'d1',to,type:'inherited_brief',revision:null,
+    }))));
+    expect(first.references).toHaveLength(2);
+    expect(JSON.stringify(first)).not.toContain('Hidden task context');
+    await raw`INSERT INTO task_published_briefs(task_id,publisher,revision,body)
+      VALUES ('d1','described',4,'{"goal":"Hidden publication"}')`;
+    expect((await load()).references.map(r=>r.revision)).toEqual([4,4]);
+    await raw`INSERT INTO task_published_briefs(task_id,publisher,revision,body)
+      VALUES ('d1','described',5,'{"goal":"  "}')`;
     expect((await load()).references).toEqual([]);
   });
 
