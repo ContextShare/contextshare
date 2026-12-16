@@ -77,7 +77,7 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
     return { item };
   };
   f.run = (args, handle, sleep = async ms => { f.now += ms; }) => waitForApproval(args, {
-    native, configFile, sleep, now: () => f.now,
+    native, configFile, sleep, now: () => f.now, platform: f.platform,
     progress: event => { progress.push(event); f.onProgress?.(event); },
     request: async (url, init) => {
       const body = JSON.parse(init.body);
@@ -89,6 +89,40 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
   f.actions = () => calls.map(c => c.body.action);
   return f;
 }
+
+test('only a verified open Approval stamps the original Windows prompt without storing question text', async t => {
+  const f = await fixture(t);
+  f.platform = 'win32';
+  await mkdir(join(f.root, 'activity'));
+  const path = join(f.root, 'activity', f.native + '.json');
+  const stamp = join(f.root, 'activity-waits', f.native + '.json');
+  const run = randomUUID();
+  const activity = { run, activity: 'working', windows: { baseUrl: f.state.baseUrl,
+    instanceId: f.settings.instance_id, deviceId: f.settings.device_id } };
+  await save(path, activity);
+  let polls = 0;
+  await f.run(f.wait, async body => {
+    if (body.action === 'create') await assert.rejects(read(stamp), { code: 'ENOENT' });
+    if (body.action === 'poll' && ++polls <= 6) {
+      if (polls === 1) await save(path, { ...activity, run: randomUUID() });
+      return response({ item: f.item });
+    }
+  });
+  assert.deepEqual(await read(stamp), { run, writer: f.state.runId, session: f.state.remoteId,
+    at: f.now - 4_000, expires: f.now - 4_000 + 65_000 });
+});
+
+test('an invalid writer heartbeat cannot keep Windows activity alive', async t => {
+  const f = await fixture(t);
+  f.platform = 'win32';
+  await mkdir(join(f.root, 'activity'));
+  await save(join(f.root, 'activity', f.native + '.json'), { run: randomUUID(), activity: 'working',
+    windows: { baseUrl: f.state.baseUrl, instanceId: f.settings.instance_id, deviceId: f.settings.device_id } });
+  await assert.rejects(f.run(f.wait, body => {
+    if (body.action === 'heartbeat') return response({ ...f.reply(body), session_id: 'ses_wrong' });
+  }), /HEARTBEAT_MISMATCH/);
+  await assert.rejects(read(join(f.root, 'activity-waits', f.native + '.json')), { code: 'ENOENT' });
+});
 
 test('explicit waiter heartbeats the active run without starting one, then emits the chosen option once', async t => {
   const f = await fixture(t);

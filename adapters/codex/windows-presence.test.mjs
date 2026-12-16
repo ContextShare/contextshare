@@ -1,0 +1,212 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { atomic, json } from './lib/instance.mjs';
+import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
+import { track } from './lib/transcript.mjs';
+import { windowsWaitReporter } from './lib/windows-presence.mjs';
+
+// Use the real registration and presence path with a synthetic clock and
+// temporary rollout. No Windows binary or actual Codex installation is used.
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'pcp-windows-presence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const id = randomUUID();
+  const cfg = { stateDir: join(root, 'state'), codexHome: root, baseUrl: 'https://pcp.example', token: 'fixture-secret' };
+  const settings = { instance_id: 'i', device_id: 'd', purpose: 'upload', session_id: null, config: { sync_enabled: true } };
+  const write = (dir, data) => atomic(join(cfg.stateDir, dir, id + '.json'), JSON.stringify(data));
+  await atomic(join(cfg.stateDir, 'settings.json'), JSON.stringify(settings));
+  const path = join(root, 'sessions', 'rollout-' + id + '.jsonl');
+  await atomic(path, JSON.stringify({ type: 'session_meta', payload: { id } }) + '\n');
+  const file = await track(cfg, { session_id: id, transcript_path: path });
+  const f = { id, cfg, file, settings, now: Date.parse('2026-05-10T00:00:00Z'), reports: [], accepted: true, write };
+  const runtime = { platform: 'win32', now: () => f.now };
+  const state = f.state = { status: 'active', runId: randomUUID(), remoteId: 'ses_fixture', instanceId: 'i',
+    baseUrl: cfg.baseUrl, externalKey: 'd:codex:' + id, transcript_path: file };
+  f.renew = async () => {
+    state.expiresAt = new Date(f.now + 65_000).toISOString();
+    await write('lifecycle', state);
+  };
+  await f.renew();
+  f.notify = (type, turn = 'turn-one') => trackActivity(cfg, {
+    session_id: id, transcript_path: file, turn_id: turn, hook_event_name: type, prompt: 'fixture-secret',
+  }, file, undefined, runtime);
+  f.append = (payload, type = 'event_msg', at = f.now) =>
+    appendFile(file, JSON.stringify({ type, timestamp: new Date(at), payload }) + '\n');
+  f.refresh = async () => {
+    const count = f.reports.length;
+    await refreshActivity(cfg, id, settings, async (url, opts) => {
+      assert.equal(url, cfg.baseUrl + '/api/v1/plugin/presence');
+      assert.doesNotMatch(opts.body, /fixture-secret|rollout-|turn-one-secret|activity-waits|ses_fixture/);
+      f.reports.push(JSON.parse(opts.body));
+      return Response.json({ lease_accepted: f.accepted });
+    }, runtime);
+    return f.reports[count]?.lease;
+  };
+  return f;
+}
+
+test('Windows prompt after plugin upgrade lights the matching session and requires a current receipt to claim sync', async t => {
+  const f = await fixture(t);
+  await f.append({ type: 'task_complete', turn_id: 'old' }, 'event_msg', f.now - 1);
+  await f.notify('UserPromptSubmit'); // No SessionStart in this version.
+  const first = await f.refresh();
+  assert.deepEqual(first, { run: first.run, start: true, state: 'unsynced', activity: 'working' });
+  const fingerprint = createHash('sha256').update(await readFile(f.file)).digest('hex');
+  const receipt = { baseUrl: f.cfg.baseUrl, instance_id: 'i', session_id: 'ses_fixture', fingerprint };
+  await f.write('receipts', { ...receipt, run_id: randomUUID() });
+  assert.equal((await f.refresh()).state, 'unsynced');
+  await f.write('receipts', { ...receipt, run_id: f.state.runId });
+  assert.deepEqual(await f.refresh(), { run: first.run, start: false, state: 'synced', activity: 'working' });
+  assert.equal(f.reports.at(-1).source_fingerprint, fingerprint);
+  f.now += 40_000;
+  await f.append({ type: 'function_call', arguments: 'fixture-secret' }, 'response_item');
+  f.now += 10_000;
+  assert.deepEqual(await f.refresh(), { run: first.run, start: false, state: 'unsynced', activity: 'working' });
+  await f.renew();
+  f.now += 35_000;
+  await f.append({ type: 'message', content: 'fixture-secret' }, 'response_item');
+  await f.append({ type: 'token_count', turn_id: 'other-turn' });
+  await f.append({ type: 'token_count' }, 'event_msg', f.now + 5_000);
+  assert.deepEqual(await f.refresh(), { run: first.run, start: false, state: 'closed' });
+  assert.equal(await f.refresh(), undefined);
+  assert.equal(f.reports.length, 5);
+});
+
+test('Windows hard crash expires at 45s, a new prompt starts a new run and a delayed Stop cannot stop it', async t => {
+  const f = await fixture(t);
+  await f.notify('SessionStart');
+  assert.equal(await f.refresh(), undefined);
+  await f.notify('UserPromptSubmit');
+  const first = await f.refresh();
+  f.now += 44_999;
+  assert.equal((await f.refresh()).activity, 'working');
+  f.now++;
+  assert.equal((await f.refresh()).state, 'closed');
+  await f.notify('UserPromptSubmit', 'next');
+  const second = await f.refresh();
+  assert.notEqual(second.run, first.run);
+  assert.equal(second.start, true);
+  await f.notify('Stop');
+  assert.equal((await f.refresh()).activity, 'working');
+  assert.deepEqual(f.reports.at(-1).completions, ['turn-one']);
+  await f.notify('Stop', 'next');
+  assert.equal((await f.refresh()).activity, 'idle');
+  assert.deepEqual(f.reports.at(-1).completions, ['next']);
+  assert.equal((await f.refresh()).state, 'closed');
+  await f.notify('UserPromptSubmit', 'third');
+  assert.equal((await f.refresh()).activity, 'working');
+  await f.notify('SessionEnd');
+  assert.equal((await f.refresh()).state, 'closed');
+  assert.equal(await f.refresh(), undefined);
+});
+
+test('a quiet subagent wait resumes with a fresh presence lease only after same-writer evidence returns', async t => {
+  const f = await fixture(t);
+  await f.notify('UserPromptSubmit');
+  const original = await f.refresh();
+  f.now += 45_000;
+  assert.equal((await f.refresh()).state, 'closed');
+  f.now += 12 * 60_000;
+  await f.append({ type: 'function_call_output', output: 'fixture-secret' }, 'response_item');
+  assert.equal(await f.refresh(), undefined); // No live writer yet.
+  await f.renew();
+  const resumed = await f.refresh();
+  assert.equal(resumed.start, true);
+  assert.equal(resumed.activity, 'working');
+  assert.notEqual(resumed.run, original.run);
+  assert.deepEqual(await f.refresh(), { ...resumed, start: false });
+  f.now += 45_000;
+  assert.deepEqual(await f.refresh(), { run: resumed.run, start: false, state: 'closed' });
+  await f.append({ type: 'turn_aborted', turn_id: 'turn-one' });
+  assert.equal(await f.refresh(), undefined);
+  f.now += 1_000;
+  await f.append({ type: 'token_count', turn_id: 'turn-one' });
+  assert.equal(await f.refresh(), undefined);
+  assert.equal(f.reports.length, 5);
+});
+
+test('a rejected quiet close, replacement writer, or day-old silent turn cannot reactivate itself', async t => {
+  for (const reason of ['rejected', 'replaced', 'expired']) {
+    const f = await fixture(t);
+    await f.notify('UserPromptSubmit');
+    await f.refresh();
+    f.now += 45_000;
+    f.accepted = reason !== 'rejected';
+    assert.equal((await f.refresh()).state, 'closed');
+    f.accepted = true;
+    if (reason === 'replaced') f.state.runId = randomUUID();
+    if (reason === 'expired') f.now += 86_400_000;
+    await f.renew();
+    await f.append({ type: 'token_count', turn_id: 'turn-one' });
+    assert.equal(await f.refresh(), undefined);
+    assert.equal(f.reports.length, 2);
+  }
+});
+
+test('a missed Stop, interrupted turn or unexpected new turn ends activity even with later tool output', async t => {
+  for (const type of ['task_complete', 'turn_complete', 'turn_completed', 'turn_aborted', 'turn_started']) {
+    const f = await fixture(t);
+    await f.notify('UserPromptSubmit');
+    await f.refresh();
+    f.now += 100;
+    await f.append({ type, turn_id: type === 'turn_started' ? 'other' : 'turn-one' });
+    await f.append({ type: 'function_call_output', output: 'fixture-secret' }, 'response_item');
+    assert.equal((await f.refresh()).activity, 'idle');
+    assert.equal((await f.refresh()).state, 'closed');
+  }
+});
+
+test('Windows evidence cannot move to a changed writer, binding, path or rejected lease', async t => {
+  const f = await fixture(t);
+  await f.notify('UserPromptSubmit');
+  await f.refresh();
+  f.state.runId = randomUUID();
+  await f.renew();
+  assert.equal((await f.refresh()).state, 'closed');
+  await f.notify('UserPromptSubmit', 'second');
+  f.settings.device_id = 'elsewhere';
+  assert.equal(await f.refresh(), undefined);
+  f.settings.device_id = 'd';
+  f.settings.config.sync_enabled = false;
+  assert.equal(await f.refresh(), undefined);
+  f.settings.config.sync_enabled = true;
+  await f.write('sessions', { session_id: f.id, transcript_path: f.file + '.other' });
+  assert.equal(await f.refresh(), undefined);
+  await f.write('sessions', { session_id: f.id, transcript_path: f.file });
+  f.state.status = 'blocked';
+  await f.renew();
+  assert.equal(await f.refresh(), undefined);
+  f.state.status = 'active';
+  await f.renew();
+  f.accepted = false;
+  assert.equal((await f.refresh()).activity, 'working');
+  assert.equal(await f.refresh(), undefined);
+  assert.equal(f.reports.length, 3);
+});
+
+test('the same verified Approval waiter can sustain a quiet turn only until its fresh heartbeat expires', async t => {
+  const f = await fixture(t);
+  const bound = { native_id: f.id, device_id: 'd', instance_id: 'i', run_id: f.state.runId, session_id: f.state.remoteId };
+  await f.notify('UserPromptSubmit');
+  await f.refresh();
+  const report = await windowsWaitReporter(f.cfg, bound);
+  for (let i = 0; i < 5; i++) {
+    f.now += 20_000;
+    await report(f.now, f.now + 65_000);
+    assert.equal((await f.refresh()).activity, 'working');
+  }
+  const state = await json(join(f.cfg.stateDir, 'lifecycle', f.id + '.json'));
+  assert.deepEqual(state, f.state); // No authority to renew the lifecycle.
+  f.now += 45_000;
+  assert.equal((await f.refresh()).state, 'closed');
+  await f.renew();
+  await f.notify('UserPromptSubmit', 'second');
+  await f.refresh();
+  f.now += 46_000;
+  await report(f.now, f.now + 65_000);
+  assert.equal((await f.refresh()).state, 'closed');
+});
