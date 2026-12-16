@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { clampCamera, fit, scaleAt, type Camera, type Model, type Point } from './model';
+import { card, clampCamera, fit, scaleAt, type Camera, type Model, type Point } from './model';
 
 const zero = {x: 0, y: 0};
 const distance = (a: Point, b: Point) => Math.max(1, Math.hypot(a.x-b.x, a.y-b.y));
 const between = (a: Point, b: Point) => ({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 
-export function useCamera(model: Model, target: {id: string} | null) {
+export function useCamera(model: Model, target: {id: string} | null, selected?: string) {
   const screen = useRef<HTMLDivElement>(null);
   const [size,setSize] = useState({width: 1060, height: 490});
-  const [view, setView] = useState<Camera>();
+  const [view, setView] = useState<Camera | 'fit'>();
   const [moving,setMoving] = useState(false);
   const pointers = useRef(new Map<number,Point>());
-  const initial = fit(model,size,true);
-  const camera = view ? clampCamera(view,model) : initial;
+  const tap = useRef<Point>();
+  const camera = typeof view === 'object' ? clampCamera(view,model) : fit(model,size,view !== 'fit');
   const minimum = fit(model,size).zoom;
   const latest = useRef(camera);
   latest.current = camera;
@@ -66,9 +66,23 @@ export function useCamera(model: Model, target: {id: string} | null) {
     marker.current = target;
   }, [model, target, change]);
 
+  // Opening the inspector can narrow the canvas. Keep a selected task
+  // visible as the pane opens, when a task moves or when switching views.
+  // A subsequent manual pan must still be able to move away from it.
+  useEffect(() => {
+    const node = selected && model.byId.get(selected);
+    if (!node) return;
+    const {x,y,zoom} = latest.current;
+    if ((2*Math.abs(node.x-x)+card.width)*zoom > size.width ||
+        (2*Math.abs(node.y-y)+card.height)*zoom > size.height || zoom < .6) {
+      change({x:node.x, y:node.y, zoom:Math.max(.95,zoom)});
+    }
+  },[selected,model,change,size.width,size.height]);
+
   function begin(e: ReactPointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || (e.target as Element).closest('button') || pointers.current.size >= 2) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    tap.current = pointers.current.size ? undefined : {x:e.clientX, y:e.clientY};
     pointers.current.set(e.pointerId,{x:e.clientX, y:e.clientY});
     setMoving(true);
   }
@@ -76,6 +90,7 @@ export function useCamera(model: Model, target: {id: string} | null) {
     const old = pointers.current.get(e.pointerId);
     if (!old) return;
     const next = {x:e.clientX, y:e.clientY};
+    if (tap.current && distance(tap.current,next) > 5) tap.current = undefined;
     pointers.current.set(e.pointerId, next);
     const other = [...pointers.current.values()].find(point => point !== next);
     if (!other) return pan(next.x-old.x,next.y-old.y);
@@ -86,11 +101,13 @@ export function useCamera(model: Model, target: {id: string} | null) {
     pan((next.x-old.x)/2,(next.y-old.y)/2);
   }
   function finish(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.type==='pointercancel') tap.current = undefined;
     pointers.current.delete(e.pointerId);
     if (!pointers.current.size) setMoving(false);
   }
   return {
-    screen, camera, size, moving, zoom, minimum, pan, change, reset: () => change(fit(model,size)),
+    screen, camera, size, moving, zoom, minimum, pan, change, reset: () => setView('fit'),
+    isTap: () => !!tap.current && pointers.current.size === 0,
     gestures:{onPointerDown:begin,onPointerMove:move,onPointerUp:finish,onPointerCancel:finish,onLostPointerCapture:finish},
   };
 }

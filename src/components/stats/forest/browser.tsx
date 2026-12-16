@@ -56,9 +56,15 @@ export function ForestBrowser({data}: {data: StatsForest}) {
         <option value="">All projects</option>
         {choices.map(([id,name]) => <option key={id} value={id}>{name}</option>)}
       </select>
-      <ViewMode list={list} setList={setList} />
+      <ViewMode list={list} setList={showList => {
+        if (list === showList) return;
+        setTarget(current ? {id:current.task.id} : null);
+        setList(showList);
+      }} />
     </div>
-    {filter && <p className={quiet+' px-4 pb-2 text-xs'}>Includes parent tasks that connect this project to its roots.</p>}
+    {filter && <p className={quiet+' px-4 pb-2 text-xs'} role="status">
+      Showing {model.nodes.length} of {data.tasks.length} tasks, including this project’s parent tasks.
+    </p>}
     <Key model={model} context={context} toggle={setContext} />
     <div className={'grid min-w-0 items-start border-t border-slate-200 dark:border-slate-700 ' +
         (current ? 'xl:grid-cols-[minmax(0,1fr)_19rem]' : 'grid-cols-1')}>

@@ -45,6 +45,8 @@ export function Details({model,node,close,jump}: Props) {
     </Link>}
     <div className="border-t border-slate-200 pt-3 dark:border-slate-700">
       <h4 className="flex items-center gap-2 font-medium"><Link2 size={15} aria-hidden />Context and links · {linked.length}</h4>
+      {linked.some(edge => edge.type==='inherited_brief') &&
+        <p className={'mt-1 text-xs leading-5 '+quiet}>An inherited brief is available under the current sharing policy. This does not confirm it was read.</p>}
       {!linked.length ? <p className={'mt-2 text-xs ' + quiet}>No recorded links in this view.</p> :
         <ul className="mt-1 max-h-64 divide-y divide-slate-100 overflow-auto dark:divide-slate-800">
           {linked.map((edge,i) => {

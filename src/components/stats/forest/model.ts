@@ -2,12 +2,12 @@ import { layoutBranches } from '@/lib/stats/branches.mjs';
 import type { ForestReference, ForestTask, StatsForest } from '@/lib/stats-forest';
 
 export const card = {width: 196, height: 72};
-export const pitch = {x: 244, y: 144};
+export const pitch = {x: 244, y: 126};
 export type Point = {x: number; y: number};
 export type Size = {width: number; height: number};
 export type Camera = Point & {zoom: number};
 export type Node = Point & {task: ForestTask; depth: number};
-type Wire = {from: string; to: string; path: string; reference?: ForestReference};
+export type Wire = {from: string; to: string; path: string; reference?: ForestReference};
 export const referenceName: Record<ForestReference['type'], string> = {
   inherited_brief: 'Inherited brief',
   source_session: 'Source session',
@@ -39,36 +39,45 @@ export function inProject(tasks: ForestTask[], project: string) {
   return tasks.filter(t => keep.has(t.id));
 }
 
-function pathFor(start: Point, end: Point, context: boolean) {
+function pathFor(start: Point, end: Point, kind?: ForestReference['type']) {
   const half = card.height / 2;
   const sign = Math.sign(end.y-start.y);
   const dy = Math.abs(end.y-start.y);
-  const side = end.x < start.x ? -1 : 1;
+  const linked = kind === 'linked_session';
+  const long = dy > pitch.y;
+  const shift = linked ? 10 : kind === 'source_session' ? -10 : 0;
   if (!sign) {
     // Siblings and cross-root references arc into the empty row gutter.
-    const y = start.y - half;
-    const top = y - 42;
+    const direction = linked ? -1 : 1;
+    const y = start.y + direction * half;
+    const top = y + direction * 39;
     return `M${start.x} ${y} C${start.x} ${top} ${end.x} ${top} ${end.x} ${y}`;
   }
   const fromY = start.y + half * sign;
   const toY = end.y - half * sign;
-  if (!context && dy === pitch.y) {
+  if (!kind && !long) {
     const mid = (fromY+toY)/2;
     return `M${start.x} ${fromY} C${start.x} ${mid} ${end.x} ${mid} ${end.x} ${toY}`;
   }
   // A reopened descendant can cross the root row. Leave the parent at
   // its side. Route long transitions along the gap beside the cards.
-  const offset = side * card.width / 2;
-  const x = start.x + offset;
-  const lane = x + side * (context ? 29 : 17);
-  const y = end.y - sign * (half + 31);
   if (start.x === end.x) {
-    return `M${x} ${start.y} C${lane + side*12} ${start.y} ${lane + side*12} ${end.y} ${x} ${end.y}`;
+    // Keep a chain of short arrows separate from the grandparent arc.
+    // Independent evidence for the same pair also gets a distinct port.
+    const side = (kind === 'inherited_brief' && long || kind === 'source_session') ? -1 : 1;
+    const x = start.x + side * card.width / 2;
+    const lane = x + side * (!kind ? 17 : linked ? 30 : long ? 47 : 36);
+    return `M${x} ${start.y+shift} C${lane} ${start.y+shift} ${lane} ${end.y+shift} ${x} ${end.y+shift}`;
   }
+  const side = end.x < start.x ? -1 : 1;
+  const x = start.x + side * card.width / 2;
+  const lane = x + side * (kind ? 28+shift : 13);
+  const y = end.y - sign * (half + 26+shift);
+  const port = end.x - side * (kind ? 30+shift : 0);
   const bend = Math.min(16,dy/4);
-  return `M${x} ${start.y} Q${lane} ${start.y} ${lane} ${start.y+sign*bend}` +
+  return `M${x} ${start.y+shift} Q${lane} ${start.y+shift} ${lane} ${start.y+shift+sign*bend}` +
     ` L${lane} ${y-sign*bend} Q${lane} ${y} ${lane+side*bend} ${y}` +
-    ` H${end.x-side*bend} Q${end.x} ${y} ${end.x} ${y+sign*bend} V${toY}`;
+    ` H${port-side*bend} Q${port} ${y} ${port} ${y+sign*bend} V${toY}`;
 }
 
 export function makeModel(data: StatsForest, project: string) {
@@ -76,7 +85,7 @@ export function makeModel(data: StatsForest, project: string) {
   const tasks = new Map(rows.map(t => [t.id, t]));
   const layout = layoutBranches(rows, data.references);
   const nodes: Node[] = [];
-  let minX = Infinity, maxX = -Infinity, maxY = 0;
+  let minX = Infinity, maxX = -Infinity, minY = 0, maxY = 0;
   let first: Node | undefined;
   for (const row of layout.nodes) {
     const task = tasks.get(row.id)!;
@@ -84,7 +93,8 @@ export function makeModel(data: StatsForest, project: string) {
     nodes.push(node);
     minX = Math.min(minX,node.x);
     maxX = Math.max(maxX,node.x);
-    maxY = Math.max(maxY,Math.abs(node.y));
+    minY = Math.min(minY,node.y);
+    maxY = Math.max(maxY,node.y);
     if (!first || (first.task.completed && !task.completed) ||
       (first.task.completed === task.completed && task.updated_at > first.task.updated_at)) first = node;
   }
@@ -92,12 +102,25 @@ export function makeModel(data: StatsForest, project: string) {
   const children = new Map<string, string[]>();
   const links = new Map<string, ForestReference[]>();
   const wires: Wire[] = [];
+  const incident = new Map<string, number[]>();
+  function connect(from: string, to: string, reference?: ForestReference) {
+    for (const id of [from,to]) {
+      const indices = incident.get(id) ?? [];
+      indices.push(wires.length);
+      incident.set(id,indices);
+    }
+    const start = byId.get(from)!, end = byId.get(to)!;
+    // Dense forests can have several dozen publications per task. Only
+    // construct SVG paths for wires that actually enter the detailed view.
+    let cached: string;
+    wires.push({from,to,reference,get path() { return cached ??= pathFor(start,end,reference?.type); }});
+  }
   for (const edge of layout.hierarchy) {
     const {from,to} = edge;
     const ids = children.get(from) ?? [];
     ids.push(to);
     children.set(from, ids);
-    wires.push({from,to,path:pathFor(byId.get(from)!,byId.get(to)!,false)});
+    connect(from,to);
   }
   for (const reference of layout.references) {
     const {from,to} = reference;
@@ -106,12 +129,13 @@ export function makeModel(data: StatsForest, project: string) {
       related.push(reference);
       links.set(id,related);
     }
-    wires.push({from,to,reference,path:pathFor(byId.get(from)!,byId.get(to)!,true)});
+    connect(from,to,reference);
   }
   const center = first ? (minX + maxX)/2 : 0;
   const width = (first ? maxX - minX : 0) + card.width + 100;
-  const height = maxY*2 + card.height + 112;
-  return {nodes, byId, children, links, wires, center, width, height, first, counts: layout.counts, roots: layout.roots,
+  const middle = (maxY+minY)/2;
+  const height = maxY-minY + card.height + 76;
+  return {nodes, byId, children, links, wires, incident, center, middle, width, height, first, counts: layout.counts, roots: layout.roots,
     references: layout.references};
 }
 
@@ -119,12 +143,12 @@ export type Model = ReturnType<typeof makeModel>;
 
 export function fit(model: Model, size: Size, initial = false): Camera {
   const zoom = Math.min(1.12, size.width/model.width, size.height/model.height);
-  if (initial && zoom < .63 && model.first) {
+  if (initial && zoom < .72 && model.first) {
     // Keep a readable local neighborhood when fitting thousands of tasks
     // would turn every label into a pixel. Fit remains available on demand.
-    return {x: model.first.x, y: Math.abs(model.first.y) <= pitch.y ? 0 : model.first.y, zoom: .85};
+    return {x: model.first.x, y: Math.abs(model.first.y) <= pitch.y ? 0 : model.first.y, zoom: .93};
   }
-  return {x: model.center, y: 0, zoom};
+  return {x: model.center, y: model.middle, zoom};
 }
 
 export function scaleAt(camera: Camera, factor: number, anchor: Point, minimum: number): Camera {
@@ -135,5 +159,5 @@ export function scaleAt(camera: Camera, factor: number, anchor: Point, minimum: 
 
 export function clampCamera(view: Camera, model: Model): Camera {
   return {zoom:view.zoom, x: Math.min(model.center+model.width/2, Math.max(model.center-model.width/2,view.x)),
-    y:Math.max(-model.height/2, Math.min(model.height/2,view.y))};
+    y:Math.max(model.middle-model.height/2, Math.min(model.middle+model.height/2,view.y))};
 }
