@@ -317,4 +317,60 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     await raw`UPDATE tasks SET completed=true WHERE id=${id}`;
     expect((await ticket()).status).toBe(409);
   });
+  it('retires only the changed home grant across lock reversal and project switches',async()=>{
+    const open=async(title:string)=>{
+      const identity={native_id:randomUUID(),run_id:randomUUID()};
+      const response=await lifecycle.POST(req({...identity,action:'start',title}));
+      expect(response.status).toBe(200);
+      return {identity,id:(await response.json()).session_id as string};
+    };
+    const home=await open('Check home session grant fencing');
+    const independent=await open('Keep another session grant valid');
+    const read=async(value:string)=>(await context.GET(req(undefined,value,'GET'))).status;
+    const fresh=async(target=home)=>{
+      const issued=await grants.POST(req(target.identity));
+      expect(issued.status).toBe(200);
+      const value=(await issued.json()).access_token as string;
+      expect(await read(value)).toBe(200);
+      return value;
+    };
+    const otherGrant=await fresh(independent);
+    const beforeLock=await fresh();
+    await raw`INSERT INTO context_history_snapshots(grant_hash,source_id,id,rows_json)
+      VALUES(${hash(beforeLock)},${home.id},${randomUUID()}::uuid,'[]')`;
+    await raw`UPDATE sessions SET mode='exact',project_id=project_id WHERE id=${home.id}`;
+    expect(await read(beforeLock)).toBe(200);
+    await raw`UPDATE sessions SET mode='locked' WHERE id=${home.id}`;
+    expect(await read(beforeLock)).toBe(401);
+    expect(await raw`SELECT 1 FROM context_history_snapshots WHERE grant_hash=${hash(beforeLock)}`).toHaveLength(0);
+    expect((await grants.POST(req(home.identity))).status).toBe(409);
+    const {contextScope}=await import('../src/lib/task-context');
+    const {authenticatePlugin}=await import('../src/lib/plugin-auth');
+    const instance=await authenticatePlugin(req());
+    await expect(contextScope(instance!,home.id,home.identity.run_id)).rejects.toMatchObject({code:'CONTEXT_NOT_ACCESSIBLE'});
+    expect(await read(otherGrant)).toBe(200);
+    await raw`UPDATE sessions SET mode='wild' WHERE id=${home.id}`;
+    expect(await read(beforeLock)).toBe(401);
+    const unlocked=await fresh();
+
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+      ('fence_a','git:example.test/owner/a','A','u1'),('fence_b','git:example.test/owner/b','B','u1')`;
+    const move=(id:string|null)=>raw`UPDATE sessions SET project_id=${id} WHERE id=${home.id}`;
+    await move('fence_a');
+    expect(await read(unlocked)).toBe(401);
+    const first=await fresh();
+    await move('fence_a');
+    expect(await read(first)).toBe(200);
+    await move('fence_b');
+    expect(await read(first)).toBe(401);
+    const second=await fresh();
+    await move('fence_a');
+    expect(await read(second)).toBe(401);
+    expect(await read(first)).toBe(401);
+    const restored=await fresh();
+    await move(null);
+    expect(await read(restored)).toBe(401);
+    await fresh();
+    expect(await read(otherGrant)).toBe(200);
+  });
 });

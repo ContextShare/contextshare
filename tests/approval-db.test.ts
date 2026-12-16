@@ -446,7 +446,11 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
       await db`UPDATE users SET is_admin=true WHERE id='other'`;
       expect(await timeline(p, stranger)).toEqual(empty);
       vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'withdrawn');
-      expect(await timeline(p)).toEqual(empty);
+      const stats = await import('../src/app/api/v1/sessions/[id]/stats/route');
+      const denied = await stats.GET(request('sessions/'+p.session_id+'/stats', owner), {params:{id:p.session_id}});
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).not.toHaveProperty('events');
+      expect(await decisionWaitsBySession(identity, cookie, ids)).toEqual(new Map());
       vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
       vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
       expect(await timeline(p)).toEqual(empty);

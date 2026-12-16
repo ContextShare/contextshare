@@ -101,18 +101,42 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
         cursor=excluded.cursor,confirmed_at=now()`;
     return hash;
   }
-  async function seed(id: string, role = 'assistant') {
+  async function createSession(id: string) {
     await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${'t-'+id},'Private task','reader')`;
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,agent_name,device_id,external_key)
       VALUES (${id},'Private session','reader',${'t-'+id},'codex','desk',${'desk:codex:'+id})`;
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at,external_message_id) VALUES
-      (${id+'-1'},${id},1,'user','Private question',now(),${external(1)}),
-      (${id+'-2'},${id},2,${role},${answer},now(),${external(2)})`;
+  }
+  async function importTurn(id: string, role: string, timestamp: string | null) {
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at,external_message_id,provider_timestamp) VALUES
+      (${id+'-1'},${id},1,'user','Private question',now(),${external(1)},NULL),
+      (${id+'-2'},${id},2,${role},${answer},now(),${external(2)},${timestamp})`;
     await sql`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,round_key) VALUES
       (${id},${round},${id+'-1'},${external(1)},'round','complete',0,${round}),
       (${id},${'d'.repeat(64)},${id+'-2'},${external(2)},'message','complete',2,${round})`;
     return confirm(id);
   }
+  async function seed(id: string, role = 'assistant') {
+    await createSession(id);
+    return importTurn(id,role,null);
+  }
+
+  it('allows an initial import but rejects suggestions made before a task edit or reassignment', async () => {
+    const earlier = '2001-01-01T00:00:00Z';
+    for (const id of ['initial','edited','moved']) {
+      await createSession(id);
+      if (id === 'edited') await sql`UPDATE tasks SET description='Revised requirements' WHERE id='t-edited'`;
+      if (id === 'moved') {
+        await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('destination','New task','reader')`;
+        await sql`UPDATE sessions SET task_id='destination' WHERE id='moved'`;
+      }
+      await importTurn(id,'assistant',earlier);
+      expect(await read(id)).toMatchObject({verified:true,activity:'turn_complete',task_completed:false,
+        agent:id === 'initial' ? 'done' : null,owner:null});
+      expect(await sql`SELECT FROM session_outcomes WHERE session_id=${id}`).toHaveLength(0);
+    }
+    expect((await decide('initial','done')).task_completed).toBe(false);
+    expect((await read('initial')).task_completed).toBe(false);
+  });
 
   it('restricts single and batch reads, browser identity, query, CSRF, task scope and server membership', async () => {
     await seed('access');
@@ -181,6 +205,45 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
     await sql`DELETE FROM messages WHERE session_id='race'`;
     await sql`DELETE FROM sessions WHERE id='race'`;
     expect(await sql`SELECT FROM session_outcomes WHERE session_id='race'`).toHaveLength(0);
+  });
+
+  it('rejects old reviews when late tool and round events change the evidence, retaining the owner mark', async () => {
+    const id = 'late-tool';
+    await seed(id);
+    const prior = await decide(id,'ready_for_review');
+    expect(prior.agent).toBe('done');
+    await sql`UPDATE session_stats SET duration_ms=20 WHERE session_id=${id} AND kind='round'`;
+    expect((await read(id)).revision).toBe(prior.revision);
+
+    await sql`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,round_key,tool)
+      VALUES (${id},${fake},${id+'-2'},${external(2)},'tool','complete',3,${round},'other')`;
+    const changed = await read(id);
+    expect(changed).toMatchObject({activity:'turn_complete',agent:null,owner:'ready_for_review',superseded:false});
+    expect(changed.revision).not.toBe(prior.revision);
+    expect(await call(id,owner,{revision:prior.revision,outcome:'done'}))
+      .toMatchObject({status:409,data:{code:'HEALTH_CHANGED'}});
+
+    const next = 'e'.repeat(64);
+    await sql`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,round_key)
+      VALUES (${id},${next},${id+'-2'},${external(2)},'round','running',4,${next})`;
+    expect(await call(id,owner,{revision:changed.revision,outcome:'done'}))
+      .toMatchObject({status:409,data:{code:'HEALTH_CHANGED'}});
+    expect(await read(id)).toMatchObject({activity:'unknown',owner:'ready_for_review',superseded:false});
+    expect(await sql`SELECT outcome FROM session_outcomes WHERE session_id=${id}`)
+      .toMatchObject([{outcome:'ready_for_review'}]);
+  });
+
+  it('does not accept a form opened before a delayed cancellation was reported', async () => {
+    const id = 'late-cancel';
+    await seed(id);
+    await sql`UPDATE session_stats SET state='running' WHERE session_id=${id} AND kind='round'`;
+    const prior = await read(id);
+    expect(prior).toMatchObject({activity:'unknown',agent:null});
+    await sql`UPDATE session_stats SET state='cancelled' WHERE session_id=${id} AND kind='round'`;
+    expect(await call(id,owner,{revision:prior.revision,outcome:'terminated'}))
+      .toMatchObject({status:409,data:{code:'HEALTH_CHANGED'}});
+    expect(await read(id)).toMatchObject({activity:'interrupted',agent:null,owner:null});
+    expect(await sql`SELECT FROM session_outcomes WHERE session_id=${id}`).toHaveLength(0);
   });
 
   it('distinguishes an interrupted round, delayed completion, lost reporter and fresh work', async () => {

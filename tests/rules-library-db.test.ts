@@ -128,6 +128,22 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(await sql`SELECT 1 FROM projects WHERE canonical_key=${newKey} AND owner_user_id='owner'`).toHaveLength(1);
   },30000);
 
+  it('preserves a verified renamed repository registration without changing launch policy or creating a duplicate', async () => {
+    const old = 'git:github.com/former/repo', current = 'git:github.com/current/repo';
+    const source = { ...file('AGENTS.md','Redirected Git'), repository:current };
+    const renamed = { ownerTask:'root', repositories:[{
+      repository:current,commit,registration:{key:old,githubId:'12345'},rules:[source],
+    }] };
+    expect(request(renamed).stderr).toContain('REGISTRATION_CONFLICT');
+    await sql`INSERT INTO projects(id,canonical_key,display_name) VALUES('redirected',${old},'Existing')`;
+    const plan = run(renamed);
+    expect(run(renamed,plan.fingerprint)).toMatchObject({projectsToCreate:0,revisionsToAdd:1});
+    expect(run(renamed)).toMatchObject({unchanged:1});
+    expect(await sql`SELECT 1 FROM projects WHERE canonical_key=${current}`).toHaveLength(0);
+    const body = await http(owner,'POST',200,{projectId:'redirected',taskId:null,paths:[]});
+    expect(body.rules[0].active.source).toMatchObject({repository:current,githubId:'12345'});
+  }, 30000);
+
   it('enforces account, group, CSRF, membership, path validation and the nearest task policy', async () => {
     await http(null,'GET',401);
     await http({ ...owner, csrfValue:'stale' },'PUT',403,draft);
@@ -153,10 +169,38 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'unbind'});
     await http(owner,'POST',200,{...selection,taskId:'second'});
   });
+  it('intersects a launch restriction with nearer bindings without resurrecting an outer project', async () => {
+    await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'bind'});
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
+      VALUES('root','owner',true,'["authorized"]',${repository})`;
+    try {
+      const withConflict = await http(owner,'GET',200,undefined,'?task_id=second');
+      expect(withConflict.selected).toBeNull();
+      await http(owner,'POST',404,{ ...selection,taskId:'second' });
+      await http(owner,'POST',404,{ ...selection,projectId:'p2',taskId:'second' });
+      await http(owner,'POST',200,selection);
+    } finally {
+      await sql`DELETE FROM task_context_policies WHERE task_id='root'`;
+      await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'unbind'});
+    }
+  });
+
   it('keeps drafts isolated, checks exact revisions, and delivers only published additions on verified branches', async () => {
     const { deliveredRules } = await import('../src/lib/rules/delivery');
     const home = {id:'home',ownerUserId:'owner',projectId:'p1',taskId:'leaf'};
-    const read = (paths: string[] | null=null) => deliveredRules(home,'owner',['root','leaf'],paths);
+    const reader = {owner:'owner',tokenHash:ruleHash('example-reader'),scopeHash:ruleHash('example-grant'),policy:null};
+    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
+      VALUES ('rule-reader','owner','test','Test',${ruleHash('example-connection')},
+        '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour')`;
+    await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+      VALUES('home','writer','plugin:rule-reader',now()+interval '1 hour')`;
+    const renew = async () => {
+      await sql`INSERT INTO task_context_grants(token_hash,scope_hash,session_id,run_id,instance_id,expires_at)
+        VALUES(${reader.tokenHash},${reader.scopeHash},'home','writer','rule-reader',now()+interval '1 hour')
+        ON CONFLICT DO NOTHING`;
+    };
+    await renew();
+    const read = (paths: string[] | null=null) => deliveredRules(home,reader,['root','leaf'],paths);
     expect(await read()).toBeUndefined();
     const { id } = await http(owner,'PUT',200,draft);
     const publish = {action:'publish',projectId:'p1',taskId:'root',id,revision:1,rationale:'Approved example'};
@@ -164,9 +208,9 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     await http(owner,'PUT',200,publish);
     await http(owner,'PUT',409,publish);
     expect(await read()).toMatchObject({status:'ready',text:'Parent requirement'});
-    expect(await deliveredRules(home,'other',['root','leaf'],null)).toBeUndefined();
+    expect(await deliveredRules(home,{...reader,owner:'other'},['root','leaf'],null)).toBeUndefined();
     expect(await deliveredRules(home,null,['root','leaf'],null)).toBeUndefined();
-    expect(await deliveredRules(home,'owner',['leaf'],null)).toBeUndefined();
+    expect(await deliveredRules(home,reader,['leaf'],null)).toBeUndefined();
     await http(owner,'PUT',404,{...draft,id,revision:2,taskId:'leaf'});
     await http(owner,'PUT',200,{...draft,id,revision:2,text:'Draft replacement'});
     expect((await read())?.text).toBe('Parent requirement');
@@ -181,13 +225,21 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     const ledger = await sql`SELECT manifest,refreshes FROM rule_deliveries`;
     expect(JSON.stringify(ledger)).not.toMatch(/secret-name|Documentation only|Parent requirement|Leaf condition/);
     expect(ledger.some(r=>Number(r.refreshes)>1)).toBe(true);
+    await sql`UPDATE plugin_instances SET revoked=true WHERE id='rule-reader'`;
+    expect(await read()).toBeUndefined();
+    await sql`UPDATE plugin_instances SET revoked=false WHERE id='rule-reader'`;
+    await http(owner,'PUT',200,{action:'unbind',projectId:'p1',taskId:'root'});
+    expect(await read()).toBeUndefined();
+    await http(owner,'PUT',200,{action:'bind',projectId:'p1',taskId:'root'});
     await sql`UPDATE sessions SET project_id='p2' WHERE id='home'`;
     expect(await read()).toBeUndefined();
-    expect(await deliveredRules({...home,projectId:'p2'},'owner',['root','leaf'],null)).toBeUndefined();
+    expect(await deliveredRules({...home,projectId:'p2'},reader,['root','leaf'],null)).toBeUndefined();
     await sql`UPDATE sessions SET project_id=NULL WHERE id='home'`;
-    expect(await deliveredRules({...home,projectId:null},'owner',['root','leaf'],null))
+    await renew();
+    expect(await deliveredRules({...home,projectId:null},reader,['root','leaf'],null))
       .toMatchObject({status:'paths_required'});
     await sql`UPDATE sessions SET project_id='p1' WHERE id='home'`;
+    await renew();
     await http(owner,'PUT',200,{...publish,action:'retire',taskId:'leaf',id:leaf.id,revision:2});
     await http(owner,'PUT',200,{...publish,action:'retire',revision:3});
     expect(await read()).toBeUndefined();

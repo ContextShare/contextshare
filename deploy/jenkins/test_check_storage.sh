@@ -174,7 +174,7 @@ chmod 700 "$ASSET_BIND"
 printf prior > "$ASSET_BIND/.prior"
 expect blocked "the first bind may not hide existing files" "$SCRATCH/full"
 rm -- "$ASSET_BIND/.prior"
-expect ok      "existing cluster is accepted" "$SCRATCH/full"
+expect blocked "offline cluster cannot prove an empty first task directory" "$SCRATCH/full"
 expect blocked "failed legacy lookup cannot permit initialization" "$SCRATCH/empty" 1 unavailable
 expect blocked "vanished legacy volume cannot permit initialization" "$SCRATCH/empty" 1 vanished
 expect blocked "unsupported legacy driver cannot permit initialization" "$SCRATCH/empty" 1 unsupported
@@ -183,7 +183,7 @@ expect ok      "verified empty legacy directory permits explicit initialization"
 echo 16 > "$SCRATCH/legacy/PG_VERSION"
 expect blocked "legacy cluster blocks empty deployment" "$SCRATCH/empty" 0 local
 expect blocked "legacy cluster overrides initialization opt-in" "$SCRATCH/empty" 1 local
-expect ok      "migrated bind is accepted with rollback data intact" "$SCRATCH/full" 0 local
+expect blocked "offline cluster is refused even with legacy rollback data" "$SCRATCH/full" 0 local
 [[ "$(cat "$SCRATCH/legacy/PG_VERSION")" == 16 ]]
 
 RUNNING=$(docker run --rm -d --network none --label "com.docker.compose.project=$ID" \
@@ -245,6 +245,8 @@ docker rm -f "$RUNNING" >/dev/null
 start_app --mount "type=bind,source=$ASSET_BIND,target=/app/task-assets"
 printf prior > "$ASSET_BIND/.prior"
 expect ok "running app keeps all three host binds and its files" "$SCRATCH/full"
+expect ok "verified app bind is accepted with rollback data intact" "$SCRATCH/full" 0 local
+[[ "$(cat "$SCRATCH/legacy/PG_VERSION")" == 16 ]]
 rm -- "$ASSET_BIND/.prior"
 BLOB_BIND="$SCRATCH/empty" expect blocked "existing empty directory cannot replace live media" "$SCRATCH/full"
 ADAPTER_BIND="$SCRATCH/empty" expect blocked "existing empty directory cannot replace the adapter policy" "$SCRATCH/full"

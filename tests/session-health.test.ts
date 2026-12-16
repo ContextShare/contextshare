@@ -36,6 +36,19 @@ describe('session health projection', () => {
     });
   });
 
+  it('requires a fresh review after terminal evidence changes while preserving an existing owner mark', () => {
+    const original = projectHealth(evidence,false,verdict);
+    const revisions = [original.revision];
+    for (const change of [{marker:null}, {turn:null}, {turn:'cancelled'}] as const) {
+      const updated = projectHealth({...evidence,...change},false,verdict);
+      expect(updated).toMatchObject({agent:null,owner:'ready_for_review',superseded:false});
+      revisions.push(updated.revision);
+    }
+    expect(new Set(revisions).size).toBe(4);
+    expect(projectHealth(evidence,true,verdict).revision).toBe(original.revision);
+    expect(projectHealth({...evidence,working:true},false,verdict).revision).toBe(original.revision);
+  });
+
   it('changes the token for each append including clear and withholds superseded decisions', () => {
     const first = projectHealth(evidence,false);
     const accepted = projectHealth(evidence,false,verdict);

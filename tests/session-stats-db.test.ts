@@ -238,6 +238,56 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
     } finally { await raw`UPDATE plugin_instances SET revoked=false WHERE id='desktop'`; }
   });
 
+  it('rechecks exact membership on every page and after the upload body, preserving current admin access', async () => {
+    const f = await fixture();
+    const group = 'reviewers "private"';
+    await raw`UPDATE users SET groups_json=jsonb_build_array(${group}::text) WHERE id='owner'`;
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', group);
+    try {
+      await response(submit(batch(f)));
+      expect((await response(get(f.id))).events).toHaveLength(1);
+      const stream = new ReadableStream({
+        async pull(controller) {
+          await raw`UPDATE users SET groups_json=jsonb_build_array(${group+'-other'}::text) WHERE id='owner'`;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(batch(f, [event(f, 2)]))));
+          controller.close();
+        },
+      }, {highWaterMark: 0});
+      const {url, headers} = request('plugin/session-stats', token);
+      const init = {method: 'POST', headers, body: stream, duplex: 'half'};
+      expect(await response(stats.POST(new NextRequest(url, init)), 401))
+        .toMatchObject({code: 'INSTANCE_CREDENTIAL_REJECTED'});
+      expect(await raw`SELECT 1 FROM session_stats WHERE session_id=${f.id}`).toHaveLength(1);
+      for (const query of ['', '?after=' + key(0)]) {
+        const denied = await response(get(f.id, owner, query), 403);
+        expect(denied).not.toHaveProperty('events');
+        expect(denied).not.toHaveProperty('decision_waits');
+        expect(JSON.stringify(denied)).not.toContain(f.messageId);
+      }
+      await raw`UPDATE users SET is_admin=true WHERE id='other'`;
+      const page = await response(get(f.id, stranger));
+      expect(page.events).toHaveLength(1);
+      expect(page).not.toHaveProperty('decision_waits');
+    } finally {
+      vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+      await raw`UPDATE users SET groups_json='[]', is_admin=false WHERE id IN ('owner','other')`;
+    }
+  });
+
+  it('rejects revoked cookies and demoted roles between browser authentication and the event snapshot', async () => {
+    const f = await fixture();
+    await response(submit(batch(f)));
+    const {readSessionStats} = await import('../src/lib/session-stats/store');
+    const {createWebSession, destroyWebSession} = await import('../src/lib/web-session');
+    const revoked = await createWebSession('owner');
+    await destroyWebSession(revoked.sessionValue);
+    const actor = {kind: 'user', userId: 'owner', displayName: 'Owner', isAdmin: false} as const;
+    await expect(readSessionStats(actor, f.id, undefined, hash(revoked.sessionValue)))
+      .rejects.toMatchObject({status: 401, code: 'SESSION_EXPIRED'});
+    await expect(readSessionStats({...actor, userId: 'other', isAdmin: true}, f.id, undefined, hash(stranger.sessionValue)))
+      .rejects.toMatchObject({status: 403, code: 'FORBIDDEN'});
+  });
+
   it('checks opt-out after the last request bytes arrive, before storing any event', async () => {
     const f = await fixture();
     const stream = new ReadableStream({

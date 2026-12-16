@@ -136,6 +136,27 @@ async function taskFiles(page, phone) {
     const current = await (await request(taskPath+'/'+file.id,token,200)).json();
     assert.equal(current.content,'Other tab');
     assert.equal(current.file.version,3);
+
+    stage = 'reload a newer version, edit and save against the updated folder';
+    await click(view,'Open file '+name);
+    await contents.fill('Draft to discard');
+    const newer = await fetch(api+taskPath+'/'+file.id,{method:'PATCH',redirect:'error',
+      headers:{cookie:'__Host-pcp_session='+PCP_PHONE_SESSION,'X-PCP-CSRF':PCP_PHONE_CSRF,'Content-Type':'application/json'},
+      body:JSON.stringify({version:3,content:'Latest saved text'})});
+    assert.equal(newer.status,200);
+    await click(editor,'Save file');
+    await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    await click(editor,'Reload saved version');
+    await editor.getByText('Version 4 · Saved',{exact:true}).waitFor();
+    assert.equal(await contents.inputValue(),'Latest saved text');
+    assert.equal(await editor.getByRole('alert').count(),0);
+    await contents.fill('Edited after reload');
+    await click(editor,'Save file');
+    await view.getByText('Saved '+name+' · Version 5',{exact:true}).waitFor();
+    const updated = await (await request(taskPath+'/'+file.id,token,200)).json();
+    assert.equal(updated.file.version,5);
+    assert.equal(updated.content,'Edited after reload');
   }
   assert.deepEqual(leaks,[]);
   page.off('request',observe);
