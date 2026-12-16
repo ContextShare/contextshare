@@ -70,7 +70,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
 
   async function node(args:string[]) {
     const result=await run(process.execPath,args,{timeout:6_000,encoding:'utf8',
-      env:{PATH:process.env.PATH,PCP_INSTANCE_CONFIG:join(dir,'instance.json')}});
+      env:{NODE_ENV:'test',PATH:process.env.PATH,PCP_INSTANCE_CONFIG:join(dir,'instance.json')}});
     expect(result.stderr).toBe('');
     expect(result.stdout).not.toMatch(/pcpi_|pcpc_/);
     return result.stdout.trim();
