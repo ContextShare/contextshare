@@ -5,14 +5,15 @@ import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic, json } from './lib/instance.mjs';
-import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
+import { refreshActivity, refreshAllActivity, trackActivity } from './lib/bound-presence.mjs';
 import { track } from './lib/transcript.mjs';
 import { windowsWaitReporter } from './lib/windows-presence.mjs';
 
-// Use the real registration and presence path with a synthetic clock and
-// temporary rollout. No Windows binary or actual Codex installation is used.
+// Use native platform detection on the Windows release runner. Exercise
+// the same code on Jenkins with a synthetic clock and temporary rollout.
+const platform = process.platform === 'win32' ? undefined : 'win32';
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'pcp-windows-presence-'));
+  const root = await mkdtemp(join(tmpdir(), 'pcp Windows presence-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const id = randomUUID();
   const cfg = { stateDir: join(root, 'state'), codexHome: root, baseUrl: 'https://pcp.example', token: 'fixture-secret' };
@@ -23,7 +24,7 @@ async function fixture(t) {
   await atomic(path, JSON.stringify({ type: 'session_meta', payload: { id } }) + '\n');
   const file = await track(cfg, { session_id: id, transcript_path: path });
   const f = { id, cfg, file, settings, now: Date.parse('2026-05-10T00:00:00Z'), reports: [], accepted: true, write };
-  const runtime = { platform: 'win32', now: () => f.now };
+  const runtime = { platform, now: () => f.now };
   const state = f.state = { status: 'active', runId: randomUUID(), remoteId: 'ses_fixture', instanceId: 'i',
     baseUrl: cfg.baseUrl, externalKey: 'd:codex:' + id, transcript_path: file };
   f.renew = async () => {
@@ -48,6 +49,46 @@ async function fixture(t) {
   };
   return f;
 }
+
+test('a previous watcher cannot see or end the new Windows presence, including during an upgrade', async t => {
+  const f = await fixture(t);
+  const runtime = { platform, now: () => f.now };
+  const request = async (_, opts) => {
+    f.reports.push(JSON.parse(opts.body));
+    return Response.json({ lease_accepted: true });
+  };
+  await f.notify('UserPromptSubmit');
+  await refreshAllActivity(f.cfg, request, runtime);
+  const first = f.reports[0].lease;
+  assert.equal(first.activity, 'working');
+  for (const dir of ['activity', 'activity-acks']) {
+    assert.equal(await json(join(f.cfg.stateDir, dir, f.id + '.json'), null), null);
+  }
+  // An older hook can still write legacy files. Its acknowledgments never
+  // supersede a Windows lease, even when both directories contain this ID.
+  await f.write('activity', { run: first.run, closed: true });
+  await f.write('activity-acks', { run: first.run, baseUrl: f.cfg.baseUrl, instanceId: 'i', ended: true });
+  await refreshAllActivity(f.cfg, request, runtime);
+  assert.deepEqual(f.reports.map(r => r.lease), [first, { ...first, start: false }]);
+  await atomic(join(f.cfg.stateDir, 'settings.json'), JSON.stringify({ ...f.settings, config: { sync_enabled: false } }));
+  await refreshAllActivity(f.cfg, request, runtime);
+  assert.equal(f.reports.length, 2);
+});
+
+test('pre-upgrade completions still drain once without reviving a legacy lease', async t => {
+  const f = await fixture(t);
+  const runtime = { platform, now: () => f.now };
+  const request = async (_, opts) => {
+    f.reports.push(JSON.parse(opts.body));
+    return Response.json({ lease_accepted: true });
+  };
+  await f.write('activity', { run: randomUUID(), activity: 'working' });
+  const hash = createHash('sha256').update('old-turn').digest('hex');
+  await atomic(join(f.cfg.stateDir, 'completions', f.id, hash + '.json'), JSON.stringify('old-turn'));
+  await refreshAllActivity(f.cfg, request, runtime);
+  await refreshAllActivity(f.cfg, request, runtime);
+  assert.deepEqual(f.reports, [{ native_id: f.id, completions: ['old-turn'] }]);
+});
 
 test('Windows prompt after plugin upgrade lights the matching session and requires a current receipt to claim sync', async t => {
   const f = await fixture(t);

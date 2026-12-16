@@ -21,6 +21,8 @@ docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
     test -f adapters/codex/bin/pcp-approval.mjs
     test -s adapters/codex/lib/session-stats.mjs
     test -s adapters/codex/lib/stats-sync.mjs
+    test -s adapters/codex/lib/windows-presence.mjs
+    test -s adapters/codex/lib/watch-target.mjs
     test -s adapters/codex/skills/pcp-approval/SKILL.md
     node -e "if (require(\"./release.json\").source_sha !== process.env.GIT_COMMIT) process.exit(1)"
     node install.mjs --verify-only
