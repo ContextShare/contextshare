@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
         tool, action, start_ms, end_ms, duration_ms, input_tokens, output_tokens, cached_tokens, reasoning_tokens, total_tokens)
       SELECT ${id}, key, ${'m-' + id}, ${external}, kind, coalesce(state, 'complete'), seq, tool, action,
         ${epoch}::bigint + "start", ${epoch}::bigint + "end", duration, input, output, cached, reasoning, total
-      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS e(seq int,key text,kind text,state text,tool text,
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) AS e(seq int,key text,kind text,state text,tool text,
         action text,"start" bigint,"end" bigint,duration bigint,input int,output int,cached int,reasoning int,total int)`;
   }
 
@@ -250,7 +250,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     await raw`INSERT INTO approval_questions (id,owner_id,session_id,task_id,instance_id,device_id,agent,
         native_id,run_id,grant_created_at,state,can_clarify,request_hash,question,history,expires_at)
       SELECT ${requestId},${user.id},session_id,'board-task',instance_id,'device','codex',
-        ${native},${randomUUID()},created_at,'consumed',false,'secret','{"title":"Private title"}',${JSON.stringify(history)}::jsonb,now()
+        ${native},${randomUUID()},created_at,'consumed',false,'secret','{"title":"Private title"}',${JSON.stringify(history)}::text::jsonb,now()
       FROM connection_sessions WHERE instance_id='plugin'`;
     const visible = await load(user);
     expect(visible.sessions[0]).toMatchObject({timed_ms: 600, wait_ms: 600, elapsed_ms: 600});
