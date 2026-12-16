@@ -4,6 +4,7 @@ import { levelOne, measureLegacy, taskChanges } from '@/lib/context-bootstrap';
 import { deliveredRules } from '@/lib/rules/delivery';
 import { contextJson, contextError } from '@/lib/context-response';
 import { LifecycleError } from '@/lib/session-writer-lock';
+import { contextOffset } from '@/lib/context-tasks';
 import { validFile } from '@/lib/rules/guard.mjs';
 export const dynamic='force-dynamic';
 export async function GET(request: NextRequest) {
@@ -13,15 +14,15 @@ export async function GET(request: NextRequest) {
     const requested=request.headers.get('x-pcp-context-level');
     if (levels.length>1 || (levels.length && levels[0]!=='L1') || (requested!==null && requested!=='L1')) throw new LifecycleError('INVALID_CONTEXT_LEVEL',400);
     const l1=levels[0]==='L1' || requested==='L1';
-    const offset=Number(request.nextUrl.searchParams.get('offset') ?? 0);
-    if(!Number.isSafeInteger(offset) || offset<0) throw new LifecycleError('INVALID_CONTEXT_CURSOR',400);
+    const offset=contextOffset(request.nextUrl.searchParams);
     const scope=await resolveContextGrant(token,l1?'membership':'all');
     const paths=request.nextUrl.searchParams.getAll('path');
     if(paths.length>256 || new Set(paths).size!==paths.length || !paths.every(p=>validFile(p))) {
       throw new LifecycleError('INVALID_RULE_PATHS',400);
     }
+    const verifyHandoff=l1 && offset===0 && request.headers.get('x-pcp-verify-continuation')==='1';
     const [result,changes]=await Promise.all([
-      contextManifest(scope,offset,l1?'L1':undefined), l1 ? taskChanges(scope) : Promise.resolve([]),
+      contextManifest(scope,offset,l1?'L1':undefined,verifyHandoff), l1 && !offset ? taskChanges(scope) : Promise.resolve([]),
     ]);
     // Finish context, continuation and event reads first. Resolve the editor's
     // current publication against a fresh grant as the final database operation.
@@ -33,7 +34,8 @@ export async function GET(request: NextRequest) {
     // L1 has a single home brief. Rules still follow the full permitted
     // root-to-task chain and never draw from peers, projects or bridges.
     const ancestry=[...current.ancestors].reverse().map(t=>t.id);
-    const rules=await deliveredRules(current.home,reader,ancestry,paths.length ? paths : null);
+    const rules=l1 && offset && !paths.length ? undefined
+      : await deliveredRules(current.home,reader,ancestry,paths.length ? paths : null);
     if (l1) return contextJson(await levelOne(current,result,changes,rules,request.headers,offset));
     if(!rules) {
       await measureLegacy(current,result);

@@ -70,13 +70,29 @@ The first L1 page keeps the current session first, then lists newest sessions
 by creation time. Editing an older session on a later page leaves the first
 page unchanged. Use the returned offset to see that edit. Direct task pages
 also use creation time and ID, so a heartbeat cannot move a session to a
-page you already read.
+page you already read. L1 pages after the first set `sessions_only`.
+They omit the brief, edits and continuation transcript. They skip Rules
+unless you explicitly include file paths. A manual lookup never replaces
+the receipts recorded by an automatic refresh.
 
 When this writer updates its own generated task title or summary, L1 keeps
 its receipt. An explicit L1 read still includes the latest metadata. The
 versions endpoint retains these generated edits. A manual change to the task,
 a new publication or a visible change on another same-task session refreshes
 L1. A Rules change can arrive independently.
+
+For a same-task continuation, the first explicit handoff can send
+`X-PCP-Verify-Continuation: 1` to compare `handoff_revision` with the
+original full-source digest. Ordinary L1 checks use `preview_only` and
+hash the source title, summary and five visible turns. Editing earlier
+history updates the full digest without replaying the current preview.
+The recorded history remains available through the session cursor.
+
+The Codex watcher notices a compaction even when no new session starts.
+The next successful prompt restores both the task and its Rules once.
+Opening a task manually does not consume this refresh. A malformed reply
+leaves both due for delivery. The transcript writer strips PCP hook blocks
+before computing message hashes and deriving summaries.
 
 Only the first task detail page includes the description and four recent
 version previews. Continue the session list using its own offset. To read

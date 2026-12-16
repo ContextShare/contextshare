@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { createId } from './auth';
@@ -38,19 +39,35 @@ export async function recordContinuation(tx:LifecycleTx, instance:Connection, id
     VALUES(${id},${source},${parent},${instance.ownerUserId},${platform})`);
 }
 
-// Digest every ordinal, including edits and deletions. Return only a bounded tail
-// from the same statement snapshot. Full history uses the normal context reader.
-export async function resumePreview(id:string,owner:string,taskId:string|null) {
-  const [row]=await db.execute<{revision:string;recent:{role:string;content:string;ordinal:number}[];state:string|null}>(sql`
-    SELECT encode(sha256(convert_to(jsonb_build_array(s.title,s.context_summary,t.title,t.description,
+type AutomaticPreview = {title:string; summary:string|undefined; verify:boolean};
+type ResumePreview = {
+  revision:string; recent:{role:string; content:string; ordinal:number}[]; state:string|null;
+  preview_only?:true; handoff_revision?:string;
+};
+
+// Keep the full digest for the UI, compatibility manifest and an explicit
+// initial handoff check. Ordinary L1 refreshes only read the visible tail.
+export async function resumePreview(id:string,owner:string,taskId:string|null,automatic?:AutomaticPreview)
+  : Promise<ResumePreview|undefined> {
+  const revision = automatic && !automatic.verify ? sql`''::text` : sql`
+    encode(sha256(convert_to(jsonb_build_array(s.title,s.context_summary,t.title,t.description,
       (SELECT max(revision) FROM task_published_briefs WHERE task_id=t.id),
       (SELECT string_agg(encode(sha256(convert_to(jsonb_build_array(ordinal,role,content)::text,'UTF8')),'hex'),'' ORDER BY ordinal)
-        FROM messages WHERE session_id=s.id))::text,'UTF8')),'hex') AS revision,
+        FROM messages WHERE session_id=s.id))::text,'UTF8')),'hex')`;
+  const [row]=await db.execute<ResumePreview>(sql`
+    SELECT ${revision} AS revision,
       coalesce((SELECT jsonb_agg(r ORDER BY ordinal) FROM (
         SELECT ordinal,role,left(content,700) AS content FROM messages WHERE session_id=s.id ORDER BY ordinal DESC LIMIT 5
       ) r),'[]') AS recent, sr.state
     FROM sessions s LEFT JOIN tasks t ON s.task_id=t.id LEFT JOIN sync_receipts sr ON sr.session_id=s.id
     WHERE s.id=${id} AND s.owner_user_id=${owner} AND NOT s.archived AND s.class<>'group'
+      ${automatic ? sql`AND s.mode<>'locked'` : sql``}
       AND s.task_id IS NOT DISTINCT FROM ${taskId} AND (s.task_id IS NULL OR t.owner_user_id=${owner})`);
-  return row;
+  if (!row || !automatic) return row;
+  // Task text and sync state have their own validators. Hash exactly the
+  // source metadata and turns returned in this preview, including their order.
+  const visible = [id,taskId,automatic.title,automatic.summary,row.recent];
+  return {...row,preview_only:true,
+    revision:createHash('sha256').update(JSON.stringify(visible)).digest('hex'),
+    ...(automatic.verify ? {handoff_revision:row.revision} : {})};
 }

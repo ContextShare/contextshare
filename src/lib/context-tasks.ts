@@ -48,6 +48,21 @@ function eligibleTasks(scope: Grant) {
 
 const idList = (ids: string[]) => sql`(SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))`;
 
+// Start with this task's tags and eligible sessions. A project-only transcript
+// needs just this set, without enumerating other tasks in the account.
+function homeProjects(scope:Grant) {
+  const owner = account(scope);
+  return sql`WITH home_projects AS (
+    SELECT p.id FROM projects p
+    WHERE p.owner_user_id=${owner} AND NOT p.archived AND p.id IN (
+      SELECT tp.project_id FROM task_projects tp WHERE tp.task_id=${scope.home.taskId}
+      UNION ALL
+      SELECT s.project_id FROM sessions s WHERE s.task_id=${scope.home.taskId}
+        AND s.project_id IS NOT NULL AND ${eligibleSession(owner)}
+    )
+  )`;
+}
+
 function discovery(scope: Grant, level: Level) {
   const owner = account(scope);
   if (level === 'L2') {
@@ -62,20 +77,14 @@ function discovery(scope: Grant, level: Level) {
   // Match exact project identities on either task tags or eligible sessions.
   // A shortcut alone is not a tree or project relationship.
   return {
-    cte: sql`WITH memberships AS (
-      SELECT tp.task_id,tp.project_id FROM task_projects tp
-        JOIN tasks member ON member.id=tp.task_id WHERE member.owner_user_id=${owner}
-      UNION
-      SELECT s.task_id,s.project_id FROM sessions s WHERE ${eligibleSession(owner)}
-        AND s.task_id IS NOT NULL AND s.project_id IS NOT NULL
-    ), home_projects AS (
-      SELECT p.id FROM projects p WHERE p.owner_user_id=${owner} AND NOT p.archived
-      AND p.id IN (SELECT project_id FROM memberships WHERE task_id=${scope.home.taskId})
-    ), shared_projects AS (
-      SELECT task_id FROM memberships WHERE project_id IN (SELECT id FROM home_projects)
+    cte: sql`${homeProjects(scope)}, shared_tasks AS (
+      SELECT tp.task_id FROM home_projects p JOIN task_projects tp ON tp.project_id=p.id
+      UNION ALL
+      SELECT s.task_id FROM home_projects p JOIN sessions s ON s.project_id=p.id
+        WHERE s.task_id IS NOT NULL AND ${eligibleSession(owner)}
     )`,
     relation: sql`CASE WHEN endpoint.root_id=origin.root_id THEN 'tree' ELSE 'project' END`,
-    filter: sql`(endpoint.root_id=origin.root_id OR t.id IN (SELECT task_id FROM shared_projects))`,
+    filter: sql`(endpoint.root_id=origin.root_id OR t.id IN (SELECT task_id FROM shared_tasks))`,
   };
 }
 
@@ -92,9 +101,8 @@ function projectSessions(scope:Grant) {
 
 export async function projectContextSource(scope:Grant,sessionId:string) {
   if (!sessionId || sessionId.includes('\0') || !scope.ruleReader || !accountDevice(scope.instance)) throw inaccessible();
-  const {cte}=discovery(scope,'L3');
   const [source]=await db.execute<{id:string;title:string;state:string|null;confirmed_at:Date|null}>(sql`
-    ${cte} SELECT s.id,left(s.title,180) AS title,r.state,r.confirmed_at
+    ${homeProjects(scope)} SELECT s.id,left(s.title,180) AS title,r.state,r.confirmed_at
     FROM sessions s LEFT JOIN sync_receipts r ON r.session_id=s.id
     ${projectSessions(scope)} AND s.id=${sessionId}`);
   if (!source) throw inaccessible();
@@ -105,14 +113,18 @@ export async function listContextTasks(token: string, level: Level, offset: numb
   const scope = await resolveContextGrant(token,'membership');
   const ownerId = account(scope);
   const {cte, relation, filter} = discovery(scope, level);
+  // Apply the combined cursor before counting sessions for the page's tasks.
   const found = await db.execute<Row & {standalone:boolean}>(sql`${cte}
-    SELECT t.id,left(t.title,180) AS title,${relation} AS relation,
-      (SELECT count(*)::int FROM sessions s WHERE s.task_id=t.id AND ${eligibleSession(ownerId)}) AS session_count,
-      false AS standalone
-    ${eligibleTasks(scope)} AND t.id<>${scope.home.taskId} AND ${filter}
-    ${level==='L3' ? sql`UNION ALL
-      SELECT s.id,left(s.title,180),'project',0,true FROM sessions s ${projectSessions(scope)}` : sql``}
-    ORDER BY standalone,id LIMIT ${taskLimit + 1} OFFSET ${offset}`);
+    SELECT c.id,c.title,c.relation,CASE WHEN c.standalone THEN 0 ELSE
+      (SELECT count(*)::int FROM sessions s WHERE s.task_id=c.id AND ${eligibleSession(ownerId)})
+      END AS session_count,c.standalone
+    FROM (
+      SELECT t.id,left(t.title,180) AS title,${relation} AS relation,false AS standalone
+      ${eligibleTasks(scope)} AND t.id<>${scope.home.taskId} AND ${filter}
+      ${level==='L3' ? sql`UNION ALL
+        SELECT s.id,left(s.title,180),'project',true FROM sessions s ${projectSessions(scope)}` : sql``}
+      ORDER BY standalone,id LIMIT ${taskLimit + 1} OFFSET ${offset}
+    ) c ORDER BY c.standalone,c.id`);
   const page = found.slice(0,taskLimit);
   const tasks = page.filter(row=>!row.standalone).map(({standalone:_,...task})=>task);
   const unassigned = page.filter(row=>row.standalone).map(({id,title})=>({
