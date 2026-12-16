@@ -82,12 +82,13 @@ async function localFiles(page, phone) {
     await local.getByText('UTF-8 with BOM').waitFor();
   }
   await contents.waitFor();
-  assert.equal(await contents.inputValue(),marker+'\nβ\n');
+  assert.equal(await contents.textContent(),marker+'\nβ\n');
   await local.getByText('CRLF',{exact:true}).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
   const find = role(role(page,'navigation','Primary'),'combobox','Find on page');
-  await find.fill(marker);
-  await role(page,'status','Page matches').waitFor();
+  // The phrase spans two lines and appears only in the file, never the name.
+  await find.fill(marker+' β');
+  await role(page,'status','Page matches').filter({hasText:'1 of 1'}).waitFor();
   await page.waitForTimeout(650);
   await find.press('Escape');
   await click(local,'Close local file');
@@ -102,6 +103,56 @@ async function localFiles(page, phone) {
   assert.ok(await page.evaluate(term =>
     ![localStorage,sessionStorage].some(storage => JSON.stringify(storage).includes(term)),marker));
   assert.deepEqual(leaks,[]);
+}
+
+async function checkFolderChanges(page) {
+  stage = 'selection across independent folder pages';
+  const older = Array.from({length:12}, () => 'ses_' + randomUUID());
+  const renamed = 'Renamed ' + randomUUID();
+  await sql.begin(async tx => {
+    await tx`INSERT INTO sessions(id,title,owner_user_id)
+      SELECT id,'Older folder','reviewer' FROM unnest(${tx.array(older)}::text[]) AS f(id)`;
+    await tx`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT 'msg_'||id,id,1,'user','Folder fixture',now() FROM sessions WHERE id=ANY(${tx.array(older)}::text[])`;
+    await tx`INSERT INTO attachments(id,session_id,message_id,external_key,blob_sha256,upload_sha256,size_bytes,mime_type,filename,created_at)
+      SELECT 'att_'||id,id,'msg_'||id,'pixel:'||id,${hash},${hash},${Number(size)},'image/png','older.png',now()-interval '1 day'
+      FROM sessions WHERE id=ANY(${tx.array(older)}::text[])`;
+  });
+  try {
+    const folders = role(page,'navigation','Session folders');
+    const current = role(page,'navigation','Current folder');
+    await click(page,'Refresh files');
+    await click(folders,'Next session folders');
+    await current.getByText(title,{exact:true}).waitFor();
+    assert.equal(await folders.getByText(title,{exact:true}).count(),0);
+    await page.getByLabel('Find a file or session').fill('no-such-file');
+    await click(page,'Search files');
+    await current.getByText('0 files',{exact:true}).waitFor();
+    stage = 'renamed off-page folder with no matching files';
+    await sql`UPDATE sessions SET title=${renamed} WHERE id=${sid} AND owner_user_id='reviewer'`;
+    await click(page,'Refresh files');
+    await current.getByText(renamed,{exact:true}).waitFor();
+    assert.equal(await current.getByText(title,{exact:true}).count(),0);
+    await click(page,'Clear filter');
+    await current.getByText('21 files',{exact:true}).waitFor();
+    stage = 'withdrawn attachment access';
+    await sql`UPDATE sessions SET owner_user_id='other' WHERE id=${sid} AND owner_user_id='reviewer'`;
+    await click(page,'Refresh files');
+    await current.getByText('Folder unavailable',{exact:true}).waitFor();
+    assert.equal(await page.getByText(renamed,{exact:true}).count(),0);
+    assert.equal(await role(page,'table','Files').count(),0);
+    await request('sessions/'+sid+'/attachments',PCP_UI_SESSION,403);
+    await request('attachments/'+sid+'-3/content',PCP_UI_SESSION,403);
+    await folders.getByRole('button',{name:/^All attachments/}).click();
+    await role(page,'table','Files').getByRole('button',{name:/older.png/}).first().waitFor();
+  } finally {
+    await sql.begin(async tx => {
+      await tx`UPDATE sessions SET owner_user_id='reviewer',title=${title} WHERE id=${sid}`;
+      await tx`DELETE FROM attachments WHERE session_id=ANY(${tx.array(older)}::text[])`;
+      await tx`DELETE FROM messages WHERE session_id=ANY(${tx.array(older)}::text[])`;
+      await tx`DELETE FROM sessions WHERE id=ANY(${tx.array(older)}::text[]) AND owner_user_id='reviewer'`;
+    });
+  }
 }
 
 async function check(phone) {
@@ -156,6 +207,7 @@ async function check(phone) {
   await pane.waitFor({state:'hidden'});
   await click(page,'Clear filter');
   await role(page,'navigation','Current folder').getByText('21 files',{exact:true}).waitFor();
+  if (!phone) await checkFolderChanges(page);
   await localFiles(page, phone);
   await context.close();
 }
@@ -175,10 +227,12 @@ try {
   assert.equal(listing.storage.host, null);
   assert.equal(listing.storage.mounted, true);
   assert.equal(listing.total,21);
+  assert.deepEqual(listing.selected_folder,{id:sid,title,count:21});
   assert.equal(listing.files.length,20);
   assert.ok(!JSON.stringify(listing).includes('Private file context fixture'));
   const other = await (await request(scoped, PCP_OTHER_SESSION, 200)).json();
   assert.equal(other.total,0);
+  assert.equal(other.selected_folder,null);
   assert.ok(!JSON.stringify(other).includes(sid));
   await request('attachments/'+listing.files[0].id+'/content',PCP_OTHER_SESSION,403);
   browser = await chromium.launch({args:['--no-sandbox']});

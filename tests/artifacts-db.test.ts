@@ -109,9 +109,22 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
   const list = (query = '', auth?: Browser | string): Promise<ArtifactListing> => read(query, auth);
   const fileIds = async (query: string) => (await list(query)).files.map(f => f.id);
 
+  async function attachment(kind: 'session' | 'file', id: string, status: number, browser: Browser | null = member) {
+    const files = kind === 'session';
+    const handler = files ? (await import('../src/app/api/v1/sessions/[id]/attachments/route')).GET
+      : (await import('../src/app/api/v1/attachments/[id]/content/route')).GET;
+    const path = files ? 'sessions/' + id + '/attachments' : 'attachments/' + id + '/content';
+    const headers = new Headers();
+    if (browser) headers.set('cookie', web.SESSION_COOKIE + '=' + browser.sessionValue);
+    const response = await handler(new NextRequest('https://pcp.test/api/v1/' + path, {headers}), {params: {id}});
+    expect(response.status).toBe(status);
+    if (status !== 200) expect(response.headers.get('x-accel-redirect')).toBeNull();
+    return response;
+  }
+
   it('counts logical bytes and distinct objects only for valid visible references', async () => {
     const result = await list();
-    expect(result).toMatchObject({...totals, total: 4, page: 1, limit: 20, folder_page: 1, storage: noStorage});
+    expect(result).toMatchObject({...totals, total: 4, page: 1, limit: 20, folder_page: 1, selected_folder: null, storage: noStorage});
     expect(result.folders).toEqual([
       {id: 'alpha', title: 'Copper migration', count: 2},
       {id: 'beta', title: 'Field review', count: 1},
@@ -132,7 +145,7 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
     expect((await list('?session=alpha', admin)).files.map(f => f.id)).toEqual(['a2','a1']);
     expect(await list('?page=24&folder_page=98', empty)).toEqual({
       sessions: 0, references: 0, objects: 0, bytes: 0, total: 0, page: 1, limit: 20, files: [],
-      folder_total: 0, folder_page: 1, folders: [], storage: noStorage,
+      folder_total: 0, folder_page: 1, folders: [], selected_folder: null, storage: noStorage,
     });
   });
 
@@ -187,8 +200,21 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
       .toEqual(['file-21','file-22','file-23','file-24','file-25']);
     expect(await list('?session=folder-13&page=3&folder_page=2', paged)).toMatchObject({
       total: 1, page: 1, folder_page: 2, folder_total: 13, sessions: 13, references: 25, objects: 25, bytes: 325,
-      folders: last.folders, files: [{id: 'file-13'}],
+      folders: last.folders, selected_folder: last.folders[0], files: [{id: 'file-13'}],
     });
+    const offPage = '?session=folder-13&folder_page=1&q=absent';
+    expect(await list(offPage, paged)).toMatchObject({
+      total: 0, files: [], folders: first.folders, selected_folder: last.folders[0],
+    });
+    await raw`UPDATE sessions SET title='Renamed' WHERE id='folder-13'`;
+    const refreshed = await list(offPage, paged);
+    expect(refreshed.selected_folder).toEqual({id: 'folder-13', title: 'Renamed', count: 1});
+    expect(JSON.stringify(refreshed)).not.toContain('Batch 13');
+    await raw`UPDATE sessions SET owner_user_id='other' WHERE id='folder-13'`;
+    const withdrawn = await list(offPage, paged);
+    expect(withdrawn).toEqual(await list('?session=missing&folder_page=1&q=absent', paged));
+    expect(withdrawn.selected_folder).toBeNull();
+    expect(JSON.stringify(withdrawn)).not.toMatch(/folder-13|Renamed/);
   });
 
   it('applies current browser credentials, group membership, settings, linked identity and archive state', async () => {
@@ -215,13 +241,74 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
 
     await raw`DELETE FROM identities WHERE principal='test:linked'`;
     try {
-      expect(await list('?session=linked')).toMatchObject({sessions: 2, references: 3, objects: 2, total: 0, files: []});
+      expect(await list('?session=linked')).toMatchObject({sessions: 2, references: 3, objects: 2, total: 0, files: [], selected_folder: null});
     } finally { await raw`INSERT INTO identities(principal,user_id,link_method) VALUES ('test:linked','member','admin')`; }
     await raw`UPDATE sessions SET archived=true WHERE id='alpha'`;
     try {
       expect(await list()).toMatchObject({sessions: 2, references: 2, objects: 2, bytes: 13});
+      expect(await list('?session=alpha')).toEqual(await list('?session=missing'));
     } finally { await raw`UPDATE sessions SET archived=false WHERE id='alpha'`; }
     expect(await list()).toMatchObject(totals);
+  });
+
+  it('does not retain the former folder title if the link disappears during the storage probe', async () => {
+    const storage = await import('../src/lib/artifact-storage');
+    const probe = vi.spyOn(storage, 'storageMap').mockImplementationOnce(async () => {
+      await raw`DELETE FROM identities WHERE principal='test:linked'`;
+      return noStorage;
+    });
+    try {
+      const result = await list('?session=linked');
+      expect(result).toEqual(await list('?session=missing'));
+      expect(result.selected_folder).toBeNull();
+      expect(JSON.stringify(result)).not.toMatch(/Shared notes|Appendix|linked/);
+    } finally {
+      probe.mockRestore();
+      await raw`INSERT INTO identities(principal,user_id,link_method) VALUES ('test:linked','member','admin')
+        ON CONFLICT DO NOTHING`;
+    }
+  });
+
+  it('checks browser grants and same-session message bindings on attachment lists and downloads', async () => {
+    const previous = process.env.PCP_MEDIA_ACCEL;
+    vi.stubEnv('PCP_MEDIA_ACCEL', '1'); // inspect authorization without reading real media
+    async function both(status: number, auth: Browser | null = member) {
+      await attachment('session', 'alpha', status, auth);
+      await attachment('file', 'a1', status, auth);
+    }
+    try {
+      await both(401, null);
+      await both(401, await web.createWebSession('member', new Date(Date.now() - 86400000)));
+      await both(403, empty);
+      await both(200, admin);
+      await attachment('file', 'hidden', 403);
+      await attachment('file', 'cross', 404, admin);
+      const session = await attachment('session', 'alpha', 200);
+      const body = await session.json();
+      expect(body.attachments.map((row: {id: string}) => row.id).sort()).toEqual(['a1','a2']);
+      const file = await attachment('file', 'c1', 200);
+      expect(file.headers.get('x-accel-redirect')).toBe('/_pcp_blobs/' + hash('c1').slice(0,2) + '/' + hash('c1'));
+      await raw`DELETE FROM identities WHERE principal='test:linked'`;
+      await attachment('session', 'linked', 403);
+      await attachment('file', 'c1', 403);
+      await raw`UPDATE users SET groups_json='[]' WHERE id='member'`;
+      await both(403);
+      await raw`UPDATE users SET groups_json=jsonb_build_array(${group}::text), component_preferences='{"contextartifacts":false}'
+        WHERE id='member'`;
+      // Artifacts hides the explorer and previews. Existing session attachment
+      // APIs still work for an authorized reader with either switch off.
+      await read('', member, 403);
+      await both(200);
+      vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'false');
+      await read('', admin, 403);
+      await both(200, admin);
+    } finally {
+      vi.stubEnv('PCP_MEDIA_ACCEL', previous);
+      vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'true');
+      await raw`UPDATE users SET groups_json=jsonb_build_array(${group}::text), component_preferences='{}' WHERE id='member'`;
+      await raw`INSERT INTO identities(principal,user_id,link_method) VALUES ('test:linked','member','admin')
+        ON CONFLICT DO NOTHING`;
+    }
   });
 
   it('drops results on a preference change while the storage check is in progress', async () => {
