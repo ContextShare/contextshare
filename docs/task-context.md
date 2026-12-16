@@ -158,6 +158,13 @@ a prompt can reuse a valid grant for the same writer and home binding. Each
 check still reauthorizes at the server. This avoids an extra round trip and
 keeps paged reads on their current snapshot while the grant remains valid.
 
+Grant creation and L1 checks follow only the home path and same-task
+membership, plus an explicitly selected continuation. The first broader
+request records a separate membership digest. Later broad reads compare it
+again. Changes to a sibling’s sessions cannot make an L1 check enumerate
+that sibling or silently reset a pinned history snapshot. A home membership
+or policy change still invalidates the grant immediately on the next check.
+
 For a [cross-device continuation](session-lifecycle.md#resume-on-another-device),
 an enrolled device can select a session owned by its account. The new
 session shares its task and has an independent writer. The selected

@@ -177,6 +177,54 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(await measurements()).toHaveLength(2);
   });
 
+  it('checks just the active path and same-task sessions until discovery is requested', async () => {
+    await publish('root','Inherited');
+    const token=await grant();
+    const narrow=await context.resolveContextGrant(token,'home');
+    expect(narrow.ancestors.map(t=>t.id)).toEqual(['leaf','branch','root']);
+    expect(narrow.siblings).toEqual([]);
+    expect([...narrow.readableTasks.keys()]).toEqual(['leaf']);
+    expect(narrow.sources.map(s=>s.id).sort()).toEqual(['before','s-leaf','second']);
+    expect(narrow.scopeHash).toBe(narrow.homeHash);
+    const initial=await read(token);
+    expect(initial.rules.text).toBe('Inherited');
+    await sql`INSERT INTO sessions(id,title,owner_user_id,task_id)
+      SELECT 'extra-'||n,'Other','owner','peer' FROM generate_series(1,100) n`;
+    const repeat=await read(token,selected,receipts(initial));
+    expect(repeat).toMatchObject({unchanged:true,rules_unchanged:true,sources:[]});
+    expect((await context.resolveContextGrant(token,'home')).scopeHash).toBe(narrow.scopeHash);
+    const [a,b]=await Promise.all([context.resolveContextGrant(token,'membership'),
+      context.resolveContextGrant(token,'membership')]);
+    expect(a.sources.filter(s=>s.task_id==='peer')).toHaveLength(101);
+    expect(a.scopeHash).toBe(b.scopeHash);
+    expect(a.scopeHash).not.toBe(narrow.scopeHash);
+    expect((await context.resolveContextGrant(token,'home')).scopeHash).toBe(a.scopeHash);
+    expect((await read(token,selected,receipts(initial))).rules_unchanged).toBe(true);
+  });
+
+  it('checks broader membership again on demand without forgetting an earlier change during L1', async () => {
+    const token=await grant();
+    const initial=await read(token);
+    const before=await context.resolveContextGrant(token,'membership');
+    expect(before.sources.some(s=>s.id==='s-peer')).toBe(true);
+    await sql`UPDATE sessions SET mode='locked' WHERE id='s-peer'`;
+    expect((await read(token,selected,receipts(initial))).unchanged).toBe(true);
+    await expect(context.resolveContextGrant(token,'membership')).rejects.toMatchObject({code:'CONTEXT_SCOPE_CHANGED'});
+    await read(token,selected,receipts(initial),401);
+    expect((await context.resolveContextGrant(await grant(),'membership')).sources.some(s=>s.id==='s-peer')).toBe(false);
+  });
+
+  it('rejects changed home membership even before the first broader read', async () => {
+    const token=await grant();
+    const first=await read(token);
+    await sql`UPDATE sessions SET mode='locked' WHERE id='before'`;
+    await read(token,selected,receipts(first),403);
+    await read(token,selected,receipts(first),401);
+    const fresh=await read(await grant(),selected,receipts(first));
+    expect(fresh.unchanged).toBe(false);
+    expect(fresh.sources.some((s:{id:string})=>s.id==='before')).toBe(false);
+  });
+
   it('returns a body-free receipt only for an authorized, unchanged L1 refresh with both validators', async () => {
     const token = await grant();
     const prefer = {Prefer:'return=minimal'};

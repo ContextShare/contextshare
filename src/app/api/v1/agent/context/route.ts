@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     if (levels.length>1 || (levels.length && levels[0]!=='L1') || (requested!==null && requested!=='L1')) throw new LifecycleError('INVALID_CONTEXT_LEVEL',400);
     const l1=levels[0]==='L1' || requested==='L1';
     const offset=contextOffset(request.nextUrl.searchParams);
-    const scope=await resolveContextGrant(token,l1?'membership':'all');
+    const scope=await resolveContextGrant(token,l1?'home':'all');
     const paths=request.nextUrl.searchParams.getAll('path');
     if(paths.length>256 || new Set(paths).size!==paths.length || !paths.every(p=>validFile(p))) {
       throw new LifecycleError('INVALID_RULE_PATHS',400);
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
     ]);
     // Finish context, continuation and event reads first. Resolve the editor's
     // current publication against a fresh grant as the final database operation.
-    const current=await resolveContextGrant(token,'membership');
+    const current=await resolveContextGrant(token,l1?'home':'membership');
     const reader=current.ruleReader ? {
       owner:current.ruleReader, tokenHash:contextHash(token), scopeHash:current.scopeHash,
       policy:current.policy ? { id:current.policy.task_id,revision:current.policy.revision } : null,
