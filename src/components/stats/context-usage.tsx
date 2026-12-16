@@ -14,7 +14,8 @@ import { control, count, link, panel, quiet } from './display';
 import { timelinePath } from './query';
 
 // Keep the forest selection intact when the owner changes the reporting window.
-export const ContextUsageWindow = createContext({ days: 30, refresh: 0 });
+type ReportWindow = { days: number; refresh: number; taskId?: string | null };
+export const ContextUsageWindow = createContext<ReportWindow>({ days: 30, refresh: 0 });
 type Scope = { sessionId?: string; taskId?: never } | { taskId: string; sessionId?: never };
 
 const explanations: Record<ContextWarning, string> = {
@@ -77,8 +78,8 @@ function Evidence({ row }: { row: ContextWarningRow }) {
   </>;
 }
 
-type Pages = {value: ContextUsage; single: boolean; pending: boolean; change: (page: number) => void};
-function FlaggedSessions({ value, single, pending, change }: Pages) {
+type Pages = {value: ContextUsage; single: boolean; taskId?: string; pending: boolean; change: (page: number) => void};
+function FlaggedSessions({ value, single, taskId, pending, change }: Pages) {
   const heading = useRef<HTMLHeadingElement>(null);
   const { warning_page: data, warning_sessions: total } = value;
   const previous = useRef(data?.page);
@@ -97,7 +98,7 @@ function FlaggedSessions({ value, single, pending, change }: Pages) {
     </h4>
     <ul className="divide-y divide-slate-200 dark:divide-slate-700">
       {data.items.map(row => <li key={row.session_id} className="min-w-0 pb-2">
-        <Link href={timelinePath(row.session_id, value.days)} prefetch={false}
+        <Link href={timelinePath(row.session_id, value.days, taskId)} prefetch={false}
           className={link+' w-full flex-wrap justify-between gap-x-2 gap-y-0 py-1 text-left'}>
           <bdi className="min-w-0 max-w-full">{row.title || row.session_id}</bdi>
           <span className="text-xs">Full timeline →</span>
@@ -150,8 +151,10 @@ function Metrics(props: Pages) {
         <p>{count(value.home_sessions)} measured {value.home_sessions === 1 ? 'session' : 'sessions'} · {count(value.other_tasks)} distinct other tasks ({bytes(value.other_task_bytes)}) · {count(value.other_sessions)} distinct other sessions ({bytes(value.other_session_bytes)})</p>
         <p className={quiet}>L1 home context can consist of just a task brief and session list. Task and session shares include
           discovery and can overlap. Drift uses UTF-8 bytes of descriptions and
-          messages returned by direct task and transcript requests. It counts each external passage once per response and excludes
-          titles, empty previews and refreshes. A warning cannot establish whether a response helped or hurt the result.</p>
+          user, assistant and correction messages returned by direct task and transcript requests. It counts each external passage
+          once per response. Search results and refreshes count toward traffic only. Older transcript counts may include tool
+          output and system messages. New measurements exclude both from drift.
+          A warning cannot establish whether a response helped or hurt the result.</p>
         <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
           <Breakdown label="Retrieval level" total={value.bytes} rows={contextLevels.map(level => ({
             name: levels[level], requests: 0, bytes: 0, ...value.by_level.find(item => item.level === level),
@@ -165,8 +168,14 @@ function Metrics(props: Pages) {
   </>;
 }
 
-function UsageReport({ scope, path, days }: { scope: string; path: string; days: number }) {
-  const [value, setValue] = useState<ContextUsage | 'error' | 'off' | null>(null);
+function AllTaskContext({ sessionId, days }: { sessionId: string; days: number }) {
+  return <Link className="underline" prefetch={false} scroll={false}
+    href={timelinePath(sessionId,days)}>Show context for all tasks</Link>;
+}
+
+function UsageReport({ sessionId, taskId, path, days }: { sessionId?: string; taskId?: string; path: string; days: number }) {
+  const scope = sessionId ? 'Session' : taskId ? 'Task' : '';
+  const [value, setValue] = useState<ContextUsage | 'error' | 'off' | 'unavailable' | null>(null);
   const [retry, setRetry] = useState(0);
   const [page, setPage] = useState(1);
   useEffect(() => {
@@ -184,7 +193,7 @@ function UsageReport({ scope, path, days }: { scope: string; path: string; days:
       }
       // The timeline can include linked or locked sessions outside the
       // owner's personal context scope. Never prompt a retry for these.
-      if (response.status === 404 && scope) return setValue('off');
+      if (response.status === 404 && scope) return setValue(sessionId && taskId ? 'unavailable' : 'off');
       if (!response.ok) throw Error();
       const data = await response.json();
       if (!current) return;
@@ -207,9 +216,13 @@ function UsageReport({ scope, path, days }: { scope: string; path: string; days:
     void read().catch(() => { if (current) setValue('error'); })
       .finally(() => window.clearTimeout(timer));
     return () => { current = false; controller.abort(); window.clearTimeout(timer); };
-  }, [path, days, retry, scope, page]);
+  }, [path, days, retry, scope, page, sessionId, taskId]);
 
   if (value === 'off') return null;
+  if (value === 'unavailable') return <p role="status" className="py-2 text-xs">
+    Context for this task and session is unavailable.{' '}
+    {sessionId && <AllTaskContext sessionId={sessionId} days={days} />}
+  </p>;
   const name = scope ? scope + ' context usage' : 'Context usage overview';
   return <section aria-label={name} aria-busy={!value}
     className={`${scope ? 'mt-3 border-t border-slate-200 pt-2 dark:border-slate-700' : panel + ' p-4'} min-w-0 space-y-1 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]`}>
@@ -217,19 +230,28 @@ function UsageReport({ scope, path, days }: { scope: string; path: string; days:
       <strong className="text-sm">Context usage</strong>
       <span className={quiet}>{scope || 'All sessions'} · Last {days} days</span>
     </div>
+    {sessionId && taskId && value && value !== 'error' && <p className={quiet}>
+      Only context requests made under <Link className="underline" prefetch={false}
+        href={'/tasks/'+encodeURIComponent(taskId)}>{taskId}</Link>. The timeline covers the whole session.{' '}
+      <AllTaskContext sessionId={sessionId} days={days} />
+    </p>}
     {value === 'error'
       ? <p role="alert">Context measurements are unavailable. <button type="button" className={link}
           onClick={() => { setValue(null); setRetry(n => n + 1); }}>Retry</button></p>
-      : value ? <Metrics value={value} single={scope==='Session'} pending={value.warning_page?.page!==page} change={setPage} />
+      : value ? <Metrics value={value} single={scope==='Session'} taskId={taskId} pending={value.warning_page?.page!==page} change={setPage} />
         : <p className={quiet}>Loading context usage…</p>}
   </section>;
 }
 
-export function ContextUsagePanel({ sessionId, taskId }: Scope) {
-  const { days, refresh } = useContext(ContextUsageWindow);
+export function ContextUsagePanel({ sessionId, taskId: selectedTask }: Scope) {
+  const { days, refresh, taskId: linkedTask } = useContext(ContextUsageWindow);
+  const taskId = sessionId ? linkedTask : selectedTask;
+  if (sessionId && taskId === null) return <p role="alert" className="py-2 text-xs">
+    Invalid task filter. <AllTaskContext sessionId={sessionId} days={days} />
+  </p>;
   const params = new URLSearchParams({ days: String(days) });
   if (taskId) params.set('task_id', taskId);
   if (sessionId) params.set('session_id', sessionId);
   const path = '/api/v1/stats/context-usage?' + params;
-  return <UsageReport key={path + ':' + refresh} path={path} scope={sessionId ? 'Session' : taskId ? 'Task' : ''} days={days} />;
+  return <UsageReport key={path + ':' + refresh} path={path} sessionId={sessionId} taskId={taskId ?? undefined} days={days} />;
 }

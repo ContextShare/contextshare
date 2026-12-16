@@ -1,4 +1,5 @@
 import type { EfficiencyMetrics, StatsOverview, StatsPage } from '@/lib/stats-overview';
+import { validUsageId } from '@/lib/context-usage-contract';
 import { laneInfo } from '@/components/dashboard/activity-labels';
 import { utcDays } from './chart-data';
 
@@ -6,9 +7,17 @@ export const firstPage: StatsPage = { page: 1, limit: 10, sort: 'recent', order:
 
 // The recording always spans the whole session. Only its context report
 // inherits the overview window. Keep old 30-day bookmarks unchanged.
-export function timelinePath(sessionId: string, days: number) {
+export function timelinePath(sessionId: string, days: number, taskId?: string) {
   const path = '/dashboard?session=' + encodeURIComponent(sessionId) + '&stats=1';
-  return days === 7 || days === 90 ? path + '&stats_days=' + days : path;
+  const range = days === 7 || days === 90 ? '&stats_days=' + days : '';
+  return path + range + (taskId ? '&stats_task=' + encodeURIComponent(taskId) : '');
+}
+
+// Distinguish a malformed filter from an intentionally unfiltered report.
+export function timelineTask(query: Pick<URLSearchParams, 'getAll'>) {
+  const values = query.getAll('stats_task');
+  if (!values.length) return undefined;
+  return values.length === 1 && validUsageId(values[0]) ? values[0] : null;
 }
 
 export function timelineDays(query: Pick<URLSearchParams, 'getAll'>): StatsOverview['days'] {

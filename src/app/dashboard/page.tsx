@@ -7,7 +7,7 @@ import { SiteNav } from '@/components/site-nav';
 import { NavSidebar } from '@/components/dashboard/nav-sidebar';
 import { SessionWorkspace } from '@/components/dashboard/session-workspace';
 import { ContextUsageWindow } from '@/components/stats/context-usage';
-import { timelineDays } from '@/components/stats/query';
+import { timelineDays, timelineTask } from '@/components/stats/query';
 import { TokenModal } from '@/components/dashboard/token-modal';
 import { CreateModal, TopicCreateValues, SessionCreateValues } from '@/components/dashboard/create-modal';
 import { Modal } from '@/components/modal';
@@ -32,6 +32,7 @@ function DashboardContent() {
   const urlSessionId = searchParams.get('session') || '';
   const linkedStatsId = searchParams.get('stats') === '1' ? urlSessionId : '';
   const statsDays = linkedStatsId ? timelineDays(searchParams) : 30;
+  const statsTask = linkedStatsId ? timelineTask(searchParams) : undefined;
   const [topics, setTopics] = useState<Topic[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   // Null follows the current link. An empty string is an explicit close,
@@ -112,6 +113,7 @@ function DashboardContent() {
       const params = new URLSearchParams(searchParams.toString());
       params.delete('stats');
       params.delete('stats_days');
+      params.delete('stats_task');
       router.replace(`/dashboard?${params}`, { scroll: false });
     }
   }
@@ -495,7 +497,7 @@ function DashboardContent() {
         >
           <div className="h-8 w-0.5 rounded bg-slate-300 group-hover:bg-sky-500 dark:bg-slate-600" />
         </div>
-        <ContextUsageWindow.Provider value={{ days: statsDays, refresh: 0 }}>
+        <ContextUsageWindow.Provider value={{ days: statsDays, refresh: 0, taskId: statsTask }}>
           <SessionWorkspace
             key={selectedSession?.id ?? ''}
             statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={changeStats}

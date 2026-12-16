@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import type { StatsForest } from '@/lib/stats-forest';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { control, count, panel, quiet } from '../display';
+import { ContextUsageWindow } from '../context-usage';
 import { ForestBrowser } from './browser';
 
 export function TaskForest() {
@@ -12,6 +13,7 @@ export function TaskForest() {
   const [data,setData] = useState<StatsForest | null>();
   const [busy,setBusy] = useState(true);
   const [read,setRead] = useState(0);
+  const { days, refresh } = useContext(ContextUsageWindow);
 
   useEffect(() => {
     const auth = uiAuthHeaders();
@@ -61,7 +63,9 @@ export function TaskForest() {
         <RefreshCw size={16} aria-hidden className={busy ? 'motion-safe:animate-spin' : ''} />
       </button>
     </header>
-    {data ? <ForestBrowser data={data} /> : busy
+    {data ? <ContextUsageWindow.Provider value={{ days, refresh: refresh + read }}>
+      <ForestBrowser data={data} />
+    </ContextUsageWindow.Provider> : busy
       ? <p role="status" className={quiet+' px-4 pb-6 text-sm'}>Loading task forest…</p>
       : <p role="alert" className="px-4 pb-6 text-sm">Unable to load your task forest. Use Refresh forest to try again.</p>}
   </section>;
