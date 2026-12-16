@@ -357,6 +357,62 @@ async function personalStats(page, phone, session) {
   await page.waitForURL(dashboard);
 }
 
+// approval_test.sh has just restored the session used by approval_browser.
+// Its decisions are real, and its messages have timestamps but no telemetry.
+async function approvalRefresh(page, data) {
+  const session = data.sessions.find(row => row.id !== sid && row.wait_ms > 0);
+  assert.ok(session && data.actions.some(row => row.lane === 'decision'), 'Expected the restored Approval fixture');
+  async function change(enabled) {
+    const response = await fetch(api('components'), {
+      method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { cookie: '__Host-pcp_session=' + process.env.PCP_PHONE_SESSION,
+        'x-pcp-csrf': process.env.PCP_PHONE_CSRF, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'contextapproval', enabled }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).components.find(item => item.id === 'contextapproval')?.enabled, enabled);
+  }
+  async function disableWhileVisible(url, verify) {
+    try {
+      await change(false);
+      // Respect the settings hook's one-second focus debounce. A visibility
+      // change would refresh both views even without a settings update.
+      await page.waitForTimeout(1100);
+      const [response] = await Promise.all([
+        page.waitForResponse(url),
+        page.evaluate(() => window.dispatchEvent(new Event('focus'))),
+      ]);
+      assert.equal(response.status(), 200);
+      await verify(await response.json());
+    } finally {
+      await change(true);
+    }
+  }
+  await page.goto(host + '/stats');
+  const actions = role(page, 'region', 'Time by action');
+  const decision = actions.getByText('PCP decision', { exact: true });
+  await button(actions, 'Waits only').click();
+  await decision.waitFor();
+  await disableWhileVisible(api('stats?days=30'), async next => {
+    assert.ok(!next.actions.some(row => row.lane === 'decision'));
+    assert.equal(next.sessions.find(row => row.id === session.id)?.wait_ms, null);
+    await decision.waitFor({ state: 'hidden' });
+    await actions.getByText('Subagent wait', { exact: true }).waitFor();
+    assert.equal(await decision.count(), 0);
+  });
+  await page.goto(host + '/dashboard?session=' + session.id + '&stats=1');
+  const chart = role(page, 'group', 'Session timeline');
+  const lane = chart.locator('[data-lane="decision"]');
+  await lane.waitFor();
+  await disableWhileVisible(api('sessions/' + session.id + '/stats'), async next => {
+    assert.equal(next.decision_waits?.length ?? 0, 0);
+    await lane.waitFor({ state: 'hidden' });
+    await chart.locator('[data-lane="messages"]').waitFor();
+    assert.equal(await lane.count(), 0);
+  });
+  console.log('Verified that a second session disabling Approvals removes decision waits from both open Stats views.');
+}
+
 async function preferences(page) {
   async function overview(cookie, status = 200) {
     const response = await fetch(api('stats'), { headers: cookie ? { cookie: '__Host-pcp_session=' + cookie } : {},
@@ -380,6 +436,7 @@ async function preferences(page) {
   assert.ok(session.wait_ms > 0 && session.timed_ms >= session.wait_ms);
   assert.ok(data.actions.some(row => row.lane === 'agent_wait' && row.duration_ms > 0));
   await page.bringToFront();
+  await approvalRefresh(page, data);
   await page.goto(host + '/profile');
   await role(page, 'heading', 'Personal sessions').waitFor();
   assert.equal(await page.locator('main a[href*="stats=1"]').count(), 0);
