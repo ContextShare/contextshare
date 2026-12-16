@@ -185,6 +185,15 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     expect((await read()).status).toBe(403);
     expect(await grant()).toEqual({enabled:false});
     expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true,instance_ids:['pin_life'],revision:0}});
+    await raw`UPDATE task_context_policies SET owner_user_id='u2' WHERE task_id='parent'`;
+    try {
+      // A leftover policy belonging to another account cannot be skipped
+      // to fall back to broad account-device inheritance.
+      expect(await grant()).toEqual({enabled:false});
+      expect((await policy.GET(req(undefined,browser,'GET'),{params:{id:child.task_id}})).status).toBe(404);
+    } finally {
+      await raw`UPDATE task_context_policies SET owner_user_id='u1' WHERE task_id='parent'`;
+    }
     readToken=await issue();
   });
   it('refresh sees edited goals; reparent, policy revoke and grant expiry invalidate reads',async()=>{
