@@ -163,7 +163,7 @@ export async function readContext(cfg, token, path, request = fetch, validators,
       const body = await response.json().catch(() => null);
       if (response.status === 401 && body?.code === 'CONTEXT_TOKEN_REJECTED') error.code = body.code;
       if (response.status === 403 && body?.code === 'CONTEXT_SCOPE_CHANGED') error.code = body.code;
-      if (response.status === 409 && body?.code === 'CONTEXT_SNAPSHOT_CHANGED') error.code = body.code;
+      if (response.status === 409 && ['CONTEXT_SNAPSHOT_CHANGED','CONTEXT_DESCRIPTION_CHANGED'].includes(body?.code)) error.code = body.code;
       if (response.status === 400 && body?.code === 'INVALID_CONTEXT_SNAPSHOT') error.code = body.code;
     }
     throw error;

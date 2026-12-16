@@ -30,7 +30,11 @@ Use `node bin/pcp-context.mjs --help` to see the options offline.
 | Read an unassigned project session found in L3 | `SESSION_ID` |
 | Continue a truncated turn | `SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset 32768 [--task TASK_ID]` |
 
-Use `--offset NEXT_OFFSET` to continue a list or description. For a
+When supplied, use `--cursor=NEXT_CURSOR` to continue from the last
+item even if earlier entries change. Otherwise use `--offset NEXT_OFFSET`.
+For a partial task description, keep `--task TASK_ID` and add
+`--revision current --cursor=DESCRIPTION_CURSOR`. If the description
+changes while reading, restart or choose a saved revision. For a
 transcript use the returned ordinal and snapshot. A new grant cannot
 continue an older snapshot. See [task context](../task-context.md) for
 the full API, limits and review flow.
@@ -38,6 +42,10 @@ the full API, limits and review flow.
 ## Updating an existing device
 
 Keep the existing enrollment. A normal Codex restart loads the new hooks.
+The watcher checks the selected marketplace version during upgrades and
+preserves explicit rollbacks. The first sync rechecks the message IDs
+after removing injected PCP blocks. Matching recent transcripts can be
+verified with a digest without uploading their text again.
 Earlier servers still supply a compatibility manifest. An unsupported
 discovery command leaves that manifest available.
 

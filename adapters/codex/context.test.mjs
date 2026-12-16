@@ -197,6 +197,11 @@ test('CLI provides separate discovery, direct detail and history without implici
   await f.hook();
   f.intercept=route=>route.startsWith(root+'/tasks/') ? new Response('',{status:404}) : undefined;
   await assert.rejects(f.read(path('--task','tsk_unknown')),/CONTEXT_HTTP_404/);
+  f.intercept=route=>route.startsWith(root+'/tasks/') ? Response.json({
+    code:'CONTEXT_DESCRIPTION_CHANGED',error:'private details'
+  },{status:409}) : undefined;
+  await assert.rejects(f.read(path('--task','tsk_X','--revision','current','--cursor='+'a'.repeat(28))),
+    {message:'CONTEXT_DESCRIPTION_CHANGED'});
   assert.equal((await f.local()).context.token,f.grant.access_token);
 });
 

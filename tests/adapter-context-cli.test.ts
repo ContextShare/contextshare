@@ -53,7 +53,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       const prior=req.headers['x-pcp-rules-revision'] as string | undefined;
       reads.push({url,token:req.headers.authorization,l1,rules:prior,prefer:req.headers.prefer as string|undefined});
       const code=errors.shift();
-      if (code) return send({code},code==='CONTEXT_SNAPSHOT_CHANGED' ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400
+      if (code) return send({code},['CONTEXT_SNAPSHOT_CHANGED','CONTEXT_DESCRIPTION_CHANGED'].includes(code) ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400
         : code==='CONTEXT_TOKEN_REJECTED' || code==='AUTH_REQUIRED' ? 401 : 403);
       if (req.headers['x-pcp-context-level']==='L1' || url.startsWith(base+'?level=L1')) {
         // Force a single response even for a client that did not negotiate it.
@@ -431,6 +431,15 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       const {url}=JSON.parse(await cli('claude',...command,'--cursor='+cursor));
       expect(url).toBe(base+'/tasks'+path+'cursor='+cursor);
     }
+  },15_000);
+
+  it('reports a changed live description without disabling other reads',async()=>{
+    await cli('claude','task','target');
+    errors.push('CONTEXT_DESCRIPTION_CHANGED');
+    await expect(cli('claude','revision','target','current','--cursor='+'b'.repeat(28)))
+      .rejects.toMatchObject({stderr:expect.stringContaining('The task description changed')});
+    await cli('claude','versions','target');
+    expect(grants).toBe(1);
   },15_000);
 
   it('refuses ambiguous task selectors and invalid offsets before contacting PCP',async()=>{
