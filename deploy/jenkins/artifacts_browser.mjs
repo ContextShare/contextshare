@@ -40,6 +40,70 @@ async function request(path, token, status) {
   return response;
 }
 
+async function localFiles(page, phone) {
+  stage = phone ? 'single-file fallback' : 'local directory';
+  const marker = 'local-only-' + randomUUID();
+  const leaks = [];
+  page.on('request', request => {
+    if (request.url().includes(marker) || request.postData()?.includes(marker) ||
+      request.url().startsWith(api+'search/')) leaks.push('unexpected network access');
+  });
+  // Install picker substitutes before mounting This device. Nothing on the
+  // Jenkins worker's filesystem is selected, read or written through the UI.
+  await page.evaluate(({marker, phone}) => {
+    const file = {kind:'file',name:marker+'.txt',getFile:async () => new File(
+      ['\ufeff'+marker+'\r\nβ\r\n'],marker+'.txt',{type:'text/plain'})};
+    const child = {kind:'directory',name:'notes',async *values(){yield file;}};
+    const root = {kind:'directory',name:'workspace',async *values(){
+      yield {kind:'file',name:'binary.bin',getFile:async () => new File(['\x00\x01'],'binary.bin')};
+      yield child;
+    }};
+    Object.defineProperty(window,'showOpenFilePicker',{value:phone ? undefined : async () => [file]});
+    Object.defineProperty(window,'showDirectoryPicker',{value:phone ? undefined : async options => {
+      if (options.mode!=='read') throw new Error('Folder access must start read-only');
+      return root;
+    }});
+  },{marker, phone});
+  await click(page,'This device');
+  const local = role(page,'region','This device');
+  const contents = local.getByLabel('File contents');
+  if (phone) {
+    assert.equal(await role(local,'button','Open folder').count(),0);
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'),click(local,'Open file')]);
+    await picker.setFiles({name:marker+'.txt', mimeType:'text/plain', buffer:Buffer.from(marker+'\r\nβ\r\n')});
+  } else {
+    await click(local,'Open folder');
+    await click(local,'binary.bin');
+    await local.getByRole('alert').filter({hasText:/binary/}).waitFor();
+    await click(local,'Close local file');
+    await click(local,'notes');
+    await local.getByLabel('Filter this folder').fill(marker);
+    await click(local,marker+'.txt');
+    await local.getByText('UTF-8 with BOM').waitFor();
+  }
+  await contents.waitFor();
+  assert.equal(await contents.inputValue(),marker+'\nβ\n');
+  await local.getByText('CRLF',{exact:true}).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
+  const find = role(role(page,'navigation','Primary'),'combobox','Find on page');
+  await find.fill(marker);
+  await role(page,'status','Page matches').waitFor();
+  await page.waitForTimeout(650);
+  await find.press('Escape');
+  await click(local,'Close local file');
+  if (!phone) {
+    await click(local,'Parent directory');
+    await role(local,'button','binary.bin').waitFor();
+    await click(local,'Close folder');
+    await click(local,'Open file');
+    await contents.waitFor();
+    await click(local,'Close local file');
+  }
+  assert.ok(await page.evaluate(term =>
+    ![localStorage,sessionStorage].some(storage => JSON.stringify(storage).includes(term)),marker));
+  assert.deepEqual(leaks,[]);
+}
+
 async function check(phone) {
   stage = phone ? 'phone' : 'desktop';
   const context = await browser.newContext(phone
@@ -92,6 +156,7 @@ async function check(phone) {
   await pane.waitFor({state:'hidden'});
   await click(page,'Clear filter');
   await role(page,'navigation','Current folder').getByText('21 files',{exact:true}).waitFor();
+  await localFiles(page, phone);
   await context.close();
 }
 
@@ -120,6 +185,7 @@ try {
   await check(false);
   await check(true);
   assert.deepEqual(errors,[]);
+  console.log('Verified browser-only folder selection and single-file fallback with no indexed queries or uploads.');
   console.log('Verified Artifacts mount, account isolation, folder pages, preview and download checksum on desktop and phone.');
 } catch (error) {
   console.error('Artifacts check failed during ' + stage);
