@@ -47,7 +47,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       reads.push({url,token:req.headers.authorization,l1,rules:prior});
       const code=errors.shift();
       if (code) return send({code},code==='CONTEXT_SNAPSHOT_CHANGED' ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400
-        : code==='CONTEXT_TOKEN_REJECTED' ? 401 : 403);
+        : code==='CONTEXT_TOKEN_REJECTED' || code==='AUTH_REQUIRED' ? 401 : 403);
       if (req.headers['x-pcp-context-level']==='L1' || url.startsWith(base+'?level=L1')) {
         return send({level:'L1',task_id:'home',home_session_id:'home_session',
           revision:currentRevision,rules_revision:currentRules,unchanged:l1===currentRevision,rules_unchanged:prior===currentRules,
@@ -177,6 +177,32 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     await expect(hook('claude')).rejects.toMatchObject({code:1});
     expect(grants).toBe(7);
   },20_000);
+
+  it('requires fresh authorization and full delivery after a malformed L1 or a manual denial',async()=>{
+    binding={home_session_id:'home_session',task_id:'home'};
+    await hook('opencode');
+    for (const failure of ['malformed','AUTH_REQUIRED','CONTEXT_ACCOUNT_REQUIRED']) {
+      const before=grants, count=reads.length;
+      if (failure==='malformed') {
+        currentRevision='bad-receipt';
+        await expect(hook('opencode')).rejects.toMatchObject({code:1});
+        currentRevision=revision;
+      } else {
+        errors.push(failure);
+        await expect(cli('opencode','task','target')).rejects.toMatchObject({code:1});
+      }
+      expect(grants).toBe(before);
+      expect(reads).toHaveLength(count+1);
+      const saved=await state('opencode');
+      expect(saved.grant).toBeNull();
+      expect(saved.seen).toBeUndefined();
+      const fresh=await hook('opencode');
+      expect(fresh).toContain('First task brief');
+      expect(fresh).toContain('Published task rule');
+      expect(grants).toBe(before+1);
+      expect(reads.at(-1)).toMatchObject({l1:undefined,rules:undefined});
+    }
+  },15_000);
 
   it('reloads Claude context once on startup, compaction and resume, including a blocked compact hook',async()=>{
     await hook('claude');
@@ -358,9 +384,10 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     errors.push('CONTEXT_ACCOUNT_REQUIRED');
     await expect(cli('claude','task','target')).rejects.toMatchObject({code:1});
     expect(grants).toBe(0);
+    expect((await state('claude')).grant).toBeNull();
     errors.push('CONTEXT_SCOPE_CHANGED','CONTEXT_SCOPE_CHANGED');
     await expect(cli('claude','level','L3')).rejects.toMatchObject({code:1});
-    expect(grants).toBe(1);
+    expect(grants).toBe(2);
     expect(reads).toHaveLength(4);
   },15_000);
 

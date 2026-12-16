@@ -72,6 +72,11 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
     const previous=automatic && (state.generation ?? null)===generation ? state.seen : undefined;
     state.registered=true;
     await atomic(file,JSON.stringify(state));
+    const invalidateGrant=async()=>{
+      state.grant=null;
+      delete state.seen;
+      await atomic(file,JSON.stringify(state));
+    };
     const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
     const reusable = validContextToken(state.grant?.access_token,state.grant?.expires_at,snapshot ? 0 : 10000) &&
       state.grant.enabled!==false && (path || (automatic && deliveredL1(state.grant,state.seen,writer)));
@@ -115,7 +120,12 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
           throw Error('CONTEXT_SNAPSHOT_EXPIRED');
         }
         const retry=retryContextRead(error,reusable && !attempt);
-        if (!retry && !automatic) throw error;
+        if (!retry && !automatic) {
+          // An ordinary denial is terminal. The next prompt must authorize
+          // again and receive both Rules and history without old validators.
+          if (error.status===401 || error.status===403) await invalidateGrant();
+          throw error;
+        }
         state.grant=null;
         if (automatic && (!retry || attempt)) delete state.seen;
         await atomic(file,JSON.stringify(state));
@@ -126,25 +136,30 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
       await checkRun();
       if (!validContextToken(state.grant.access_token,state.grant.expires_at)) throw Error('CONTEXT_GRANT_EXPIRED');
       const manifest=path===undefined || path.startsWith('?');
-      if (manifest && state.grant.home && contextHome(result)!==state.grant.home) {
-        state.grant=null;
-        delete state.seen;
-        await atomic(file,JSON.stringify(state));
+      if (manifest && state.grant.home && (contextHome(result)!==state.grant.home ||
+          result.enabled===false || (automatic && state.grant.delivered && result.level!=='L1'))) {
+        await invalidateGrant();
         throw Error('CONTEXT_BINDING_INVALID');
       }
       break;
     }
     if(path!==undefined)return JSON.stringify(result);
     if(result.level==='L1') {
-      const seen=bootstrapReceipt(result,previous);
-      const output=formatLevelOne('UserPromptSubmit',result,cli,[
-        'Run '+cli+' with level L1|L2|L3 [offset], task TASK_ID [offset], versions TASK_ID [offset] or revision TASK_ID REVISION_ID [offset].',
-        'Use current for the full description or before:ID for a previous edit. Continue from next_offset when present.',
-        'Read history SESSION_ID [after] [snapshot] with --task TASK_ID for a known task. Omit --task for linked or unassigned project sessions.',
-        'For a truncated turn use message SESSION_ID SNAPSHOT_ID ORDINAL [offset] [--task TASK_ID] with the same snapshot and task selection.',
-        ...(result.rules?.status==='paths_required' ? ['Use level L1 [offset] --path REPO_RELATIVE_FILE. Repeat --path for each affected file.'] : []),
-        'L2 lists the parent, siblings and approved bridges. L3 lists the root and shared projects.',
-      ]);
+      let seen,output;
+      try {
+        seen=bootstrapReceipt(result,previous);
+        output=formatLevelOne('UserPromptSubmit',result,cli,[
+          'Run '+cli+' with level L1|L2|L3 [offset], task TASK_ID [offset], versions TASK_ID [offset] or revision TASK_ID REVISION_ID [offset].',
+          'Use current for the full description or before:ID for a previous edit. Continue from next_offset when present.',
+          'Read history SESSION_ID [after] [snapshot] with --task TASK_ID for a known task. Omit --task for linked or unassigned project sessions.',
+          'For a truncated turn use message SESSION_ID SNAPSHOT_ID ORDINAL [offset] [--task TASK_ID] with the same snapshot and task selection.',
+          ...(result.rules?.status==='paths_required' ? ['Use level L1 [offset] --path REPO_RELATIVE_FILE. Repeat --path for each affected file.'] : []),
+          'L2 lists the parent, siblings and approved bridges. L3 lists the root and shared projects.',
+        ]);
+      } catch {
+        await invalidateGrant();
+        throw Error('CONTEXT_RECEIPT_INVALID');
+      }
       // A title command can show the new task, but only the hook acknowledges
       // the receipt. Other manual reads return above with the receipt intact.
       if (automatic) {
