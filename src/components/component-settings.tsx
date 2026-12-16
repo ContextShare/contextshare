@@ -9,7 +9,7 @@ const labels: Record<ComponentId, [string, string]> = {
   contextartifacts: ['Artifacts', 'Browse session attachments and see how storage is mapped.'],
   contextrules: ['Conditional Rules', 'Browse the task tree, read inherited instructions and preview rule matches.'],
   contextsearch: ['Search', 'Add OpenSearch results to page find and inspect indexing status.'],
-  contextstats: ['Stats', 'Compare sessions, action times and token trends by project.'],
+  contextstats: ['Stats', 'Browse the task forest and compare sessions, action times and token trends by project.'],
 };
 
 export function ComponentSettingsPanel() {

@@ -71,7 +71,10 @@ order for implementation, not the order in which repositories are created.
 | 4. Conditional Rules | Build the optional rule tree, publication history and preview using existing context hooks. No live replacement yet. | Explain every match, conflict and omission. Test isolation, budget limits and deterministic reconstruction. |
 | 5. Agent rules migration | Follow the [PCP pilot](#migrating-repository-instructions), then migrate one project at a time. | Compare native and resolved instructions, prove offline fallback and rollback, and obtain owner approval per group. |
 
-**Later, not on the critical path:** add the [Stats task forest](../components/stats.md).
+The [Stats task forest](../components/stats.md) now leads the personal report.
+It visualizes the current hierarchy and verified relationships. Task changes
+remain in Projects and recording remains in core.
+
 Extract existing integrations individually, with parity checks below. Keep
 provider hooks in [adapter packages](agent-plugin-migration.md), move one-off
 imports to tools and review manual recording and merge paths before retirement.

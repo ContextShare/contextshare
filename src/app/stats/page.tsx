@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { SiteNav } from '@/components/site-nav';
 import { link, panel, quiet } from '@/components/stats/display';
 import { Overview } from '@/components/stats/overview';
+import { TaskForest } from '@/components/stats/forest';
 import { checkOverview, firstPage, overviewPath } from '@/components/stats/query';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import type { StatsOverview } from '@/lib/stats-overview';
@@ -125,7 +126,10 @@ export default function StatsPage() {
     <main className="mx-auto max-w-6xl space-y-5 px-4 pb-12 pt-6 text-slate-950 dark:text-slate-50 sm:px-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Stats</h1>
-        <Link className={link} href="/dashboard" prefetch={false}>View all sessions <ArrowRight size={16} aria-hidden /></Link>
+        <div className="flex flex-wrap gap-x-4">
+          {visible && settings?.editable && enabled && <a className={link} href="#session-analytics">Session analytics ↓</a>}
+          <Link className={link} href="/dashboard" prefetch={false}>View all sessions <ArrowRight size={16} aria-hidden /></Link>
+        </div>
       </header>
       {!visible ? null : failed ? <p role="alert" className="text-sm">
         Unable to load Stats. Account settings are unavailable.{' '}
@@ -134,6 +138,8 @@ export default function StatsPage() {
         : !settings.editable ? <p role="status">Sign in with a Casdoor account to see personal Stats.</p>
         : !available ? <p role="status">Stats is unavailable on this server.</p>
         : !enabled ? <Disabled /> : <>
+          <TaskForest />
+          <h2 id="session-analytics" className="scroll-mt-20 pt-1 text-xl font-semibold">Session analytics</h2>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className={`max-w-xl text-sm leading-6 ${quiet}`}>
               Personal sessions active in the last {days} days, excluding archived sessions.

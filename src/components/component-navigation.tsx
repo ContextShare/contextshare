@@ -17,7 +17,7 @@ const components: readonly ComponentEntry[] = [
   { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
     description: 'Review questions from waiting agents' },
   { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/stats', personal: true,
-    description: 'Compare time, waits and token use across sessions' },
+    description: 'Explore task branches, time and token use' },
   { id: 'contextsearch', label: 'Search', icon: Search, href: '/search',
     description: 'Explore the OpenSearch index and find sessions' },
   { id: 'contextartifacts', label: 'Artifacts', icon: FolderOpen, href: '/artifacts',

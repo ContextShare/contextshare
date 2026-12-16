@@ -32,7 +32,7 @@ worker, but it is maintained in the core repository.
 Open **Components** to the left of search on desktop or tap its grid icon
 on a phone. **Approvals** is first. Signed-in owners can answer questions,
 review prior decisions and follow **Latest message** to the linked session.
-**Stats** opens the personal analytics page. For a timeline open a session and choose
+**Stats** opens the task forest and personal analytics. For a timeline open a session and choose
 **Session stats** at the bottom. **Search** opens a scoped OpenSearch dashboard and full search workspace.
 **Artifacts** opens the file explorer and storage map. **Conditional Rules**
 shows the task tree and inherited prompt beside an independent sample preview.

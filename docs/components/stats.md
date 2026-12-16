@@ -1,5 +1,52 @@
 # Stats
 
+## Task forest
+
+Open **Components → Stats**. The forest shows all your tasks, including
+completed work, above the [session report](#personal-analytics). Its scope
+is independent of the session date selector. **Session analytics** jumps
+directly to the charts and comparison table.
+
+Read from the central row of root tasks. Unfinished descendants appear
+above their root and completed descendants appear below in grey. The
+distance from the center reflects the depth in the task tree. Reopening
+a task moves it above the root on **Refresh forest**. Its parent stays
+the same. A finished root remains in the center with a grey check.
+Archived sessions are excluded from the session count. PCP uses
+`tasks.completed` as the board’s archive flag.
+
+| Line | Meaning |
+| --- | --- |
+| Solid | Actual parent and child on the task board. |
+| Translucent grey dashes and arrow | Available inherited publication or verified prior session continuation, from source task to recipient. |
+| Grey dots | Explicitly linked sessions under two tasks. These links are undirected. |
+
+Choose a task to see its parent, children, source and recipient tasks,
+publication revisions and visible projects. Select a related task to move
+to it or **View task prompt** to open [Conditional Rules](rules.md) on
+that task. Permission boundaries, missing evidence and disabled sharing
+can remove context edges. The graph cannot establish what a model actually
+read. A similar title or a common repository creates no connection.
+
+- Drag the background to pan. Pinch or use Ctrl with the scroll wheel
+  to zoom. **Fit forest** shows the entire selection. For a large forest
+  the initial view favors a readable location near recent unfinished work.
+- Choose a project to keep its tasks and their ancestors. Search by title
+  or ID and choose a match to locate it. Turn off **Shared context** to
+  inspect the solid hierarchy alone.
+- Focus a task and press arrow keys to move between tasks. Press Enter
+  to inspect and Escape to close. Shift and the arrow keys pan. Plus and
+  minus zoom. Zero fits the forest. **Task list** offers the same
+  hierarchy in text with 25 tasks per page.
+- Refresh after editing in Projects. This view cannot reparent, complete,
+  reopen or publish a task. The normal board works with Stats disabled.
+
+PCP filters references in core and projects the permitted endpoints
+through the pinned [ContextStats package](https://github.com/ContextShare/contextstats/tree/cbf34cb397a44d77b5fb74c38b4dc405d9ce2969).
+It stores no separate task graph. The layout counts each task once even
+when several links share a source. Hidden parents cannot bridge a private
+branch. See [component APIs](../protocol-components.md#personal-stats).
+
 ## Personal analytics
 
 Choose **Components → Stats** for a private report at `/stats`. Profile
@@ -79,57 +126,5 @@ when the owner replies or the request closes. Agent clarification and
 acknowledgment time are excluded. Only the intervals are used. The chart
 does not infer a message link or disclose question and answer content.
 
-## Task forest
-
-**Planned extension to Stats.** Profile shows basic session counts.
-The proposed forest would help readers see what led to a task, what is
-active and what comes next.
-
-```text
-       Planned branches        path conditions       review UI
-                                     \               /
-       Current work                   rule preview ... approval inbox
-                                           |                |
-       Completed roots               project identity    agent binding
-                                           \                /
-                                         session recording
-```
-
-This is a reading example, not the stored hierarchy. Shared roots can support
-more than one plan. Identify a task once by ID and show its other relationships
-as edges, not duplicate tasks or additional completed work.
-
-## Reading and planning
-
-- Show a forest per project or filtered workspace with one tree per top-level
-  objective. Completed work forms roots, active work sits near the trunk,
-  and explicitly planned tasks grow above. Distinguish blocked tasks and link
-  pending decisions to [Approval](approval.md) when available. Missing status
-  means unclassified, not planned. Session presence alone does not mean active.
-- Keep actual parent links solid. Label direction and type for context edges:
-  inherited brief, cited decision, source session or explicit dependency.
-  Draw cross-tree references as dotted links on focus and expose their source
-  and revision. Similarity alone is not a dependency or a grant of access.
-- Focus a task to highlight upstream sources and downstream consumers. Keep
-  unrelated branches collapsed; allow pan, zoom, search, filters and navigation
-  to task details. Preserve the selection and viewport across refreshes.
-- Plan a future branch by opening the existing create-child action with the
-  intended parent selected. Confirm through core and update after success.
-  A layout change never reparents, completes or reopens a task. Reopened work
-  moves back to the active band without erasing its history.
-
-## Rendering proposal
-
-Start with a two-dimensional SVG prototype and a separate layout function.
-Keep labels selectable and make keyboard navigation and a synchronized text
-tree part of the first prototype. Compare Paper.js on Canvas for dense views
-and consider Three.js only if a measured 3D or scale need warrants it. The
-renderer is not a product decision yet. Provide reduced motion, high contrast,
-touch controls and labels or shapes in addition to color.
-
-**Acceptance:** verify empty projects, multiple trees, deep branches, shared
-roots, cycles in references, reopened work and a large synthetic forest on
-mobile and desktop. Hierarchy drives traversal; cross-links cannot recurse
-forever. Filter nodes, edges, counts and previews server-side before layout.
-Revoked or private tasks must not leak through labels, counts or dangling edges.
-With Stats disabled, the normal board and task creation still work.
+For model behavior, context freshness and review signals, see
+[Reading session health](../session-health.md).

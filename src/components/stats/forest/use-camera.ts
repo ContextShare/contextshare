@@ -1,0 +1,96 @@
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { clampCamera, fit, scaleAt, type Camera, type Model, type Point } from './model';
+
+const zero = {x: 0, y: 0};
+const distance = (a: Point, b: Point) => Math.max(1, Math.hypot(a.x-b.x, a.y-b.y));
+const between = (a: Point, b: Point) => ({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+
+export function useCamera(model: Model, target: {id: string} | null) {
+  const screen = useRef<HTMLDivElement>(null);
+  const [size,setSize] = useState({width: 1060, height: 490});
+  const [view, setView] = useState<Camera>();
+  const [moving,setMoving] = useState(false);
+  const pointers = useRef(new Map<number,Point>());
+  const initial = fit(model,size,true);
+  const camera = view ? clampCamera(view,model) : initial;
+  const minimum = fit(model,size).zoom;
+  const latest = useRef(camera);
+  latest.current = camera;
+  const change = useCallback((camera: Camera) => {
+    const safe = clampCamera(camera,model);
+    latest.current = safe;
+    setView(safe);
+  }, [model]);
+  const zoom = useCallback((factor: number, at = zero) => {
+    change(scaleAt(latest.current, factor, at, minimum));
+  },[change,minimum]);
+  function pan(x: number,y: number) {
+    const view = latest.current;
+    change({...view,x:view.x-x/view.zoom,y:view.y-y/view.zoom});
+  }
+
+  useEffect(() => {
+    const element = screen.current;
+    if (!element) return;
+    function measure() {
+      if (element?.clientWidth && element.clientHeight) setSize({width: element.clientWidth, height: element.clientHeight});
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const element = screen.current;
+    if (!element) return;
+    function wheel(event: WheelEvent) {
+      if (!(event.ctrlKey || event.metaKey) || !element) return;
+      const rect = element.getBoundingClientRect();
+      event.preventDefault();
+      const motion = event.deltaY * (event.deltaMode === 1 ? 18 : 1);
+      zoom(Math.exp(-Math.max(-1, Math.min(1,motion*.0035))),
+        {x:event.clientX - rect.left-rect.width/2, y:event.clientY-rect.top-rect.height/2});
+    }
+    element.addEventListener('wheel',wheel,{passive:false});
+    return () => element.removeEventListener('wheel',wheel);
+  },[zoom]);
+
+  // Search and list navigation can focus a node outside the current view.
+  // Preserve manual exploration if the same task survives a data refresh.
+  const marker = useRef<typeof target>(null);
+  useEffect(() => {
+    if (target && target !== marker.current) {
+      const node = model.byId.get(target.id);
+      if (node) change({x:node.x,y:node.y,zoom:Math.max(1,latest.current.zoom)});
+    }
+    marker.current = target;
+  }, [model, target, change]);
+
+  function begin(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || (e.target as Element).closest('button') || pointers.current.size >= 2) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId,{x:e.clientX, y:e.clientY});
+    setMoving(true);
+  }
+  function move(e: ReactPointerEvent<HTMLDivElement>) {
+    const old = pointers.current.get(e.pointerId);
+    if (!old) return;
+    const next = {x:e.clientX, y:e.clientY};
+    pointers.current.set(e.pointerId, next);
+    const other = [...pointers.current.values()].find(point => point !== next);
+    if (!other) return pan(next.x-old.x,next.y-old.y);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const anchor = between(old,other);
+    zoom(distance(next,other)/distance(old,other),
+      {x:anchor.x-rect.left-rect.width/2,y:anchor.y-rect.top-rect.height/2});
+    pan((next.x-old.x)/2,(next.y-old.y)/2);
+  }
+  function finish(e: ReactPointerEvent<HTMLDivElement>) {
+    pointers.current.delete(e.pointerId);
+    if (!pointers.current.size) setMoving(false);
+  }
+  return {
+    screen, camera, size, moving, zoom, minimum, pan, change, reset: () => change(fit(model,size)),
+    gestures:{onPointerDown:begin,onPointerMove:move,onPointerUp:finish,onPointerCancel:finish,onLostPointerCapture:finish},
+  };
+}
