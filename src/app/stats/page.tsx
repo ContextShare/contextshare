@@ -10,7 +10,7 @@ import { Overview } from '@/components/stats/overview';
 import { TaskForest } from '@/components/stats/forest';
 import { checkOverview, firstPage, overviewPath } from '@/components/stats/query';
 import { uiAuthHeaders } from '@/lib/client-auth';
-import type { StatsOverview } from '@/lib/stats-overview';
+import type { StatsOverview, StatsPage as PageQuery } from '@/lib/stats-overview';
 import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 
 type Days = StatsOverview['days'];
@@ -25,10 +25,9 @@ function Disabled() {
 
 // Changing Approvals also invalidates the totals. Only the server can
 // recompute durations that include overlapping decision waits.
-function Report({ days }: { days: Days }) {
+function Report({ days, query, setQuery }: {days: Days; query: PageQuery; setQuery: (value:PageQuery) => void}) {
   const router = useRouter();
   const [result, setResult] = useState<Result>(null);
-  const [query, setQuery] = useState(firstPage);
   const [pending, setPending] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
@@ -91,6 +90,9 @@ export default function StatsPage() {
   const router = useRouter();
   const [visible, setVisible] = useState(false);
   const [days, setDays] = useState<Days>(30);
+  // Keep just these nonprivate controls across a tab switch or refresh.
+  // The report and its private data still unmount when the page is hidden.
+  const [query,setQuery] = useState(firstPage);
   const [refresh, setRefresh] = useState(0);
   const { settings, failed } = useComponentSettingsState();
   const enabled = useComponentEnabled('contextstats');
@@ -149,7 +151,12 @@ export default function StatsPage() {
               <div role="group" aria-label="Session activity window"
                 className="flex min-w-0 flex-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                 {([7, 30, 90] as const).map(value => <button key={value} type="button" aria-pressed={days === value}
-                  onClick={() => setDays(value)}
+                  onClick={() => {
+                    if (days !== value) {
+                      setDays(value);
+                      setQuery(old => ({...old,page:1}));
+                    }
+                  }}
                   className={`min-h-9 flex-1 whitespace-nowrap rounded-md px-2 text-xs font-medium sm:px-3 sm:text-sm ${days === value
                     ? 'bg-white text-sky-800 shadow-sm dark:bg-slate-950 dark:text-sky-300'
                     : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'}`}>
@@ -163,7 +170,7 @@ export default function StatsPage() {
               </button>
             </div>
           </div>
-          <Report key={`${days}-${refresh}-${approvalsEnabled}`} days={days} />
+          <Report key={`${days}-${refresh}-${approvalsEnabled}`} days={days} query={query} setQuery={setQuery} />
         </>}
     </main>
   </>;

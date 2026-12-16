@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { SessionInsight, StatsOverview, StatsPage, StatsSort } from '@/lib/stats-overview';
 import { share } from './chart-data';
 import { control, count, duration, field, link, panel, quiet } from './display';
+import { PartialTokenCoverage } from './partial-usage';
 
 const labels = {
   title: 'Session', recent: 'Last active', timed: 'Measured', waiting: 'Waiting',
@@ -49,6 +50,8 @@ function SessionRow({ session, expanded, toggle }: {
         <span className={'mb-1 block lg:hidden ' + quiet}>{labels[id]}</span>
         <span className={value === 'Unmeasured' ? quiet + ' text-[11px]' :
           id === 'failures' && session.failures ? 'font-semibold text-rose-700 dark:text-rose-300' : 'font-medium'}>{value}</span>
+        {id === 'tokens' && usage.total !== null && session.partial.missing_total > 0 &&
+          <span className="block text-[11px] text-amber-800 dark:text-amber-300">Partial</span>}
       </td>)}
       <td role="cell" className="col-span-3 lg:py-1 lg:pl-1 lg:pr-4">
         <div className="flex flex-wrap items-center justify-between gap-x-1 lg:flex-col lg:items-end">
@@ -71,8 +74,10 @@ function SessionRow({ session, expanded, toggle }: {
               <dd className="mt-1 text-sm font-medium tabular-nums [overflow-wrap:anywhere]">{value}</dd>
             </div>)}
           </dl>
+          <PartialTokenCoverage partial={session.partial} />
           <p className={'mt-3 text-xs leading-5 ' + quiet}>
-            Input includes cached tokens. Output includes reasoning tokens. Waiting is part of measured time.
+            Cached input and reasoning output are subsets. Waiting is part of measured time.
+            Elapsed time spans reported events. The timeline can extend to additional message timestamps.
           </p>
         </div>}
       </td>

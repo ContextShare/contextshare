@@ -17,9 +17,9 @@ export function checkOverview(data: StatsOverview, days: StatsOverview['days'], 
   if (data.days !== days || data.sort !== query.sort || data.order !== query.order || data.limit !== query.limit ||
     !Number.isSafeInteger(data.total) || data.total < 0 ||
     data.page !== Math.min(query.page, Math.max(1, Math.ceil(data.total / query.limit))) ||
-    !data.summary?.usage || !data.summary.coverage || !data.summary.paired ||
+    !data.summary?.usage || !data.summary.partial || !data.summary.coverage || !data.summary.paired ||
     !Array.isArray(data.sessions) || !Array.isArray(data.actions) || data.sessions.length > data.limit ||
-    data.sessions.some(row => !row.id || !row.usage || typeof row.title !== 'string') ||
+    data.sessions.some(row => !row.id || !row.usage || !row.partial || typeof row.title !== 'string') ||
     data.actions.some(row => !Object.prototype.hasOwnProperty.call(laneInfo, row.lane)) ||
     !Array.isArray(data.trend?.projects)) throw new Error('Invalid stats overview');
   const dates = new Set(utcDays(data.trend, days));

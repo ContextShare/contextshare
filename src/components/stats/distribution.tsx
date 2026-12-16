@@ -2,8 +2,9 @@ import { useId, useRef, useState } from 'react';
 import { Check, Timer } from 'lucide-react';
 import { laneInfo } from '@/components/dashboard/activity-labels';
 import type { ActionInsight, StatsSummary } from '@/lib/stats-overview';
-import { sectors, share, sumMeasured } from './chart-data';
+import { sectors, share } from './chart-data';
 import { active, control, count, coverage, duration, panel, quiet } from './display';
+import { PartialTokenCoverage } from './partial-usage';
 
 type Slice = {
   id: string;
@@ -119,7 +120,7 @@ export function Actions({ actions }: { actions: ActionInsight[] }) {
   </section>;
 }
 
-export function Tokens({ summary: { usage, coverage: measured }, total }: { summary: StatsSummary; total: number }) {
+export function Tokens({ summary: { usage, partial, coverage: measured }, total }: { summary: StatsSummary; total: number }) {
   const rows = [
     { id: 'input', label: 'Input', value: usage.input, color: '#1976bc', caption: coverage(measured.input, total),
       description: 'Cached input · ' + count(usage.cached) + ' · ' + coverage(measured.cached, total) + '.' },
@@ -133,10 +134,9 @@ export function Tokens({ summary: { usage, coverage: measured }, total }: { summ
     </div>
     <p className={'mt-2 text-xs leading-5 ' + quiet}>
       Shares use reported input and output. Choose a slice to inspect cached input or reasoning output.
-      Both are already included in their parent counts.
+      These subsets are never added to the total again.
     </p>
     <Pie name="Token use" rows={rows} format={count} />
-    {usage.total !== sumMeasured([usage.input, usage.output]) &&
-      <p className={'mt-2 text-xs leading-5 ' + quiet}>The recorded total and the input and output breakdown have different coverage.</p>}
+    <PartialTokenCoverage partial={partial} />
   </section>;
 }

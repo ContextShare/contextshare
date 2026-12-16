@@ -14,7 +14,8 @@ function Totals({ total, summary }: Pick<StatsOverview, 'summary' | 'total'>) {
     { label: 'Sessions', icon: MessagesSquare, value: count(total), caption: 'Personal · unarchived' },
     { label: 'Measured time', icon: Clock3, value: duration(timed_ms), caption: coverage(measured.timed, total) },
     { label: 'Time waiting', icon: Hourglass, value: duration(wait_ms), caption: coverage(measured.waiting, total) },
-    { label: 'Recorded tokens', icon: Coins, value: count(usage.total), caption: coverage(measured.total, total) },
+    { label: 'Recorded tokens', icon: Coins, value: count(usage.total), caption: coverage(measured.total, total) +
+      (usage.total !== null && summary.partial.missing_total ? ' · Partial' : '') },
   ];
   return <section aria-label="Session totals" className={panel + ' overflow-hidden'}>
     <dl className="grid grid-cols-2 lg:grid-cols-4">
