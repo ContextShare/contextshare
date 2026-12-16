@@ -150,10 +150,13 @@ export function fit(model: Model, size: Size, initial = false): Camera {
         bottom = Math.max(bottom,child.y+point.height/2);
         radius = Math.max(radius,Math.abs(child.x-root.x)+point.width/2);
       }
-      return {x:root.x, y:(top+bottom)/2, zoom:Math.max(.86,Math.min(1.05,
-        size.width/(2*radius+32),size.height/(bottom-top+28)))};
+      // Keep the root legible when a wide fan needs panning, but always
+      // leave both ends of the first generation within a short viewport.
+      const horizontal = Math.max(.86,size.width/(2*radius+32));
+      return {x:root.x, y:(top+bottom)/2, zoom:Math.min(1.05,horizontal,
+        size.height/(bottom-top+12),size.width/(card.width+16))};
     }
-    return {x: model.first.x, y: model.first.depth <= 1 ? 0 : model.first.y, zoom: .93};
+    return {x: model.first.x, y: model.first.depth === 1 ? model.first.y/2 : model.first.y, zoom: .93};
   }
   return {x: model.center, y: model.middle, zoom};
 }

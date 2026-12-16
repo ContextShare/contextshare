@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Circle, GitFork } from 'lucide-react';
 import { active, control, quiet } from '../display';
-import { Measurements } from './health';
+import { describeTask, Measurements } from './health';
 import type { Model } from './model';
 
 const size = 25;
@@ -20,7 +20,7 @@ export function TaskList({model,selected,inspect}: {model: Model; selected?: str
         const status = task.completed ? 'Completed' : 'Unfinished';
         return <li key={task.id} style={{paddingLeft:Math.min(depth,5)*12}}>
           <button type="button" data-task-id={task.id} aria-pressed={chosen}
-            aria-label={'Inspect '+task.title} onClick={() => inspect(task.id)}
+            aria-label={'Inspect '+task.title} aria-description={describeTask(task,depth)} onClick={() => inspect(task.id)}
             className={'flex min-h-12 w-full items-center gap-2 rounded px-2 py-2 text-left text-sm ' +
               (chosen ? active : 'hover:bg-slate-50 dark:hover:bg-slate-800') + (task.completed ? ' '+quiet : '')}>
             <Icon size={15} aria-hidden className={'shrink-0 '+(task.completed ? quiet : 'text-sky-600')} />

@@ -1,6 +1,6 @@
 import { CheckCircle2, GitFork, Minimize2 } from 'lucide-react';
 import { count } from '../display';
-import { Badge, markerSignal, Measurements, rounds, signal } from './health';
+import { Badge, describeTask, markerSignal, Measurements } from './health';
 import { card, markerSize, type Camera, type Model, type Node, type Size } from './model';
 
 type MarkerProps = {
@@ -28,13 +28,13 @@ export function Marker({node,active,linked,zoom,tab,previewId,inspect}: MarkerPr
   // Give the point a wider tap area up to the space available in its row.
   const target = Math.min(48,Math.max(size.width,44/zoom));
   return <button type="button" aria-label={(active ? 'Collapse ' : 'Inspect ') + title}
-    aria-description={signal(node.task).label+' · '+rounds(node.task)}
+    aria-description={describeTask(node.task,node.depth)}
     data-health={node.task.health ?? 'unmeasured'} data-rounds={node.task.round_count ?? 'unmeasured'}
     data-task-id={id} data-completed={completed} data-marker={root ? 'root' : point ? 'point' : 'expanded'}
     aria-pressed={active} aria-expanded={active} aria-describedby={previewId} tabIndex={tab ? 0 : -1}
     style={{...size,left:node.x-size.width/2,top:node.y-size.height/2,backgroundColor:point ? color : undefined}}
     onClick={() => inspect(id)}
-    className={'absolute flex cursor-pointer flex-col items-center justify-center text-left shadow-sm ' +
+    className={'absolute flex touch-none cursor-pointer flex-col items-center justify-center text-left shadow-sm ' +
       'hover:ring-2 hover:ring-sky-400 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-4 focus-visible:outline-sky-600 ' +
       (point ? 'rounded-full border-2 ' : 'overflow-hidden rounded-xl border px-3 ') +
       (active ? 'ring-[3px] ring-sky-500 ring-offset-2 dark:ring-offset-slate-950 ' : linked ? 'ring-2 ring-slate-400 ' : '') + tone}>
@@ -42,7 +42,7 @@ export function Marker({node,active,linked,zoom,tab,previewId,inspect}: MarkerPr
       <span aria-hidden className="absolute rounded-full" style={{width:target,height:target}} />
       <Icon size={14} strokeWidth={3} aria-hidden />
     </> : <>
-      <span className={'flex w-full items-center gap-1.5 font-medium ' + (compact ? 'text-base' : 'text-[11px]') +
+      <span className={'pointer-events-none flex w-full items-center gap-1.5 font-medium ' + (compact ? 'text-base' : 'text-[11px]') +
         (completed || root ? '' : ' text-sky-700 dark:text-sky-300')}>
         {completed ? <CheckCircle2 size={15} aria-hidden /> : root ? <GitFork size={15} aria-hidden /> : null}
         {root ? (completed ? 'Root · Completed' : 'Root task') : completed ? 'Completed' : 'Unfinished'}
@@ -51,7 +51,7 @@ export function Marker({node,active,linked,zoom,tab,previewId,inspect}: MarkerPr
           {active && <Minimize2 size={14} aria-hidden />}
         </span>
       </span>
-      <span className={'mt-1 w-full font-semibold [overflow-wrap:anywhere] ' +
+      <span className={'pointer-events-none mt-1 w-full font-semibold [overflow-wrap:anywhere] ' +
         (compact ? 'truncate text-lg' : 'line-clamp-2 text-sm leading-[17px]')}>{title}</span>
     </>}
   </button>;

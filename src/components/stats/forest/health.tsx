@@ -17,6 +17,10 @@ export const markerSignal = (task: ForestTask) => task.completed ? archived : si
 export const rounds = (task: ForestTask) => task.round_count == null ? 'Rounds unmeasured' :
   count(task.round_count) + (task.round_count === 1 ? ' round' : ' rounds');
 
+export const describeTask = (task: ForestTask, depth: number) =>
+  [task.completed ? 'Completed' : 'Unfinished',depth ? 'Level '+depth : 'Root task',
+    'Session signal '+signal(task).label,rounds(task)].join(' · ');
+
 export function Badge({health}: {health: ForestHealth}) {
   const {Icon,color} = signals[health] ?? signals.unmeasured;
   return <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-white ring-1 ring-white/60"

@@ -77,7 +77,7 @@ export function Key({model, context, toggle}: {model: Model; context: boolean; t
     </label>
     {model.references.some(edge => edge.type==='linked_session') &&
       <span className="inline-flex items-center gap-1.5"><span className="w-6 border-t-2 border-dotted border-slate-500" aria-hidden />Linked sessions</span>}
-    {shown.size>0 && <details className="basis-full">
+    {model.nodes.length>0 && <details className="basis-full">
       <summary className="w-fit cursor-pointer py-1.5 font-medium text-sky-800 dark:text-sky-300">Session signals and branch lengths</summary>
       <div className="flex flex-wrap gap-x-3 gap-y-2 py-1">
         {Array.from(shown,health => <span key={health} className="inline-flex items-center gap-1">
@@ -85,7 +85,7 @@ export function Key({model, context, toggle}: {model: Model; context: boolean; t
         </span>)}
       </div>
       <p className="max-w-prose py-1 leading-5">
-        Colors show current work or the latest session signal. A stale session stopped reporting.
+        Gray checks mark completed tasks. Other colors show current work or the latest session signal. A stale session stopped reporting.
         A completed turn can still need review. Within a level, more recorded rounds extend the branch up to 100 rounds.
         Ties and unmeasured tasks are staggered to save space.
       </p>
