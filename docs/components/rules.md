@@ -6,6 +6,7 @@ the task tree and the effective prompt for the selected branch.
 
 ## Review a repository
 
+Filter by project name or by the current or registered Git repository.
 Select a project to inspect each source, commit, content digest, revision
 and match reason. A project-wide preview evaluates unconditional rules.
 Enter concrete repository-relative files to include matching instructions.
@@ -98,7 +99,7 @@ project or connection settings.
 | Unauthenticated or non-personal access | 401 or 403. |
 | Server or account component disabled | 409. |
 
-The example below the tree still uses `POST /api/v1/rules/preview` with
+Open **Path and budget example** to run `POST /api/v1/rules/preview` with
 the fixed checkout paths and byte budget. It explains matching, omissions
 and required instructions without mixing the sample with your account’s
 task text. See the [component catalog](index.md) and

@@ -3,6 +3,7 @@ export type RuleProject = {
   id: string;
   name: string;
   repository: string;
+  sourceRepository?: string | null;
   mirrors: number;
   published: number;
   drafts: number;

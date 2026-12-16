@@ -72,15 +72,17 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     SELECT p.id, p.display_name AS name, p.canonical_key AS repository,
       coalesce(n.id,CASE WHEN NOT EXISTS (SELECT 1 FROM nearest) AND p.canonical_key=${launchKey} THEN ${ancestry[0] ?? null}::text END) AS "boundBy",
       coalesce(n.id=${taskId} AND n.removable,false) AS removable,
-      counts.mirrors,counts.published,counts.drafts
+      counts.mirrors,counts.published,counts.drafts,counts.origin AS "sourceRepository"
     FROM projects p JOIN users u ON u.id=${owner}
       LEFT JOIN nearest n ON n.project_id=p.id
       CROSS JOIN LATERAL (
-        SELECT count(*) FILTER (WHERE h.state='mirror')::int AS mirrors,
+        SELECT min(h.source->>'repository') FILTER (WHERE r.kind='git' AND h.state='mirror'
+          AND h.source->>'repository'<>p.canonical_key) AS origin,
+          count(*) FILTER (WHERE h.state='mirror')::int AS mirrors,
           count(*) FILTER (WHERE h.state='draft')::int AS drafts,
           count(*) FILTER (WHERE a.state='published')::int AS published
         FROM rule_nodes r
-        JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id
+        JOIN LATERAL (SELECT state,source FROM rule_revisions v WHERE v.node_id=r.id
           AND v.owner_id=u.id ORDER BY revision DESC LIMIT 1) h ON true
         LEFT JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id
           AND v.owner_id=u.id AND state<>'draft' ORDER BY revision DESC LIMIT 1) a ON true
