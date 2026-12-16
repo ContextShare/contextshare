@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import postgres from 'postgres';
 import { STATS_BODY_BYTES, STATS_PAGE_SIZE, STATS_SESSION_LIMIT } from '../src/lib/session-stats/contract';
 
@@ -138,6 +139,37 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
     }
     return f;
   }
+
+  it('checks migration 048 read-only and rejects schema drift even with a ledger entry', async () => {
+    const {runtimeDatabaseReady} = createRequire(import.meta.url)('../deploy/jenkins/verify_runtime.js');
+    const version = readFileSync('VERSION', 'utf8').trim();
+    await raw.begin(async tx => {
+      await tx`SET TRANSACTION READ ONLY`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(true);
+      expect(await runtimeDatabaseReady(tx, 'wrong-version')).toBe(false);
+    });
+
+    // Simulate drift only in this disposable database and roll back all DDL.
+    const rollback = new Error('Roll back the synthetic migration drift');
+    await expect(raw.begin(async tx => {
+      await tx`UPDATE schema_migrations SET checksum='stale' WHERE version='048_session_stats_timing'`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      await tx`UPDATE schema_migrations SET checksum='session_stats_timing_v1' WHERE version='048_session_stats_timing'`;
+      await tx`ALTER TABLE session_stats RENAME COLUMN action TO missing_action`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      await tx`ALTER TABLE session_stats RENAME COLUMN missing_action TO action`;
+      await tx`ALTER TABLE session_stats DROP CONSTRAINT session_stats_timing_action`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      await tx`ALTER TABLE session_stats ADD CONSTRAINT session_stats_timing_action
+        CHECK (action IS NULL OR length(action)>0) NOT VALID`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      await tx`ALTER TABLE session_stats DROP CONSTRAINT session_stats_timing_action`;
+      await tx`ALTER TABLE session_stats ADD CONSTRAINT session_stats_timing_action CHECK (kind IS NOT NULL)`;
+      expect(await runtimeDatabaseReady(tx, version)).toBe(false);
+      throw rollback;
+    })).rejects.toBe(rollback);
+    expect(await runtimeDatabaseReady(raw, version)).toBe(true);
+  });
 
   it('recognizes only the enrolled writer and a human reviewer of the same session', async () => {
     const f = await fixture(false);
