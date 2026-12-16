@@ -509,11 +509,17 @@ async function checkPhoneGestures(page,width) {
   const rootMarker = diagram.locator(selector);
   const start = await diagram.evaluate(el => {
     const b = el.getBoundingClientRect();
+    const trace = {down:0, moves:0, end:0, cancel:0, capture:0};
+    el.gestures = trace;
+    for (const [name,key] of Object.entries({pointerdown:'down',pointermove:'moves',pointerup:'end',
+      pointercancel:'cancel',lostpointercapture:'capture'})) {
+      el.addEventListener(name,()=>{trace[key]++},true);
+    }
     const clear = (x,y) => {
       const hit = document.elementFromPoint(x,y);
       return hit && el.contains(hit) && !hit.closest('button');
     };
-    for (let y=Math.ceil(b.top)+24; y<b.bottom-24; y+=20) {
+    for (let y=Math.ceil(b.top)+55; y<b.bottom-55; y+=20) {
       for (let x=Math.ceil(b.left)+70; x<b.right-70; x+=20) {
         if (clear(x-35,y) && clear(x+35,y)) return {x,y};
       }
@@ -522,23 +528,47 @@ async function checkPhoneGestures(page,width) {
   assert.ok(start);
   const {x,y} = start;
   const cd = await page.context().newCDPSession(page);
-  const send = (type,...xs) => cd.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y,id}))});
+  const send = (type,...xs) => cd.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y,id:id+1}))});
   try {
     const before = await rootMarker.boundingBox();
+    const started = await diagram.evaluate(el=>el.getBoundingClientRect().top);
     await send('touchStart',x-35);
     for (let i=1; i<=6; i++) await send('touchMove',x-35+6*i);
     await send('touchEnd');
     await page.waitForFunction(({selector,before}) =>
       document.querySelector(selector).getBoundingClientRect().x > before.x+15, {selector,before});
+    // A drag may also begin on a task. It must never open its details.
+    phase = width+'px drag from a task without activation';
+    const onMarker = await rootMarker.boundingBox();
+    const midX = onMarker.x+onMarker.width/2;
+    const midY = onMarker.y+onMarker.height/2;
+    const drag = (type,x) => cd.send('Input.dispatchTouchEvent',{type,touchPoints:x===null?[]:[{x,y:midY,id:1}]});
+    await drag('touchStart',midX);
+    for (let i=1; i<=6; i++) await drag('touchMove',midX-6*i);
+    await drag('touchEnd',null);
+    await page.waitForFunction(({selector,onMarker}) =>
+      document.querySelector(selector).getBoundingClientRect().x < onMarker.x-15, {selector,onMarker});
+    assert.equal(await details(page).count(),0);
     phase = width+'px two-finger pinch zoom';
     await button(forest(page),'Fit forest').tap();
     await diagram.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    const after = await diagram.evaluate(el=>el.getBoundingClientRect().top);
+    assert.ok(Math.abs(started-after)<2);
     await send('touchStart',x-35,x+35);
     for (let i=1; i<=6; i++) await send('touchMove',x-35-i*4,x+35+i*4);
     await send('touchEnd');
     await page.waitForFunction(({selector,before}) =>
       document.querySelector(selector).getBoundingClientRect().width > before.width*1.2, {selector,before});
     assert.equal(await details(page).count(),0);
+  } catch (error) {
+    const trace = await diagram.evaluate((el,selector)=>{
+      const area = el.getBoundingClientRect(), root = el.querySelector(selector).getBoundingClientRect();
+      return {top:area.top,left:area.left,width:area.width,rootX:root.x,rootWidth:root.width,
+        scale:visualViewport.scale,events:el.gestures};
+    },selector);
+    console.error('Unable to validate the forest gesture. Touch positions and pointer counts ' +
+      JSON.stringify({x,y,trace,timeout:error.name==='TimeoutError'}));
+    throw error;
   } finally {
     await cd.detach();
   }
