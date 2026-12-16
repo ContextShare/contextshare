@@ -258,6 +258,8 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect((await page(access,'s-remote','?task_id=outside')).status).toBe(404);
     expect((await page(access,'s-remote','?task_id=remote&task_id=outside')).status).toBe(400);
     expect((await page(access,'s-remote','?task_id=')).status).toBe(404);
+    expect((await page(access,'s-remote','?task_id=remote%00')).status).toBe(404);
+    expect((await find(access,'a\0b')).status).toBe(400);
     const measurements = await sql`SELECT details_json FROM events WHERE session_id='s-home' AND action='context.usage'`;
     expect(measurements).toHaveLength(3);
     expect(measurements.map(row=>row.details_json)).toContainEqual(expect.objectContaining({
