@@ -339,7 +339,7 @@ async function personalStats(page, phone, session) {
   await role(report, 'combobox', 'Sort sessions').selectOption('waiting');
   await role(row, 'heading', session.title).waitFor();
   await row.getByText('76', { exact: true }).waitFor();
-  await row.getByText(/1 failure ·/).waitFor();
+  await row.getByText('1 failure · Retries unmeasured', { exact: true }).waitFor();
   await button(row, 'Details').click();
   for (const [name, value] of [['Input', 60], ['Cached input', 24], ['Output', 16], ['Reasoning output', 6]]) {
     const pair = row.locator('dl > div').filter({ has: page.getByText(name, { exact: true }) });
@@ -362,6 +362,9 @@ async function personalStats(page, phone, session) {
 async function approvalRefresh(page, data) {
   const session = data.sessions.find(row => row.id !== sid && row.wait_ms > 0);
   assert.ok(session && data.actions.some(row => row.lane === 'decision'), 'Expected the restored Approval fixture');
+  assert.equal(session.failures, null);
+  assert.equal(session.retries, null);
+  assert.equal(session.tools, null);
   async function change(enabled) {
     const response = await fetch(api('components'), {
       method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -390,6 +393,10 @@ async function approvalRefresh(page, data) {
   }
   await page.goto(host + '/stats');
   const actions = role(page, 'region', 'Time by action');
+  const comparison = role(page, 'region', 'Compare sessions').getByRole('listitem').filter({
+    has: page.locator('a[href="/dashboard?session=' + session.id + '&stats=1"]'),
+  });
+  await comparison.getByText('Failures and retries · Unmeasured', { exact: true }).waitFor();
   const decision = actions.getByText('PCP decision', { exact: true });
   await button(actions, 'Waits only').click();
   await decision.waitFor();

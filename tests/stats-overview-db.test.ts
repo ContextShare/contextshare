@@ -130,7 +130,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
       expect(overview.sessions).toEqual([{
         id: 'blank', title: 'Title blank', last_active: expect.any(String),
         elapsed_ms: null, timed_ms: null, wait_ms: null, unmeasured_ms: null,
-        usage: unknown, tools: 0, failures: 0, retries: 0,
+        usage: unknown, tools: null, failures: null, retries: null,
       }]);
       expect(overview.actions).toEqual([]);
     }
@@ -207,10 +207,10 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     const overview = await load(user);
     const byId = new Map(overview.sessions.map(s => [s.id,s]));
     expect(byId.get('zero')).toMatchObject({timed_ms: 0, elapsed_ms: 0, unmeasured_ms: 0, wait_ms: 0,
-      usage: {...unknown, total: 0}});
+      usage: {...unknown, total: 0}, tools: 1, failures: 0, retries: null});
     expect(byId.get('parent')).toMatchObject({timed_ms: null, elapsed_ms: 250, unmeasured_ms: 250, wait_ms: null});
     expect(byId.get('point')).toMatchObject({timed_ms: null, elapsed_ms: null, wait_ms: null,
-      usage: {...unknown, input: 0}});
+      usage: {...unknown, input: 0}, tools: null, failures: null, retries: null});
     expect(overview.actions.find(a => a.lane === 'web')).toMatchObject({count: 1, timed: 0, duration_ms: null});
   });
 

@@ -33,13 +33,13 @@ describe('Session stats display', () => {
     }
   });
 
-  it('centers a lone timestamp and leaves missing spans and unavailable token totals blank', () => {
+  it('centers a lone timestamp and distinguishes unmeasured times from a real zero', () => {
     const timeline = buildTimeline([{ ...message, observedAt: new Date(start).toISOString() }]);
     const row = timeline.rows.find(item => item.kind === 'message')!;
     expect(position(row, timeline)).toEqual({ left: 50, width: 0 });
-    expect(duration(row.durationMs)).toBe('—');
+    expect(duration(row.durationMs)).toBe('Unmeasured');
     expect(duration(0)).toBe('0 ms');
-    expect(clock(row.endMs)).toBe('—');
+    expect(clock(row.endMs)).toBe('Unmeasured');
     expect(timeline.usage.total).toBeNull();
     const unknown = buildTimeline([message]);
     expect(position(unknown.rows[0], unknown)).toBeNull();
