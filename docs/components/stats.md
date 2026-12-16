@@ -10,15 +10,24 @@ bytes than opening full sessions. Reads do not prove the model used the data.
 
 Core records measurements without message contents, queries or credentials.
 Stats reads these events on demand. The default window is 30 days.
-Missing records remain **Unmeasured**. Repeat checks with unchanged L1
-and Rules-only refreshes do not count as new history reads.
+Missing records remain **Unmeasured**.
+
+**L1 savings** compares each actual JSON response with the same request
+without revision validators. A check that returns only the receipt still
+uses a few bytes. The report separates history deliveries, changes confined
+to Rules and unchanged checks. The savings split shows the bytes avoided by
+suppressing history first and then Rules. Headers, compression and model
+token costs fall outside this measurement.
 
 A session can raise a warning after reading five other tasks or five other
-sessions, receiving 256 KiB of external history, or spending at least half
-of 32 KiB or more on external history. For volume and share, use the larger
-of other-task and other-session bytes to avoid counting content twice.
-Only direct task detail and transcript reads contribute to these signals.
-Discovery still contributes to total bandwidth. All thresholds are advisory.
+sessions, receiving 256 KiB of external text, or receiving at least half of
+32 KiB or more of text from elsewhere. Direct task descriptions, version
+text and conversational messages count. Each external text fragment counts
+once even if both its task and its session differ. Title lists, empty
+previews and validation responses contribute only to traffic. Earlier
+events without a text breakdown remain in the traffic totals. These signals
+help identify a session to review. They neither block retrieval nor establish
+that a model lost track of the task.
 
 ## Task forest
 
