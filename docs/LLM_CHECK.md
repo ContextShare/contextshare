@@ -889,3 +889,34 @@ Append what this round actually did below:
 - Deploy only through the guarded pipeline after it verifies the database
   and both application bind directory archives. Leave enrollment, task
   bindings and existing measurement preferences unchanged.
+
+### December 16, 2026 — Conditional Rules and component workspaces (0.4.37)
+
+- **Conditional Rules** opens the private project library. Review pinned
+  shared and project Markdown, test file conditions and inspect a task's
+  authorized root-to-leaf prompt. Drafts preserve the previous publication.
+  A project launch restriction cannot override a nearer conflicting link.
+  Import reviewed Git objects only through the fingerprinted operator plan.
+  Native instructions remain in Git. Agent additions have a separate
+  deployment switch and require current grants. The packaged Codex 0.4.15
+  client supports concrete repository-relative paths.
+- **Stats** starts with unfinished branches above their roots, completed
+  branches below and dashed context links. Compare sessions by page and
+  project. Inspect action, token and trend charts, timing coverage and
+  efficiency. The optional price calculator uses in-memory rates. Core
+  stores the measurements. ContextStats 0.4.0 remains stateless.
+- Session review separates a model's suggested outcome from the owner's
+  decision. Changes to evidence require renewed review. No automatic
+  closure occurs.
+- **Search** adds scoped OpenSearch results and index status when enabled.
+  The header can still find visible page text with the component disabled.
+  **Artifacts** keeps immutable attachments separate from short private
+  task files. Device file access is unavailable. Task files use a dedicated
+  host directory and verified backup and restore.
+- The five component jobs passed 71 checks in total. Jenkins 111 passed
+  804 application and database checks, 34 Python checks and 171 Node
+  checks. Its isolated workflows covered migrations, permission changes,
+  session sync and browser workflows on the Linux worker. It rechecks the
+  GitHub revision before backup and deployment. The new migrations are
+  049 through 051. Keep the previous verified bundle until the post-import
+  backup has passed its isolated restore.
