@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
-import { ReviewDefaults, ReviewResults } from '../src/components/approvals/review';
+import { RecommendationAction, ReviewRecommendations, ReviewResults } from '../src/components/approvals/review';
 import type { ApprovalItem } from '../src/lib/approval/contract';
-import { checkReview, filterQuestions, reviewVisible, type Review } from '../src/components/approvals/inbox';
+import { checkReview, completeReview, filterQuestions, planReview, reviewVisible, type Review } from '../src/components/approvals/inbox';
 
 const created = '2030-01-01T00:00:00Z';
 const later = '2030-01-01T01:00:00Z';
@@ -62,11 +62,51 @@ describe('Approval inbox', () => {
   });
 });
 
-describe('Approval default preview', () => {
+describe('Approval recommendation preview', () => {
   const eligible = { id: 'a', revision: 2, choice_id: 'query' };
   const preview: Review = { preview_id: 'preview', expires_at: later, eligible: [eligible],
     skipped: [{ id: 'b', reason: 'No recommendation' }] };
   const rows = [item('a'), item('b')];
+
+  it('counts all eligible recommendations, including unscored and urgent requests, within the filter', () => {
+    const question = rows[0].question;
+    const all = [
+      item('a', { uncertainty: null }),
+      item('b', { question: { ...question, urgency: 'urgent', recommended_id: 'index' } }),
+      item('c', { question: { ...question, recommended_id: null } }),
+      item('d', { question: { ...question, recommended_id: 'missing' } }),
+      item('e', { question: { ...question, impact: 'security' } }),
+      item('f', { question: { ...question, impact: 'destructive' } }),
+      item('g', { state: 'clarification' }), item('h', { state: 'answered' }),
+      item('i', { state: 'claimed' }), item('j', { state: 'offline' }),
+      item('k', { state: 'expired' }), item('l', { device_id: 'elsewhere' }),
+    ];
+    const filtered = filterQuestions(all, 'inbox', 'all', 'laptop');
+    const plan = planReview(filtered);
+    expect(plan.candidates.map(row => row.id)).toEqual(['b', 'a']);
+    expect(plan.requested).toEqual(filtered);
+    expect(plan.excluded).toHaveLength(8);
+    expect(planReview(filterQuestions(all, 'inbox', 'urgent', '')).candidates).toEqual([all[1]]);
+    expect(planReview(filterQuestions(all, 'inbox', 'restricted', '')).requested).toEqual([]);
+  });
+
+  it('preserves every exclusion above 100 matches and never slices a larger eligible batch', () => {
+    const handled = Array.from({ length: 100 }, (_, i) => item('handled-' + i, { state: 'answered' }));
+    const plan = planReview([...rows, ...handled]);
+    expect(plan.requested).toEqual(rows);
+    const combined = completeReview(plan, preview);
+    expect(combined?.eligible).toBe(preview.eligible);
+    expect(combined?.skipped).toHaveLength(101);
+    expect(completeReview(plan, { ...preview, skipped: [] })).toBeNull();
+    expect(completeReview(plan, { ...preview, eligible: [{ ...eligible, id: handled[0].id }] })).toBeNull();
+    expect(reviewVisible(plan.rows, [...rows, ...handled.slice(1)])).toBe(false);
+    const limit = Array.from({ length: 100 }, (_, i) => item(String(i)));
+    expect(planReview(limit).requested).toHaveLength(100);
+    expect(planReview([...limit, ...handled]).requested).toEqual(limit);
+    const tooMany = planReview([...limit, item('over')]);
+    expect(tooMany.requested).toEqual([]);
+    expect(completeReview(tooMany, preview)).toBeNull();
+  });
 
   it('requires current access to eligible and excluded rows while ignoring later arrivals', () => {
     expect(reviewVisible(rows, [item('b'), item('late'), item('a')])).toBe(true);
@@ -78,6 +118,7 @@ describe('Approval default preview', () => {
   it('requires a complete, disjoint partition of the filtered list', () => {
     expect(checkReview(rows, preview)).toBe(true);
     expect(checkReview(rows, { ...preview, skipped: [] })).toBe(false);
+    expect(checkReview([rows[0], rows[0]], { ...preview, skipped: [] })).toBe(false);
     expect(checkReview(rows, { ...preview, eligible: [eligible, eligible] })).toBe(false);
     expect(checkReview(rows, { ...preview, skipped: [...preview.skipped, { id: 'a', reason: 'Repeated' }] })).toBe(false);
     expect(checkReview(rows, { ...preview, eligible: [eligible, { ...eligible, id: 'new' }] })).toBe(false);
@@ -102,16 +143,38 @@ describe('Approval review form', () => {
     item: question, busy: false, respond: vi.fn(),
   }));
 
+  it('shows a scoped preview action even for one choice and explains why unavailable actions are disabled', () => {
+    const action = (items: ApprovalItem[]) => renderToStaticMarkup(React.createElement(RecommendationAction, {
+      plan: planReview(items), scope: 'Urgent · Matching “laptop”', busy: false, open: vi.fn(),
+    }));
+    const single = action([item('one')]);
+    expect(single).toContain('Approve all recommended');
+    expect(single).toContain('aria-haspopup="dialog"');
+    expect(single).toContain('1 of 1 eligible');
+    expect(single).toContain('Urgent · Matching “laptop”');
+    expect(single).not.toContain('disabled=""');
+    const unavailable = action([item('offline', { state: 'offline' }),
+      item('missing', { question: { ...item('missing').question, recommended_id: null } })]);
+    expect(unavailable).toContain('disabled=""');
+    expect(unavailable).toContain('Agent offline (1)');
+    expect(unavailable).toContain('No recommendation (1)');
+    const large = action(Array.from({ length: 101 }, (_, i) => item(String(i))));
+    expect(large).toContain('101 of 101 eligible');
+    expect(large).toContain('disabled=""');
+    expect(large).toContain('100 eligible questions or fewer');
+  });
+
   it('focuses the top of a bulk review and identifies same-title questions in results', () => {
     const rows = [item('first-id'), item('second-id')];
     const skipped = [{ id: 'second-id', reason: 'Individual review' }];
     const review: Review = { preview_id: 'preview', expires_at: later, skipped,
       eligible: [{ id: 'first-id', revision: 2, choice_id: 'query' }] };
-    const html = renderToStaticMarkup(React.createElement(ReviewDefaults, {
+    const html = renderToStaticMarkup(React.createElement(ReviewRecommendations, {
       preview: { rows, scope: 'Search', review }, busy: false, close: vi.fn(), confirm: vi.fn(),
     }));
     expect(html).toMatch(/<p [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>1 eligible · 1 excluded/i);
     expect(html).not.toMatch(/<button [^>]*data-autofocus/);
+    expect(html).toContain('Confirm 1 recommendation');
     const result = renderToStaticMarkup(React.createElement(ReviewResults, {
       rows, result: { accepted: ['first-id'], skipped }, close: vi.fn(),
     }));

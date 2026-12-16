@@ -172,6 +172,7 @@ try {
   const phone = await reviewer(process.env.PCP_PHONE_SESSION,process.env.PCP_PHONE_CSRF,
     {viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const button = name => page.getByRole('button',{name,exact:true});
+  const approveAll = 'Approve all recommended';
   const click = name => button(name).click();
   async function submit(name, client = page, status = 200) {
     const [response] = await Promise.all([
@@ -218,9 +219,25 @@ try {
   await phone.waitForURL('**/approvals');
   const phoneRow = title => phone.locator('aside[aria-label="Questions"] li').filter({hasText:title});
   await contextLink(phoneRow(question.title),id);
+  const phoneApprove = phone.getByRole('button',{name:approveAll,exact:true});
+  await phone.getByText('1 of 1 eligible',{exact:true}).waitFor();
+  assert.ok(await phoneApprove.isEnabled());
   await phone.getByRole('button').filter({hasText:question.title}).tap();
   await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
   assert.equal(new URL(phone.url()).searchParams.get('id'),id);
+  await attempt('single recommendation in the phone detail viewport',() => phoneApprove.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+  }));
+  await phoneApprove.tap();
+  const phoneDialog = phone.getByRole('dialog',{name:'Review recommendations',exact:true});
+  await phoneDialog.getByText('1 eligible · 0 excluded',{exact:true}).waitFor();
+  await phoneDialog.getByRole('button',{name:'Confirm 1 recommendation',exact:true}).waitFor();
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal((await find(id,'open',1)).decision,null);
+  await phoneDialog.getByRole('button',{name:'Cancel',exact:true}).tap();
+  await phoneDialog.waitFor({state:'hidden'});
+  assert.equal((await find(id,'open',1)).decision,null);
   console.log('Verified the first phone Components link opens the pending question from the packaged waiter.');
   await readContext(null,401);
   assert.deepEqual(await readContext(process.env.PCP_PHONE_SESSION),{id,title:question.title,session_id,message:null});
@@ -316,27 +333,52 @@ try {
   await phone.bringToFront();
   assert.ok(await find(id,'consumed',2));
   console.log('Verified the consumed question opens fresh session context from phone history.');
-  const create = async (title,impact='normal',capabilities=['decision.wait.v1']) => (await plugin('approvals',{
+  const create = async (title,impact='normal',capabilities=['decision.wait.v1'],recommended_id='sql') => (await plugin('approvals',{
     native_id,run_id,session_id,task_id,action:'create',id:randomUUID(),expires_at,
-    capabilities,question:{...question,title,impact},
+    capabilities,question:{...question,title,impact,recommended_id},
   })).item.id;
-  const normal = await create('Select the scope');
-  const sensitive = await create('Review access','security');
+  await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
+  const normal = await create('Batch queue scope');
+  const another = await create('Batch ranking','normal',undefined,'index');
+  const sensitive = await create('Batch access','security');
+  const missing = await create('Batch manual choice','normal',undefined,null);
+  const outside = await create('Outside the search');
   await page.goto(baseUrl+'/approvals');
-  const review = await submit('Review defaults');
-  noTranscript(await review.text());
-  await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();
+  await page.getByText('3 of 5 eligible',{exact:true}).waitFor();
+  const search = page.getByRole('searchbox',{name:'Filter questions',exact:true});
+  await search.fill('manual choice');
+  await page.getByText('0 of 1 eligible',{exact:true}).waitFor();
+  assert.ok(await button(approveAll).isDisabled());
+  await search.fill('Batch');
+  await page.getByText('2 of 4 eligible',{exact:true}).waitFor();
+  const review = await submit(approveAll);
+  const reviewText = await review.text();
+  noTranscript(reviewText);
+  const offered = JSON.parse(reviewText);
+  assert.deepEqual(new Set(offered.eligible.map(item => item.id)),new Set([normal,another]));
+  assert.deepEqual(new Set(offered.skipped.map(item => item.id)),new Set([sensitive,missing]));
   const dialog = page.getByRole('dialog');
+  await dialog.getByText('2 eligible · 2 excluded',{exact:true}).waitFor();
+  await dialog.getByText(/Matching “Batch”/).waitFor();
+  await dialog.getByText(/Individual review required/).waitFor();
+  await dialog.getByText(/No recommendation/).waitFor();
+  assert.equal(await dialog.getByText('Outside the search').count(),0);
   await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
   await contextLink(dialog.locator('li').filter({hasText:sensitive}),sensitive);
   noTranscript(await dialog.textContent());
-  const late = await create('Later request');
-  await submit('Confirm 1 default');
-  await page.getByText('Accepted (1)',{exact:true}).waitFor();
+  const late = await create('Batch queue Later request');
+  const confirmed = await submit('Confirm 2 recommendations');
+  const submitted = confirmed.request().postDataJSON();
+  assert.equal(submitted.preview_id,offered.preview_id);
+  assert.deepEqual(submitted.items,offered.eligible);
+  await page.getByText('Accepted (2)',{exact:true}).waitFor();
   await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
   noTranscript(await dialog.textContent());
   await click('Done');
   assert.equal((await find(normal,'answered',1)).decision.choice_id,'sql');
+  assert.equal((await find(another,'answered',1)).decision.choice_id,'index');
+  assert.ok(await find(missing,'open',1));
+  assert.ok(await find(outside,'open',1));
   assert.ok(await find(sensitive,'open',1));
   assert.ok(await find(late,'open',1));
   await phone.goto(baseUrl+'/approvals?id='+sensitive);
@@ -353,8 +395,11 @@ try {
 
   // At the exact confirmation boundary withdraw the session from the
   // second signed-in client. Do not mock the archive or decision response.
+  await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
   await page.goto(baseUrl+'/approvals');
-  await submit('Review defaults');
+  await search.fill('Batch queue');
+  await page.getByText('1 of 2 eligible',{exact:true}).waitFor();
+  await submit(approveAll);
   await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();
   let archived = false;
   const sessionRequest = {
@@ -369,7 +414,7 @@ try {
     await route.continue();
   });
   try {
-    const confirmation = await submit('Confirm 1 default');
+    const confirmation = await submit('Confirm 1 recommendation');
     assert.ok(archived);
     const batch = await confirmation.json();
     assert.deepEqual(batch.accepted,[]);
