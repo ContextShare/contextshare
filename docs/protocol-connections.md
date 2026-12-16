@@ -63,7 +63,6 @@ to choose events for the in-app inbox, each Bark device and email separately.
 A saved destination receives only the events selected for it. Existing Bark
 subscriptions survive migration. Adding a subscription applies to future events.
 
-Relative paths in this section use `/api/v1/notifications` as their base.
 They require a signed-in personal web session. Writes require `X-PCP-CSRF`
 and accept at most 16 KiB. Responses are private and uncached. Another user's
 events, unread count, provider settings and tests remain inaccessible even to
@@ -122,16 +121,16 @@ older pages. The inbox is independent of external delivery attempts.
 
 ### Bark notifications
 
-- `GET /devices` lists `{devices}`. Each device has `id`, `nickname` and
+- `GET /api/v1/notifications/devices` lists `{devices}`. Each device has `id`, `nickname` and
   `subscriptions`. Older single-device accounts retain their legacy slot.
-- `POST /devices` creates a device with `nickname`, `device_key` and
-  `subscriptions`. `PUT /devices/:id` requires the nickname and selection.
+- `POST /api/v1/notifications/devices` creates a device with `nickname`, `device_key` and
+  `subscriptions`. `PUT /api/v1/notifications/devices/:id` requires the nickname and selection.
   Use a nickname of up to 60 characters and a key of 8–128 letters, digits,
   underscores or hyphens. Omit `device_key` to keep the saved key.
   Replacing it cancels pending work
   for the old key. Unsubscribing cancels queued events of the removed types.
-- `DELETE /devices/:id` removes that device and its queued deliveries.
-- `POST /devices/:id/test` sends a real test to the saved key. Allow 15 seconds
+- `DELETE /api/v1/notifications/devices/:id` removes that device and its queued deliveries.
+- `POST /api/v1/notifications/devices/:id/test` sends a real test to the saved key. Allow 15 seconds
   between tests on the same device. Bark acceptance is recorded in history.
 
 The original `GET`, `PUT` and `DELETE` on `/api/v1/notifications` and
@@ -162,7 +161,7 @@ The original `GET`, `PUT` and `DELETE` on `/api/v1/notifications` and
 
 ### Delivery history and worker
 
-`GET /history` returns `{history, next_cursor}` with recorded external attempts.
+`GET /api/v1/notifications/history` returns `{history, next_cursor}` with recorded external attempts.
 Add `group_by=event` to group destinations and retries by event and include
 `queued` entries awaiting their first attempt. Filter by `device_id` with a
 Bark device ID or `smtp`. Recorded statuses are `sent`, `retrying`, `failed`
