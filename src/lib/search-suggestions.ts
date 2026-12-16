@@ -2,6 +2,7 @@ import { and, asc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm';
 import { os } from '../../search/client';
 import { db } from './db';
 import { compactions, messages, projectAliases, projects, sessions, tasks } from './schema';
+import { checkSessionScope } from './search-catalog';
 import { catalogText, literalLike, projectTagMatch, searchFilters, taskNameMatch, type SearchFilters } from './search-filters';
 import { parseSearch, pendingFilter, type SearchQuery } from './search-query';
 import type { SearchScope } from './search-options';
@@ -105,13 +106,15 @@ export async function searchSuggestions(q: string, scope: SearchScope, actor: Ui
   if (!parts || !query.keywords) return [];
   const allowed = scope === 'sessions' || scope === 'all' ? (await db.select({ id: sessions.id }).from(sessions)
     .where(filters.sessions)).map(s => s.id) : [];
-  const ids = await prefixSessions(parts.prefix, allowed);
+  const initial = new Set(allowed);
+  const ids = (await prefixSessions(parts.prefix, allowed)).filter(id => initial.has(id));
   const words = await candidateWords(parts.prefix, scope, filters, ids);
   const site = siteWords.filter(word => word.startsWith(parts.prefix));
   const queries = [...new Set([...site, ...words])].map(w => parts.stem + w).filter(text => text.length <= 500);
   if (!queries.length) return [];
   const keywords = queries.map(text => parseSearch(text).keywords);
   const counts = await suggestionCounts(keywords, scope, filters, allowed, query);
+  await checkSessionScope(filters, allowed);
   const hits = counts.map(({ count }, i) => ({ text: queries[i], count }));
   // Prefer PCP vocabulary when it matches; otherwise order by the number of results.
   const priority = (text: string) => {

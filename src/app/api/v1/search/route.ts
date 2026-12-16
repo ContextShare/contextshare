@@ -27,10 +27,12 @@ export const POST = searchEndpoint(async (request, actor) => {
     try { return await operation; }
     catch { categoryErrors[category] = message; }
   }
-  const [projects, tasks, session] = await Promise.all([
+  // A linked session can grant visibility to its project and task. Read
+  // these names after the slow index call, even if the engine failed.
+  const session = await read('sessions', searchSessionContent(query, filters, mode, selected('sessions')), 'Unable to search sessions: the session index or database could not be queried.');
+  const [projects, tasks] = await Promise.all([
     read('projects', searchProjectTags(query, filters, selected('projects')), 'Unable to search project tags: the database could not be queried.'),
     read('tasks', searchTaskNames(query, filters, selected('tasks')), 'Unable to search task names: the database could not be queried.'),
-    read('sessions', searchSessionContent(query, filters, mode, selected('sessions')), 'Unable to search sessions: the session index or database could not be queried.'),
   ]);
   const counts: SearchCounts = { projects: projects?.total ?? null, sessions: session?.total ?? null, all: null };
   counts.tasks = tasks?.total ?? null;

@@ -8,6 +8,16 @@ import { keywordPattern, type SearchMode } from './search-options';
 
 const limit = 20;
 
+// OpenSearch can take seconds to respond. A newly visible session must
+// never compensate for a revoked one in an aggregate or a completion.
+// A single parameter avoids an SQL bind per session on large accounts.
+export async function checkSessionScope(filters: SearchFilters, allowed: readonly string[]) {
+  if (!allowed.length) return;
+  const [row] = await db.select({total: count()}).from(sessions).where(and(filters.sessions,
+    sql`${sessions.id} IN (SELECT jsonb_array_elements_text(${JSON.stringify(allowed)}::text::jsonb))`));
+  if (row.total !== allowed.length) throw new Error('Search scope changed');
+}
+
 const windowCount = sql<number>`count(*) over ()`.mapWith(Number);
 function page<T extends { total: number }>(rows: T[]) {
   return { total: rows[0]?.total ?? 0, hits: rows.map(({ total: _, ...hit }) => hit) };
@@ -52,9 +62,12 @@ export async function searchSessionContent(query: SearchQuery, filters: SearchFi
   // Even admins should not count deleted rows awaiting index reconciliation.
   const allowed = (await db.select({ id: sessions.id }).from(sessions).where(visible)).map(row => row.id);
   const { ids, semantic, total } = await searchSessions(query.keywords, allowed, mode, includeHits, query.phrases);
-  if (!includeHits) return { total };
-  const top = ids.slice(0, limit);
-  if (!top.length) return { results: [], semantic, total };
+  if (!includeHits || !ids.length) {
+    await checkSessionScope(filters, allowed);
+    return includeHits ? {results: [], semantic, total} : {total};
+  }
+  const initial = new Set(allowed);
+  const top = ids.filter(id => initial.has(id)).slice(0, limit);
   const pattern = keywordPattern(q, true);
   const excerpt = (field: SQLWrapper) => sql`(select substring(${field} from greatest(pos - 60, 1) for ${Math.max(240, q.length + 60)})
     from regexp_instr(${field}, ${pattern}, 1, 1, 0, 'i') as pos where pos > 0)`;
@@ -66,6 +79,7 @@ export async function searchSessionContent(query: SearchQuery, filters: SearchFi
       and ${compactions.summary} ~* ${pattern} order by ${compactions.createdAt} desc limit 1))`;
   const rows = await db.select({ ...fields, snippet }).from(sessions)
     .where(and(visible, inArray(sessions.id, top)));
+  await checkSessionScope(filters, allowed);
   const byId = new Map(rows.map(row => [row.id, row]));
   return { results: top.flatMap(id => byId.get(id) ?? []), semantic, total };
 }
