@@ -978,3 +978,10 @@ Append what this round actually did below:
 - Hold a writer lock during SessionEnd and check safe final replay.
   Keep the server's plugin version on the published tag until the new
   archive passes Jenkins and hosted Windows and Linux verification.
+- Jenkins 132 at `0772981` passed 146 Codex tests and 869 core and
+  database checks. Hosted Windows and Linux jobs verified the packaged
+  0.4.19 client. The published archive matched Jenkins. The next core
+  build can advertise that tag.
+- Move a resumed thread to a restricted branch in a disposable database.
+  Verify that a new task policy grants only its own brief and session.
+  Exclude parent, sibling and earlier source history. Confirm revocation.
