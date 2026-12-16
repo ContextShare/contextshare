@@ -165,8 +165,12 @@ export function Graph({model, target, selected, inspect, context}: Props) {
         </span>}
       </div>
       <p id={id+'-tips'} className={quiet+' max-w-md text-xs leading-5'}>
-        {overview ? 'Select a point to zoom in or use Task list to browse by name. ' : 'Use arrow keys to preview and Enter to expand or collapse. '}
-        Drag to pan. Pinch or use Ctrl + scroll to zoom.</p>
+        <span className="sm:hidden">Drag to move. Pinch to zoom. Tap a task for details.</span>
+        <span className="hidden sm:inline">
+          {overview ? 'Select a point to zoom in or use Task list to browse by name. ' : 'Use arrow keys to preview and Enter to expand or collapse. '}
+          Drag to pan. Pinch or use Ctrl + scroll to zoom.
+        </span>
+      </p>
     </div>
   </div>;
 }

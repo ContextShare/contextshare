@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { card, clampCamera, fit, scaleAt, type Camera, type Model, type Point } from './model';
 
 const zero = {x: 0, y: 0};
@@ -82,17 +82,24 @@ export function useCamera(model: Model, target: {id: string} | null, selected?: 
   },[selected,model,change,size.width,size.height,cardZoom]);
 
   function begin(e: ReactPointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || (e.target as Element).closest('button') || pointers.current.size >= 2) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (e.button !== 0 || pointers.current.size >= 2) return;
+    // A phone can retarget a near miss to a button. Track the gesture even
+    // there, keeping capture on the button so a stationary tap still clicks.
+    const marker = (e.target as Element).closest('button');
+    (marker ?? e.currentTarget).setPointerCapture(e.pointerId);
     tap.current = pointers.current.size ? undefined : {x:e.clientX, y:e.clientY};
     pointers.current.set(e.pointerId,{x:e.clientX, y:e.clientY});
-    setMoving(true);
+    if (pointers.current.size > 1) setMoving(true);
   }
   function move(e: ReactPointerEvent<HTMLDivElement>) {
     const old = pointers.current.get(e.pointerId);
     if (!old) return;
     const next = {x:e.clientX, y:e.clientY};
-    if (tap.current && distance(tap.current,next) > 5) tap.current = undefined;
+    if (tap.current) {
+      if (distance(tap.current,next) <= 5) return;
+      tap.current = undefined;
+      setMoving(true);
+    }
     pointers.current.set(e.pointerId, next);
     const other = [...pointers.current.values()].find(point => point !== next);
     if (!other) return pan(next.x-old.x,next.y-old.y);
@@ -107,9 +114,17 @@ export function useCamera(model: Model, target: {id: string} | null, selected?: 
     pointers.current.delete(e.pointerId);
     if (!pointers.current.size) setMoving(false);
   }
+  function guardClick(event: ReactMouseEvent<HTMLDivElement>) {
+    // Browsers may synthesize a click after a pan or pinch. Keyboard
+    // activation (detail 0) always works, including after a drag.
+    if (event.detail && !tap.current) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
   return {
     screen, camera, size, moving, zoom, minimum, pan, change, reset: () => setView('fit'),
     isTap: () => !!tap.current && pointers.current.size === 0,
-    gestures:{onPointerDown:begin,onPointerMove:move,onPointerUp:finish,onPointerCancel:finish,onLostPointerCapture:finish},
+    gestures:{onClickCapture:guardClick,onPointerDown:begin,onPointerMove:move,onPointerUp:finish,onPointerCancel:finish,onLostPointerCapture:finish},
   };
 }
