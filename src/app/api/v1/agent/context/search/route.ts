@@ -36,9 +36,9 @@ export async function GET(request:NextRequest){
       searchSessions(q,[...indexed]).catch(async()=>({ids:await conversationSearch([...indexed],q),semantic:false})),
       conversationSearch(conversations,q),
     ]);
-    const current=await resolveContextGrant(token);
-    const permitted=new Map(current.sources.map(s=>[s.id,s]));
     const ids=new Set([...ranked.ids.filter(id=>indexed.has(id)),...visible]);
+    const current=await resolveContextGrant(token,{sourceIds:[...ids]});
+    const permitted=new Map(current.sources.map(s=>[s.id,s]));
     const matches=[...ids].flatMap(id=>{
       const hit=permitted.get(id);
       return hit?[{session_id:id,task_id:hit.task_id,relation:hit.relation,title:hit.title,sync_state:hit.state}]:[];

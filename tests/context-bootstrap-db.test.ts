@@ -210,6 +210,33 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(await read(token,selected,receipts(next))).toMatchObject({unchanged:true,sources:[]});
   });
 
+  it('loads only selected titles and no summaries when checking membership for an explicit read',async()=>{
+    const token=await grant();
+    const scope=await context.resolveContextGrant(token,'membership');
+    expect(scope.sources.length).toBeGreaterThan(3);
+    expect(scope.sources.every(s=>s.title==='' && s.summary===null && s.state===null)).toBe(true);
+    const single=await context.resolveContextGrant(token,{sourceIds:['before','private']});
+    expect(single.sources.filter(s=>s.title).map(s=>s.id)).toEqual(['before']);
+    expect(single.sources.every(s=>s.summary===null)).toBe(true);
+    expect(single.scopeHash).toBe(scope.scopeHash);
+    const selectedPage=await read(token);
+    expect(selectedPage.sources.find((s:{id:string})=>s.id==='before').summary).toBe('Previous session summary');
+  });
+
+  it('keeps a same-task continuation preview even when it is outside the selected page',async()=>{
+    await sql`INSERT INTO sessions(id,task_id,title,owner_user_id,created_at)
+      SELECT 'new-'||n,'leaf','New session '||n,'owner',now()+interval '1 day' FROM generate_series(1,15) n`;
+    await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES ('s-leaf','before','leaf','owner','win32')`;
+    const token=await grant();
+    const first=await read(token);
+    expect(first.sources.some((s:{id:string})=>s.id==='before')).toBe(false);
+    expect(first.continuation).toMatchObject({title:'Previous',summary:'Previous session summary'});
+    const more=await read(token,selected+'&offset='+first.next_offset);
+    expect(more.sources.find((s:{id:string})=>s.id==='before')).toMatchObject({title:'Previous',summary:'Previous session summary'});
+    expect(more.continuation).toEqual(first.continuation);
+  });
+
   it('suppresses the active writer’s generated task rewrites while retaining explicit history, owner edits and publications', async () => {
     const {db} = await import('../src/lib/db');
     const {updateLifecycleMetadata} = await import('../src/lib/session-lifecycle');

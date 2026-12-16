@@ -24,7 +24,7 @@ export async function GET(request: NextRequest,{params}:{params:{id:string}}) {
       hash:contextHash(token), source:source.id, ...query,
       freezeConversation:conversationOnly(implicit ?? source), onlyConversation:conversationOnly(source),
     });
-    const current=await resolveContextGrant(token,taskId===null && implicit?'all':'membership');
+    const current=await resolveContextGrant(token,taskId===null && implicit ? {sourceIds:[source.id]} : 'membership');
     const allowed=taskId!==null ? await directContextSource(current,taskId,source.id)
       : source.relation==='project' ? await projectContextSource(current,source.id)
       : current.sources.find(s=>s.id===source.id && s.task_id===source.task_id && s.relation===source.relation);

@@ -45,7 +45,8 @@ function historyTree(
 
 // Authenticate against the same membership in every mode. Only load text
 // when the caller will actually deliver it.
-type ScopeView = 'all' | 'L1' | 'membership';
+type ScopeView = 'all' | 'membership' | {sourceIds:string[]};
+const homePageSize = 12;
 
 /** Account devices inherit owned task context unless a nearer policy restricts it. */
 export async function contextScope(instance: Connection, homeId: string, run: string, view: ScopeView = 'all') {
@@ -114,11 +115,11 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   }
   const lineageIds = ancestors.map(t => t.id);
   const taskIds = new Set([...readable.keys(), ...lineageIds]);
-  const metadata = view==='membership' ? sql`false` : view==='L1' ? sql`${sessions.taskId}=${home.taskId}` : sql`true`;
+  const metadata = view==='all' ? sql`true` : view==='membership' ? sql`false` : inArray(sessions.id,view.sourceIds);
   const candidates=await db.select({id:sessions.id,task_id:sessions.taskId,
     title:sql<string>`CASE WHEN ${metadata} THEN ${sessions.title} ELSE '' END`,
     created:sessions.createdAt,
-    summary:sql<string | null>`CASE WHEN ${metadata} AND ${inArray(sessions.taskId,lineageIds)} THEN left(${sessions.contextSummary},1000) END`,
+    summary:view==='all' ? sql<string | null>`CASE WHEN ${inArray(sessions.taskId,lineageIds)} THEN left(${sessions.contextSummary},1000) END` : sql<null>`NULL`,
     updated_at:sessions.updatedAt,
     state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt}).from(sessions).leftJoin(syncReceipts,and(metadata,eq(syncReceipts.sessionId,sessions.id)))
     .where(and(sql`${sessions.taskId} IN (SELECT jsonb_array_elements_text(${JSON.stringify([...taskIds])}::text::jsonb))`,
@@ -181,12 +182,29 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
   // Derive automatic history from the home task only. Keep the full ancestry
   // in the caller for independent Rules selection, never for L1 discovery.
   if (level === 'L1') {
-    scope = {...scope, ancestors: scope.ancestors.slice(0,1), siblings: [],
-      // Keep the current session on page one. Sort the rest by creation,
-      // so a heartbeat or title edit cannot reshuffle earlier pages.
-      sources: scope.sources.filter(s => s.task_id === scope.home.taskId)
-        .sort((a,b) => Number(b.id===scope.home.id)-Number(a.id===scope.home.id) ||
-          b.created.getTime()-a.created.getTime() || a.id.localeCompare(b.id))};
+    // Grant checks need the complete membership fingerprint. Session titles,
+    // summaries and receipts are fetched only for this page and the selected
+    // same-task continuation. An older session's heartbeat never reorders it.
+    const {home,resume} = scope;
+    const sources = scope.sources.filter(s => s.task_id===home.taskId)
+      .sort((a,b) => Number(b.id===home.id)-Number(a.id===home.id) ||
+        b.created.getTime()-a.created.getTime() || a.id.localeCompare(b.id));
+    const wanted = new Set(sources.slice(offset,offset+homePageSize).map(s=>s.id));
+    if (resume && resume.task_id===home.taskId) wanted.add(resume.id);
+    const details = wanted.size ? await db.select({
+      id:sessions.id,title:sql<string>`left(${sessions.title},180)`,
+      summary:sql<string|null>`left(${sessions.contextSummary},900)`,
+      state:syncReceipts.state,cursor:syncReceipts.cursor,confirmed_at:syncReceipts.confirmedAt,
+    }).from(sessions).leftJoin(syncReceipts,eq(syncReceipts.sessionId,sessions.id))
+      .where(and(inArray(sessions.id,[...wanted]),eq(sessions.taskId,home.taskId!),
+        eq(sessions.ownerUserId,home.ownerUserId!),eq(sessions.archived,false),
+        ne(sessions.sessionClass,'group'),ne(sessions.mode,'locked'))) : [];
+    if (details.length!==wanted.size) throw new LifecycleError('CONTEXT_SCOPE_CHANGED',403);
+    const byId=new Map(details.map(row=>[row.id,row]));
+    scope = {...scope,ancestors:scope.ancestors.slice(0,1),siblings:[],
+      sources:sources.map(s=>({...s,...byId.get(s.id)})),
+      resume:resume && {...resume,...byId.get(resume.id)}};
+
   }
   const ids=scope.ancestors.map(t=>t.id);
   const list=sql`(${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`;
@@ -216,7 +234,7 @@ export async function contextManifest(scope: NonNullable<Awaited<ReturnType<type
   const revision=contextHash(JSON.stringify(own ? ordered.map(b=>[
     b.task_id, briefs[0].auto_title ? null : b.title, b.generated ? null : b.description, b.publication,
   ]) : ordered));
-  const limit=level==='L1' ? 12 : 50;
+  const limit=level==='L1' ? homePageSize : 50;
   const sources=scope.sources.slice(offset,offset+limit).map(({created:_,...s})=>({...s,
     title:level==='L1' ? s.title.slice(0,180) : s.title,
     summary:s.summary?.slice(0,level==='L1' ? 240 : 1000),history_url:`/api/v1/agent/context/sources/${encodeURIComponent(s.id)}/messages`}));
