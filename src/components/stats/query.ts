@@ -1,0 +1,33 @@
+import type { StatsOverview, StatsPage } from '@/lib/stats-overview';
+import { laneInfo } from '@/components/dashboard/activity-labels';
+import { utcDays } from './chart-data';
+
+export const firstPage: StatsPage = { page: 1, limit: 10, sort: 'recent', order: 'desc' };
+
+export function overviewPath(days: StatsOverview['days'], query: StatsPage) {
+  const params = new URLSearchParams({ days: String(days) });
+  if (query.page !== firstPage.page) params.set('page', String(query.page));
+  if (query.limit !== firstPage.limit) params.set('limit', String(query.limit));
+  if (query.sort !== firstPage.sort) params.set('sort', query.sort);
+  if (query.sort !== firstPage.sort || query.order !== firstPage.order) params.set('order', query.order);
+  return '/api/v1/stats?' + params;
+}
+
+export function checkOverview(data: StatsOverview, days: StatsOverview['days'], query: StatsPage) {
+  if (data.days !== days || data.sort !== query.sort || data.order !== query.order || data.limit !== query.limit ||
+    !Number.isSafeInteger(data.total) || data.total < 0 ||
+    data.page !== Math.min(query.page, Math.max(1, Math.ceil(data.total / query.limit))) ||
+    !data.summary?.usage || !data.summary.coverage || !data.summary.paired ||
+    !Array.isArray(data.sessions) || !Array.isArray(data.actions) || data.sessions.length > data.limit ||
+    data.sessions.some(row => !row.id || !row.usage || typeof row.title !== 'string') ||
+    data.actions.some(row => !Object.prototype.hasOwnProperty.call(laneInfo, row.lane)) ||
+    !Array.isArray(data.trend?.projects)) throw new Error('Invalid stats overview');
+  const dates = new Set(utcDays(data.trend, days));
+  const ids = new Set<string | null>();
+  for (const project of data.trend.projects) {
+    if (typeof project.name !== 'string' || ids.has(project.id) ||
+        !Array.isArray(project.days) || project.days.length > dates.size ||
+        project.days.some(row => !row.usage || !dates.has(row.day))) throw new Error('Invalid daily stats');
+    ids.add(project.id);
+  }
+}

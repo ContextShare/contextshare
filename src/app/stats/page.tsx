@@ -5,9 +5,9 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { SiteNav } from '@/components/site-nav';
-import { laneInfo } from '@/components/dashboard/activity-labels';
 import { link, panel, quiet } from '@/components/stats/display';
 import { Overview } from '@/components/stats/overview';
+import { checkOverview, firstPage, overviewPath } from '@/components/stats/query';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import type { StatsOverview } from '@/lib/stats-overview';
 import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
@@ -27,21 +27,30 @@ function Disabled() {
 function Report({ days }: { days: Days }) {
   const router = useRouter();
   const [result, setResult] = useState<Result>(null);
+  const [query, setQuery] = useState(firstPage);
+  const [pending, setPending] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     const auth = uiAuthHeaders();
     let active = true;
     function current() {
+      if (!active || document.hidden) return false;
       const next = uiAuthHeaders();
-      return active && !document.hidden && !next.Authorization && auth['X-PCP-CSRF'] === next['X-PCP-CSRF'];
+      if (!next.Authorization && auth['X-PCP-CSRF'] === next['X-PCP-CSRF']) return true;
+      refreshComponentSettings();
+      return false;
     }
     async function load() {
       if (!auth['X-PCP-CSRF'] || !current()) return;
-      const response = await fetch('/api/v1/stats?days=' + days, {
+      const response = await fetch(overviewPath(days, query), {
         signal: controller.signal, headers: auth, redirect: 'error', cache: 'no-store',
       });
       if (!current()) return;
-      if (response.status === 401) return router.replace('/login?next=/stats');
+      if (response.status === 401) {
+        setResult('forbidden');
+        refreshComponentSettings();
+        return router.replace('/login?next=/stats');
+      }
       if (response.status === 403) return setResult('forbidden');
       if (!response.ok) throw new Error();
       const data: StatsOverview & { disabled?: boolean } = await response.json();
@@ -51,11 +60,9 @@ function Report({ days }: { days: Days }) {
         refreshComponentSettings();
         return;
       }
-      if (data.days !== days || !Array.isArray(data.sessions) || !Array.isArray(data.actions) ||
-        data.sessions.length > data.limit || data.sessions.length > 40 ||
-        data.sessions.some(row => !row.id || !row.usage || typeof row.title !== 'string') ||
-        data.actions.some(row => !Object.prototype.hasOwnProperty.call(laneInfo, row.lane))) throw new Error();
+      checkOverview(data, days, query);
       setResult(data);
+      setPending(false);
     }
     const timer = window.setTimeout(() => controller.abort(), 30000);
     void load().catch(() => { if (current()) setResult('failed'); })
@@ -65,7 +72,7 @@ function Report({ days }: { days: Days }) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [days, router]);
+  }, [days, query, router]);
 
   if (!result) return <p role="status" className={`${panel} p-6 text-sm ${quiet}`}>Loading stats…</p>;
   if (result === 'disabled') return <Disabled />;
@@ -73,7 +80,10 @@ function Report({ days }: { days: Days }) {
   if (result === 'failed') return <p role="alert" className={`${panel} p-5 text-sm`}>
     Unable to load Stats. The session overview request failed. Refresh stats to try again.
   </p>;
-  return <Overview data={result} />;
+  return <Overview data={result} pending={pending} change={next => {
+    setPending(true);
+    setQuery(next);
+  }} />;
 }
 
 export default function StatsPage() {
@@ -126,7 +136,8 @@ export default function StatsPage() {
         : !enabled ? <Disabled /> : <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className={`max-w-xl text-sm leading-6 ${quiet}`}>
-              Your unarchived sessions active in the last {days} days. Totals cover each session’s full recorded activity, including time before this window.
+              Personal sessions active in the last {days} days, excluding archived sessions.
+              Totals cover each session’s full recorded activity across all pages.
             </p>
             <div className="flex w-full items-center justify-between gap-2 sm:w-auto">
               <div role="group" aria-label="Session activity window"
