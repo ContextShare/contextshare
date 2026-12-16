@@ -13,79 +13,114 @@ expose the enabled tools in one dropdown.
 
 ## Core notifications
 
-**Decision:** notifications belong in core. Email is the default external channel
-for subscribed alerts. SMTP support will ship with core, but configuring a mail service
-is optional and belongs to each user. Bark is an optional push provider in
-core. Adding a Bark device does not disable email.
+Notifications belong to PCP core. The 0.4.37 release supports Bark. The
+0.4.38 candidate adds a personal web inbox, SMTP, startup upgrade notices
+and the grouped [notification settings and APIs](../protocol-connections.md#notifications).
+Confirm the installed version in **Settings → Diagnostics**. No chat bridge or
+additional component repository is needed.
 
-**Today:** `src/lib/notification-dispatch.ts` delivers through Bark. The
-account email from sign-in is nullable. An email address on file does not
-establish verification or mail delivery. The bell and email dispatch are planned.
+Open **Settings → Application Settings → Notifications** at
+`/settings#notifications`. Save a separate event selection for **In-app inbox**,
+**Email (SMTP)** and each named **Bark** device. The roadmap favors email
+for external alerts. You can subscribe to any combination of these
+destinations. Signing in, adding an account email or
+upgrading the server does not subscribe you. Existing Bark choices carry
+forward. New selections apply only to future events.
 
 ### Web notification bell
 
-Give notifications a dedicated bell icon in the web navigation. It opens the
-signed-in user's event inbox. Show one entry per subscribed event, even when
-the same event also triggers email and multiple Bark pushes. For example,
-selecting a pending decision opens its Approval question. Reading the alert
-does not answer the question.
+The bell beside your account shows the unread count and up to eight recent
+inbox entries. It refreshes when opened, when you return to the tab and once
+a minute while the page is visible. **Recent notifications → Inbox** in
+Settings lists older events. Mark one entry read or unread, or mark all read.
+The inbox works without external providers. Subscribing to email or two
+devices in addition to the inbox still produces one inbox entry per event.
 
-Keep preferences in **Settings > Notifications**. Users choose which events
-appear in the inbox and which also go to email or individual Bark devices.
-The bell works without either external channel. Delivery attempts belong in
-delivery history, not as separate inbox entries. Recheck access before showing
-event details or opening the linked task, session or question.
+Select **Decision requested** for each destination that should alert you
+when an agent opens a question or submits a revised question. Use **Open
+approval** to review it, then **Latest message** to inspect the linked session.
+Reading a notice leaves the decision open. Retries of the same request or
+revision do not create additional alerts. The worker checks the question's
+revision, access and open state again before external delivery. The message
+contains a generic prompt and, when `PCP_APP_URL` is HTTPS, a sign-in link.
+The alert omits the question text and transcript.
 
 ### User-configured SMTP
 
-In **Settings > Notifications > Email**, offer common SMTP service presets
-alongside **Custom SMTP**. A preset fills in connection defaults, not account
-credentials. No administrator setup or separate component is required to use
-an allowed provider.
+1. Open **Email settings**. If PCP cannot see a valid account email address,
+   add one through the sign-in provider and sign in again.
+2. Select a server and either implicit TLS on port 465 or required STARTTLS
+   on 587. Enter the SMTP username, password or app password, and sender
+   address. Select events and save. This stores the connection with delivery
+   disabled and sends no email.
+3. Reopen the dialog and select **Send verification code**. Enter the six
+   digits sent to the signed-in account address. The code lasts ten minutes
+   and allows five attempts. Verification and test messages share a
+   one-minute per-account limit.
+4. After verification, reopen **Email settings**, check **Enable email
+   delivery** and save. **Send test email** now sends a test to the same
+   address. Replacing the connection or changing the account address clears
+   verification, pauses delivery and removes pending mail. Verify again
+   before re-enabling it.
 
-1. Choose the service, review the host, port and TLS mode, and enter the
-   username, app password or provider credential, and sender address. Default
-   the recipient to the user's verified account email. Offer verification if
-   the address is missing or unverified.
-2. Send a rate-limited test to the user's own address. Show connection,
-   authentication and delivery errors without exposing credentials. Let the
-   user enable, edit, retest, disable or remove their service and choose events.
-3. Scope settings and delivery to the signed-in owner. Encrypt stored secrets,
-   never return them in settings or logs, and discard them on removal. Require
-   authenticated TLS with certificate validation. Restrict outbound destinations
-   and ports; private relays require explicit operator approval. Do not provide
-   a general-purpose mail relay.
+The built-in host list contains `smtp.gmail.com`, `smtp.office365.com`,
+`smtp.mail.yahoo.com`, `smtp.mail.me.com` and `smtp.fastmail.com`. Provider
+account policies still apply. The client supports username and password
+authentication, including an app password where the provider allows one.
+An operator can add comma-separated, exact public DNS names through
+`PCP_SMTP_ALLOWED_HOSTS` on the application. IP literals, private relays,
+IPv6-only servers and alternate ports are unsupported. The transport checks
+every IPv4 answer, connects to a validated address and verifies the certificate
+against the approved hostname with TLS 1.2 or later. It accepts only the
+account recipient and plain text generated by PCP.
 
-| Enabled external destinations | Behavior for a subscribed alert |
-| --- | --- |
-| Email only | Send through that user's SMTP service. No phone or chat bridge needed. |
-| Email and Bark | Notify each subscribed destination independently. |
-| Bark only | Send to subscribed Bark devices without requiring SMTP. |
-| Neither | Keep the alert in PCP and show that external delivery is not configured. Never block sign-in, recording or local decisions. |
+Bark keys and SMTP connections are encrypted with account-bound keys derived
+from `PCP_INSTANCE_SECRET`. Keep that secret stable and protected separately
+from database backups. Losing it prevents delivery with existing credentials.
+Settings responses omit stored credentials. Never paste a device key, password
+or verification code into a diagnostic report.
+
+### Server and plugin versions
+
+**PCP upgraded** tracks the server release. During `npm run start`,
+`scripts/deploy-init.js --startup` compares the release with the highest
+recorded startup version in PostgreSQL. On an existing deployment, migration
+seeds the marker with the installed version. A fresh installation establishes
+a baseline quietly. A newer release records one event per eligible subscriber
+and queues selected external deliveries in the same transaction. The check
+runs before the web server begins serving traffic, so verify readiness
+separately. Builds, preflight checks, repeated starts of that version, parallel
+replicas and rollbacks do not replay the notice. Open **Check installed
+version** to see the active build at `/settings#diagnostics`.
+
+**Plugin update available** tracks a different event. A connected plugin or
+helper reports an older version at check-in. Core queues one alert per eligible
+instance and advertised release and links to `/settings#installed-plugins`.
 
 ### Delivery and verification
 
-- Core owns event preferences, recipient authorization, queueing, retry and
-  history. A component emits one event, not a separate request per provider.
-  Recheck visibility before dispatch. Send minimal text with a link requiring
-  sign-in, never a transcript, credential or approval action.
-- Deliver to a verified account address by default. Surface missing verification,
-  unavailable transport and permanent failures in PCP. Offer a test email.
-  Keep alerts visible in the app when no external route works. Never report
-  a queued event as delivered or provider acceptance as proof the user read it.
-- Preserve existing subscriptions and opt-outs. Each Bark device keeps its own
-  nickname and event choices. Group attempts under one event, deduplicate per
-  destination and retry failures independently. Do not resend successful email
-  when a Bark device fails, or block recording while waiting on a provider.
+Use **Recent notifications → Deliveries** to expand a provider attempt, check
+its time and status, and follow a link to its source. Core rechecks ownership
+for personal data. Losing access removes protected items from results and the
+unread count. A signed-in administrator sees only their own notifications.
 
-**Release check:** test a preset and a custom service against controlled
-mailboxes. Verify that two users cannot access or send through each other's
-configuration. Verify one bell entry with no external channels and still only
-one after email and two Bark deliveries. Change preferences in Settings and
-check the next event. Exercise all four destination combinations with external chat bridges off,
-an unverified address, invalid credentials, transport outage and recovery,
-revoked access and a retry with two Bark devices. Confirm no duplicate
-deliveries or silent loss.
+| Observation | What to check |
+| --- | --- |
+| No alert for a decision | Check **Decision requested** on the intended device, inbox or verified email connection. A device can receive other events while this one is off. The question remains available in Approvals subject to its state and your access. |
+| Pending | The event is queued. Verify the notification worker is running and can reach the application. |
+| Retrying | The provider reported a temporary failure. Each destination retries independently, up to five attempts in the normal delivery cycle. |
+| Failed | Review the provider detail. Check the saved Bark key or SMTP host, authentication, sender, TLS and verification. |
+| Skipped | The event, source access or subscription was no longer eligible when the worker checked it. |
+| Delivered | The provider accepted the request. Check the destination if the notification never arrived. |
+
+Automatic delivery happens outside the originating request. The worker
+cannot guarantee exactly-once receipt if it stops after a provider accepts a
+message but before PCP records the outcome. Inspect history before retrying
+a manual test. **Send test to saved key**, **Send verification code** and
+**Send test email** contact real providers. Use only authorized destinations.
+The isolated Jenkins browser checks use disposable identities and block these
+actions. Controlled delivery checks require separately configured test devices
+or mailboxes.
 
 ## Messaging versus notifications
 

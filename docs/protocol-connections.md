@@ -51,57 +51,138 @@ Only the task's session table displays the sync warning. The
 dashboard and task ancestors show live activity independently of transcript
 sync.
 
+## Notifications
+
+Version 0.4.37 supports Bark devices. The 0.4.38 candidate adds a web inbox,
+SMTP, per-provider controls and server upgrade alerts. Read `version` from
+`GET /api/v1/health` to identify the running release. On the candidate,
+**Settings → Diagnostics** (`/settings#diagnostics`) shows that version too.
+
+Use **Settings → Application Settings → Notifications** (`/settings#notifications`)
+to choose events for the in-app inbox, each Bark device and email separately.
+A saved destination receives only the events selected for it. Existing Bark
+subscriptions survive migration. Adding a subscription applies to future events.
+
+Relative paths in this section use `/api/v1/notifications` as their base.
+They require a signed-in personal web session. Writes require `X-PCP-CSRF`
+and accept at most 16 KiB. Responses are private and uncached. Another user's
+events, unread count, provider settings and tests remain inaccessible even to
+an administrator. The worker endpoint uses separate authentication.
+
+### Providers and subscriptions
+
+`GET /api/v1/notifications/providers` returns `web.subscriptions`, `bark.devices`, `smtp` and
+`smtp_hosts`. SMTP fields include `configured`, `account_email_available`,
+`verified`, `enabled`, `host`, `port`, `tls` and `subscriptions`. Saved Bark keys,
+SMTP usernames, passwords, senders and verification codes are never returned.
+
+`PUT /api/v1/notifications/providers` with `{"provider":"web","subscriptions":["approval.requested","pcp.upgraded"]}`
+subscribes the bell to decisions and server upgrades. Each write replaces the
+whole event selection for the named destination. Read the existing selection
+before changing it. An empty list stops future events there.
+
+| Event | When it fires | Open from PCP |
+| --- | --- | --- |
+| `approval.requested` | A supported waiter opens a question or submits a new revision after clarification. A retry of the same request or revision creates no duplicate. | `/approvals?id=<id>` |
+| `pcp.upgraded` | The server startup check records a newer release. | `/settings#diagnostics` |
+| `plugin.outdated` | A plugin or helper reports an older installed version while a destination subscribes. | `/settings#installed-plugins` |
+| `session.connection_lost` | The last active reporter lease expires. | `/dashboard?session=<id>` |
+| `session.completed` | A client reports a completed turn. | `/dashboard?session=<id>` |
+| `task.created`, `task.renamed`, `task.moved` | A task is created, renamed or moved between categories or parents. | `/tasks/<id>` |
+| `task.updated` | A deadline, importance, stage, description, expected turns or project changes. One update groups changed fields. | `/tasks/<id>` |
+
+**Decision requested** must be selected on each desired destination. Opening
+or marking an alert read leaves the decision untouched. Use **Latest message**
+on the [Approval](#approval-decisions) to fetch its current context. External
+decision alerts omit the question text and transcript. A valid HTTPS
+`PCP_APP_URL` adds the authenticated board link. Dispatch skips questions
+whose revision changed or whose current state is no longer open.
+
+**PCP upgraded** uses the startup check described in
+[core notifications](components/service-structure.md#server-and-plugin-versions).
+**Plugin update available** is independent. `POST /api/v1/plugin/check-in`
+reports `release.update_available` and queues the first eligible notification
+per instance and advertised plugin release. The worker checks the current
+owner, credential, installed version and advertised release before sending.
+`GET /api/v1/plugin-instances` can show `outdated` from the last device report
+while offline. Expired, revoked, manual and unreported connections have no
+update indicator. A Git tag alone does not change the advertised version.
+
+### Web inbox
+
+- `GET /api/v1/notifications/inbox` returns `{items, unread, next_cursor}`. Each item contains
+  `id`, `kind`, `title`, `body`, a nullable local `href`, `created_at` and a
+  nullable `read_at`. The unread count covers all currently accessible items.
+- `PATCH /api/v1/notifications/inbox` accepts `{"id":"123","read":true}`, the corresponding
+  `false` value to mark unread, or `{"all":true}` to mark all visible items
+  read. Missing or inaccessible IDs return 404.
+
+The bell shows up to eight recent events. **Recent notifications → Inbox** provides
+older pages. The inbox is independent of external delivery attempts.
+
 ### Bark notifications
 
-Bark settings require a PCP account and UI CSRF protection for writes. Device
-keys are write-only and encrypted at rest. Devices have independent nicknames
-and event subscriptions. An existing saved key appears as **Bark device**.
+- `GET /devices` lists `{devices}`. Each device has `id`, `nickname` and
+  `subscriptions`. Older single-device accounts retain their legacy slot.
+- `POST /devices` creates a device with `nickname`, `device_key` and
+  `subscriptions`. `PUT /devices/:id` requires the nickname and selection.
+  Use a nickname of up to 60 characters and a key of 8–128 letters, digits,
+  underscores or hyphens. Omit `device_key` to keep the saved key.
+  Replacing it cancels pending work
+  for the old key. Unsubscribing cancels queued events of the removed types.
+- `DELETE /devices/:id` removes that device and its queued deliveries.
+- `POST /devices/:id/test` sends a real test to the saved key. Allow 15 seconds
+  between tests on the same device. Bark acceptance is recorded in history.
 
-- `GET /api/v1/notifications/devices` lists `{ devices }` for the signed-in user.
-- `POST /api/v1/notifications/devices` creates a device with `nickname`,
-  `device_key`, and `subscriptions`. `PUT /api/v1/notifications/devices/:id`
-  edits those fields. Omit `device_key` to keep the saved key.
-- `DELETE /api/v1/notifications/devices/:id` removes that device and clears its
-  pending deliveries. Existing history remains accessible.
-- `POST /api/v1/notifications/devices/:id/test` sends a rate-limited test to the
-  saved key and records the outcome. Success means Bark accepted the push.
+The original `GET`, `PUT` and `DELETE` on `/api/v1/notifications` and
+`POST /api/v1/notifications/test` operate only on the legacy Bark slot.
 
-The original `/api/v1/notifications` settings and `/api/v1/notifications/test`
-endpoints continue to operate on the legacy device slot.
+### Email via SMTP
 
-- `session.connection_lost` fires when the last active reporter lease expires.
-- `session.completed` fires when a local client reports a completed turn.
-- `task.created`, `task.renamed`, `task.moved` cover creation, title changes,
-  and moves across categories or parent tasks.
-- `task.updated` covers deadlines, importance, stage, descriptions, expected
-  turns, and projects. One update groups the names of the changed fields.
-- `plugin.outdated` (Plugin update available) is opt-in per Bark device. The
-  first outdated check-in with subscribers queues one event per instance and
-  advertised plugin release, shared by the owner's subscribed devices. Each
-  attempt rechecks ownership, credential validity, subscription and version.
-  Upgrades and superseded releases suppress pending pushes.
+1. `PUT /api/v1/notifications/providers` with `provider` set to `smtp`, `enabled` set to `false`,
+   `subscriptions` and a `connection` object saves an encrypted connection.
+   Include `host` from `smtp_hosts`, `username`, `password` and `sender`.
+   Pair `port` 465 with `tls` set to `implicit` or 587 with `starttls`.
+   See [host restrictions](components/service-structure.md#user-configured-smtp).
+   Saving a connection sends no mail.
+2. `POST /api/v1/notifications/providers/test` with `{"provider":"smtp"}` sends a real email
+   to the signed-in account address. The response includes `verification_required`.
+   A new connection sends a six-digit code. A verified one sends a test.
+   Allow one request per account per minute. Rate limits return 429.
+3. `POST /api/v1/notifications/providers/verify` accepts `code` as a six-digit string, including
+   leading zeros. A code expires after ten minutes or five failed attempts.
+   A successful check binds verification to the account, address and connection.
+4. `PUT /api/v1/notifications/providers` with `provider` set to `smtp`, `enabled` set to `true`
+   and the selected `subscriptions` enables delivery. Omit `connection` to
+   preserve verification. Enabling without a verified connection returns 409.
+5. To pause delivery, set `enabled` to `false`. To remove the connection, use
+   `DELETE /api/v1/notifications/providers?provider=smtp`. Disabling or removing it cancels queued
+   email. Changing the account email or replacing the connection also clears
+   verification. Reverify and enable delivery again.
 
-`POST /api/v1/plugin/check-in` returns `release.update_available` for a reported
-plugin or helper version below the server's advertised release. The signed-in
-`GET /api/v1/plugin-instances` snapshot computes `outdated` from the last report
-even while offline. Expired, revoked, manual and unreported connections do not
-show an update. Publishing a tag alone does not change the advertised version.
+### Delivery history and worker
 
-`GET /api/v1/notifications/history` returns `{ history, next_cursor }`. Pass
-`group_by=event` for one record per event with its device attempts nested inside.
-Pass `device_id` to filter to one device. Use `limit` (1–50, default 20) and
-pass the `next_cursor` value as `before` with the same filters to read older
-results. A null cursor means there are no older results. Each attempt includes
-a timestamp, device nickname, attempt number, and `sent`, `retrying`, `failed`,
-or `skipped` status. History from before event grouping remains visible as
-individual records.
+`GET /history` returns `{history, next_cursor}` with recorded external attempts.
+Add `group_by=event` to group destinations and retries by event and include
+`queued` entries awaiting their first attempt. Filter by `device_id` with a
+Bark device ID or `smtp`. Recorded statuses are `sent`, `retrying`, `failed`
+and `skipped`. **Delivered** means the provider accepted the request. It
+cannot confirm arrival at a phone or mailbox.
 
-`POST /api/v1/notifications/dispatch` is for the PCP notification worker and
-requires its derived service credential. It records expired leases, claims
-pending deliveries, and checks the subscriber's current access. Docker Compose
-runs the worker automatically. Other hosting setups can run
-`node scripts/notification-worker.js` with `PCP_NOTIFICATION_APP_URL` pointing
-to the PCP origin and `PCP_INSTANCE_SECRET` matching the server.
+Both history and inbox accept `limit` from 1 through 50, default 20. For the
+next page, pass `next_cursor` as `before` with the same filters. A null cursor
+ends pagination. Treat IDs and cursors as strings. Reads recheck ownership
+and current access to the linked resource.
+
+`POST /api/v1/notifications/dispatch` requires a derived worker credential.
+It handles expired leases, claims queued deliveries and checks current access
+and subscriptions. Docker Compose starts the worker. Other deployments can
+run `node scripts/notification-worker.js` with `PCP_NOTIFICATION_APP_URL`
+pointing to the PCP origin and the same `PCP_INSTANCE_SECRET` as the app.
+See [delivery and verification](components/service-structure.md#delivery-and-verification)
+for retry behavior and troubleshooting.
+
+## Dashboard and project ordering
 
 Dashboard categories and sprintboard topic/project groups rank by their most
 recently active session, including heartbeat activity. Empty groups follow
@@ -225,7 +306,7 @@ All successful responses use HTTP 200. Errors include `code` and `error`.
 A conflict (409) requires refreshing the question or reconciling the
 original request. An unavailable component (503) requires local review.
 
-Disabling Approvals under **Settings → Components** closes unanswered
+Disabling Approvals under **Settings → Component Settings → Approvals** closes unanswered
 questions as local, without picking any option. Prior answer delivery and
 acknowledgment still require the original writer. Re-enabling the component
 does not reopen those questions.

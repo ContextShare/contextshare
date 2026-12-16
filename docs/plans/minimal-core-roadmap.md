@@ -28,11 +28,12 @@ small web UI, and PostgreSQL. Human sign-in still uses the configured
   directly in `contextshare`. Keep group ownership, role binding and chat
   adapter configuration in core. External chat bridges remain optional.
   Future cross-account context sharing requires explicit grants.
-- Show subscribed events through a [dedicated web bell](../components/service-structure.md#web-notification-bell).
-  Keep preferences in **Settings > Notifications**. Default external delivery
-  to email via [optional per-user SMTP](../components/service-structure.md#user-configured-smtp),
-  with optional Bark pushes. The bell and email are planned; today's dispatcher
-  supports Bark only. No chat bridge is required.
+- Keep [notifications](../components/service-structure.md#core-notifications)
+  in core. The 0.4.37 release supports Bark. The 0.4.38 candidate adds a
+  [personal bell](../components/service-structure.md#web-notification-bell),
+  [per-user SMTP](../components/service-structure.md#user-configured-smtp)
+  and a [server upgrade check](../components/service-structure.md#server-and-plugin-versions).
+  Each destination has independent event settings. No chat bridge is required.
 - Manage task trees, project and repository references, published briefs,
   decisions and revisions. Preserve categories and existing task links.
 - Bind a coding session to one device, agent and native thread. Fence competing
@@ -50,8 +51,24 @@ device. Reject a competing writer, a write to the source and a read after
 revocation. Restart and verify the same IDs, message order and task links.
 When group support ships, test role binding across two tenants. Reject code
 reuse and reads without a current grant, even for members of the same chat.
-Verify alerts remain visible without SMTP or Bark. Configure SMTP for one
-user and verify a test email arrives without any Bark devices or chat bridge.
+Subscribe the inbox to **Decision requested** and **PCP upgraded** in
+**Settings → Notifications** (`/settings#notifications`). Verify alerts with
+external channels off. Use disposable provider fixtures for CI. With a
+separately authorized test mailbox, verify SMTP delivery without Bark or a
+chat bridge.
+
+### Notification acceptance checks
+
+| Scenario | Required result |
+| --- | --- |
+| Restored deployment | Preserve Bark IDs, encrypted keys, subscriptions and history. Keep new channels and new event types opt-in. |
+| Agent requests a decision | A subscribed inbox gets one link to the matching Approval. Only selected destinations receive alerts. A retried submission creates no duplicate. The owner can open **Latest message** before deciding. |
+| Email setup | A user selects an approved host, verifies the account address and enables delivery. A changed address or connection requires verification again. |
+| Server upgrade | On application startup record one event per subscribed account for a newer version. Verify the link to `/settings#diagnostics`. Builds, restarts, parallel replicas and rollbacks produce no duplicate. An outdated plugin remains a separate event. |
+| Delivery failure | Keep the question available in Approvals and the subscribed inbox item visible. Group attempts per event and retry only the affected destinations. Check account isolation on reads, edits and retries. |
+
+See the [provider and inbox contract](../protocol-connections.md#notifications)
+for event names, scope, status meanings, verification limits and URLs.
 
 ## Delivery order
 
@@ -65,7 +82,7 @@ order for implementation, not the order in which repositories are created.
 
 | Milestone | Change | Evidence required before moving on |
 | --- | --- | --- |
-| 1. Component service structure | Establish the [contracts, ownership and CI gates](../components/service-structure.md). Include email-first alerts in core. Inventory clients, mounts, credentials and relationships. Make advanced search, broker, blob and execution mounts optional on new installs. Preserve existing enabled integrations. | Pass the core release test and a full-install test. Disconnect each component without stopping sync or alerts. Demonstrate rollback. |
+| 1. Component service structure | Establish the [contracts, ownership and CI gates](../components/service-structure.md). Include opt-in core alerts with email, Bark and inbox delivery. Inventory clients, mounts, credentials and relationships. Make advanced search, broker, blob and execution mounts optional on new installs. Preserve existing enabled integrations. | Pass the core release test and a full-install test. Disconnect each component without stopping sync or alerts. Demonstrate rollback. |
 | 2. Approval first | Pilot [remote decisions](../components/approval.md) with one local adapter that can wait for answers. Add trade-offs, entropy order, clarification and reviewed bulk defaults. | Answer from another device. Only the original waiting session consumes the answer; prove acknowledgement, retries, expiry and unsupported-client behavior. |
 | 3. Fix bugs | Reproduce and rank open defects by user impact. Check registration, sync and resume, permissions, adapter parity, approval races and board regressions with core only and components enabled. | Record reproduction, regression test, fix SHA and verification per issue. Resolve data-loss, authorization and blocking regressions before proceeding. Track remaining issues with an owner. |
 | 4. Conditional Rules | Build the optional rule tree, publication history and preview using existing context hooks. No live replacement yet. | Explain every match, conflict and omission. Test isolation, budget limits and deterministic reconstruction. |
