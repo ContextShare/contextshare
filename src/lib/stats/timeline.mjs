@@ -5,6 +5,8 @@ const tools = new Set(['exec_command','write_stdin','apply_patch','read_file','l
   'web','browser','agent','approval','plan','mcp','image','other']);
 const states = new Set(['complete','running','failed','cancelled','unknown']);
 const kinds = new Set(['round','message','model','tool']);
+const runtime = new Set(['turn_ttft','model_wait','api_retry','streaming','queue','compaction','idle']);
+const subtypes = new Map([['agent','agent_wait'],['write_stdin','command_poll'],['approval','user_wait'],['other','sleep']]);
 const codeOrder = (a,b) => a < b ? -1 : a > b ? 1 : 0;
 const valid = x => Number.isSafeInteger(x) && x >= 0;
 const instant = x => valid(x) && x >= 946684800000 && x <= 4102444800000 ? x : null;
@@ -62,8 +64,11 @@ function timing(event, fallback) {
 }
 
 function rowFor(kind, anchor, event, key) {
-  const usage = usageOf(event);
+  const action = kind === 'model' && runtime.has(event?.action) ? event.action
+    : kind === 'tool' && subtypes.get(event.tool) === event.action ? event.action : undefined;
+  const usage = action ? emptyUsage() : usageOf(event);
   return {
+    ...(action ? {action} : {}),
     key, kind, state: states.has(event?.state) ? event.state : kind === 'message' ? 'complete' : 'unknown',
     round:0, messageId:anchor.id, ordinal:anchor.ordinal, role:anchor.role,
     tool:kind === 'tool' ? (tools.has(event.tool) ? event.tool : 'other') : null,
@@ -173,7 +178,7 @@ export function buildTimeline(messages, events = []) {
     group.items.sort(ordered);
     for (const {row} of group.items) {
       row.round = parent.round;
-      if (row.kind === 'model') timeline.models++;
+      if (row.kind === 'model' && !row.action) timeline.models++;
       if (row.kind === 'tool') timeline.tools++;
       if (!recorded && parent.startMs === null && row.startMs !== null) {
         // A marker helps align the inferred group, without implying that

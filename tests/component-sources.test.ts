@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 describe('pinned component sources', () => {
   for (const [component, files] of Object.entries({
-    stats: ['timeline.d.mts', 'timeline.mjs'],
+    stats: ['activity.d.mts', 'activity.mjs', 'timeline.d.mts', 'timeline.mjs'],
     rules: ['index.mjs', 'inputs.mjs', 'selection.mjs'],
   })) {
     it(`ships the recorded context${component} files byte for byte`, () => {

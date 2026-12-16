@@ -1,10 +1,12 @@
 {
   "repository": "https://github.com/ContextShare/contextstats",
-  "version": "0.2.0",
-  "commit": "c58ab89c66aa0ecf08c40033c07338fc65de520d",
+  "version": "0.3.0",
+  "commit": "40ddc76617662c36c851e83130214192d00471de",
   "directory": "src",
   "sha256": {
-    "timeline.d.mts": "7910f39cfbe49989ffb6829c42f49e4bd6428ee0343d66da47414e41ae827fa9",
-    "timeline.mjs": "af82842bcb0b13746fa19f3fc913103c28d0206e4bc30fa82b419b4fba2d7ee1"
+    "activity.d.mts": "5edc389604f9f2d2f588311f48e5daf8bad987f5a0be0fcc49432edc053131f1",
+    "activity.mjs": "1b399057b9f40e9745ff609a04b86687a239a75a3cc1b14efeb53e8320de7ca2",
+    "timeline.d.mts": "9a629635701f02d20295cca6fd0d98d10d40c043fb3323c08787549e7abca861",
+    "timeline.mjs": "2f61b6038b9c1a99660a44cb3e758dd22490210a01f1d493182ba4e13430e5a2"
   }
 }
