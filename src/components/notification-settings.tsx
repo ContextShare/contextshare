@@ -27,7 +27,7 @@ export function NotificationSettingsPanel() {
 }
 
 function Settings({ api }: { api: NotificationApi }) {
-  const [providers, setProviders] = useState<NotificationsProviders>();
+  const [snapshot, setSnapshot] = useState<{ revision: number; data: NotificationsProviders }>();
   const [provider, setProvider] = useState<'smtp' | 'web'>();
   const [selected, setSelected] = useState<BarkDevice | 'new'>();
   const [revision, setRevision] = useState(0);
@@ -35,15 +35,17 @@ function Settings({ api }: { api: NotificationApi }) {
   const [error, setError] = useState(false);
   const [status, setStatus] = useState('');
   const [showInbox, setShowInbox] = useState(false);
+  const providers = snapshot?.data;
+  const refreshing = !!snapshot && snapshot.revision !== revision;
 
   useEffect(() => {
     const controller = new AbortController();
     setError(false);
     api<NotificationsProviders>('providers', 'GET', undefined, controller.signal).then(data => {
-      if (!controller.signal.aborted) setProviders(data);
+      if (!controller.signal.aborted) setSnapshot({ revision, data });
     }).catch(() => {
       if (controller.signal.aborted) return;
-      setProviders(undefined);
+      setSnapshot(undefined);
       setProvider(undefined);
       setSelected(undefined);
       setError(true);
@@ -59,11 +61,28 @@ function Settings({ api }: { api: NotificationApi }) {
     window.dispatchEvent(new Event(inboxChange));
   }
   function tested() { setHistoryRevision(value => value + 1); }
+  // A dialog copies its initial selections once. Keep its trigger focusable
+  // when it closes, but wait for the saved revision before opening another.
+  function editor(open: () => void) {
+    return {
+      'aria-disabled': refreshing,
+      onClick: () => {
+        if (refreshing) return;
+        setStatus('');
+        open();
+      },
+    };
+  }
+  const editButton = BUTTON + ' aria-disabled:cursor-wait aria-disabled:opacity-50';
   const smtp = providers?.smtp;
   const devices = providers?.bark.devices;
   return <>
-    {status && <p role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">{status}</p>}
-    {error ? <div className={warning} role="alert">Notification settings are unavailable because the provider list could not be loaded.{' '}
+    {status && providers && <p role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+      {refreshing ? 'Refreshing saved notification settings…' : status}
+    </p>}
+    {error ? <div className={warning} role="alert">{status
+      ? 'Your changes were saved, but the updated provider list could not be loaded.'
+      : 'Notification settings are unavailable because the provider list could not be loaded.'}{' '}
       <button className={BUTTON} onClick={() => setRevision(value => value + 1)} type="button">Retry providers</button>
     </div> : !providers && <p role="status" className={muted}>Loading providers…</p>}
     {providers && smtp && devices && <div className="grid min-w-0 gap-3 lg:grid-cols-2">
@@ -73,7 +92,7 @@ function Settings({ api }: { api: NotificationApi }) {
             <h2 className={heading}><Smartphone aria-hidden size={18} />Bark</h2>
             <p className={note}>{devices.length ? devices.length + (devices.length === 1 ? ' device' : ' devices') : 'Not configured'}</p>
           </div>
-          <button type="button" onClick={() => { setStatus(''); setSelected('new'); }} className={BUTTON}>
+          <button type="button" {...editor(() => setSelected('new'))} className={editButton}>
             <Plus aria-hidden size={15} />Add device
           </button>
         </div>
@@ -85,8 +104,8 @@ function Settings({ api }: { api: NotificationApi }) {
               {!device.subscriptions.length && <p className={note}>Disabled</p>}
               <SubscriptionSummary events={device.subscriptions} />
             </div>
-            <button type="button" aria-label={`Edit ${device.nickname}`} onClick={() => { setStatus(''); setSelected(device); }}
-              className={BUTTON + ' shrink-0'}>Edit</button>
+            <button type="button" aria-label={`Edit ${device.nickname}`} {...editor(() => setSelected(device))}
+              className={editButton + ' shrink-0'}>Edit</button>
           </li>)}
         </ul>}
       </section>
@@ -95,7 +114,7 @@ function Settings({ api }: { api: NotificationApi }) {
         <p className={muted}>{providers.web.subscriptions.length ? 'View new notifications from the bell beside your account.' :
           'Disabled. Select events to receive them in the bell menu.'}</p>
         <div className="grow"><SubscriptionSummary events={providers.web.subscriptions} /></div>
-        <button type="button" className={BUTTON} onClick={() => { setStatus(''); setProvider('web'); }}>Inbox settings</button>
+        <button type="button" className={editButton} {...editor(() => setProvider('web'))}>Inbox settings</button>
       </section>
       <section className={card + ' flex flex-col items-start'} aria-label="Email (SMTP)">
         <h2 className={heading}><Mail aria-hidden size={18} />Email (SMTP)</h2>
@@ -109,7 +128,7 @@ function Settings({ api }: { api: NotificationApi }) {
         </div>
         <div className="grow"><SubscriptionSummary events={smtp.subscriptions}
           enabled={smtp.enabled && smtp.account_email_available && smtp.verified} /></div>
-        <button type="button" className={BUTTON} onClick={() => { setStatus(''); setProvider('smtp'); }}>Email settings</button>
+        <button type="button" className={editButton} {...editor(() => setProvider('smtp'))}>Email settings</button>
       </section>
       {provider && <ProviderDialog api={api} provider={provider} providers={providers} close={() => setProvider(undefined)}
         changed={saved} tested={tested} />}
