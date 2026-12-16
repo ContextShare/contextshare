@@ -24,6 +24,13 @@ mkdir -p "$PWD/.tmp-backup-test"
 mkdir -m 700 "$ROOT"
 mkdir -m 700 "$ROOT/blobs" "$ROOT/adapters" "$ROOT/backups"
 echo "Blob fixture" > "$ROOT/blobs/sample.txt"
+# A single, shared one-pixel PNG for the protected content route.
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' \
+  | base64 -d > "$ROOT/pixel.png"
+export PCP_TEST_BLOB_HASH=$(sha256sum "$ROOT/pixel.png" | cut -d' ' -f1)
+export PCP_TEST_BLOB_BYTES=$(wc -c < "$ROOT/pixel.png")
+mkdir -p "$ROOT/blobs/${PCP_TEST_BLOB_HASH:0:2}"
+cp "$ROOT/pixel.png" "$ROOT/blobs/${PCP_TEST_BLOB_HASH:0:2}/$PCP_TEST_BLOB_HASH"
 echo '{"groups":[]}' > "$ROOT/adapters/execution-policy.json"
 DB="$ID-db"
 SEARCH="$ID-search"
@@ -168,6 +175,9 @@ run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
 echo "Stats and Components CI passed for $GIT_COMMIT (synthetic turns and packaged CLI)"
 run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT
+run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
+  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
+  -e PCP_TEST_BLOB_HASH -e PCP_TEST_BLOB_BYTES -e GIT_COMMIT
 for component in rules search; do
   run_check "deploy/jenkins/${component}_browser.mjs" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
