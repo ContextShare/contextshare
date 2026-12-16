@@ -125,8 +125,9 @@ completed tasks across all dates. Each task has `id`, `title`, visible
 direct `session_count`. Only the owner’s active personal sessions count.
 
 References have `from`, `to`, `type` and optional revision (null when
-unavailable). An `inherited_brief` points from an eligible published
-ancestor to a descendant. A `source_session` records a valid historical
+unavailable). An `inherited_brief` points from an eligible ancestor to a
+descendant. A numeric revision identifies a publication. A null revision
+identifies a task description with no publication. A `source_session` records a valid historical
 continuation across two tasks. A `linked_session` records an undirected
 session relationship between visible tasks. A link grants no access and
 cannot establish that a model read a brief. The API omits the bodies,

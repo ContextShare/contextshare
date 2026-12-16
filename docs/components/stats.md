@@ -18,7 +18,7 @@ Archived sessions are excluded from the session count. PCP uses
 | Line | Meaning |
 | --- | --- |
 | Solid | Actual parent and child on the task board. |
-| Translucent grey dashes and arrow | Available inherited publication or verified prior session continuation, from source task to recipient. |
+| Translucent grey dashes and arrow | Available inherited publication, task description or verified prior session continuation, from source task to recipient. |
 | Grey dots | Explicitly linked sessions under two tasks. These links are undirected. |
 
 Choose a task to see its parent, children, source and recipient tasks,

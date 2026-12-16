@@ -117,7 +117,8 @@ export function Graph({model, target, selected, inspect, context}: Props) {
             if (reference && !context) return null;
             const active = selected===from || selected===to;
             const neutral = reference?.type==='linked_session';
-            return <path key={i} data-edge={reference ? 'context' : 'parent'} data-from={from} data-to={to} d={model.wires[i].path}
+            return <path key={i} data-edge={reference ? 'context' : 'parent'} data-from={from} data-to={to}
+              data-reference={reference?.type} d={model.wires[i].path}
               stroke={reference ? '#64748b' : active ? '#0284c7' : '#94a3b8'} strokeWidth={active ? 2.5 : 1.7}
               strokeLinecap="round" strokeLinejoin="round" strokeDasharray={reference ? neutral ? '2 5' : '6 5' : undefined}
               opacity={reference ? active ? .82 : .54 : selected && !active ? .5 : 1}
