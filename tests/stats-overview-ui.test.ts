@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EfficiencyMetrics, StatsOverview } from '../src/lib/stats-overview';
 import { Overview } from '../src/components/stats/overview';
-import { checkOverview, firstPage, overviewPath, timelineDays, timelinePath } from '../src/components/stats/query';
+import { checkOverview, firstPage, overviewPath, timelineDays, timelinePath, timelineTask } from '../src/components/stats/query';
 import { axisStep, linePath, projectLines, sectors, share, sumMeasured, utcDays } from '../src/components/stats/chart-data';
 import { estimateCost, figures } from '../src/components/stats/efficiency-data';
 
@@ -51,6 +51,16 @@ function sample(): StatsOverview {
 }
 
 describe('Stats overview projections', () => {
+  it('keeps the task scope on timeline links and distinguishes malformed filters from absent ones', () => {
+    const url = new URL(timelinePath('session', 90, 'task:1'), 'https://pcp.test');
+    expect(timelineTask(url.searchParams)).toBe('task:1');
+    expect(timelineDays(url.searchParams)).toBe(90);
+    expect(timelineTask(new URLSearchParams())).toBeUndefined();
+    for (const id of ['', '.', '..', 'a/b', 'a%26b', 'a&stats_task=b', 'a&stats_task=a', 'x'.repeat(161)]) {
+      expect(timelineTask(new URLSearchParams('stats_task=' + id))).toBeNull();
+    }
+  });
+
   it('keeps the selected context window and rejects ambiguous or unsupported timeline values', () => {
     for (const days of [7, 30, 90]) {
       const path = timelinePath('session&stats_days=15', days);

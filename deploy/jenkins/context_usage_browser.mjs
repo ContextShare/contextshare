@@ -71,7 +71,11 @@ async function checkScope() {
   await read('',null,401);
   await read('?session_id='+home,PCP_OTHER_SESSION,404);
   await read('?task_id='+task,PCP_OTHER_SESSION,404);
-  await read('?task_id='+task+'&session_id='+home,session,400);
+  const intersection = '?task_id='+task+'&session_id='+home;
+  assert.equal((await read(intersection)).requests,6);
+  assert.equal((await read('?task_id='+empty+'&session_id='+home)).status,'unmeasured');
+  await read(intersection,PCP_OTHER_SESSION,404);
+  await read(intersection+'&task_id='+empty,session,400);
   const overview = await read('?days=30');
   assert.equal(overview.bytes,500000);
   assert.equal(overview.home_sessions,2);
@@ -221,8 +225,14 @@ async function verify(browser,touch) {
   await activate(button(forest,'Inspect Measured task'));
   const taskPanel = region(forest,'Task context usage');
   await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
-  assert.equal(await timeline(taskPanel).getAttribute('href'),'/dashboard?session='+home+'&stats=1');
+  assert.equal(await timeline(taskPanel).getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_task='+task);
   await breakdown(taskPanel,touch);
+  const refreshed = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
+    new URL(response.url()).searchParams.get('task_id')===task);
+  await activate(button(forest,'Refresh forest'));
+  assert.equal((await refreshed).status(),200);
+  await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
+  await timeline(taskPanel).waitFor();
   await activate(button(forest,'Inspect Unmeasured task'));
   await exact(taskPanel,'Unmeasured').waitFor();
   assert.equal(await taskPanel.getByRole('status').count(),0);
@@ -230,17 +240,39 @@ async function verify(browser,touch) {
   phase = device+' dashboard session details preserve the selected context window';
   assert.equal(await role(row('Context reader'),'link','View timeline').getAttribute('href'),'/dashboard?session='+home+'&stats=1');
   const days = touch ? 7 : 90;
+  if (touch) await activate(button(forest,'Inspect Measured task'));
   await activate(button(ranges,days+' days'));
   await exact(overview,'All sessions · Last '+days+' days').waitFor();
-  if (touch) await timeline(flagged).tap(); else await timeline(flagged).press('Enter');
+  if (touch) await timeline(taskPanel).tap(); else await timeline(flagged).press('Enter');
   const dashboard = host+'/dashboard?session='+home;
-  await page.waitForURL(dashboard+'&stats=1&stats_days='+days);
+  const full = dashboard+'&stats=1&stats_days='+days;
+  await page.waitForURL(full+(touch ? '&stats_task='+task : ''));
   const sessionPanel = region(region(page,'Session stats panel'),'Session context usage');
   await exact(sessionPanel,'Session · Last '+days+' days').waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
   await breakdown(sessionPanel,touch);
+  if (touch) {
+    assert.equal(await role(sessionPanel,'link',task).getAttribute('href'),'/tasks/'+task);
+    await activate(role(sessionPanel,'link','Show context for all tasks'));
+    await page.waitForURL(full);
+    await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+    assert.equal(await role(sessionPanel,'link',task).count(),0);
+  }
   await activate(button(page,'Close session stats'));
   await page.waitForURL(dashboard);
+  await page.goto(full+'&stats_task='+task+'&stats_task='+empty);
+  await page.getByRole('alert').filter({hasText:'Invalid task filter'}).waitFor();
+  assert.equal(await sessionPanel.count(),0);
+  await activate(button(page,'Close session stats'));
+  await page.waitForURL(dashboard);
+  if (!touch) {
+    await page.goto(full+'&stats_task=missing-'+task);
+    await exact(page,'Show context for all tasks').waitFor();
+    assert.equal(await sessionPanel.count(),0);
+    await activate(role(page,'link','Show context for all tasks'));
+    await page.waitForURL(full);
+    await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+  }
   await page.goto(dashboard+'&stats=1&stats_days='+(touch ? '07' : '90&stats_days=7'));
   await exact(sessionPanel,'Session · Last 30 days').waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();

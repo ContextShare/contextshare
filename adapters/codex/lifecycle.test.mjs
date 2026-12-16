@@ -146,6 +146,49 @@ test('without a writer handle the watcher catches missed Stop, then lets idle le
   await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
   assert.equal(calls.at(-1).body.action,'end');
 });
+test('a watcher carries the latest compacted rollout marker across tail sync and the next prompt',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();
+  await transcript();
+  const append=rows=>appendFile(hook.transcript_path,rows.map(JSON.stringify).join('\n')+'\n');
+  const message=content=>({type:'response_item',payload:{type:'message',role:'assistant',content}});
+  const compact={type:'compacted',timestamp:'2026-12-08T12:03:00Z',
+    payload:{message:'private-summary',replacement_history:['private-history']}};
+  const poll=()=>runLifecycle(cfg,{session_id:id},request,{poll:true});
+  const local=async()=>JSON.parse(await readFile(lifecycleFile(cfg,id),'utf8'));
+  await append(Array.from({length:20},(_,i)=>message('Step '+i)));
+  const started=await runLifecycle(cfg,{...hook,task_title:'Track compaction'},request);
+  assert.equal(started.compaction,undefined);
+  calls.length=0;
+  await append([compact]);
+  const observed=await poll();
+  assert.equal(observed.compaction,'22:'+Date.parse(compact.timestamp));
+  assert.equal((await local()).compaction,observed.compaction);
+  assert.ok(!calls.some(c=>Object.hasOwn(c.body,'compaction')) && !JSON.stringify(calls).includes('private-'));
+  assert.ok(!JSON.stringify(await local()).includes('private-'));
+  assert.deepEqual(calls.filter(c=>c.body.messages).map(c=>c.body.messages.length),[0]);
+  calls.length=0;
+  await append([{type:'event_msg',payload:{type:'context_compacted'}},message('After compact')]);
+  assert.equal((await poll()).compaction,observed.compaction);
+  assert.deepEqual(calls.filter(c=>c.body.messages).map(c=>c.body.messages.length),[1,0]);
+  await poll();
+  const prompt={...hook,hook_event_name:'UserPromptSubmit',prompt:'Continue'};
+  assert.equal((await runLifecycle(cfg,prompt,request)).compaction,observed.compaction);
+  await append([compact]);
+  assert.notEqual((await runLifecycle(cfg,prompt,request)).compaction,observed.compaction);
+});
+test('a reopened lifecycle retains the continuation preview receipt but never the old grant',async()=>{
+  const {cfg,hook,request,transcript}=await fixture();
+  await transcript();
+  await runLifecycle(cfg,{...hook,task_title:'Check preview receipt'},request);
+  const closed=await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
+  const seenRevision='a'.repeat(64),seenPreview='b'.repeat(64);
+  await writeFile(lifecycleFile(cfg,id),JSON.stringify({...closed,seenRevision,seenPreview,context:{token:'old'}}));
+  const reopened=await runLifecycle(cfg,{...hook,task_title:'Check preview receipt'},request);
+  assert.notEqual(reopened.runId,closed.runId);
+  assert.equal(reopened.seenRevision,seenRevision);
+  assert.equal(reopened.seenPreview,seenPreview);
+  assert.equal(reopened.context,undefined);
+});
 test('a delayed title does not close an unknown writer; a rejected lease stops retries',async()=>{
   const {cfg,hook,request,calls,transcript}=await fixture();await transcript();
   const start=await runLifecycle(cfg,hook,request);

@@ -99,9 +99,16 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     await read('?session_id=mine',404,admin);
     await read('?task_id=eligible',404,admin);
     await read('?task_id=foreign',404);
-    for (const id of ['theirs','group','archived','locked','missing']) await read('?session_id='+id,404);
+    for (const id of ['theirs','group','archived','locked','missing']) {
+      await read('?session_id='+id,404);
+      await read('?session_id='+id+'&task_id=eligible',404);
+    }
+    await read('?session_id=mine&task_id=foreign',404);
+    await read('?session_id=mine&task_id=missing',404);
+    await read('?session_id=mine&task_id=eligible',404,admin);
     for (const invalid of ['?days=', '?days=01', '?days=-1', '?days=366', '?days=7&days=7', '?session_id=',
-      '?session_id=mine&task_id=eligible', '?task_id=eligible&task_id=eligible', '?owner_id=owner',
+      '?session_id=mine&task_id=', '?session_id=mine&task_id=..', '?session_id=mine&task_id=a%2Fb',
+      '?session_id=mine&task_id=eligible&session_id=one', '?task_id=eligible&task_id=eligible', '?owner_id=owner',
       '?warning_page=', '?warning_page=0', '?warning_page=01', '?warning_page=-1', '?warning_page=1.5',
       '?warning_page=1000000000', '?warning_page=1&warning_page=2']) {
       await read(invalid,400);
@@ -286,6 +293,25 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
       .toEqual(['reader-4','reader-5','reader-6']);
     expect((await read('?warning_page=1',200,admin)).warning_page.items).toEqual([]);
     await read('?session_id=reader-1&warning_page=1',404);
+  });
+
+  it('keeps a task warning visible across reassignment without pooling the two tasks', async () => {
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('before','Before','owner'),('after','After','owner')`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('transfer','Moved','before','owner')`;
+    await event('transfer','before',32768,32768,['a']);
+    await sql`UPDATE sessions SET task_id='after' WHERE id='transfer'`;
+    await event('transfer','after',65536,0,[]);
+    const session = '?session_id=transfer&warning_page=1';
+    const original = await read(session+'&task_id=before');
+    expect(original).toMatchObject({status:'warning',reasons:['share'],requests:1,content_bytes:32768});
+    expect(original.warning_page).toEqual((await read('?task_id=before&warning_page=1')).warning_page);
+    expect(await read(session+'&task_id=after')).toMatchObject({status:'measured',requests:1,content_bytes:65536});
+    expect(await read(session)).toMatchObject({status:'measured',requests:2,content_bytes:98304});
+    expect(await read(session+'&task_id=safe')).toMatchObject({status:'unmeasured',requests:0});
+    await sql`UPDATE tasks SET owner_user_id='other' WHERE id='before'`;
+    await read(session+'&task_id=before',404);
+    await read(session+'&task_id=before',404,admin);
+    expect(await read(session)).toMatchObject({status:'measured',requests:1,content_bytes:65536});
   });
 
   it('uses retrieval time, excludes corrupt and future rows and preserves the original task across moves', async () => {

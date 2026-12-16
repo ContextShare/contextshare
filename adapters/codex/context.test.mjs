@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { atomic, json, load } from './lib/instance.mjs';
 import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 import { diagnose } from './lib/doctor.mjs';
-import { contextQuery, hookContext, refreshContext, readBoundContext } from './lib/context.mjs';
+import { contextQuery, hookContext, refreshContext, refreshHookContext, readBoundContext } from './lib/context.mjs';
 
 const root = '/api/v1/agent/context';
 const history = root + '/sources/ses_source/messages?after=0';
@@ -47,7 +47,7 @@ async function fixture(t) {
     return Response.json({ messages: [{ content: 'Synthetic source' }] });
   };
   f.refresh = options => refreshContext(cfg, id, request, options);
-  f.hook = async () => hookContext('UserPromptSubmit', id, await f.refresh());
+  f.hook = options => refreshHookContext('UserPromptSubmit',cfg,id,request,options);
   f.read = (path = history) => readBoundContext(cfg, id, path, request);
   f.local = () => json(file);
   return f;
@@ -438,7 +438,94 @@ test('a parent binding never claims the transcript was delivered or unsynced',as
   const first=await f.hook();
   assert.equal(first.systemMessage,undefined);
   assert.match(first.hookSpecificOutput.additionalContext,/No parent transcript was loaded/);
+  assert.match(first.hookSpecificOutput.additionalContext,/Parent task tsk_parent and session ses_source/);
   assert.equal((await f.local()).seenRevision,undefined);
+});
+
+test('L1 compares the full handoff exactly once and subsequent changes against the preview',async t=>{
+  for (const wasModified of [false,true]) {
+    const f=await fixture(t);
+    f.state.resume.parent=f.state.taskId;
+    f.state.resume.revision='9'.repeat(64);
+    await write(f.file,f.state);
+    const response=levelResponse(f), requested=[];
+    f.grant.binding=homeBinding(f);
+    response.continuation={...response.continuation,parent_id:f.state.taskId,preview_only:true,revision:'7'.repeat(64)};
+    f.intercept=(path,options)=>{
+      if(path!==root)return;
+      const verify=options.headers['x-pcp-verify-continuation'];
+      requested.push(verify);
+      const handoff_revision=verify ? (wasModified ? '8'.repeat(64) : f.state.resume.revision) : undefined;
+      return Response.json({...response,continuation:{...response.continuation,handoff_revision}});
+    };
+    assert.equal(Boolean((await f.hook()).systemMessage),wasModified);
+    assert.equal((await f.hook()).systemMessage,undefined);
+    response.continuation.revision='6'.repeat(64);
+    response.revision='5'.repeat(64);
+    assert.match((await f.hook()).systemMessage,/refreshed/);
+    assert.deepEqual(requested,['1',undefined,undefined]);
+    assert.equal((await f.local()).seenPreview,true);
+  }
+});
+
+test('a compacted run receives both payloads once, even after a manual lookup, without rotating its grant',async t=>{
+  const f=await fixture(t);
+  f.grant.binding=homeBinding(f);
+  const response=levelResponse(f), requests=[];
+  f.intercept=(path,{headers})=>{
+    if(path!==root)return;
+    const l1=headers['x-pcp-l1-revision'], rules=headers['x-pcp-rules-revision'];
+    requests.push([l1,rules]);
+    return Response.json({...response,unchanged:!!l1,rules_unchanged:!!rules,
+      ...(l1 && {briefs:[],sources:[],history:[]}),...(rules && {rules:undefined})});
+  };
+  const first=(await f.hook()).hookSpecificOutput.additionalContext;
+  assert.equal(await f.hook(),undefined);
+  await write(f.file,{...await f.local(),compaction:'row:77'});
+  await f.read();
+  assert.equal((await f.local()).context.compaction,undefined);
+  assert.equal((await f.hook()).hookSpecificOutput.additionalContext,first);
+  assert.equal((await f.local()).context.compaction,'row:77');
+  assert.equal(await f.hook(),undefined);
+  const full=[undefined,undefined], cached=[response.revision,response.rules_revision];
+  assert.deepEqual(requests,[full,cached,full,cached]);
+  assert.equal(f.calls.filter(path=>path===mint).length,1);
+});
+
+test('unrenderable history or published Rules cannot acknowledge a compaction or poison the next prompt',async t=>{
+  for (const invalid of [{history:{}},{rules:{status:'ready',text:42}},{rules:{status:'unknown'}}]) {
+    const f=await fixture(t);
+    f.grant.binding=homeBinding(f);
+    const response=levelResponse(f), headers=[];
+    f.intercept=(path,request)=>{
+      if (path!==root) return;
+      headers.push(request.headers);
+      return Response.json(headers.length===2 ? {...response,...invalid} : response);
+    };
+    await f.hook();
+    await write(f.file,{...await f.local(),compaction:'row:32'});
+    withheld(await f.hook());
+    assert.equal((await f.local()).context,null);
+    const recovered=(await f.hook()).hookSpecificOutput.additionalContext;
+    assert.match(recovered,/Follow the published project guide/);
+    assert.match(recovered,/Only the current task/);
+    assert.equal((await f.local()).context.compaction,'row:32');
+    for (const h of headers) {
+      assert.equal(h['x-pcp-l1-revision'],undefined);
+      assert.equal(h['x-pcp-rules-revision'],undefined);
+    }
+  }
+});
+
+test('CLI help exposes the on-demand options before loading an enrollment',()=>{
+  const file=fileURLToPath(new URL('./bin/pcp-context.mjs',import.meta.url));
+  for (const args of [['--help'],[randomUUID(),'-h']]) {
+    const help=execFileSync(process.execPath,[file,...args],{encoding:'utf8',env:{PCP_CODEX_CONFIG:'missing'}});
+    for (const hint of ['--task TASK_ID','--level L1','--level L2','--level L3','--versions','--snapshot']) {
+      assert.ok(help.includes(hint));
+    }
+    assert.doesNotMatch(help,/pcp[ic]_[a-z0-9]/);
+  }
 });
 
 test('ordinary CLI reads retry a scope change once and preserve automatic delivery receipts',async t=>{

@@ -53,6 +53,61 @@ async function fixture(t) {
   return { cfg, hook, file, receipt, calls, lease, request, sync };
 }
 
+test('mixed prompt parts exclude injected context before deriving IDs, telemetry and task summaries', async t => {
+  const { cfg, hook, file, calls, sync } = await fixture(t);
+  const input = text => ({ type: 'input_text', text });
+  const context = input('  <pcp_context>private-injection</pcp_context>');
+  const visible = input('Measure the project');
+  const base = [meta,record('event_msg',0,{type:'task_started'})];
+  const original = parseRollout(lines([...base,message('user', visible.text)]),id,{stats:true});
+  for (const parts of [
+    [context,visible], [visible,context], [context,visible,context],
+    visible.text+'\n'+context.text, context.text+'\r\n'+visible.text,
+    [input('<pcp_context>'),input('private-injection'),input('</pcp_context>'),visible],
+    [input('<environment_context>private-room</environment_context>'),visible,
+      input('<system-reminder>private-note</system-reminder>'),{type:'input_image',text:'private-photo'}],
+  ]) {
+    assert.deepEqual(parseRollout(lines([...base,message('user',parts)]),id,{stats:true}),original);
+  }
+  const inline='Explain the <pcp_context> tag';
+  assert.equal(parseRollout(lines([...base,message('user',inline)]),id).messages[0].content,inline);
+  const split=message('user',[input('Measure'),context,input('the project')]);
+  assert.equal(parseRollout(lines([...base,split]),id).messages[0].content,'Measure\nthe project');
+  const secret='pcpi_'+'a'.repeat(64);
+  const prompt='Measure the project '+secret;
+  const row=message('user',[input(prompt),context]);
+  await writeFile(file,lines([...base,row]));
+  const summary=async prompt=>(await metadata(cfg,{...hook,prompt})).summary;
+  const first='Request: Measure the project <REDACTED:pcp_token>';
+  assert.equal(await summary(prompt),first);
+  assert.equal(await summary(context.text),first);
+  assert.equal(await summary(prompt+'\n'+context.text),first);
+  assert.equal(await summary('New work'),first+'\nLatest request: New work');
+  await appendFile(file,'\n'+lines([row]));
+  assert.equal(await summary(prompt),first+'\nLatest request: Measure the project <REDACTED:pcp_token>');
+  const result=await sync();
+  assert.equal(result.turns,2);
+  assert.ok(!JSON.stringify(calls).includes('private-') && !JSON.stringify(calls).includes(secret));
+});
+
+test('compaction markers are local, independent of Stats and ignore inherited fork history', () => {
+  const child={type:'session_meta',payload:{id, forked_from_id:parent,
+    source:{subagent:{thread_spawn:{parent_thread_id:parent}}}}};
+  const compacted=record('compacted',8,{message:'private-summary',replacement_history:['private-history']});
+  const legacy=record('event_msg',9,{type:'context_compacted'});
+  const before=[child,compacted,legacy,record('event_msg',10,{type:'turn_started'}),message('user','Check scope')];
+  for(const stats of [false,true]) {
+    const read=(...tail)=>parseRollout(lines([...before,...tail]),id,{stats});
+    assert.equal(read().compaction,undefined);
+    const first=read(compacted);
+    assert.equal(first.compaction,'5:'+(epoch+8));
+    assert.equal(read(compacted,legacy).compaction,first.compaction);
+    assert.notEqual(read(compacted,legacy,compacted).compaction,first.compaction);
+    assert.equal(read(legacy).compaction,'5:'+(epoch+9));
+    assert.ok(!JSON.stringify(first).includes('private-'));
+  }
+});
+
 test('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint and opted-in Stats', async t => {
   const { cfg, hook, file, receipt, calls, lease, sync } = await fixture(t);
   const secret = 'pcpi_' + 'a'.repeat(64);

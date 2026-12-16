@@ -168,7 +168,8 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
       id:'before',summary:'Previous session summary',history_url:'/api/v1/agent/context/sources/before/messages',
     }));
     expect(JSON.stringify(first)).not.toMatch(/Excluded|private-actor|before_snapshot_json|Prior user|Prior answer|parent-message|foreign-message/);
-    for (const query of ['?level=L2','?level=','?level=L1&level=L1','?level=L1&offset=-1']) {
+    for (const query of ['?level=L2','?level=','?level=L1&level=L1','?level=L1&offset=-1',
+        '?level=L1&offset=1&offset=2','?level=L1&offset=1e2']) {
       await read(token,query,{},400);
     }
     await read(token,selected,{'x-pcp-context-level':'L3'},400);
@@ -191,6 +192,8 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(first.next_offset).toBe(12);
     const next = await read(token,selected+'&offset=12',receipts(first));
     expect(next.next_offset).toBeNull();
+    expect(next).toMatchObject({sessions_only:true,briefs:[],history:[]});
+    expect(next.rules ?? null).toBeNull();
     expect(next.sources).toHaveLength(3);
     const all = [...first.sources,...next.sources];
     expect(new Set(all.map(s=>s.id)).size).toBe(15);
@@ -234,7 +237,11 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(first.continuation).toMatchObject({title:'Previous',summary:'Previous session summary'});
     const more=await read(token,selected+'&offset='+first.next_offset);
     expect(more.sources.find((s:{id:string})=>s.id==='before')).toMatchObject({title:'Previous',summary:'Previous session summary'});
-    expect(more.continuation).toEqual(first.continuation);
+    expect(more.continuation).toMatchObject({binding_only:true,source_id:'before',parent_id:'leaf'});
+    expect(more.continuation).not.toHaveProperty('recent');
+    expect(more.continuation).not.toHaveProperty('summary');
+    expect(more.briefs).toEqual([]);
+    expect(more.history).toEqual([]);
   });
 
   it('suppresses the active writer’s generated task rewrites while retaining explicit history, owner edits and publications', async () => {
@@ -278,6 +285,81 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     await write(6);
     expect((await read(token,selected,receipts(edited))).unchanged).toBe(true);
     expect((await read(token)).briefs[0].description).toBe('A specific owner goal');
+  });
+
+  it('checks an explicit handoff once and validates only the five visible L1 turns afterward', async () => {
+    await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES ('s-leaf','before','leaf','owner','win32')`;
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT 'turn-'||n,'before',n,'assistant',repeat('a',700)||n,now() FROM generate_series(3,8) n`;
+    const token = await grant();
+    const verify = {'X-PCP-Verify-Continuation':'1'};
+    const initial = await read(token,selected,verify);
+    const legacy = await read(token,'');
+    expect(legacy.continuation).not.toHaveProperty('preview_only');
+    expect(legacy.continuation).not.toHaveProperty('handoff_revision');
+    expect(initial.continuation).toMatchObject({
+      preview_only:true,handoff_revision:legacy.continuation.revision,recent:legacy.continuation.recent,
+    });
+    expect(initial.continuation.recent.map((r:{ordinal:number})=>r.ordinal)).toEqual([4,5,6,7,8]);
+    expect(initial.continuation.recent[4].content).toHaveLength(700);
+    const normal = await read(token);
+    expect(normal.revision).toBe(initial.revision);
+    expect(normal.continuation.revision).toBe(initial.continuation.revision);
+    expect(normal.continuation).not.toHaveProperty('handoff_revision');
+    expect((await read(token,selected+'&offset=12',verify)).continuation).not.toHaveProperty('handoff_revision');
+
+    await sql`UPDATE messages SET content='Older unseen edit' WHERE id='prior'`;
+    await sql`UPDATE messages SET content=repeat('a',700)||'Changed after preview' WHERE id='turn-8'`;
+    const unchanged = await read(token,selected,receipts(initial));
+    expect(unchanged).toMatchObject({unchanged:true,continuation:{preview_only:true,revision:initial.continuation.revision}});
+    expect(unchanged.continuation).not.toHaveProperty('handoff_revision');
+    const changedLegacy = await read(token,'');
+    expect(changedLegacy.continuation.revision).not.toBe(legacy.continuation.revision);
+    expect(changedLegacy.continuation.recent).toEqual(legacy.continuation.recent);
+    expect((await read(token,selected,verify)).continuation.handoff_revision).toBe(changedLegacy.continuation.revision);
+
+    await sql`UPDATE messages SET content='Visible edit' WHERE id='turn-8'`;
+    const changed = await read(token,selected,receipts(initial));
+    expect(changed.unchanged).toBe(false);
+    expect(changed.continuation.revision).not.toBe(initial.continuation.revision);
+    expect(changed.continuation.recent[4].content).toBe('Visible edit');
+    await sql`DELETE FROM messages WHERE id='turn-8'`;
+    const shorter = await read(token,selected,receipts(changed));
+    expect(shorter.unchanged).toBe(false);
+    expect(shorter.continuation.recent.map((r:{ordinal:number})=>r.ordinal)).toEqual([3,4,5,6,7]);
+  });
+
+  it('keeps generated task metadata separate from the L1 continuation receipt', async () => {
+    const key = 'device-one:codex:'+randomUUID();
+    await sql`UPDATE sessions SET external_key=${key} WHERE id='s-leaf'`;
+    await sql`UPDATE tasks SET external_key=${key},title='Auto',generated_title='Auto',
+      description='Initial',generated_description='Initial' WHERE id='leaf'`;
+    await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES ('s-leaf','before','leaf','owner','win32')`;
+    const token = await grant();
+    const initial = await read(token);
+    const legacy = await read(token,'');
+    // Model an imported paired task with an existing continuation. Normal
+    // lifecycle updates leave multi-session task metadata alone.
+    await sql.begin(async tx=>{
+      await tx`SELECT set_config('pcp.actor','plugin:reader',true)`;
+      await tx`UPDATE tasks SET title='New auto',generated_title='New auto',
+        description='Generated',generated_description='Generated' WHERE id='leaf'`;
+    });
+    const repeat = await read(token,selected,receipts(initial));
+    expect(repeat).toMatchObject({unchanged:true,continuation:{revision:initial.continuation.revision}});
+    expect((await read(token)).briefs[0].description).toBe('Generated');
+    expect((await read(token,'')).continuation.revision).not.toBe(legacy.continuation.revision);
+    await sql`UPDATE tasks SET description='Owner decision' WHERE id='leaf'`;
+    const manual = await read(token,selected,receipts(initial));
+    expect(manual.unchanged).toBe(false);
+    expect(manual.briefs[0].description).toBe('Owner decision');
+    expect(manual.continuation.revision).toBe(initial.continuation.revision);
+    await sql`UPDATE sessions SET context_summary='Changed source summary' WHERE id='before'`;
+    const updated = await read(token,selected,receipts(manual));
+    expect(updated.continuation.revision).not.toBe(manual.continuation.revision);
+    expect(updated.continuation.summary).toBe('Changed source summary');
   });
 
   it('measures refresh traffic without counting the same-task continuation as repeated history', async () => {

@@ -375,6 +375,33 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect(await issue()).toEqual({enabled:false});
   });
 
+  it('keeps system and tool output and search hits out of drift even on unrestricted history', async () => {
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
+      ('system','s-left',1,'system',repeat('s',32768),now()),
+      ('output','s-left',2,'tool',repeat('t',32768),now()),
+      ('ask','s-left',3,'user','ask',now()),
+      ('answer','s-left',4,'assistant','answer',now()),
+      ('fix','s-left',5,'correction','修',now())`;
+    const access = await token();
+    const transcript = await read(page(access,'s-left'));
+    expect(transcript.messages.map((m:{role:string})=>m.role)).toEqual(['system','tool','user','assistant','correction']);
+    const output = await read(page(access,'s-left','?snapshot='+transcript.snapshot+'&ordinal=2'));
+    expect(output.message.content).toHaveLength(32768);
+    rank.mockResolvedValue({ids:['s-left'],semantic:false});
+    const hits = await read(find(access,'answer'));
+    expect(hits.matches).toContainEqual(expect.objectContaining({session_id:'s-left'}));
+    const measurements = await sql`SELECT details_json AS d FROM events
+      WHERE action='context.usage' AND session_id='s-home'`;
+    expect(measurements.map(row=>row.d)).toEqual(expect.arrayContaining([
+      expect.objectContaining({kind:'history',bytes:Buffer.byteLength(JSON.stringify(transcript)),
+        content_bytes:12,external_content_bytes:12}),
+      ...[output,hits].map(response=>expect.objectContaining({
+        kind:response===hits?'search':'history',bytes:Buffer.byteLength(JSON.stringify(response)),
+        content_bytes:0,external_content_bytes:0,read_tasks:[],read_sessions:[],
+      })),
+    ]));
+  });
+
   it('keeps direct transcripts conversation-only when another read shares their frozen snapshot', async () => {
     await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       SELECT 'legacy-'||ordinal,'s-left',ordinal,role,content,observed_at FROM messages WHERE session_id='s-remote'`;
