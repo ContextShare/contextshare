@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { atomic, call, json, load, origin } from './instance.mjs';
-import { lifecycleFile, withLifecycleLock } from './lifecycle.mjs';
+import { busyRevision, lifecycleFile, withLifecycleLock } from './lifecycle.mjs';
 import { failureReason, loseContext, transientContext } from './context-state.mjs';
 import { join } from 'node:path';
 
@@ -126,6 +126,8 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
 
     if (disabled) return unavailable('disabled');
     if (path && state.contextLoss) return { enabled: false, reason: state.contextLoss.reason };
+    const revision = await busyRevision(cfg, id, state.runId);
+    if (path && revision !== previous?.busyRevision) return { enabled: false, reason: 'busy' };
     const reuse = path && validGrant(previous) && previous.binding === expected &&
       Date.parse(previous.expires_at) > Date.now() + 10000;
     if (!reuse && previous) {
@@ -140,7 +142,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
         for (let attempt = 0; attempt < 2; attempt++) {
           const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request, 10000);
           if (issued?.enabled === false) return unavailable('disabled');
-          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected };
+          grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected, busyRevision: revision };
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
           if (!await current(cfg, file, expected)) return unavailable('binding');
           try {
@@ -180,6 +182,9 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
       delete state.contextLoss;
       if (!await save()) return { enabled: false, reason: 'binding' };
     }
+    // Recheck after both network reads and the local save. A prompt may
+    // have timed out while this process held the lock.
+    if (await busyRevision(cfg, id, state.runId) !== revision) return unavailable('busy');
     return data ?? manifest;
   });
   return result ?? { enabled: false, reason: 'busy' };
@@ -191,7 +196,7 @@ export function refreshContext(cfg, id, request = fetch, { notify = true, disabl
 
 export async function readBoundContext(cfg, id, path, request = fetch) {
   const result = await contextAccess(cfg, id, request, { path, notify: false });
-  if (result.enabled === false) throw Error(['temporary', 'scope_changed'].includes(result.reason) ? 'CONTEXT_TEMPORARY' : 'CONTEXT_NOT_ENABLED');
+  if (result.enabled === false) throw Error(transientContext(result.reason) ? 'CONTEXT_TEMPORARY' : 'CONTEXT_NOT_ENABLED');
   return result;
 }
 

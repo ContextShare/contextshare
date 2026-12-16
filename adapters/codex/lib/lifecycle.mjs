@@ -14,16 +14,38 @@ import { repositoryKey } from './launch.mjs';
 const validId=id=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '');
 export const lifecycleFile=(cfg,id)=>join(cfg.stateDir,'lifecycle',`${id}.json`);
 
+// A prompt can time out while another process owns the lifecycle file.
+// Signal the missed refresh without touching that writer's file or lock.
+// Each run has one private marker. A successful refresh acknowledges its
+// value in the new grant so an older request cannot clear a newer signal.
+function busyFile(cfg, id, runId) {
+  if (!validId(id) || !validId(runId)) throw Error('INVALID_SESSION_ID');
+  return join(cfg.stateDir, 'context-busy', id + '-' + runId + '.json');
+}
+
+export async function busyRevision(cfg, id, runId) {
+  const revision = await json(busyFile(cfg, id, runId), null);
+  if (revision !== null && !validId(revision)) throw Error('INVALID_CONTEXT_MARKER');
+  return revision ?? undefined;
+}
+
 // A watcher may be finishing a heartbeat just as a user submits a prompt.
 // Wait at most half a second for the existing lock. Never replay an operation
 // that acquired it, including one that intentionally returned undefined.
 export async function withLifecycleLock(cfg, id, wait, operation) {
   const lock = join(cfg.stateDir, 'lifecycle', id + '.lock');
+  let runId;
   for (const ms of wait ? [0, 50, 150, 300] : [0]) {
     if (ms) await delay(ms);
     const result = await locked(lock, async () => ({ value: await operation() }));
     if (result) return result.value;
+    if (wait && !ms) {
+      const state = await json(lifecycleFile(cfg, id), null);
+      if (state?.status === 'active' && state.baseUrl === cfg.baseUrl && state.instanceId === cfg.instanceId &&
+          validId(state.runId)) runId = state.runId;
+    }
   }
+  if (runId) await atomic(busyFile(cfg, id, runId), JSON.stringify(randomUUID()));
 }
 export function resumeMarker(prompt) {
   const match=/^PCP-RESUME (ses_[\w-]{1,128})(?: (tsk_[\w-]{1,128}|-) ([a-f0-9]{64}))?$/.exec(prompt?.trim());

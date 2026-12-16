@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { json, VERSION } from './instance.mjs';
-import { lifecycleFile } from './lifecycle.mjs';
+import { busyRevision, lifecycleFile } from './lifecycle.mjs';
 import { contextReason } from './context-state.mjs';
 import { receiptMatches } from './transcript.mjs';
 import { threadTitle } from './task-title.mjs';
@@ -26,9 +26,15 @@ export async function diagnose(cfg,id) {
       receipt=match?'matches':'changed_or_missing';
     }catch{receipt='unreadable';}
   }
+  let reason = bound && state.contextLoss ? contextReason(state.contextLoss.reason) : null;
+  if (bound && state.status === 'active' && !reason) {
+    try {
+      if (await busyRevision(cfg, id, state.runId) !== state.context?.busyRevision) reason = 'busy';
+    } catch { reason = 'invalid'; }
+  }
   return {version:VERSION,platform:process.platform,watcher,sync_enabled:settings?.config?.sync_enabled===true,
     tracked:!!hook,has_title:!!(state?.taskTitle || await threadTitle(cfg,id)),
     lifecycle:state?(bound?state.status:'different_connection'):'unregistered',
-    context_reason:bound && state.contextLoss ? contextReason(state.contextLoss.reason) : null,
+    context_reason:reason,
     remote_id:bound?state.remoteId:null,receipt,last_error:bound?state.lastError??null:null};
 }
