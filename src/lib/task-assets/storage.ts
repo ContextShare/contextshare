@@ -54,7 +54,7 @@ async function directory<T>(root: string | null, taskStore: boolean, parts: stri
     return await work(current);
   } catch (error) {
     if (error instanceof AssetError) throw error;
-    unavailable();
+    return unavailable();
   } finally { await current?.close(); }
 }
 
