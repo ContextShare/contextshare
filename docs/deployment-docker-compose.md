@@ -34,6 +34,10 @@ directory once, owned by the image's `postgres` user (uid 70), and point
 
 ```bash
 export PCP_POSTGRES_DATA_DIR="$HOME/pcp-data/postgres"
+export PCP_BLOB_HOST_DIR="$HOME/pcp-data/blobs"
+export PCP_TASK_ASSET_HOST_DIR="$HOME/pcp-data/task-assets"
+export PCP_ADAPTER_CONFIG_HOST_DIR="$HOME/pcp-data/adapters"
+mkdir -m 700 -p "$PCP_BLOB_HOST_DIR" "$PCP_TASK_ASSET_HOST_DIR" "$PCP_ADAPTER_CONFIG_HOST_DIR"
 mkdir -p "$PCP_POSTGRES_DATA_DIR"
 docker run --rm -v "$PCP_POSTGRES_DATA_DIR:/d" --entrypoint sh postgres:16-alpine -c 'chown 70:70 /d && chmod 700 /d'
 npm run docker:up
@@ -52,6 +56,7 @@ Compose provides local defaults for development. Override them when needed:
 |---|---|---|
 | `PCP_VERSION` | `0.3.1` | App image tag and Docker build version |
 | `PCP_POSTGRES_DATA_DIR` | `/home/motuariki/Documents/DockerVolumes/pcp/postgres` | Host directory bind-mounted as the PostgreSQL data directory (must exist, owner 70:70) |
+| `PCP_TASK_ASSET_HOST_DIR` | `/home/motuariki/Documents/DockerVolumes/pcp/task-assets` | Private, writable 0700 sibling of the media bind mounted at `/app/task-assets`. See [private task file storage](deployment-jenkins.md#private-task-file-storage). |
 | `PCP_PORT` | `127.0.0.1:3000` | Host address:port mapped to the app container (loopback by default; publish through a TLS reverse proxy) |
 | `PCP_APP_URL` | `http://localhost:3000` | Public app URL used by clients |
 | `PCP_INSTANCE_SECRET` | Local placeholder | 32+ character instance secret |

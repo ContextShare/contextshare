@@ -22,8 +22,15 @@ if url.hostname != 'db' or url.path != '/pcp':
     raise SystemExit('Deployment blocked: PCP.Jenkins/database — runtime must target the local db service and pcp database')
 if len(values['PCP_INSTANCE_SECRET']) < 32:
     raise SystemExit('Deployment blocked: PCP.Jenkins/env — instance secret is shorter than 32 characters')
+blobs = values.get('PCP_BLOB_HOST_DIR') or '/home/motuariki/Documents/DockerVolumes/pcp/blobs'
+assets = str(Path(blobs).parent / 'task-assets')
+if (not re.fullmatch(r'/[A-Za-z0-9._@/-]+', blobs) or str(Path(blobs)) != blobs
+        or '..' in Path(blobs).parts or blobs.startswith('//') or blobs == assets
+        or (values.get('PCP_TASK_ASSET_HOST_DIR') or assets) != assets):
+    raise SystemExit('Deployment blocked: private task files need a dedicated task-assets sibling of the media bind')
 tag = f"v{version}-jenkins.{os.environ.get('BUILD_NUMBER', 'local')}"
 stamps = {
+    'PCP_TASK_ASSET_HOST_DIR': assets,
     'PCP_VERSION': version,
     'PCP_IMAGE': f'personal-context-protocol:{tag}',
     'PCP_CI_IMAGE': f'pcp-ci:{tag}',

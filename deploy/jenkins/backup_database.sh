@@ -4,6 +4,7 @@
 set -Eeuo pipefail
 set +x
 umask 077
+source "$(dirname "$0")/task_asset_guard.sh"
 fail() { echo "Deployment blocked: PCP.Jenkins/backup — $1" >&2; exit 1; }
 [[ $# == 1 && -n $1 ]] || fail 'one backup directory is required'
 ROOT=/home/motuariki/Documents/DockerVolumes
@@ -66,6 +67,13 @@ if [[ $MODE != manual ]]; then
   APP=$(service_id app)
   BLOBS=$(app_mount /app/blobs blobs)
   ADAPTERS=$(app_mount /run/pcp-adapters adapters)
+  ASSETS="${BLOBS%/*}/task-assets"
+  check_task_assets "$APP" "$DB" "$BLOBS" "$ASSETS" "$ADAPTERS" "$DIR"
+  if [[ $ASSET_MODE == active ]]; then
+    [[ $(app_mount /app/task-assets task-assets) == "$ASSETS" ]] || fail 'unexpected task storage path'
+  elif [[ $ASSET_MODE != legacy || $MODE == test ]]; then
+    fail 'only a verified pre-050 release may omit the private task bind'
+  fi
 fi
 
 BUILD=${BUILD_NUMBER:-local}
@@ -73,7 +81,7 @@ BUILD=${BUILD_NUMBER:-local}
 STAGE=$(mktemp -d -- "$DIR/.pcp-$(date -u +%Y%m%dT%H%M%SZ)-$BUILD-XXXXXXXX")
 cleanup() {
   if [[ -n ${STAGE:-} && -d $STAGE ]]; then
-    rm -f -- "$STAGE"/{database.dump,postgres.image,blobs.tar,adapters.tar,SHA256SUMS}
+    rm -f -- "$STAGE"/{database.dump,postgres.image,blobs.tar,adapters.tar,task-assets.tar,SHA256SUMS}
     rmdir -- "$STAGE"
   fi
 }
@@ -95,6 +103,16 @@ if [[ $MODE != manual ]]; then
   tar --numeric-owner -C "$BLOBS" -cf "$STAGE/blobs.tar" . 2>/dev/null || fail 'media archive failed'
   tar --numeric-owner -C "$ADAPTERS" -cf "$STAGE/adapters.tar" . 2>/dev/null || fail 'adapter archive failed'
   FILES+=(blobs.tar adapters.tar)
+  if [[ $ASSET_MODE == active ]]; then
+    # Immutable objects published before a DB commit are safe to archive
+    # after the snapshot. Never include an in-progress temporary write.
+    tar --numeric-owner --one-file-system --exclude='.*.tmp' -C "$ASSETS" -cf "$STAGE/task-assets.tar" . 2>/dev/null ||
+      fail 'task asset archive failed'
+    FILES+=(task-assets.tar)
+  else
+    echo 'PCP.Jenkins/backup — verified pre-050 release with no private task storage'
+  fi
+  [[ $(service_id app) == "$APP" && $(service_id db) == "$DB" ]] || fail 'the source changed during backup'
 fi
 (cd "$STAGE" && sha256sum -- "${FILES[@]}" > SHA256SUMS)
 bash "$(dirname "$0")/verify_backup.sh" "$STAGE"

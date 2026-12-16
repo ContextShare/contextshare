@@ -9,6 +9,18 @@ async function runtimeDatabaseReady(sql, version) {
       AND EXISTS (SELECT FROM public.ui_auth WHERE id='ui_1')
       AND EXISTS (SELECT FROM public.schema_migrations
         WHERE version='048_session_stats_timing' AND checksum='session_stats_timing_v1')
+      AND (SELECT count(*) FROM public.schema_migrations WHERE (version,checksum) IN (
+        ('049_session_health','session_health_v1'),('050_task_assets','task_assets_v1'),
+        ('051_conditional_rules','conditional_rules_v1'))) = 3
+      AND NOT EXISTS (
+        SELECT FROM (VALUES ('session_outcomes','evidence_hash'), ('session_health_revisions','generation'),
+          ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
+          ('rule_revisions','paths'),('rule_task_projects','project_id'),('rule_deliveries','manifest')
+        ) required(rel,col)
+        WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+          WHERE a.attrelid=to_regclass('public.' || required.rel) AND a.attname=required.col
+            AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull)
+      )
       AND EXISTS (
         SELECT FROM pg_catalog.pg_attribute a
         JOIN pg_catalog.pg_constraint c ON c.conrelid=a.attrelid AND a.attnum=ANY(c.conkey)
@@ -37,11 +49,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential and migration 048.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential and migrations 048 through 051.');
 }
 
 module.exports = { runtimeDatabaseReady };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential and migration 048.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential and migrations 048 through 051.');
   process.exitCode = 1;
 });

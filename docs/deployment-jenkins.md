@@ -141,11 +141,19 @@ directory remain available. The live app and database do not mount the
 backup directory.
 
 Each release bundle contains `database.dump`, `postgres.image`, `blobs.tar`,
-`adapters.tar` and `SHA256SUMS`. Backups contain private information. Keep
-them outside Git and job artifacts. The worker publishes a unique directory
+`adapters.tar` and `SHA256SUMS`. Starting with the first backup of a
+migrated application it also includes `task-assets.tar`. Keep private bundles
+outside Git and job artifacts. The worker publishes a unique directory
 after validating the checksums, reading the file archives and restoring the
 database in a network-disabled PostgreSQL 16 container with temporary memory
 storage. It checks application metadata and discards the temporary cluster.
+The drill compares the size and SHA-256 of each immutable task object with
+its archive path. For every current file in PostgreSQL it checks that the
+bytes exist in the correct owner and task namespace. It streams hashes and
+sizes directly to the checker. No task names, filenames or contents enter
+the log and no file archive is extracted on the host. A pre-050 bundle is
+accepted only when neither the table nor the migration marker exists.
+The manual database-only migration command checks only its database dump.
 No existing data directory, database or Docker volume is used as a restore target.
 
 To repeat the drill on a trusted release bundle from the worker checkout,
@@ -189,11 +197,35 @@ must use the local database at `db:5432/pcp`. The default port may be omitted.
 Only the `sslmode` query parameter is accepted. A nonempty `PCP_ADMIN_TOKEN`
 blocks deployment to preserve the stored credential.
 
-The media and adapter directories must exist. When an app is running,
-both paths must match its current bind mounts. A first install needs no
-running app, and the broker secrets directory remains optional. Guard tests
-use synthetic settings and isolated bind mounts, simulate only legacy volume
-metadata and leave the rollback copy untouched.
+The media and adapter directories must exist. Jenkins pins the resolved
+paths and rejects a change to a running database, media, adapter, broker,
+OpenSearch or model bind. The broker secrets directory remains optional.
+Guard tests use synthetic settings, isolated binds and a disposable database.
+They leave the legacy rollback copy untouched.
+
+### Private task file storage
+
+Before the first deployment, provision the empty directory
+`/home/motuariki/Documents/DockerVolumes/pcp/task-assets` with mode 0700 and
+ownership matching the Jenkins writer and app. With a custom media directory,
+use a sibling named `task-assets`. Jenkins sets `PCP_TASK_ASSET_HOST_DIR`
+from that location and checks the writable bind at `/app/task-assets`.
+Compose never creates the directory. Keep it free of symlinks and separate
+from every other service directory and the backup destination.
+
+The first upgrade accepts an older app without this bind only if no asset
+configuration or layer files exist, the database has neither the 050 marker
+nor its table and the new host directory is empty. After startup the host
+directory and app mount must identify the same writable directory. A missing
+or switched mount blocks later releases. If storage is unavailable, preserve
+the existing directory and inspect the mount before restarting. Never point
+an existing deployment at a new empty directory.
+
+For recovery, verify the release bundle first. Restore the matching database
+and file archives into isolated directories with the original permissions.
+Preserve the owner/task/hash layout in `task-assets.tar`. Recover message
+attachments separately from `blobs.tar`. Validate the restored application
+and its file downloads in isolation before switching any live bind.
 
 ### Migrating from the named volume (done 2026-11-05)
 

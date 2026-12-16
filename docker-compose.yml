@@ -23,6 +23,7 @@ services:
       PCP_SEARCH_ENABLED: ${PCP_SEARCH_ENABLED:-true}
       PCP_ARTIFACTS_ENABLED: ${PCP_ARTIFACTS_ENABLED:-true}
       PCP_RULES_ENABLED: ${PCP_RULES_ENABLED:-true}
+      PCP_RULES_DELIVERY: ${PCP_RULES_DELIVERY:-false}
       PCP_ADMIN_TOKEN: ${PCP_ADMIN_TOKEN:-}
       # Casdoor OIDC sign-in. Login stays disabled until all six are set.
       PCP_OIDC_ISSUER: ${PCP_OIDC_ISSUER:-}
@@ -34,6 +35,8 @@ services:
       # Legacy admin-token UI login; disabled unless explicitly set to 1.
       PCP_BREAK_GLASS_ADMIN_LOGIN: ${PCP_BREAK_GLASS_ADMIN_LOGIN:-}
       PCP_BLOB_DIR: /app/blobs
+      PCP_TASK_ASSET_DIR: /app/task-assets
+      PCP_TASK_ASSET_HOST_DIR: ${PCP_TASK_ASSET_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/task-assets}
       PCP_BLOB_HOST_DIR: ${PCP_BLOB_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/blobs}
       PCP_EXECUTION_POLICY_FILE: /run/pcp-adapters/execution-policy.json
       NODE_ENV: production
@@ -41,6 +44,11 @@ services:
       - type: bind
         source: ${PCP_BLOB_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/blobs}
         target: /app/blobs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PCP_TASK_ASSET_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/task-assets}
+        target: /app/task-assets
         bind:
           create_host_path: false
       - type: bind

@@ -1,5 +1,6 @@
 """Read Compose's resolved JSON from stdin. Emit only the project and bind paths."""
 import json
+import posixpath
 import re
 import sys
 from urllib.parse import parse_qsl, urlsplit
@@ -32,7 +33,8 @@ def bind_path(services, service, target, read_only):
     # Commas and double quotes change the meaning of Docker's --mount argument.
     if (mount['type'] != 'bind' or mount.get('read_only', False) is not read_only
             or options.get('create_host_path', False) is not False
-            or not re.fullmatch(r'/[^,"\x00-\x1f\x7f]+', source)):
+            or not re.fullmatch(r'/[^,"\x00-\x1f\x7f]+', source)
+            or source.startswith('//') or source != posixpath.normpath(source)):
         raise ValueError
     return source
 
@@ -51,7 +53,29 @@ def resolve(config):
     broker = bind_path(services, 'broker', '/run/secrets/pcp-broker', True) if 'broker' in services else ''
     blobs = bind_path(services, 'app', '/app/blobs', False)
     adapters = bind_path(services, 'app', '/run/pcp-adapters', True)
-    return project, database, broker, blobs, adapters
+    assets = bind_path(services, 'app', '/app/task-assets', False)
+    index = bind_path(services, 'opensearch', '/usr/share/opensearch/data', False)
+    models = bind_path(services, 'embedder', '/root/.ollama', False)
+    app = services['app']['environment']
+    if (app.get('PCP_BLOB_DIR') != '/app/blobs' or app.get('PCP_BLOB_HOST_DIR') != blobs
+            or app.get('PCP_TASK_ASSET_DIR') != '/app/task-assets'
+            or app.get('PCP_TASK_ASSET_HOST_DIR') != assets
+            or assets != posixpath.join(posixpath.dirname(blobs), 'task-assets')):
+        raise SystemExit('Deployment blocked: private task files require the configured sibling of the media bind.')
+    for name, service in services.items():
+        for volume in service.get('volumes', []):
+            target = volume.get('target', '')
+            if name == 'app':
+                if target == '/app/task-assets':
+                    continue
+                if (target.startswith('/app/task-assets/')
+                        or '/app/task-assets'.startswith(target.rstrip('/') + '/')):
+                    raise ValueError
+            if volume.get('type') == 'bind':
+                source = volume['source']
+                if posixpath.commonpath([assets, source]) in (assets, source):
+                    raise SystemExit('Deployment blocked: task assets overlap another Compose bind.')
+    return project, database, broker, blobs, adapters, assets, index, models
 
 
 if __name__ == '__main__':

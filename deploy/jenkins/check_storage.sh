@@ -19,10 +19,15 @@
 # Inspection runs in throwaway containers, so it works from the Jenkins agent
 # and needs no host permissions on the uid-70 data directory.
 set -Eeuo pipefail
+source "$(dirname "$0")/task_asset_guard.sh"
 
 DATA_DIR=${PCP_POSTGRES_DATA_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/postgres}
 BLOBS=${PCP_BLOB_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/blobs}
 ADAPTERS=${PCP_ADAPTER_CONFIG_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/adapters}
+ASSETS=${PCP_TASK_ASSET_HOST_DIR:-${BLOBS%/*}/task-assets}
+INDEX=${PCP_SEARCH_DATA_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/opensearch}
+MODELS=${PCP_SEARCH_MODEL_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/search-models}
+BROKER=${PCP_BROKER_SECRETS_DIR-/home/motuariki/Documents/DockerVolumes/pcp/broker-secrets}
 LEGACY_VOLUME=${PCP_LEGACY_POSTGRES_VOLUME:-personal-context-protocol_pcp-postgres-0-1-0}
 PROJECT=${COMPOSE_PROJECT_NAME:-personal-context-protocol}
 PROBE_IMAGE=${PCP_STORAGE_PROBE_IMAGE:-postgres:16-alpine}
@@ -88,6 +93,23 @@ check_app_bind() {
 check_app_bind /app/blobs "$BLOBS"
 check_app_bind /run/pcp-adapters "$ADAPTERS"
 
+# Prevent the new bind from introducing a change to any live, independent
+# service path. A service absent from a fresh installation has no prior bind.
+check_existing_bind() {
+  local service=$1 target=$2 path=$3 container current
+  container=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$service") ||
+    block "cannot inspect $service"
+  [[ -n $container ]] || return 0
+  [[ $container != *$'\n'* && -n $path && -d $path ]] || block "ambiguous service or missing $service host path"
+  current=$(docker inspect --format \
+    "{{range .Mounts}}{{if and (eq .Destination \"$target\") (eq .Type \"bind\")}}{{.Source}}{{end}}{{end}}" "$container") ||
+    block "cannot inspect the running $service bind"
+  [[ $current == "$path" ]] || block "configured $service storage differs from the running service"
+}
+check_existing_bind opensearch /usr/share/opensearch/data "$INDEX"
+check_existing_bind embedder /root/.ollama "$MODELS"
+check_existing_bind broker /run/secrets/pcp-broker "$BROKER"
+
 # A running db container of this project that is NOT on DATA_DIR means the
 # live cluster is elsewhere; recreating it now would switch to a stale copy.
 RUNNING_DB=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=db)
@@ -98,6 +120,13 @@ if [[ -n "$RUNNING_DB" ]]; then
     block "the running database uses $CURRENT_SOURCE, not $DATA_DIR. Stop the stack, copy the data (docs/deployment-jenkins.md, storage migration), then deploy"
   fi
 fi
+
+check_task_assets "$RUNNING_APP" "$RUNNING_DB" "$BLOBS" "$ASSETS" "$DATA_DIR" "$BROKER" "$ADAPTERS" "$INDEX" "$MODELS"
+if [[ $ASSET_MODE != active ]]; then
+  [[ ${1:-} != --require-task-bind ]] || block "new application did not mount its private task directory"
+  [[ $(probe_bind "$ASSETS") == empty ]] || block "Docker cannot verify an empty initial private directory"
+fi
+echo "Storage verified: PCP.Jenkins/storage — private task directory ($ASSET_MODE)"
 
 STATE=$(probe_bind "$DATA_DIR") ||
   block "the database bind is missing, unreadable or contains unrecognized data"
