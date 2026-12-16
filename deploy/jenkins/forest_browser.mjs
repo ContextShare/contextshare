@@ -627,6 +627,7 @@ async function checkMobileTree(page,width) {
   assert.match(await inspect(diagram,'point11').getAttribute('aria-description'),/rounds unmeasured/i);
   assert.notEqual(await color('point01'),await color('point00'));
   assert.equal(await color('finished'),await color('archived'));
+  assert.match(await inspect(diagram,'finished').getAttribute('aria-description'),/completed.*failed.*90 rounds/i);
   phase = width+'px fitted touch expansion with nearby points';
   await long.tap();
   await role(details(page),'heading',title('point01')).waitFor();

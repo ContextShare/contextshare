@@ -139,6 +139,18 @@ describe('Stats task forest interactions', () => {
     expect(view.y).toBe(0);
     expect(card.width*view.zoom).toBeGreaterThan(150);
   });
+  it('keeps the longest first generation in view on short phone and landscape screens', () => {
+    const tasks = [task('root'),{...task('a','root'),round_count:120,updated_at:'2026-02-01T00:00:00Z'},
+      {...task('b','root',true),round_count:100},task('deep','a')];
+    const model = makeModel({tasks,references:[]},'');
+    const mobile = fit(model,{width:320,height:350},true);
+    for (const id of ['root','a','b']) {
+      const n = model.byId.get(id)!;
+      expect((Math.abs(n.y-mobile.y)+markerSize(n).height/2)*mobile.zoom).toBeLessThan(175);
+    }
+    const wide = fit(model,{width:860,height:350},true);
+    expect(wide.y).toBe(-pitch.y);
+  });
   it('retains the task under the cursor on zoom and handles empty projects', () => {
     const view = {x:50, y:23, zoom:.75};
     const point = {x:95,y:-32};
