@@ -23,6 +23,12 @@ const sharedText = 'Follow the shared standards for ' + suffix + '.';
 const sharedHash = createHash('sha256').update(sharedText, 'utf8').digest('hex');
 const defaultText = 'Keep the checkout offline for ' + suffix + '.';
 const defaultHash = createHash('sha256').update(defaultText, 'utf8').digest('hex');
+const importedTitle = 'local · docs/AGENTS.md';
+const importedRationale = 'Review imported local file docs/AGENTS.md against base commit ' + 'c'.repeat(40) + '.';
+const alternatives = ['First', 'Second'].map(which => {
+  const text = which + ' private alternative ' + suffix;
+  return { text, digest: createHash('sha256').update(text, 'utf8').digest('hex') };
+});
 const unconditional = [sharedText, mirrorText, defaultText].join('\n\n');
 const projectText = 'Keep <strong>this instruction</strong> literal.';
 const taskText = 'Verify the two synthetic cart entries.';
@@ -60,6 +66,15 @@ async function seed(sql) {
           ${tx.json({repository:'git:example.test/common/standards',commit:'b'.repeat(40),path:'AGENTS.md',parentCommit:commit})},
           'Shared source'),
         ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default')`;
+    // Two staged files can have the exact same title, base and rationale.
+    for (const { text, digest } of alternatives) {
+      const id = randomUUID();
+      await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+        VALUES(${id},'reviewer',${project},${repository},'addition')`;
+      await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${digest},${text})`;
+      await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
+        VALUES('reviewer',${id},1,${importedTitle},'draft',${digest},'["docs/**"]',${importedRationale})`;
+    }
     await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,description,generated_description) VALUES
       (${root},${title('root')},NULL,'reviewer','Replaced root description',NULL),
       (${branch},${title('branch')},${root},'reviewer','Generated context','Generated context'),
@@ -227,6 +242,35 @@ async function paths(page, mode) {
   await apply.click();
 }
 
+async function distinguishDrafts(page) {
+  phase = 'distinguish private drafts with identical names and base commits';
+  const rows = instructions(page).locator('details').filter({
+    has: page.locator('summary').filter({hasText: importedTitle}),
+  });
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 2);
+  for (const { text, digest } of alternatives) {
+    const short = digest.slice(0, 12);
+    const row = rows.filter({has: page.locator('summary').filter({hasText: short})});
+    const summary = row.locator('summary');
+    assert.equal(await summary.getByText(short, {exact: true}).getAttribute('title'), digest);
+    await summary.click();
+    await row.getByText(digest, {exact: true}).waitFor();
+    await button(row, 'Edit draft').click();
+    const dialog = role(page, 'dialog', 'Edit draft');
+    await dialog.getByText(short, {exact: true}).waitFor();
+    await dialog.getByText(importedRationale, {exact: false}).waitFor();
+    await dialog.getByText(/Save before switching tabs/).waitFor();
+    assert.equal(await role(dialog, 'textbox', 'Markdown').inputValue(), text);
+    assert.equal(await role(dialog, 'textbox', 'Rationale').inputValue(), '');
+    assert.ok(await button(dialog, 'Save draft').isDisabled());
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await button(dialog, 'Cancel').click();
+    await summary.click();
+  }
+  assert.equal(await resolved(page).textContent(), unconditional);
+}
+
 async function projectRules(page) {
   phase = 'read-only Git source and project rule lifecycle';
   const projectList = role(page, 'region', 'Your projects');
@@ -242,6 +286,8 @@ async function projectRules(page) {
   assert.equal(await history.getByText(/Restore revision/).count(), 0);
   await history.press('Escape');
   await history.waitFor({state: 'hidden'});
+  await distinguishDrafts(page);
+  phase = 'project rule lifecycle';
   const active = await addRule(page, false);
   assert.equal(await resolved(page).textContent(), unconditional);
   await help(page, button(page, 'About path preview'),
@@ -369,6 +415,7 @@ async function revisionChecks(page, active) {
   phase = 'hidden tab clears private source and editor';
   await button(instructions(page), 'New project rule').click();
   const dialog = role(page, 'dialog', 'New project rule');
+  await dialog.getByText(/Save before switching tabs/).waitFor();
   await role(dialog, 'textbox', 'Markdown').fill('Transient private fixture');
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', {configurable: true, value: true});
@@ -465,6 +512,8 @@ async function verify(browser, sql) {
   await role(phone, 'region', 'Your projects').getByRole('button').filter({hasText: title('project')}).tap();
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
   await expand(phone, 'mirror');
+  await distinguishDrafts(phone);
+  phase = 'phone draft editing';
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   await button(instructions(phone), 'New project rule').tap();
   const mobileEditor = role(phone, 'dialog', 'New project rule');
@@ -510,7 +559,8 @@ async function main() {
     try {
       await browser?.close();
       await sql`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
-      await sql`DELETE FROM rule_bodies b WHERE owner_id='reviewer' AND digest IN (${mirrorHash},${sharedHash},${defaultHash})
+      await sql`DELETE FROM rule_bodies b WHERE owner_id='reviewer'
+        AND digest IN (${mirrorHash},${sharedHash},${defaultHash},${alternatives[0].digest},${alternatives[1].digest})
         AND NOT EXISTS (SELECT 1 FROM rule_revisions r WHERE r.owner_id=b.owner_id AND r.digest=b.digest)`;
       await sql`DELETE FROM tasks WHERE id IN (${root}, ${foreign})`;
     } finally { await sql.end({ timeout: 3 }); }
