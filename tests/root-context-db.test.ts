@@ -263,7 +263,12 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     const ids = [...first.project_sessions,...second.project_sessions].map(s=>s.id);
     expect(ids.sort()).toEqual(Array.from({length:55},(_,i)=>'a-'+(i+1)).sort());
     await sql`UPDATE sessions SET archived=true WHERE id=${first.project_sessions[0].id}`;
-    const resume = () => listing.GET(request(access,'/tasks?level=L3&cursor='+first.next_cursor));
+    const path = '/tasks?level=L3&cursor='+first.next_cursor;
+    // Archiving revokes prior grants. A new grant for the same writer
+    // can continue from the original position after reauthorization.
+    expect((await listing.GET(request(access,path))).status).toBe(401);
+    const fresh=await token();
+    const resume = () => listing.GET(request(fresh,path));
     expect(await read(resume())).toEqual(second);
     await sql`DELETE FROM task_projects WHERE task_id='home' AND project_id='p'`;
     expect(await read(resume())).not.toHaveProperty('project_sessions');
