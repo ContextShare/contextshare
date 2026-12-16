@@ -589,6 +589,7 @@ export const sessionStats = pgTable('session_stats', {
   endMs: bigint('end_ms', {mode: 'number'}),
   durationMs: bigint('duration_ms', {mode: 'number'}),
   tool: text('tool'),
+  action: text('action'),
   inputTokens: integer('input_tokens'),
   outputTokens: integer('output_tokens'),
   cachedTokens: integer('cached_tokens'),

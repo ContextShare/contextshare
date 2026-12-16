@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, count, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../db';
+import { decisionWaits } from '../approval/decision-waits';
 import { accountDevice, type Connection } from '../plugin-auth';
 import { pluginConfigSchema } from '../plugin-contract';
 import { messages, messageSyncKeys, sessions, sessionStats, syncReceipts } from '../schema';
@@ -70,6 +71,7 @@ async function writeBatch(tx: LifecycleTx, sessionId: string, events: StatsUploa
     target: [sessionStats.sessionId, sessionStats.eventKey],
     set: {
       state: sql`excluded.state`, roundKey: sql`excluded.round_key`,
+      tool: sql`excluded.tool`, action: sql`coalesce(session_stats.action, excluded.action)`,
       startMs: sql`excluded.start_ms`, endMs: sql`excluded.end_ms`, durationMs: sql`excluded.duration_ms`,
       inputTokens: sql`excluded.input_tokens`, outputTokens: sql`excluded.output_tokens`,
       cachedTokens: sql`excluded.cached_tokens`, reasoningTokens: sql`excluded.reasoning_tokens`,
@@ -105,7 +107,7 @@ export async function recordSessionStats(instance: Connection, body: StatsUpload
 
 /** One snapshot for permission, anchor validity, and the page itself.
  * Retain the session row even when a permitted page is empty. */
-export async function readSessionStats(actor: UiActor, sessionId: string, after?: string) {
+export async function readSessionStats(actor: UiActor, sessionId: string, after?: string, cookieHash?: string) {
   const visible = visibleSessionsFilter(actor) ?? sql`true`;
   const rows = await db.select({allowed: sql<boolean>`(${visible}) IS TRUE`, stat: sessionStats})
     .from(sessions)
@@ -127,5 +129,9 @@ export async function readSessionStats(actor: UiActor, sessionId: string, after?
   if (!rows.length) throw new LifecycleError('NOT_FOUND', 404);
   if (!rows[0].allowed) throw new LifecycleError('FORBIDDEN', 403);
   const events = rows.slice(0, STATS_PAGE_SIZE).flatMap(({stat}) => stat ? [publicEvent(stat)] : []);
-  return {events, next: rows.length > STATS_PAGE_SIZE ? events[events.length - 1].key : null};
+  // Approval history has stricter permissions than the recording. Its own
+  // projection rechecks them and returns timestamp pairs only.
+  const waits = !after && cookieHash ? await decisionWaits(actor, cookieHash, sessionId) : [];
+  return {events, next: rows.length > STATS_PAGE_SIZE ? events[events.length - 1].key : null,
+    ...(waits.length ? {decision_waits: waits} : {})};
 }

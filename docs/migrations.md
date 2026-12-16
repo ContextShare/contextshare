@@ -380,3 +380,12 @@ Both migrations are additive and idempotent. Jenkins restores a pre-043
 database, runs both boot passes and checks the prior account and session.
 For rollback stop measurement uploads and use the previous application
 image. Keep the new rows and columns in the database and its backups.
+
+## 048 — Optional session timing actions
+
+Migration 048 adds nullable `session_stats.action` and a constraint on
+allowed labels, event kinds, timing and counter combinations. It is
+idempotent and leaves existing events, receipts and Approval history intact.
+Older clients continue to omit the field. Apply this migration before
+advertising `stats_timing_version: 1`. On rollback keep the column and
+constraint so an older image can write events with no action.

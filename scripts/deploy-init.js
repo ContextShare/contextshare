@@ -641,6 +641,8 @@ async function main() {
       if (!sessionStats) await tx.unsafe(await readFile(join(__dirname, '../drizzle/046_session_stats.sql'), 'utf8'));
       const [components] = await tx`SELECT 1 FROM schema_migrations WHERE version = '047_component_preferences'`;
       if (!components) await tx.unsafe(await readFile(join(__dirname, '../drizzle/047_component_preferences.sql'), 'utf8'));
+      const [statsTiming] = await tx`SELECT 1 FROM schema_migrations WHERE version = '048_session_stats_timing'`;
+      if (!statsTiming) await tx.unsafe(await readFile(join(__dirname, '../drizzle/048_session_stats_timing.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });

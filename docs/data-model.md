@@ -727,6 +727,14 @@ Null means unreported. No column accepts a command, tool argument, response,
 file name or URL. `sync_receipts.stats_instance_id` and `stats_run_id` bind a
 writer to the snapshot it verified.
 
+The nullable `session_stats.action` records a closed set of explicit timing
+labels. A check constraint pairs each label with its tool or model event.
+Model timing rows cannot carry usage. Replays can add missing detail and
+must preserve an existing action. The two legacy generic tool labels for
+agent and human waits can be refined to their specific tool and action.
+Core derives closed Approval waits at read time from the owner's visible
+board revisions. It stores no additional decision history in Stats.
+
 ## Approval storage
 
 `approval_questions` binds a request UUID to the account, task, optional

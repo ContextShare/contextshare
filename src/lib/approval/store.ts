@@ -15,7 +15,7 @@ export const digest = (input: unknown) => createHash('sha256').update(JSON.strin
 
 // Share the full ownership and binding check between the board and each link.
 // Keep it stricter than general session visibility, including for admins.
-function ownedQuestions() {
+export function ownedQuestions() {
   const group = process.env.PCP_OIDC_REQUIRED_GROUP;
   return sql`
     FROM approval_questions q
@@ -107,16 +107,20 @@ export function item(row: Row): ApprovalItem {
   };
 }
 
-export async function inbox(tx: Tx, actor: UiActor) {
+export function inboxPredicate(owner: string) {
   // Cap terminal history, never hide a pending question behind a recent answer.
-  const results = await rows(tx, actor.userId, sql`q.id IN (
-    (SELECT id FROM approval_questions WHERE owner_id=${actor.userId} AND state NOT IN ('local','cancelled','consumed')
+  return sql`q.id IN (
+    (SELECT id FROM approval_questions WHERE owner_id=${owner} AND state NOT IN ('local','cancelled','consumed')
       AND expires_at > clock_timestamp())
     UNION ALL
-    (SELECT id FROM approval_questions WHERE owner_id=${actor.userId} AND
+    (SELECT id FROM approval_questions WHERE owner_id=${owner} AND
       (state IN ('local','cancelled','consumed') OR expires_at <= clock_timestamp())
       ORDER BY updated_at DESC, id LIMIT 100)
-  )`, actor);
+  )`;
+}
+
+export async function inbox(tx: Tx, actor: UiActor) {
+  const results = await rows(tx, actor.userId, inboxPredicate(actor.userId), actor);
   return results.map(item).sort(compareItems);
 }
 

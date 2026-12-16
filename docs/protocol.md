@@ -18,9 +18,29 @@ view returns `{events: [], next: null, disabled: true}`. Fetch the ordinary
 session review to join by `message_id`. Read [Stats](components/stats.md) for
 timing and token semantics.
 
+On the first page only, `decision_waits` can contain closed
+`{start_ms, end_ms}` spans for the signed-in owner. It is omitted for
+ineligible readers, disabled Approvals and empty results. The board's
+opening or revision timestamp starts each interval. Clarification, an
+individual or bulk decision, local handoff, cancellation or expiry closes
+it. A revised question begins a separate interval. Device response and
+acknowledgment time are excluded. Overlapping intervals can occur.
+
 `POST /api/v1/plugin/session-stats` requires the enrolled upload instance,
 a live writer and a verified sync receipt for that same snapshot and run.
 See the [optional upload contract](plugin-protocol.md#session-measurements).
+
+A successful sync verification advertising both `stats_version: 1` and
+`stats_timing_version: 1` supports the optional event field `action`.
+Omit it for older servers. Valid pairs for `kind: "tool"` are
+`agent/agent_wait`, `write_stdin/command_poll`, `approval/user_wait` and
+`other/sleep`. Report `sleep` only for a completed `clock.sleep` call with
+both recorded timestamps. For `kind: "model"` the allowed actions are
+`model_wait`, `turn_ttft` (turn start to first token), `api_retry`,
+`streaming`, `queue`, `compaction` and `idle`. They require explicit timing
+and no usage counters. Include both timestamps or one timestamp with
+`duration_ms`. A completed compaction may have just `end_ms` as a marker.
+Never infer a model action from a gap in the transcript.
 
 `POST /api/v1/rules/preview` checks browser authorization, CSRF and the
 Conditional Rules switch. It accepts `paths` (null or a subset of the four
@@ -31,13 +51,41 @@ blocked preview returns no combined text. No user rules or files are read.
 ## Personal profile
 
 `GET /profile` requires web UI authentication. It returns `account_url` for
-Casdoor settings and `stats` with `tasks`, `completed`, `sessions`, `archived`.
-Totals include completed tasks and archived sessions. Counts are personal even
-for admins and exclude group sessions. Break-glass login returns two nulls.
-With Stats disabled, a personal account keeps its account URL and receives
-`stats: null`. With Stats enabled, `GET /profile?recent=1` can also return up
-to six recent personal sessions for timeline navigation. Group and archived
-sessions are excluded from this list. Measurements load on the session page.
+Casdoor settings and `stats` with `sessions` and `archived`. Total sessions
+include archived ones. Counts are personal even for admins and exclude
+group sessions. Personal counts remain available with Stats disabled.
+Break-glass login returns two nulls.
+
+## Personal Stats
+
+`GET /api/v1/stats?days=30` requires a signed-in personal browser session.
+The only query parameter is one of `days=7`, `days=30` (default) or
+`days=90`. Invalid or repeated parameters return 400. Responses are
+private and non-cacheable. Disabled Stats returns `{disabled: true}`.
+
+The response is `{days, limit, has_more, sessions, actions}`. It covers the
+40 most recently active non-archived sessions owned by the reader, excluding
+group sessions. Linked identities and administrator privileges do not
+expand this set. The later of creation and last message determines activity.
+The window selects sessions. All valid measurements for each selected
+session contribute, including earlier events.
+
+Each session includes `id`, `title`, `last_active`, `elapsed_ms`, `timed_ms`,
+`unmeasured_ms`, `wait_ms`, `tools`, `failures`, `retries` and `usage`.
+The usage counters are `input`, `output`, `cached`, `reasoning` and `total`.
+Cached and reasoning tokens are subsets. Total is reported or computed
+from a complete input/output pair per event. Missing measurements are
+`null`. Explicit zeroes remain zero.
+
+Elapsed time spans recorded timestamps. Parent turns bound the timeline
+but do not contribute timed actions. Within a session, overlapping measured
+actions count once toward timed time, and overlapping waits count once
+toward wait time. Unmeasured time is the remaining elapsed time. Eligible
+Approval intervals contribute only their timing. The `actions` array
+contains `{lane, count, timed, duration_ms}` for each observed activity.
+`timed` counts events with a placed interval. Each lane's duration sums its
+per-session interval unions. Concurrent lanes can overlap, so their totals
+cannot be added to obtain elapsed time.
 
 ## Authentication
 

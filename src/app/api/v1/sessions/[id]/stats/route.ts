@@ -1,5 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { authenticateUi } from '@/lib/ui-auth';
+import { SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 import { statsKey } from '@/lib/session-stats/contract';
 import { statsEnabled } from '@/lib/session-stats/enabled';
 import { statsError, statsFailure, statsReply } from '@/lib/session-stats/http';
@@ -16,7 +17,8 @@ export async function GET(request: NextRequest, {params}: {params: {id: string}}
     const after = query.getAll('after');
     if ([...query.keys()].some(key => key !== 'after') || after.length > 1 ||
         (after.length === 1 && !statsKey.safeParse(after[0]).success)) return statsError('INVALID_CURSOR', 400);
-    return statsReply(await readSessionStats(auth.actor, params.id, after[0]));
+    const cookie = auth.actor.kind === 'user' ? request.cookies.get(SESSION_COOKIE)?.value : undefined;
+    return statsReply(await readSessionStats(auth.actor, params.id, after[0], cookie ? sha256Hex(cookie) : undefined));
   } catch (error) {
     return statsFailure(error);
   }

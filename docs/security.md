@@ -18,6 +18,15 @@ use existing session visibility checks and private, non-cacheable responses.
 Stopping uploads leaves previous measurements in place. Removing a recorded
 message deletes its associated measurements.
 
+Approval waits are an owner-only projection of existing board history.
+Both Stats and Approvals must be enabled. Each read checks the live browser
+cookie, required group, session and task ownership, board visibility,
+original session binding, enrolled device credential and upload grant.
+Revoked devices, replaced grants, linked readers, other administrators
+and break-glass sessions cannot see these spans. Only the start and end
+times leave the projection for each session. No decision identifiers,
+questions, responses or waiter details are copied to measurements.
+
 ## Human Sign-in
 
 - People sign in with Casdoor OIDC (authorization code + state + nonce + PKCE
