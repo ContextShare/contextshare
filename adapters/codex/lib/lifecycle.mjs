@@ -159,7 +159,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
         state.status='closed';state.context=null;delete state.lastError;await atomic(file,JSON.stringify(state));return state;
       }
       if(state.status==='closing' && !current.transcript_path)throw Error('FINAL_SYNC_NOT_CONFIRMED');
-      const snapshot=current.transcript_path ? await readRollout(cfg,current) : undefined;
+      const snapshot=current.transcript_path ? await readRollout(cfg,current,{lease:state}) : undefined;
       const {marker,parent,...meta}=await metadata(cfg,current,snapshot);
       if(parent)state.parentNativeId=parent;
       const submitted=resumeMarker(hook.prompt);

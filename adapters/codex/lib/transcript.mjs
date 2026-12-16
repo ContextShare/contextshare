@@ -101,16 +101,18 @@ export function parseRollout(text, id, { stats = false } = {}) {
   return reader.finish();
 }
 
-export async function readRollout(cfg, hook, { stats = false } = {}) {
+export async function readRollout(cfg, hook, { stats = false, lease } = {}) {
   const file = await source(cfg, hook);
   const id = hook.session_id;
+  const scope = lease && await statsScope(cfg, id, lease).catch(() => undefined);
+  stats ||= !!scope;
   let reader = parser(id, stats);
   const proof = await scan(file, reader.add);
   if (reader.replay) {
     reader = parser(id, stats, reader.replay);
     if ((await scan(file, reader.add)).fingerprint !== proof.fingerprint) throw Error('SOURCE_CHANGED');
   }
-  return { ...proof, ...reader.finish(), id, file };
+  return { ...proof, ...reader.finish(), id, file, statsRevision: scope?.revision };
 }
 export function parseTranscript(text, id) {
   return parseRollout(text, id).messages;
@@ -246,12 +248,16 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '')) throw Error('INVALID_SESSION_ID');
   return locked(join(cfg.stateDir, `${id}.lock`), async () => {
     try {
-      const snapshot = prepared ?? await readRollout(cfg, hook);
-      if (snapshot.id !== id || snapshot.file !== await source(cfg, hook)) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
-      const { messages, fingerprint } = snapshot;
       const receiptFile = receiptPath(cfg, id);
       const old = await json(receiptFile, null);
-      const recent = old?.fingerprint === fingerprint && recentProof(cfg, lease, old);
+      const reusable = recentProof(cfg, lease, old);
+      if (!prepared && reusable && (!lease || old.run_id === lease.runId) && await matchesSource(cfg, hook, old)) {
+        return retryStats(cfg, hook, lease, old, request).catch(() => old);
+      }
+      const snapshot = prepared ?? await readRollout(cfg, hook, { lease });
+      if (snapshot.id !== id || snapshot.file !== await source(cfg, hook)) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
+      const { messages, fingerprint } = snapshot;
+      const recent = reusable && old.fingerprint === fingerprint;
       if (recent && (!lease || old.run_id === lease.runId)) {
         if (prepared && !await matchesSource(cfg, hook, old)) throw Error('SOURCE_CHANGED');
         return retryStats(cfg, hook, lease, old, request).catch(() => old);
@@ -283,8 +289,9 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
       await atomic(receiptFile, JSON.stringify(receipt));
       await diagnostic(cfg, 'SYNC_CONFIRMED', id);
       if (scope) {
-        await reportStats(cfg, id, statsLease, receipt, () => collectStats(cfg, hook, receipt), request,
-          Date.now() + statsBudgetMs);
+        await reportStats(cfg, id, statsLease, receipt,
+          () => snapshot.statsRevision === scope.revision ? snapshot : collectStats(cfg, hook, receipt),
+          request, Date.now() + statsBudgetMs);
       }
       return receipt;
     } catch (e) { await diagnostic(cfg, 'SYNC_FAILED', id); throw e; }

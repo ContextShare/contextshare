@@ -338,8 +338,11 @@ test('only an opted-in, verified, v1 active writer sends events, with no extra t
   server.verified = true;
   await syncTranscript(cfg, hook, request);
   assert.equal(batches.length, 0);
+  // A proof for the wrong session must fail before saving a receipt.
+  await assert.rejects(syncTranscript(cfg, hook, request, { ...lease, remoteId: 'ses_wrong' }),
+    /REMOTE_TRANSCRIPT_MISMATCH/);
   for (const change of [{ status: 'blocked' }, { expiresAt: new Date(0).toISOString() },
-    { remoteId: 'ses_wrong' }, { instanceId: 'pin_wrong' }, { runId: '' }]) {
+    { instanceId: 'pin_wrong' }, { runId: '' }]) {
     await syncTranscript(cfg, hook, request, { ...lease, ...change });
   }
   assert.equal(batches.length, 0);
