@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { componentAvailable } from '../component-settings';
 import { db } from '../db';
+import { LEASE_MS } from '../presence';
 import { visibleSessionsFilter } from '../session-access';
 import { LifecycleError } from '../session-writer-lock';
 import type { ForestReference, ForestTask, StatsForest } from '../stats-forest';
@@ -55,6 +56,43 @@ function referencesFor(rows: TaskRow[], links: Link[]): ForestReference[] {
   return references;
 }
 
+// Count measured rounds across direct recordings. Prefer fresh work anywhere
+// on the task, then the most recent session even if it has no measurements.
+// Aggregate reporters and rounds separately so a second reporter never
+// multiplies counts. Each lateral scan uses the session prefix of its key.
+const taskSignals = sql`
+  SELECT DISTINCT ON (e.task_id) e.task_id,
+    sum(r.measured) OVER (PARTITION BY e.task_id)::float8 AS round_count,
+    CASE WHEN p.working THEN 'working'
+      WHEN r.state='complete' THEN 'turn_complete'
+      WHEN r.state='cancelled' THEN 'interrupted'
+      WHEN r.state='failed' THEN 'failed'
+      WHEN NOT p.fresh THEN 'stale'
+      ELSE 'unmeasured' END AS health
+  FROM eligible e JOIN owned t ON t.id=e.task_id
+  CROSS JOIN LATERAL (
+    SELECT max(seen_at) AS seen_at, bool_or(fresh) AS fresh, bool_or(fresh AND activity='working') AS working
+    FROM (SELECT seen_at, activity,
+      seen_at>statement_timestamp()-${LEASE_MS}::int*interval '1 millisecond' AS fresh
+      FROM session_presence WHERE session_id=e.id AND state<>'closed') reports
+  ) p
+  CROSS JOIN LATERAL (
+    -- A newer unanchored or ambiguous round must not revive an old result.
+    SELECT nullif(count(*) FILTER (WHERE anchored),0) AS measured,
+      CASE WHEN count(*) FILTER (WHERE sequence=newest)=1
+        THEN max(state) FILTER (WHERE sequence=newest AND anchored) END AS state
+    FROM (
+      SELECT s.state, s.sequence, max(s.sequence) OVER () AS newest, m.id IS NOT NULL AS anchored
+      FROM session_stats s LEFT JOIN messages m ON m.id=s.message_id AND m.session_id=s.session_id
+        AND (m.external_message_id=s.message_key OR (m.external_message_id IS NULL AND EXISTS (
+          SELECT 1 FROM message_sync_keys k WHERE k.session_id=m.session_id
+            AND k.message_id=m.id AND k.external_id=s.message_key)))
+      WHERE s.session_id=e.id AND s.kind='round'
+    ) rounds
+  ) r
+  WHERE e.mode<>'locked'
+  ORDER BY e.task_id, (p.working IS TRUE) DESC, greatest(e.last_active,p.seen_at) DESC, e.id`;
+
 // Read only the current owner's task graph. Explicit session links describe
 // associations, not reads. Neither sibling access nor a shared project proves
 // that context was used. No transcript, event payload or link label is read.
@@ -71,7 +109,8 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
     if (!owner.enabled || !componentAvailable('contextstats')) return {disabled: true as const};
 
     const eligible = sql`
-      SELECT sessions.id, sessions.task_id, sessions.project_id FROM sessions
+      SELECT sessions.id, sessions.task_id, sessions.project_id, sessions.mode,
+        greatest(sessions.created_at,sessions.last_message_at) AS last_active FROM sessions
       WHERE sessions.owner_user_id=${actor.userId} AND NOT sessions.archived AND sessions.class<>'group'
         AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
     const rows = await tx.execute<TaskRow>(sql`
@@ -79,7 +118,7 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         SELECT id, parent_id, title, completed, position, updated_at,
           coalesce(description ~ '[^[:space:]]',false) AS described
         FROM tasks WHERE owner_user_id=${actor.userId}
-      ), tags AS (
+      ), signals AS (${taskSignals}), tags AS (
         SELECT tp.task_id, tp.project_id FROM task_projects tp JOIN owned t ON t.id=tp.task_id
         UNION SELECT task_id, project_id FROM eligible WHERE task_id IS NOT NULL AND project_id IS NOT NULL
       ), names AS (
@@ -104,11 +143,13 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
       )
       SELECT t.id, t.title, parent.id AS parent_id, t.completed, t.updated_at,
         t.parent_id IS NOT NULL AND parent.id IS NULL AS cut,
-        coalesce(s.n,0) AS session_count, coalesce(n.projects,'[]'::jsonb) AS projects,
+        coalesce(s.n,0) AS session_count, g.round_count, coalesce(g.health,'unmeasured') AS health,
+        coalesce(n.projects,'[]'::jsonb) AS projects,
         p.task_id IS NOT NULL AS policy, coalesce(a.account,false) AS account, coalesce(a.homes,'[]'::jsonb) AS homes,
         b.publication, b.present IS NULL AND t.described AS description_available
       FROM owned t LEFT JOIN owned parent ON parent.id=t.parent_id
       LEFT JOIN (SELECT task_id,count(*)::integer AS n FROM eligible GROUP BY task_id) s ON s.task_id=t.id
+      LEFT JOIN signals g ON g.task_id=t.id
       LEFT JOIN names n ON n.task_id=t.id
       LEFT JOIN task_context_policies p ON p.task_id=t.id
       LEFT JOIN permissions a ON a.task_id=t.id
@@ -132,8 +173,8 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         WHERE a.task_id<>b.task_id
       ORDER BY 1,2,3`);
 
-    const tasks = rows.map(({id, title, parent_id, completed, session_count, projects, updated_at}) => ({
-      id, title, parent_id, completed, session_count, projects, updated_at: new Date(updated_at).toISOString(),
+    const tasks = rows.map(({id, title, parent_id, completed, session_count, round_count, health, projects, updated_at}) => ({
+      id, title, parent_id, completed, session_count, round_count, health, projects, updated_at: new Date(updated_at).toISOString(),
     }));
     return {tasks, references: referencesFor(rows, links)};
   }, {isolationLevel: 'repeatable read', accessMode: 'read only'});

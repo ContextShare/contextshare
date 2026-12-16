@@ -1,9 +1,15 @@
+// A signal from directly attached sessions at the time of the forest read.
+// Task completion and the owner's verified review remain independent.
+export type ForestHealth = 'working' | 'turn_complete' | 'interrupted' | 'failed' | 'stale' | 'unmeasured';
+
 export type ForestTask = {
   id: string;
   title: string;
   parent_id: string | null;
   completed: boolean;
   session_count: number;
+  round_count: number | null;
+  health: ForestHealth;
   projects: Array<{id: string; name: string}>;
   updated_at: string;
 };

@@ -127,6 +127,15 @@ completed tasks across all dates. Each task has `id`, `title`, visible
 `parent_id` or null, `completed`, `updated_at`, visible `projects` and a
 direct `session_count`. Only the owner’s active personal sessions count.
 
+Each task also includes `round_count` and `health`. PCP counts round
+records with valid message anchors in the task’s own unlocked, visible
+sessions. Missing counts are null. A fresh working report takes priority.
+Otherwise the latest such session supplies its most recent unambiguous
+anchored round outcome, then an expired open presence report if available.
+Values are `working`, `turn_complete`, `interrupted`, `failed`, `stale` or
+`unmeasured`. Completion, review and assignment remain independent.
+The response excludes message IDs, event payloads and presence identities.
+
 References have `from`, `to`, `type` and optional revision (null when
 unavailable). An `inherited_brief` points from an eligible ancestor to a
 descendant. A numeric revision identifies a publication. A null revision
