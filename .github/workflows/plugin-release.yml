@@ -17,7 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test adapters/codex/lifecycle.test.mjs
+      - name: Verify lifecycle, activity and watcher upgrades on Windows
+        run: node --test adapters/codex/lifecycle.test.mjs adapters/codex/windows-presence.test.mjs adapters/codex/watch-target.test.mjs
       - run: node scripts/plugins/package-codex.mjs
       - run: node "dist/plugins/${{ github.ref_name }}/install.mjs" --verify-only
   release:
