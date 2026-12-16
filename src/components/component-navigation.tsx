@@ -21,9 +21,9 @@ const components: readonly ComponentEntry[] = [
   { id: 'contextsearch', label: 'Search', icon: Search, href: '/search',
     description: 'Explore the OpenSearch index and find sessions' },
   { id: 'contextartifacts', label: 'Artifacts', icon: FolderOpen, href: '/artifacts',
-    description: 'Browse session files and storage mappings' },
+    description: 'Edit task notes and browse session attachments' },
   { id: 'contextrules', label: 'Conditional Rules', icon: ListFilter, href: '/rules',
-    description: 'Inspect the inherited prompt for each task' },
+    description: 'Manage project rules and inspect task prompts' },
 ];
 
 function isCurrent(entry: ComponentEntry, pathname: string) {

@@ -6,8 +6,8 @@ import { refreshComponentSettings, setComponentEnabled, useComponentSettingsStat
 
 const labels: Record<ComponentId, [string, string]> = {
   contextapproval: ['Approvals', 'Review questions and send decisions to waiting agents. Turning this off returns unanswered questions to the agent for local review.'],
-  contextartifacts: ['Artifacts', 'Browse session attachments and see how storage is mapped.'],
-  contextrules: ['Conditional Rules', 'Browse the task tree, read inherited instructions and preview rule matches.'],
+  contextartifacts: ['Artifacts', 'Edit private task files, browse attachments and see storage mappings.'],
+  contextrules: ['Conditional Rules', 'Manage project and task instructions and preview rules by file path.'],
   contextsearch: ['Search', 'Add OpenSearch results to page find and inspect indexing status.'],
   contextstats: ['Stats', 'Browse the task forest and compare sessions, action times and token trends by project.'],
 };

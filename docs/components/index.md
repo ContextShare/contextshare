@@ -35,7 +35,7 @@ review prior decisions and follow **Latest message** to the linked session.
 **Stats** opens the task forest and personal analytics. For a timeline open a session and choose
 **Session stats** at the bottom. **Search** opens a scoped OpenSearch dashboard and full search workspace.
 **Artifacts** opens the file explorer and storage map. **Conditional Rules**
-shows the task tree and inherited prompt beside an independent sample preview.
+shows project instructions, path matches and the inherited prompt for each task.
 
 All five appear in the same dropdown even when disabled. Use **Settings →
 Components** to change your account defaults. A component disabled by the
@@ -53,9 +53,9 @@ access checks.
 | --- | --- | --- |
 | [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
 | [Stats](stats.md) | `contextstats` | Stateless comparisons of session times, waits and token use, a grouped timeline and a task forest model. PCP core owns the records. |
-| [Conditional Rules](rules.md) | `contextrules` | Inspect authorized instructions from root to task and preview example rules without changing a repository. |
+| [Conditional Rules](rules.md) | `contextrules` | Review project and task rules, preview path matches and publish additions. |
 | [Search](../scoped-search.md) | `contextsearch` | Find text on a page, check index coverage and search authorized sessions, tasks and projects. |
-| [Artifacts](artifacts.md) | `contextartifacts` | Browse session folders, inspect storage mappings and download media. Core retains references, hashes and access checks. |
+| [Artifacts](artifacts.md) | `contextartifacts` | Edit private task notes, browse attachments and inspect storage mappings. Core retains references, hashes and access checks. |
 
 See [session health](../session-health.md) for the evidence behind activity,
 completion, interruption and recording freshness.
