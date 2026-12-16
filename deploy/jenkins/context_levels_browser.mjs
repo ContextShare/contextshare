@@ -113,6 +113,7 @@ function cli(args,denied=false) {
 async function verify() {
   const {refreshContext,hookContext} = await import(pathToFileURL(resolve('adapters/codex/lib/context.mjs')));
   const headers = [];
+  const replies = [];
   let grants=0;
   async function request(url,options) {
     if(url===api('plugin/context-grants')) grants++;
@@ -120,6 +121,10 @@ async function verify() {
     if (url===api('agent/context')) {
       const h = new Headers(options.headers);
       headers.push(['x-pcp-context-level','x-pcp-l1-revision','x-pcp-rules-revision'].map(key=>h.get(key)));
+      const response=await fetch(url,options);
+      const length=(await response.clone().arrayBuffer()).byteLength;
+      replies.push({prefer:h.get('prefer'),status:response.status,length});
+      return response;
     }
     return fetch(url,options);
   }
@@ -158,15 +163,18 @@ async function verify() {
   assert.equal(next.rules,undefined);
   for (const key of ['briefs','history','siblings','sources']) assert.deepEqual(next[key],[]);
   assert.equal(hookContext('UserPromptSubmit',native,next),undefined);
-  console.log('Measured synthetic L1 responses in UTF-8 bytes. First '+bytes(first)+', unchanged '+bytes(next)+
-    ', avoided '+(bytes(first)-bytes(next))+'. No repeated prompt injection.');
+  assert.deepEqual(replies,[{prefer:null,status:200,length:bytes(first)},
+    {prefer:'return=minimal',status:204,length:0}]);
+  console.log('Measured synthetic L1 response bodies in UTF-8 bytes. First '+replies[0].length+
+    ', unchanged '+replies[1].length+', avoided '+(replies[0].length-replies[1].length)+
+    '. Verified bound 204 receipt. No repeated prompt injection. Headers excluded.');
   const checked = await usage();
   const withRules = {...next,rules:first.rules,rules_unchanged:false};
   assert.equal(checked.requests,2);
   assert.equal(checked.content_reads,0);
-  assert.equal(checked.bytes,bytes(first)+bytes(next));
+  assert.equal(checked.bytes,bytes(first));
   assert.deepEqual(checked.l1,{requests:2,bytes:checked.bytes,history:1,last_history_at,rules_only:0,unchanged:1,
-    full_bytes:2*bytes(first),history_saved_bytes:bytes(first)-bytes(withRules),
+    full_bytes:2*bytes(first),history_saved_bytes:bytes(first)-bytes(withRules)+bytes(next),
     rules_saved_bytes:bytes(withRules)-bytes(next)});
 
   phase = 'explicit L1 lookup and compact L2 and L3 discovery';
@@ -272,6 +280,7 @@ async function verify() {
   const stillCurrent=await refreshContext(cfg,native,request);
   assert.equal(stillCurrent.unchanged,true);
   assert.equal(stillCurrent.rules_unchanged,true);
+  assert.deepEqual(replies.at(-1),{prefer:'return=minimal',status:204,length:0});
   assert.equal(hookContext('UserPromptSubmit',native,stillCurrent),undefined);
   assert.equal(grants,1);
   const part=cli([standalone,'--snapshot',projectPage.snapshot,'--ordinal',String(preview.ordinal),'--offset','32768']);

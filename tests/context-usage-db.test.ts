@@ -145,6 +145,77 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     expect(await read('?session_id=gate')).toMatchObject({days:30,requests:2,bytes:4,status:'measured'});
   });
 
+  it('measures empty L1 checks separately from missing data and preserves the JSON Rules savings', async () => {
+    const sessionId = 'receipt';
+    const path = '?session_id='+sessionId+'&warning_page=1';
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('receipt','Receipt','eligible','owner')`;
+    expect(await read(path)).toMatchObject({status:'unmeasured',requests:0,bytes:0,l1:null});
+    const response = {unchanged:true,rules_unchanged:true,history:[],revision:'private-receipt'};
+    const withRules = {...response,rules_unchanged:false,rules:'私有 rules'};
+    const full = {...withRules,unchanged:false,history:['Private history 📎']};
+    const l1 = {full,withRules,result:'unchanged',noContent:true} as const;
+    const check = {ownerId:'owner',taskId:'eligible',sessionId,kind:'L1',level:'L1',response,references:[],l1} as const;
+    const rules = bytes(withRules)-bytes(response);
+    const history = bytes(full)-bytes(withRules);
+    await usage.recordContextUsage(check);
+    const [row] = await sql`SELECT details_json AS d FROM events WHERE session_id=${sessionId} AND action='context.usage'`;
+    expect(row.d).toMatchObject({bytes:0,l1:{result:'unchanged',no_content:true,full_bytes:bytes(full),
+      rules_saved_bytes:rules,history_saved_bytes:history+bytes(response)}});
+    expect(JSON.stringify(row.d)).not.toMatch(/private|私有|📎/i);
+    const empty = await read(path);
+    expect(empty).toMatchObject({
+      status:'measured',requests:1,bytes:0,legacy_requests:0,home_sessions:1,content_reads:0,
+      warning_sessions:0,warning_page:{page:1,items:[]},reasons:[],
+      l1:{requests:1,bytes:0,history:0,last_history_at:null,rules_only:0,unchanged:1,
+        full_bytes:bytes(full),history_saved_bytes:history+bytes(response),rules_saved_bytes:rules},
+      by_kind:[{kind:'L1',requests:1,bytes:0}],by_level:[{level:'L1',requests:1,bytes:0}],
+    });
+    await usage.recordContextUsage({...check,l1:{...l1,noContent:false}});
+    const mixed = await read(path);
+    expect(mixed).toMatchObject({status:'measured',requests:2,bytes:bytes(response),
+      l1:{requests:2,bytes:bytes(response),unchanged:2,full_bytes:2*bytes(full),
+        rules_saved_bytes:2*rules,history_saved_bytes:2*history+bytes(response)}});
+    expect(mixed.l1.bytes+mixed.l1.rules_saved_bytes+mixed.l1.history_saved_bytes).toBe(mixed.l1.full_bytes);
+  });
+
+  it('ignores empty-body hints on other operations, changed L1 responses and referenced checks', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('regular','Regular','eligible','owner')`;
+    const response = {unchanged:true};
+    const l1 = {full:response,withRules:response,result:'unchanged',noContent:true} as const;
+    const check = {ownerId:'owner',taskId:'eligible',sessionId:'regular',kind:'L1',level:'L1',response,references:[],l1} as const;
+    await usage.recordContextUsage({...check,kind:'list'});
+    await usage.recordContextUsage({...check,l1:{...l1,result:'history'}});
+    await usage.recordContextUsage({...check,l1:{...l1,result:'rules_only'}});
+    await usage.recordContextUsage({...check,references:[{taskId:'eligible',value:response}]});
+    expect(await read('?session_id=regular')).toMatchObject({requests:4,bytes:4*bytes(response),
+      l1:{requests:3,history:1,rules_only:1,unchanged:1,history_saved_bytes:0,rules_saved_bytes:0}});
+    await usage.recordContextUsage(check);
+    expect(await read('?session_id=regular')).toMatchObject({requests:5,bytes:4*bytes(response),
+      l1:{requests:4,unchanged:2,history_saved_bytes:bytes(response),rules_saved_bytes:0}});
+  });
+
+  it('rejects malformed or unmarked zero-byte rows even when other counters balance', async () => {
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES ('malformed','Malformed','eligible','owner')`;
+    const receipt = {result:'unchanged',full_bytes:180,history_saved_bytes:120,rules_saved_bytes:60};
+    const l1 = {...receipt,no_content:true};
+    const base = {v:2,kind:'L1',level:'L1',task_id:'eligible',bytes:0,other_task_bytes:0,other_session_bytes:0,
+      content_bytes:0,external_content_bytes:0,other_tasks:[],other_sessions:[],read_tasks:[],read_sessions:[]};
+    const invalid = [
+      base, {...base,l1:receipt}, {...base,l1,v:1}, {...base,l1,kind:'list'}, {...base,l1,level:'L2'},
+      {...base,l1:{...l1,no_content:false}}, {...base,l1:{...l1,no_content:'true'}},
+      {...base,l1:{...l1,result:'rules_only'}}, {...base,l1:{...l1,result:'history'}},
+      {...base,l1:{...l1,full_bytes:181}}, {...base,l1:{...l1,full_bytes:60,history_saved_bytes:0}},
+      {...base,bytes:1,l1:{...l1,full_bytes:181}}, {...base,l1,other_task_bytes:1},
+      ...['other_tasks','other_sessions','read_tasks','read_sessions'].map(key=>({...base,l1,[key]:['ref']})),
+    ];
+    await sql`INSERT INTO events(id,session_id,actor,action,details_json)
+      SELECT gen_random_uuid()::text,'malformed','user:owner','context.usage',d
+      FROM jsonb_array_elements(${JSON.stringify(invalid)}::text::jsonb) AS invalid_event(d)`;
+    expect(await read('?session_id=malformed')).toMatchObject({
+      status:'unmeasured',requests:0,bytes:0,l1:null,home_sessions:0,by_kind:[],by_level:[],
+    });
+  });
+
   it('measures UTF-8 JSON and disjoint references once without logging response text or source identifiers', async () => {
     const home = {ownerId:'owner',taskId:'data',sessionId:'one'};
     const same = {text:'Private 📎'}, sibling = {text:'å'}, remote = {text:'源'}, task = {title:'Hidden'};

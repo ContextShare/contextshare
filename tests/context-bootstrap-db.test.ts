@@ -177,6 +177,45 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(await measurements()).toHaveLength(2);
   });
 
+  it('returns a body-free receipt only for an authorized, unchanged L1 refresh with both validators', async () => {
+    const token = await grant();
+    const prefer = {Prefer:'return=minimal'};
+    const first = await read(token,selected,prefer);
+    const headers = {...prefer,...receipts(first)};
+    const expected = hash(JSON.stringify([first.home_session_id,first.task_id,first.revision,first.rules_revision]));
+    for (const query of [selected,selected+'&offset=0']) {
+      const response = await api.GET(new NextRequest(contextUrl+query,{
+        headers:{authorization:'Bearer '+token,...headers},
+      }));
+      expect(response.status).toBe(204);
+      expect(await response.text()).toBe('');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('preference-applied')).toBe('return=minimal');
+      expect(response.headers.get('x-pcp-l1-receipt')).toBe(expected);
+    }
+    expect(await read(token,selected,receipts(first))).toMatchObject({unchanged:true,rules_unchanged:true});
+    expect(await read(token,selected,{...headers,'x-pcp-l1-revision':hash('old task')}))
+      .toMatchObject({unchanged:false,rules_unchanged:true,briefs:[{task_id:'leaf'}]});
+    expect(await read(token,selected,{...headers,'x-pcp-rules-revision':hash('old rules')}))
+      .toMatchObject({unchanged:true,rules_unchanged:false});
+    const page = selected+'&offset=1';
+    const later = await read(token,page);
+    expect(await read(token,page,{...prefer,...receipts(later)}))
+      .toMatchObject({unchanged:false,sessions_only:true,sources:later.sources});
+    await sql`UPDATE plugin_instances SET revoked=true WHERE id='reader'`;
+    await read(token,selected,headers,401);
+  });
+
+  it.each([['before','leaf'],['s-branch','branch']])('retains JSON for a minimal refresh with continuation %s', async (source,parent) => {
+    await sql`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+      VALUES ('s-leaf',${source},${parent},'owner','win32')`;
+    const token = await grant();
+    const first = await read(token);
+    const repeat = await read(token,selected,{Prefer:'return=minimal',...receipts(first)});
+    expect(repeat).toMatchObject({unchanged:true,rules_unchanged:true,
+      continuation:{source_id:source,parent_id:parent,revision:first.continuation.revision}});
+  });
+
   it('limits historical edits and session previews before pagination and excludes sessions under other tasks', async () => {
     await sql`INSERT INTO sessions(id,task_id,owner_user_id,title,context_summary)
       SELECT 'early-'||n,'leaf','owner',repeat('A',200),repeat('B',320) FROM generate_series(1,12) n`;

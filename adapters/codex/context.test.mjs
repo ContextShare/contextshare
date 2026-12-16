@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -231,6 +231,37 @@ test('one bound L1 grant survives prompt writer markers, Rule changes and a live
   assert.deepEqual(headers.at(-1),[undefined,undefined]);
   const route=history.split('?')[0];
   assert.deepEqual(f.calls,[mint,root,route,root,route,root,root,root,root,root]);
+});
+
+test('a minimal L1 reply must match the exact home session, task and both validators',async t=>{
+  for (const change of ['valid','task','session','history','rules','preference','unsolicited']) {
+    const f=await fixture(t);
+    delete f.state.resume;
+    await write(f.file,f.state);
+    f.grant.binding={home_session_id:f.state.remoteId,task_id:f.state.taskId};
+    const current=levelResponse(f), requests=[];
+    delete current.continuation;
+    f.intercept=(path,{headers})=>{
+      if (path!==root) return;
+      requests.push(headers.prefer);
+      if (requests.length!==(change==='unsolicited'?1:2)) return Response.json(current);
+      const values=[current.home_session_id,current.task_id,current.revision,current.rules_revision];
+      const index=['session','task','history','rules'].indexOf(change);
+      if (index!==-1) values[index]='changed';
+      const receipt=createHash('sha256').update(JSON.stringify(values)).digest('hex');
+      return new Response(null,{status:204,headers:{'x-pcp-l1-receipt':receipt,
+        'preference-applied':change==='preference'?'':'return=minimal'}});
+    };
+    if(change!=='unsolicited') await f.hook();
+    const result=await f.hook();
+    if(change==='valid') assert.equal(result,undefined);
+    else {
+      withheld(result);
+      assert.equal((await f.local()).context,null);
+      assert.match((await f.hook()).hookSpecificOutput.additionalContext,/Only the current task/);
+    }
+    assert.deepEqual(requests,[undefined,...(change==='unsolicited'?[]:['return=minimal']),...(change==='valid'?[]:[undefined])]);
+  }
 });
 
 test('automatic reuse requires a verified grant, live writer, matching identity and both receipts',async t=>{

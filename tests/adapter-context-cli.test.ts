@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -14,14 +14,20 @@ const base = '/api/v1/agent/context';
 const adapters = {claude:randomUUID(),opencode:'ses_fixture1'};
 type Adapter = keyof typeof adapters;
 const revision = 'a'.repeat(64), rules = 'b'.repeat(64);
+const minimal = 'return=minimal';
+const receiptHeaders = (l1=revision, rulesRevision=rules, task='home') => ({
+  'Preference-Applied':minimal,
+  'X-PCP-L1-Receipt':createHash('sha256').update(JSON.stringify(['home_session',task,l1,rulesRevision])).digest('hex'),
+});
 const token = (n:number) => 'pcpc_'+String(n).padStart(64,'0');
 const expires = () => new Date(Date.now()+600_000).toISOString();
 
 describe('shared context CLI for Claude Code and OpenCode', () => {
   let server:Server, dir:string, grants:number;
   let conditional:boolean;
-  let binding:{home_session_id:string;task_id:string}|undefined, currentRevision:string, currentRules:string;
-  const reads:Array<{url:string; token?:string; l1?:string; rules?:string}> = [];
+  let binding:{home_session_id:string;task_id:string;continuation?:{source_id:string;parent_id:string;revision:string;state:string}}|undefined;
+  let currentRevision:string, currentRules:string, nextMinimal:Record<string,string>|undefined;
+  const reads:Array<{url:string; token?:string; l1?:string; rules?:string; prefer?:string}> = [];
   const errors:string[] = [];
   const stateFile = (adapter:Adapter) => join(dir,adapter,adapters[adapter]+'.json');
   const state = async (adapter:Adapter) => JSON.parse(await readFile(stateFile(adapter),'utf8'));
@@ -31,6 +37,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     reads.length=errors.length=grants=0;
     conditional=false;
     binding=undefined;
+    nextMinimal=undefined;
     currentRevision=revision;
     currentRules=rules;
     server=createServer((req,res)=>{
@@ -44,12 +51,18 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       if (!url.startsWith(base)) return send({},404);
       const l1=req.headers['x-pcp-l1-revision'] as string | undefined;
       const prior=req.headers['x-pcp-rules-revision'] as string | undefined;
-      reads.push({url,token:req.headers.authorization,l1,rules:prior});
+      reads.push({url,token:req.headers.authorization,l1,rules:prior,prefer:req.headers.prefer as string|undefined});
       const code=errors.shift();
       if (code) return send({code},code==='CONTEXT_SNAPSHOT_CHANGED' ? 409 : code==='INVALID_CONTEXT_SNAPSHOT' ? 400
         : code==='CONTEXT_TOKEN_REJECTED' || code==='AUTH_REQUIRED' ? 401 : 403);
       if (req.headers['x-pcp-context-level']==='L1' || url.startsWith(base+'?level=L1')) {
-        return send({level:'L1',task_id:'home',home_session_id:'home_session',
+        // Force a single response even for a client that did not negotiate it.
+        if (nextMinimal) {
+          const headers=nextMinimal;
+          nextMinimal=undefined;
+          return res.writeHead(204,headers).end();
+        }
+        return send({level:'L1',task_id:'home',home_session_id:'home_session',continuation:binding?.continuation,
           revision:currentRevision,rules_revision:currentRules,unchanged:l1===currentRevision,rules_unchanged:prior===currentRules,
           briefs:l1===currentRevision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
           rules:prior===currentRules ? undefined : conditional && !url.includes('&path=')
@@ -88,8 +101,8 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
   function cli(adapter:Adapter,...args:string[]) {
     return node(['adapters/core/task-context-cli.mjs',adapter,adapters[adapter],...args]);
   }
-  function hook(adapter:Adapter) {
-    const input=JSON.stringify({adapter,id:adapters[adapter]});
+  function hook(adapter:Adapter,reset=false) {
+    const input=JSON.stringify({adapter,id:adapters[adapter],reset});
     return node(['--input-type=module','--eval',
       "import {taskContext} from './adapters/core/task-context.mjs'; console.log(await taskContext("+input+") ?? '')"]);
   }
@@ -102,6 +115,68 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(result.hookEventName).toBe(event);
     return result.additionalContext;
   }
+
+  it.each(['claude','opencode'] as const)('accepts a verified minimal L1 response for %s and keeps 200 compatibility',async adapter=>{
+    binding={home_session_id:'home_session',task_id:'home'};
+    expect(await hook(adapter)).toContain('First task brief');
+    expect(reads.at(-1)).toMatchObject({prefer:undefined,l1:undefined,rules:undefined});
+    nextMinimal=receiptHeaders();
+    expect(await hook(adapter)).toBe('');
+    expect(reads.at(-1)).toMatchObject({prefer:minimal,l1:revision,rules});
+    expect((await state(adapter)).seen).toEqual({l1:revision,rules});
+    expect(JSON.parse(await cli(adapter,'level','L1')).briefs).toHaveLength(1);
+    expect(reads.at(-1)).toMatchObject({prefer:undefined,l1:undefined,rules:undefined});
+    // A compatible server can ignore Prefer and return JSON, changed or unchanged.
+    expect(await hook(adapter)).toBe('');
+    expect(reads.at(-1)?.prefer).toBe(minimal);
+    currentRules='c'.repeat(64);
+    const edit=await hook(adapter);
+    expect(edit).toContain('Published task rule');
+    expect(edit).not.toContain('First task brief');
+    nextMinimal=receiptHeaders(currentRevision,currentRules);
+    expect(await hook(adapter)).toBe('');
+    expect(reads.at(-1)).toMatchObject({prefer:minimal,l1:revision,rules:currentRules});
+    expect(reads).toHaveLength(6);
+    expect(grants).toBe(1);
+
+    const partial=await state(adapter);
+    delete partial.seen.rules;
+    await writeFile(stateFile(adapter),JSON.stringify(partial));
+    expect(await hook(adapter)).toContain('Published task rule');
+    expect(reads.at(-1)?.prefer).toBeUndefined();
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('rejects invalid or unsolicited 204s and restores full L1 on the next %s prompt',async adapter=>{
+    binding={home_session_id:'home_session',task_id:'home'};
+    await hook(adapter);
+    for (const failure of ['wrong task','missing receipt','missing preference','wrong preference','reset']) {
+      const before=reads.length;
+      nextMinimal=receiptHeaders(revision,rules,failure==='wrong task' ? 'other' : 'home');
+      if (failure==='missing receipt') delete nextMinimal['X-PCP-L1-Receipt'];
+      if (failure==='missing preference') delete nextMinimal['Preference-Applied'];
+      if (failure==='wrong preference') nextMinimal['Preference-Applied']='return=representation';
+      const reset=failure==='reset';
+      await expect(hook(adapter,reset)).rejects.toMatchObject({code:1,stdout:''});
+      expect(reads).toHaveLength(before+1);
+      expect(reads.at(-1)?.prefer).toBe(reset ? undefined : minimal);
+      expect((await state(adapter)).seen).toBeUndefined();
+      const restored=await hook(adapter);
+      expect(restored).toContain('First task brief');
+      expect(restored).toContain('Published task rule');
+      expect(reads.at(-1)).toMatchObject({prefer:undefined,l1:undefined,rules:undefined});
+    }
+  },20_000);
+
+  it.each(['claude','opencode'] as const)('withholds the minimal preference for legacy and continuation grants on %s',async adapter=>{
+    await hook(adapter);
+    expect(await hook(adapter)).toBe('');
+    expect(reads.at(-1)).toMatchObject({prefer:undefined,l1:revision,rules});
+    binding={home_session_id:'home_session',task_id:'home',
+      continuation:{source_id:'previous',parent_id:'home',revision:'source',state:'synced'}};
+    expect(await hook(adapter,true)).toContain('First task brief');
+    expect(await hook(adapter)).toBe('');
+    expect(reads.at(-1)).toMatchObject({prefer:undefined,l1:revision,rules});
+  },15_000);
 
   it.each(['claude','opencode'] as const)('keeps a live snapshot while revalidating a bound L1 on every %s prompt',async adapter=>{
     binding={home_session_id:'home_session',task_id:'home'};

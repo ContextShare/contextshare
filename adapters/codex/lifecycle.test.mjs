@@ -181,13 +181,56 @@ test('a reopened lifecycle retains the continuation preview receipt but never th
   await transcript();
   await runLifecycle(cfg,{...hook,task_title:'Check preview receipt'},request);
   const closed=await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
-  const seenRevision='a'.repeat(64),seenPreview='b'.repeat(64);
+  const seenRevision='a'.repeat(64),seenPreview=true;
   await writeFile(lifecycleFile(cfg,id),JSON.stringify({...closed,seenRevision,seenPreview,context:{token:'old'}}));
   const reopened=await runLifecycle(cfg,{...hook,task_title:'Check preview receipt'},request);
   assert.notEqual(reopened.runId,closed.runId);
   assert.equal(reopened.seenRevision,seenRevision);
   assert.equal(reopened.seenPreview,seenPreview);
   assert.equal(reopened.context,undefined);
+});
+test('reopening a bound thread respects a retired source through retries while keeping valid handoffs',async()=>{
+  for (const retired of [true,false]) {
+    const {cfg,hook,request,calls,transcript}=await fixture();
+    await transcript();
+    const marker='PCP-RESUME ses_old';
+    const before=await readFile(hook.transcript_path,'utf8');
+    await writeFile(hook.transcript_path,before.replace('Fix task names',marker));
+    const original=await runLifecycle(cfg,hook,request);
+    assert.equal(original.resume.source,'ses_old');
+    const closed=await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
+    if(retired) {
+      delete closed.resume;
+      await writeFile(lifecycleFile(cfg,id),JSON.stringify(closed));
+    }
+    calls.length=0;
+    await assert.rejects(runLifecycle(cfg,hook,async(url,opts)=>{
+      const reply=await request(url,opts);
+      if(url.endsWith('/lifecycle'))throw Error('REOPEN_NETWORK');
+      return reply;
+    }),/REOPEN_NETWORK/);
+    const reopened=await runLifecycle(cfg,hook,request);
+    const starts=calls.filter(c=>c.body.action==='start');
+    assert.equal(starts.length,2);
+    assert.ok(starts.every(c=>c.body.resume_from===(retired ? undefined : 'ses_old')));
+    assert.equal(reopened.remoteId,original.remoteId);
+    assert.equal(reopened.resume?.source,retired ? undefined : 'ses_old');
+    assert.equal(reopened.reopenId,undefined);
+    if(retired) await assert.rejects(runLifecycle(cfg,{...hook,prompt:marker},request),/FRESH_SESSION_REQUIRED/);
+  }
+});
+test('reopening a known session cannot upload a transcript to a different destination',async()=>{
+  const {cfg,hook,request,calls,transcript}=await fixture();
+  await transcript();
+  await runLifecycle(cfg,{...hook,task_title:'Reopen existing thread'},request);
+  await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
+  calls.length=0;
+  await assert.rejects(runLifecycle(cfg,hook,async(url,opts)=>{
+    const body=await (await request(url,opts)).json();
+    return Response.json({...body,session_id:'ses_different'});
+  }),/REMOTE_TRANSCRIPT_MISMATCH/);
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].url.endsWith('/lifecycle'));
 });
 test('a delayed title does not close an unknown writer; a rejected lease stops retries',async()=>{
   const {cfg,hook,request,calls,transcript}=await fixture();await transcript();
