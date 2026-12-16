@@ -113,7 +113,7 @@ async function aggregate(tx: LifecycleTx, actor: Personal, cookieHash: string, i
               AND k.message_id=m.id AND k.external_id=s.message_key)))
       UNION ALL
       SELECT session_id, 'decision', 'complete', 'decision', start_ms, end_ms, NULL, NULL, NULL, NULL, NULL
-      FROM jsonb_to_recordset(${JSON.stringify(decisions)}::jsonb)
+      FROM jsonb_to_recordset(${JSON.stringify(decisions)}::text::jsonb)
         AS d(session_id text, start_ms bigint, end_ms bigint)
     ), measured AS (
       SELECT *,
