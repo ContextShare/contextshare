@@ -132,6 +132,11 @@ STATE=$(probe_bind "$DATA_DIR") ||
   block "the database bind is missing, unreadable or contains unrecognized data"
 case "$STATE" in
   cluster\ *)
+    # A cold database can already contain task_assets. Starting the app
+    # with an empty directory would hide the previously stored objects.
+    if [[ $ASSET_MODE == initial && -z $RUNNING_DB ]]; then
+      block "offline cluster has no verified task-file bind. Verify the existing storage and database before bringing up the app"
+    fi
     read -r _ OWNER PG <<<"$STATE"
     [[ "$OWNER" == "70:70" ]] || echo "Storage warning: PCP.Jenkins/storage — $DATA_DIR is owned by $OWNER, expected 70:70 (postgres in postgres:16-alpine)" >&2
     echo "Storage verified: PCP.Jenkins/storage — PostgreSQL $PG cluster present in bind mount $DATA_DIR"

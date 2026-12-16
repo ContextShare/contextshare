@@ -342,3 +342,13 @@ and access to the Python package index for the separate documentation stage.
 Temporary containers, the private network and the test image tag are removed
 on exit. The CI interaction uses a test device. Complete a live second-device
 trial separately before claiming that a real coding thread resumed.
+
+### Recovering a stopped stack
+
+An existing PostgreSQL cluster with no running database or application
+cannot prove a first-time attachment of an empty task directory. The deploy
+guard stops before startup. Restore and verify the previously paired storage
+and database together. For a pre-050 upgrade, first bring the old verified
+stack back online. For a migrated cluster, check the stored asset hashes
+against the restored directory and verify the existing application bind
+before running a normal deployment.
