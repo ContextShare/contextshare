@@ -103,6 +103,7 @@ export function ActivityChart({lanes,domain,view,selection,current,onChoose,onRa
   const time=clamp(cursor,view[0],view[1]);
   const position=ratio(time,view)*100+'%';
   const origin=domain[0];
+  useEffect(()=>{anchor.current=null},[view[0],view[1]]);
   const edges=useMemo(()=>{
     const values=new Set<number>(view);
     for(const lane of lanes)for(const e of lane.events) {
@@ -200,6 +201,22 @@ export function ActivityChart({lanes,domain,view,selection,current,onChoose,onRa
     <div className={styles.axis}>
       <span>Action</span>
       <div className={styles.ruler} ref={ruler} data-track="">
+        <output aria-live="off" className={styles.cursor} style={{left:`clamp(0px, calc(${position} - 48px), 100% - 96px)`}}>
+          {draft?'Δ '+intervalLabel(draft[1]-draft[0]):intervalLabel(time-origin)}
+        </output>
+        <input type="range" aria-label="Time cursor" data-track="" min={view[0]} max={view[1]} step={1}
+          aria-valuetext={intervalLabel(time-origin)} value={time} disabled={!span}
+          title="Drag to select. Scroll to zoom. Hold Shift to extend with arrows or pan with the wheel. Hold Alt to avoid snapping."
+          onChange={event=>{if(!drag.current)setCursor(Number(event.target.value))}}
+          onKeyDown={e=>{
+            const moves:Record<string,number>={ArrowLeft:-1,ArrowRight:1,ArrowUp:1,ArrowDown:-1,PageUp:1000,PageDown:-1000};
+            if(!Object.hasOwn(moves,e.key)&&e.key!=='Home'&&e.key!=='End')return;
+            e.preventDefault();
+            if(e.shiftKey)anchor.current??=time;else anchor.current=null;
+            const at=e.key==='Home'?view[0]:e.key==='End'?view[1]:clamp(time+moves[e.key],view[0],view[1]);
+            setCursor(at);
+            onRange(anchor.current===null?null:asRange(anchor.current,at));
+          }}/>
         {ticks.map((t,i)=><span key={t} className={styles.tick}
           style={{...line(t),transform:i===0?'':i===ticks.length-1?'translateX(-100%)':'translateX(-50%)'}}>
           {intervalLabel(t-origin,span<10000)}</span>)}
@@ -210,22 +227,6 @@ export function ActivityChart({lanes,domain,view,selection,current,onChoose,onRa
     <div className={styles.overlay}>
       {active&&<div className={styles.brush} style={{...line(active[0]),width:(ratio(active[1],view)-ratio(active[0],view))*100+'%'}}/>}
       <i className={styles.needle} style={{left:position}} />
-      <output aria-live="off" className={styles.cursor} style={{left:`clamp(0px, calc(${position} - 48px), 100% - 96px)`}}>
-        {draft?'Δ '+intervalLabel(draft[1]-draft[0]):intervalLabel(time-origin)}
-      </output>
-      <input type="range" aria-label="Time cursor" data-track="" min={view[0]} max={view[1]} step={1}
-        aria-valuetext={intervalLabel(time-origin)} value={time} disabled={!span}
-        title="Drag to select. Scroll to zoom. Hold Shift to extend with arrows or pan with the wheel. Hold Alt to avoid snapping."
-        onChange={event=>{if(!drag.current)setCursor(Number(event.target.value))}}
-        onKeyDown={e=>{
-          const moves:Record<string,number>={ArrowLeft:-1,ArrowRight:1,ArrowUp:1,ArrowDown:-1,PageUp:1000,PageDown:-1000};
-          if(!Object.hasOwn(moves,e.key)&&e.key!=='Home'&&e.key!=='End')return;
-          e.preventDefault();
-          if(e.shiftKey)anchor.current??=time;else anchor.current=null;
-          const at=e.key==='Home'?view[0]:e.key==='End'?view[1]:clamp(time+moves[e.key],view[0],view[1]);
-          setCursor(at);
-          onRange(anchor.current===null?null:asRange(anchor.current,at));
-        }}/>
     </div>
   </div>;
 }

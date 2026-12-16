@@ -64,11 +64,11 @@
 .plot {padding:0 12px 8px 10px;min-width:0}
 .chart {--name:123px;--total:67px;position:relative;isolation:isolate;user-select:none;touch-action:pan-y}
 .axis,.lane {display:grid;grid-template-columns:var(--name) minmax(0,1fr) var(--total);align-items:stretch}
-.axis {position:sticky;top:0;z-index:3;background:var(--paper);height:53px;color:var(--muted);font-size:11px}
+.axis {position:sticky;top:0;z-index:5;background:var(--paper);height:53px;color:var(--muted);font-size:11px}
 .axis>span {align-self:end;padding-bottom:5px;font-weight:600}
 .axis>span:last-child {text-align:right}
 .ruler {position:relative;cursor:crosshair}
-.tick {white-space:nowrap;position:absolute;bottom:5px}
+.tick {white-space:nowrap;position:absolute;bottom:5px;pointer-events:none}
 .lane {border-top:1px solid var(--stroke)}
 .lane:has([aria-pressed=true]) {background:color-mix(in srgb,var(--lane) 9%,var(--paper))}
 .label,.sum {display:flex;align-items:center;line-height:1.22;font-size:12px}
@@ -95,9 +95,9 @@
 }
 .cluster {position:relative;min-width:21px;color:var(--paper);background:var(--muted);padding:2px 3px;line-height:1.2;border-radius:5px;font-size:10px;pointer-events:none}
 .overlay {pointer-events:none;position:absolute;inset:0 var(--total) 0 var(--name);z-index:4}
-.overlay input {pointer-events:auto;touch-action:none;position:absolute;top:0;left:0;width:100%;height:52px;opacity:0;cursor:crosshair;margin:0}
-.overlay:focus-within {outline:2px solid var(--accent);outline-offset:1px}
-.needle,.brush {position:absolute;top:28px;bottom:0;pointer-events:none}
+.ruler input {touch-action:none;position:absolute;top:0;left:0;width:100%;height:52px;opacity:0;cursor:crosshair;margin:0}
+.ruler:has(input:focus-visible) {outline:2px solid var(--accent);outline-offset:1px}
+.needle,.brush {position:absolute;top:53px;bottom:0;pointer-events:none}
 .needle {width:1px;background:var(--red)}
 .needle:before {content:"";position:absolute;top:0;left:-4px;border:4px solid transparent;border-top:5px solid var(--red)}
 .cursor {
@@ -146,6 +146,7 @@
   .inspector .mobileReturn {display:inline-flex}
   .workspace[data-inspecting=false] .inspector {display:none}
   .workspace[data-inspecting=true] .plot {display:none}
+  .zoom[data-detail=true] {display:none}
   .chart {--name:112px;--total:60px}
   .label {font-size:11px}
   .zoom button,.filters button,.filters select,.turnNumber,.search {min-height:36px}

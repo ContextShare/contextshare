@@ -99,7 +99,18 @@ export function SessionStats({ open, onOpenChange, busy, timeline, entries = emp
     if(group?.kind==='range'&&selection)return intervalEvents(visible,selection);
     return visible;
   },[visible,group,selection,unplaced]);
-  const selected=useMemo(()=>items.find(e=>e.key===key)??(group&&items.length===1?items[0]:null)??(!group?unplaced.find(e=>e.key===key):null)??null,[key,items,group,unplaced]);
+  const selected=useMemo(()=>{
+    const match=items.find(e=>e.key===key);
+    if(match)return match;
+    // A turn or gap is omitted from a range list when it contains actions.
+    // Clicking that bar still opens the exact item, with the range preserved.
+    if(key&&group?.kind==='range'&&selection) {
+      const context=visible.find(e=>e.key===key&&inRange(e,selection));
+      if(context)return context;
+    }
+    if(group&&items.length===1)return items[0];
+    return !group?unplaced.find(e=>e.key===key)??null:null;
+  },[key,items,group,unplaced,visible,selection]);
   const longest=useMemo(()=>{
     const measured=selection??view;
     let pick:TimedEvent|null=null, ms=-1;
@@ -252,7 +263,7 @@ export function SessionStats({ open, onOpenChange, busy, timeline, entries = emp
               Unmeasured · {unplaced.length}
             </button>}
           </div>
-          {view&&domain&&lanes.length>0&&<div className={styles.zoom}>
+          {view&&domain&&lanes.length>0&&<div className={styles.zoom} data-detail={inspecting&&!selection}>
             <span aria-live="polite">{selection
               ? <><strong>{duration(selection[1]-selection[0])}</strong> · {intervalLabel(selection[0]-domain[0])} – {intervalLabel(selection[1]-domain[0])}</>
               : !sameRange(view,domain)?intervalLabel(view[0]-domain[0])+' – '+intervalLabel(view[1]-domain[0]):'Drag to select · Scroll to zoom'}</span>
