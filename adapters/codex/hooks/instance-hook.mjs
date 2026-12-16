@@ -45,7 +45,7 @@ async function emitContext(config, payload, request, { disabled = false, session
   const { hook_event_name: event, session_id: id } = payload;
   let output;
   try {
-    output = hookContext(event, id, await refreshContext(config, id, request, { disabled, session }));
+    output = hookContext(event, id, await refreshContext(config, id, request, { disabled, session, reset: event==='SessionStart' }));
   } catch {
     // A local read or write error must still withhold inherited instructions.
     output = hookContext(event, id, { enabled: false, reason: 'invalid' });

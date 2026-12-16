@@ -5,6 +5,7 @@ import { atomic, call, json, load, origin } from './instance.mjs';
 import { busyRevision, lifecycleFile, withLifecycleLock } from './lifecycle.mjs';
 import { failureReason, loseContext, transientContext } from './context-state.mjs';
 import { join } from 'node:path';
+import { formatLevelOne } from './context-format.mjs';
 
 const root = '/api/v1/agent/context';
 
@@ -22,7 +23,7 @@ export function contextQuery(args) {
   let parsed;
   try {
     parsed = parseArgs({args,allowPositionals:true,options:{
-      offset:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
+      level:{type:'string'},task:{type:'string'},offset:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
     }});
   } catch { throw Error('INVALID_CONTEXT_ARGS'); }
   const {positionals,values} = parsed;
@@ -32,10 +33,24 @@ export function contextQuery(args) {
       paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
     throw Error('INVALID_CONTEXT_ARGS');
   }
+  const {level,task,offset} = values;
+  const single = (key) => args.filter(arg => arg==='--'+key || arg.startsWith('--'+key+'=')).length<=1;
+  if (positionals.length>4 || !['level','task','offset','search'].every(single) ||
+      (level!==undefined && (!['L1','L2','L3'].includes(level) || source!==undefined || task!==undefined ||
+        values.search!==undefined || (level!=='L1' && paths.length))) ||
+      (task!==undefined && (!/^[a-zA-Z0-9_.:-]{1,160}$/.test(task) || ['.','..'].includes(task) ||
+        values.search!==undefined || paths.length)) ||
+      (offset!==undefined && (source!==undefined || values.search!==undefined ||
+        !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
+      (values.search!==undefined && (!values.search.trim() || source!==undefined))) throw Error('INVALID_CONTEXT_ARGS');
+  if (level==='L2' || level==='L3') return {id, path:root+'/tasks?level='+level+(offset!==undefined?'&offset='+offset:'')};
+  if (task && !source) return {id, path:root+'/tasks/'+encodeURIComponent(task)+(offset!==undefined?'?offset='+offset:'')};
+  if (source && (source==='.' || source==='..')) throw Error('INVALID_CONTEXT_ARGS');
   if (values.search) return {id, path:root + '/search?q=' + encodeURIComponent(values.search)};
   if (source) return {id, path:`${root}/sources/${encodeURIComponent(source)}/messages?after=${encodeURIComponent(after)}` +
-    (snapshot ? '&snapshot=' + encodeURIComponent(snapshot) : '')};
+    (snapshot ? '&snapshot=' + encodeURIComponent(snapshot) : '') + (task ? '&task_id='+encodeURIComponent(task) : '')};
   const query = new URLSearchParams();
+  if (level) query.set('level',level);
   if (values.offset !== undefined) {
     if (!/^\d+$/.test(values.offset) || !Number.isSafeInteger(Number(values.offset))) throw Error('INVALID_CONTEXT_ARGS');
     query.set('offset',values.offset);
@@ -51,10 +66,28 @@ const binding = state => createHash('sha256').update(JSON.stringify([
   state.resume?.source, state.resume?.parent,
 ])).digest('hex');
 
-export async function readContext(cfg, token, path, request = fetch) {
+const digest = value => typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
+export function bootstrapHeaders(previous) {
+  return { 'x-pcp-context-level':'L1',
+    ...(digest(previous?.l1) && {'x-pcp-l1-revision':previous.l1}),
+    ...(digest(previous?.rules) && {'x-pcp-rules-revision':previous.rules}) };
+}
+
+export function bootstrapReceipt(manifest, previous) {
+  if (manifest?.level!=='L1') return; // Compatibility with pre-0.4.40 servers.
+  if (!digest(manifest.revision) || !digest(manifest.rules_revision) ||
+      typeof manifest.unchanged!=='boolean' || typeof manifest.rules_unchanged!=='boolean' ||
+      (manifest.unchanged && manifest.revision!==previous?.l1) ||
+      (manifest.rules_unchanged && manifest.rules_revision!==previous?.rules) ||
+      manifest.siblings.length || manifest.briefs.some(b=>b.task_id!==manifest.task_id) ||
+      manifest.sources.some(s=>s.task_id!==manifest.task_id)) throw Error('CONTEXT_RECEIPT_INVALID');
+  return {l1:manifest.revision,rules:manifest.rules_revision};
+}
+
+export async function readContext(cfg, token, path, request = fetch, validators) {
   if (!/^\/api\/v1\/agent\/context(?:\?|\/|$)/.test(path)) throw Error('INVALID_CONTEXT_PATH');
   const response = await request(`${origin(cfg.baseUrl)}${path}`, {
-    headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { ...(validators && bootstrapHeaders(validators)), authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) {
     const error = Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
@@ -104,7 +137,7 @@ function matches(manifest, state) {
 
 // Hooks always obtain a fresh grant. Only explicit CLI reads may reuse one to
 // keep paginated history on a single snapshot. A CLI probe cannot dismiss an alert.
-async function contextAccess(cfg, id, request, { path, notify, disabled, session }) {
+async function contextAccess(cfg, id, request, { path, notify, disabled, session, reset }) {
   if (!uuid.test(id)) throw Error('INVALID_SESSION_ID');
   const result = await withLifecycleLock(cfg, id, !path, async () => {
     const file = lifecycleFile(cfg, id);
@@ -135,6 +168,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
       state.context = null;
       if (!await save()) return { enabled: false, reason: 'binding' };
     }
+    const seen = !reset && previous?.binding===expected ? previous.seen : undefined;
     let grant = previous, manifest, data;
     try {
       if (!await current(cfg, file, expected)) return unavailable('binding');
@@ -146,7 +180,8 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
           if (!await current(cfg, file, expected)) return unavailable('binding');
           try {
-            manifest = await readContext(cfg, grant.token, root, request);
+            manifest = await readContext(cfg, grant.token, root, request,
+              path===root ? undefined : seen ?? {});
             break;
           } catch (error) {
             // A sibling may join or leave between minting and reading. Only
@@ -156,6 +191,10 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           }
         }
         if (!matches(manifest, state)) return unavailable('invalid');
+        // Only an automatic delivery can acknowledge content. An on-demand
+        // lookup must never consume the first prompt's Rules or task history.
+        try { grant.seen = path ? seen : bootstrapReceipt(manifest, seen); }
+        catch { return unavailable('invalid'); }
       }
       if (path && (path !== root || !manifest)) {
         if (!reuse && !await current(cfg, file, expected)) return unavailable('binding');
@@ -166,7 +205,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     } catch (error) {
       // A bad cursor or a missing source does not revoke an otherwise valid grant.
       if (path && (reuse || manifest) &&
-        ([400, 413, 414, 431].includes(error.status) || (error.status === 404 && path.startsWith(root + '/sources/')))) throw error;
+        ([400, 413, 414, 431].includes(error.status) || (error.status === 404 && (path.startsWith(root + '/sources/') || path.startsWith(root + '/tasks/'))))) throw error;
       return unavailable(failureReason(error));
     }
     if (!reuse) {
@@ -190,8 +229,8 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
   return result ?? { enabled: false, reason: 'busy' };
 }
 
-export function refreshContext(cfg, id, request = fetch, { notify = true, disabled = false, session } = {}) {
-  return contextAccess(cfg, id, request, { notify, disabled, session });
+export function refreshContext(cfg, id, request = fetch, { notify = true, disabled = false, session, reset = false } = {}) {
+  return contextAccess(cfg, id, request, { notify, disabled, session, reset });
 }
 
 export async function readBoundContext(cfg, id, path, request = fetch) {
@@ -201,7 +240,7 @@ export async function readBoundContext(cfg, id, path, request = fetch) {
 }
 
 export function hookContext(event,id,manifest) {
-  if (!manifest) return;
+  if (!manifest || (manifest.level==='L1' && manifest.unchanged && manifest.rules_unchanged)) return;
   if (manifest.enabled === false) {
     const transient = transientContext(manifest.reason);
     const message = transient ? 'PCP could not refresh shared context. It will retry on the next prompt.'
@@ -226,6 +265,10 @@ export function hookContext(event,id,manifest) {
     `Search authorized sources: node ${shell(cli)} ${shell(id)} --search 'query'`,
     `Read source history: node ${shell(cli)} ${shell(id)} SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID]`,
   ];
+  if (manifest.level==='L1') {
+    const cmd = 'node '+shell(cli)+' '+shell(id);
+    return formatLevelOne(event,manifest,cmd);
+  }
   if (manifest.rules?.status === 'paths_required') {
     lines.push('Conditional Rules need file paths. Add --path REPO_RELATIVE_FILE to the manifest command once per intended file, using forward slashes.');
   } else if (manifest.rules?.status === 'blocked') {
