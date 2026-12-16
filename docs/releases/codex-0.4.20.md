@@ -4,7 +4,8 @@ With PCP 0.4.40, start a recorded task with its current description, recent
 edits and a compact index of sessions on the same task. Later prompts
 recheck permission and use separate revision identifiers for that history
 and the published Rules. If neither has changed, the hook adds no text.
-A new session start after compaction can restore the current context.
+The next prompt after compaction restores both even when the session
+stays open. A separate history lookup never dismisses this refresh.
 The writer's own automatic title and summary updates stay available on
 demand without replaying the task on every prompt.
 
@@ -12,6 +13,7 @@ demand without replaying the task on every prompt.
 
 Use the command and thread ID supplied by the hook. Give another agent
 the task ID for a handoff. Keep each agent on its own session and writer.
+Use `node bin/pcp-context.mjs --help` to see the options offline.
 
 | Goal | Command arguments |
 | --- | --- |

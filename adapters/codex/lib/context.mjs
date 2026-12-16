@@ -110,16 +110,22 @@ export function retryContextRead(error, reused) {
     (reused && error.status===401 && error.code==='CONTEXT_TOKEN_REJECTED');
 }
 
-export function bootstrapHeaders(previous) {
+export function bootstrapHeaders(previous, verifyContinuation = false) {
   return { 'x-pcp-context-level':'L1',
+    ...(verifyContinuation && {'x-pcp-verify-continuation':'1'}),
     ...(digest(previous?.l1) && {'x-pcp-l1-revision':previous.l1}),
     ...(digest(previous?.rules) && {'x-pcp-rules-revision':previous.rules}) };
 }
 
 export function bootstrapReceipt(manifest, previous) {
   if (manifest?.level!=='L1') return; // Compatibility with pre-0.4.40 servers.
+  const rules = manifest.rules;
   if (!digest(manifest.revision) || !digest(manifest.rules_revision) ||
       typeof manifest.unchanged!=='boolean' || typeof manifest.rules_unchanged!=='boolean' ||
+      !Array.isArray(manifest.briefs) || !Array.isArray(manifest.siblings) || !Array.isArray(manifest.sources) ||
+      (manifest.history!==undefined && !Array.isArray(manifest.history)) ||
+      (rules!=null && (!['ready','paths_required','blocked'].includes(rules.status) ||
+        (rules.status==='ready' && typeof rules.text!=='string'))) ||
       (manifest.unchanged && manifest.revision!==previous?.l1) ||
       (manifest.rules_unchanged && manifest.rules_revision!==previous?.rules) ||
       manifest.siblings.length || manifest.briefs.some(b=>b.task_id!==manifest.task_id) ||
@@ -127,10 +133,10 @@ export function bootstrapReceipt(manifest, previous) {
   return {l1:manifest.revision,rules:manifest.rules_revision};
 }
 
-export async function readContext(cfg, token, path, request = fetch, validators) {
+export async function readContext(cfg, token, path, request = fetch, validators, verifyContinuation = false) {
   if (!/^\/api\/v1\/agent\/context(?:\?|\/|$)/.test(path)) throw Error('INVALID_CONTEXT_PATH');
   const response = await request(`${origin(cfg.baseUrl)}${path}`, {
-    headers: { ...(validators && bootstrapHeaders(validators)), authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { ...(validators && bootstrapHeaders(validators,verifyContinuation)), authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) {
     const error = Object.assign(Error('CONTEXT_HTTP_' + response.status), { status: response.status });
@@ -201,7 +207,7 @@ function queryError(path, error) {
 
 // Each read rechecks access on the server. A verified grant can keep a
 // history snapshot alive across prompts. CLI probes cannot dismiss alerts.
-async function contextAccess(cfg, id, request, { path, notify, disabled, session, reset }) {
+async function contextAccess(cfg, id, request, { path, notify, disabled, session, reset, render }) {
   if (!uuid.test(id)) throw Error('INVALID_SESSION_ID');
   const result = await withLifecycleLock(cfg, id, !path, async () => {
     const file = lifecycleFile(cfg, id);
@@ -236,7 +242,11 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     const reuse = continuous && validContextToken(previous.token,previous.expires_at,snapshot ? 0 : 10000) &&
       (path || (notify && deliveredL1(previous,previous.seen,owner)));
     if (snapshot && !reuse) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
-    const seen = !reset && continuous ? previous.seen : undefined;
+    // Compaction can run between prompts without a new SessionStart. Manual
+    // reads can keep using a live grant but cannot acknowledge that boundary.
+    const seen = !reset && continuous && previous.compaction===state.compaction ? previous.seen : undefined;
+    const verifyContinuation = !path && notify && !state.seenPreview &&
+      Boolean(state.resume?.revision && (!state.resume.parent || state.resume.parent===state.taskId));
     let grant = reuse ? previous : null, data, invalidQuery;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -253,7 +263,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           const issued = await call(cfg, 'context-grants', { native_id: id, run_id: state.runId }, request, 10000);
           if (issued?.enabled === false) return unavailable('disabled');
           grant = { token: issued?.access_token, expires_at: issued?.expires_at, binding: expected, busyRevision: revision,
-            writer:owner, home:contextHome(issued?.binding), seen };
+            writer:owner, home:contextHome(issued?.binding), seen, compaction:previous?.compaction };
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
           bound = Object.hasOwn(issued, 'binding');
           if (bound && (!grant.home || !boundToHome(issued.binding, state))) return unavailable('invalid');
@@ -268,7 +278,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
             if (!await stillCurrent()) return unavailable('binding');
             bound = true;
           }
-          data = await readContext(cfg, grant.token, path || root, request, path ? undefined : seen ?? {});
+          data = await readContext(cfg, grant.token, path || root, request, path ? undefined : seen ?? {}, verifyContinuation);
         } catch (error) {
           // Membership can change between issuance and the read. Recheck
           // local ownership before one retry. Frozen history stays pinned.
@@ -285,9 +295,10 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           try {
             const receipt = bootstrapReceipt(data, path ? undefined : seen);
             // Only a prompt delivery acknowledges Rules and history.
-            if (!path) {
+            if (!path && (notify || render)) {
               grant.seen = receipt;
-              grant.delivered = Boolean(notify && grant.home && receipt);
+              grant.delivered = Boolean(grant.home && receipt);
+              grant.compaction = state.compaction;
             }
           } catch { return unavailable('invalid'); }
         }
@@ -300,16 +311,26 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     if (invalidQuery?.message === 'CONTEXT_SNAPSHOT_CHANGED') {
       // An indexed transcript was edited or deleted. Discard this token so
       // an explicit new read can start over. Keep the last prompt receipts.
-      state.context = {binding:expected,writer:owner,busyRevision:revision,seen};
+      state.context = {binding:expected,writer:owner,busyRevision:revision,seen,compaction:previous?.compaction};
       if (!await save()) return { enabled: false, reason: 'binding' };
     } else if (grant && (!path || grant !== previous)) {
-      if (notify && data.continuation && !data.continuation.binding_only) {
-        const source = data.continuation;
+      const source = notify && data.continuation && !data.continuation.binding_only ? data.continuation : null;
+      if (source) {
         const previousRevision = state.seenRevision ?? state.resume?.revision;
-        data.stale = Boolean(previousRevision && source.revision !== previousRevision);
+        // Compare like with like. The original handoff covers the complete
+        // source. Subsequent checks need only the visible preview.
+        const comparable = Boolean(source.preview_only)===Boolean(state.seenPreview) ? source.revision
+          : source.preview_only ? source.handoff_revision : undefined;
+        data.stale = Boolean(previousRevision && comparable && comparable !== previousRevision);
         data.repeatedSyncWarning = source.state !== 'synced' && state.unconfirmedRevision === source.revision;
+      }
+      // Render the actual hook response before persisting either validator.
+      // On failure the next prompt must request both payloads again.
+      try { render?.(data); } catch { return unavailable('invalid'); }
+      if (source) {
         state.unconfirmedRevision = source.state === 'synced' ? undefined : source.revision;
         state.seenRevision = source.revision;
+        state.seenPreview = source.preview_only===true;
       }
       state.context = grant;
       delete state.contextLoss;
@@ -326,6 +347,13 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
 
 export function refreshContext(cfg, id, request = fetch, { notify = true, disabled = false, session, reset = false } = {}) {
   return contextAccess(cfg, id, request, { notify, disabled, session, reset });
+}
+
+export async function refreshHookContext(event, cfg, id, request = fetch, { notify = true, disabled = false, session } = {}) {
+  let output;
+  const result = await contextAccess(cfg, id, request, { notify, disabled, session, reset:event==='SessionStart',
+    render:manifest=>{ output=hookContext(event,id,manifest); } });
+  return result.enabled===false ? hookContext(event,id,result) : output;
 }
 
 export async function readBoundContext(cfg, id, path, request = fetch) {

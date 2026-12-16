@@ -9,6 +9,53 @@ import { statsBudgetMs, statsScope, uploadSessionStats } from './stats-sync.mjs'
 
 const digest = text => createHash('sha256').update(text).digest('hex');
 const modelName = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._:/+-]{0,99}$/i.test(value) && value !== 'unknown' ? value : undefined;
+const hiddenPart = /^<(environment_context|subagent_notification|permissions instructions|system-reminder|turn_aborted|user_instructions)(?=[\s>])/;
+
+// The native prompt can also flatten several text parts into one string.
+// Match a hook at a line boundary, preserving ordinary inline references.
+function withoutContext(text) {
+  if (!text.includes('<pcp_context')) return text;
+  const opening=/^[ \t]*<pcp_context(?=[\s>])/gm, closing='</pcp_context>';
+  let start=0, match, result='';
+  while ((match=opening.exec(text))) {
+    result+=text.slice(start,match.index);
+    const end=text.indexOf(closing,opening.lastIndex);
+    if (end<0) return result.trim();
+    start=end+closing.length;
+    if (text[start]==='\r') start++;
+    if (text[start]==='\n') start++;
+    opening.lastIndex=start;
+  }
+  return (result+text.slice(start)).trim();
+}
+
+// Codex can put a hook and a user request in separate parts of one message.
+// Remove injected parts before hashing, recording Stats or deriving the task
+// summary. Never expose the middle of a block split across several parts.
+export function visibleText(content) {
+  if (typeof content === 'string') {
+    const text=withoutContext(content.trim());
+    return hiddenPart.test(text) ? '' : text;
+  }
+  const parts=[];
+  let closing;
+  for (const part of content ?? []) {
+    if (!['input_text','output_text','text'].includes(part?.type) || typeof part.text!=='string') continue;
+    const text=part.text;
+    if (!closing) {
+      const tag=hiddenPart.exec(text.trimStart());
+      if (tag) closing='</'+tag[1]+'>';
+    }
+    if (closing) {
+      if (text.includes(closing)) closing=undefined;
+      continue;
+    }
+    parts.push(text);
+  }
+  const visible=withoutContext(parts.join('\n').trim());
+  return hiddenPart.test(visible) ? '' : visible;
+}
+
 export function spawnParent(meta) {
   const spawn = meta?.source?.subagent?.thread_spawn;
   const parent = spawn?.parent_thread_id;
@@ -19,6 +66,7 @@ export function spawnParent(meta) {
 function parser(id, stats, header) {
   const seen = new Map(), messages = [], timing = {actions: new Map(), extra: []};
   let bytes = 0, turnModel, inherited, pendingStart, meta, events, replay = false;
+  let compactedThisTurn = false;
   function initialize(p) {
     if (p?.id !== id) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
     const fork = !!p.forked_from_id || p.subagent_history_start_ordinal != null;
@@ -37,8 +85,8 @@ function parser(id, stats, header) {
       return;
     }
     if (record.type !== 'response_item' || p?.type !== 'message' || !['user','assistant'].includes(p.role) || p.channel === 'analysis' || p.recipient) return;
-    const text = (typeof p.content === 'string' ? p.content : (p.content || []).filter(c => ['input_text','output_text','text'].includes(c.type)).map(c => c.text || '').join('\n')).trim();
-    if (!text || /^<(environment_context|subagent_notification|permissions instructions|system-reminder|turn_aborted|user_instructions|pcp_context)[ >]/.test(text)) return;
+    const text = visibleText(p.content);
+    if (!text) return;
     const time = Date.parse(record.timestamp) || null;
     const hash = digest(JSON.stringify(['codex', id, p.role, time, text]));
     const occurrence = seen.get(hash) || 0; seen.set(hash, occurrence + 1);
@@ -66,9 +114,18 @@ function parser(id, stats, header) {
     if (replay) return;
     if (record.type === 'event_msg' && ['task_started','turn_started'].includes(record.payload?.type)) {
       inherited = pendingStart = false;
+      compactedThisTurn = false;
       turnModel = undefined;
     }
     if (inherited) return;
+    // Remember a local generation independently of optional telemetry. The
+    // durable record may be followed by a legacy notification of the same
+    // operation. Never retain the summary or replacement history.
+    if (!pendingStart && (record.type==='compacted' ||
+        (!compactedThisTurn && record.type==='event_msg' && record.payload?.type==='context_compacted'))) {
+      meta.compaction=sequence+':'+(Date.parse(record.timestamp) || 0);
+      compactedThisTurn=true;
+    }
     const visible = message(record);
     if (events && !pendingStart) {
       try { events.add(record, sequence, visible); }

@@ -2,8 +2,28 @@
 import { load, json } from '../lib/instance.mjs';
 import { join } from 'node:path';
 import { contextQuery, readBoundContext } from '../lib/context.mjs';
-try {
-  const {id,path} = contextQuery(process.argv.slice(2));
+const args=process.argv.slice(2);
+if (args.length<=2 && ['-h','--help'].includes(args.at(-1))) {
+  console.log(`Usage  node pcp-context.mjs THREAD_ID [options]
+
+Use the current thread ID supplied by the hook. For a handoff, give
+the next agent only the task ID. All reads require the active writer.
+
+  --task TASK_ID                      Open an eligible task by ID
+  --task TASK_ID --versions           List earlier descriptions
+  --task TASK_ID --revision ID        Read ID, current or before:ID
+  --level L1 [--path FILE]            This task and published Rules
+  --level L2                          Parent, siblings and approved shortcuts
+  --level L3                          Same root or shared active projects
+  --search QUERY                      Search authorized sources
+  SESSION_ID [AFTER] [SNAPSHOT] [--task TASK_ID]
+  SESSION_ID --snapshot UUID --ordinal N --offset OFFSET [--task TASK_ID]
+
+Use --offset NEXT_OFFSET for another page. Repeat --path for affected
+repository-relative files. For an unassigned session, omit --task.
+Only Rules from your current task path supply inherited instructions.`);
+} else try {
+  const {id,path} = contextQuery(args);
   if(!id || (process.env.CODEX_THREAD_ID && process.env.CODEX_THREAD_ID.toLowerCase() !== id.toLowerCase()))throw Error('INVALID_SESSION_ID');
   const cfg=await load();
   const settings=await json(join(cfg.stateDir,'settings.json'),null);

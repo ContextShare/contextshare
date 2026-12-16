@@ -40,15 +40,33 @@ legacy registration remains available until an instance is enrolled. See
 
 For script-only clients, use `node bin/pcp-sync.mjs login --base https://pcp.example.com`. See [connection purposes and device authorization](../../docs/plugin-protocol.md).
 
-## Session lifecycle and task context (0.4.6)
+## Session lifecycle and task context
 
 The bound plugin uses the native thread title or asks the submitting agent for
 an action and target via the prompt hook before creating a task. It records the
 actual model on each assistant response, acquires a writer lease before sync,
 preserves human edits, and verifies final sync before
-release. Task context arrives by default through startup/prompt hooks; the
-injected `bin/pcp-context.mjs` commands read parent/sibling history using separate
-private read credentials. See [lifecycle setup](../../docs/session-lifecycle.md).
+release. The startup and prompt hooks deliver L1 for the current task.
+Changes to published Rules and task history refresh separately. A compacted
+thread can receive both again on its next prompt.
+
+For a handoff, share the task ID alone. Use the command and current thread
+ID from the hook. Run `node bin/pcp-context.mjs --help` for cursor examples
+and options. Help works without a connection.
+
+| Need | Arguments after the thread ID |
+| --- | --- |
+| A known task in your account | `--task TASK_ID` |
+| A previous description | `--task TASK_ID --versions`, then `--task TASK_ID --revision ID` |
+| A recorded conversation | `SESSION_ID --task TASK_ID` |
+| Your task or conditional Rules | `--level L1` with optional `--path FILE` |
+| Parent, siblings or approved shortcuts | `--level L2` |
+| Same root or shared projects | `--level L3` |
+
+L2 and L3 are on demand. For project sessions without a task, use the
+session ID alone. Access depends on the device and task policies. Reading
+another task leaves your current Rules in effect. See
+[task history](../../docs/task-context.md) and [lifecycle setup](../../docs/session-lifecycle.md).
 
 Startup and prompt hooks wait briefly for a local writer. When the allowed
 source list changes between granting access and reading the manifest, the

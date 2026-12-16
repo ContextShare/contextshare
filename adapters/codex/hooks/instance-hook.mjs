@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { runLifecycle, resumeMarker } from '../lib/lifecycle.mjs';
-import { refreshContext, hookContext } from '../lib/context.mjs';
+import { refreshHookContext, hookContext } from '../lib/context.mjs';
 import { load, json } from '../lib/instance.mjs';
 import { track } from '../lib/transcript.mjs';
 import { cycle } from '../lib/poll.mjs';
@@ -45,7 +45,7 @@ async function emitContext(config, payload, request, { disabled = false, session
   const { hook_event_name: event, session_id: id } = payload;
   let output;
   try {
-    output = hookContext(event, id, await refreshContext(config, id, request, { disabled, session, reset: event==='SessionStart' }));
+    output = await refreshHookContext(event, config, id, request, { disabled, session });
   } catch {
     // A local read or write error must still withhold inherited instructions.
     output = hookContext(event, id, { enabled: false, reason: 'invalid' });

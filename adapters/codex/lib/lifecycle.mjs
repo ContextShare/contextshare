@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, json, locked, diagnostic } from './instance.mjs';
 import { failureReason, loseContext } from './context-state.mjs';
-import { readRollout, receiptMatches, syncTranscript, track } from './transcript.mjs';
+import { readRollout, receiptMatches, syncTranscript, track, visibleText } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -86,7 +86,13 @@ export async function metadata(cfg,hook,snapshot) {
   const title = taskTitle(hook.task_title) || await threadTitle(cfg, hook.session_id) ||
     (parent ? nickname || `Subagent ${hook.session_id.slice(-8)}` : undefined);
   const prompts=rollout.messages.filter(r=>r.role==='user').map(r=>r.content);
-  if(hook.prompt?.trim())prompts.push(redactSecrets(hook.prompt).text.trim());
+  // UserPromptSubmit can arrive before or after this exact input reaches the
+  // rollout. Compare the redacted projection, keeping genuine repeated rows.
+  const prompt=typeof hook.prompt==='string' && visibleText(hook.prompt);
+  if(prompt) {
+    const submitted=redactSecrets(prompt).text;
+    if(submitted!==prompts.at(-1))prompts.push(submitted);
+  }
   const marker=!parent && resumeMarker(prompts[0]);
   if (marker) {
     while(resumeMarker(prompts[0]))prompts.shift();
@@ -121,7 +127,8 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     if(!poll && !starting && ['closed','blocked'].includes(state?.status))return;
     const owner=starting ? recover?.owner ?? await findThreadWriter(id) : state?.owner;
     if(!state || (starting && ['closed','blocked'].includes(state.status))) {
-      state={runId:randomUUID(),baseUrl:cfg.baseUrl,instanceId:cfg.instanceId,status:'starting',owner,transcript_path:hook.transcript_path,resume:state?.resume,seenRevision:state?.seenRevision};
+      state={runId:randomUUID(),baseUrl:cfg.baseUrl,instanceId:cfg.instanceId,status:'starting',owner,
+        transcript_path:hook.transcript_path,resume:state?.resume,seenRevision:state?.seenRevision,seenPreview:state?.seenPreview};
     }
     if(owner && state.owner && owner.fd!==state.owner.fd && await confirmWriter(state.owner))throw Error('LOCAL_SESSION_ALREADY_ACTIVE');
     if(owner)state.owner=owner;
@@ -160,6 +167,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       }
       if(state.status==='closing' && !current.transcript_path)throw Error('FINAL_SYNC_NOT_CONFIRMED');
       const snapshot=current.transcript_path ? await readRollout(cfg,current,{lease:state}) : undefined;
+      // Poll and Stop may be first to see a compaction. Only a successful
+      // prompt delivery acknowledges it in the context receipt.
+      if(snapshot?.compaction)state.compaction=snapshot.compaction;
       const {marker,parent,...meta}=await metadata(cfg,current,snapshot);
       if(parent)state.parentNativeId=parent;
       const submitted=resumeMarker(hook.prompt);

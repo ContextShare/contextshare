@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { json, load } from '../lib/instance.mjs';
 import { lifecycleFile, runLifecycle } from '../lib/lifecycle.mjs';
 import { taskTitle } from '../lib/task-title.mjs';
-import { hookContext, refreshContext } from '../lib/context.mjs';
+import { refreshHookContext } from '../lib/context.mjs';
 
 try {
   const [id, value] = process.argv.slice(2);
@@ -19,7 +19,7 @@ try {
   if (!state?.taskId || state.needsTitle) throw Error();
   console.log(`Registered PCP task ${state.taskId}`);
   try {
-    const context=hookContext('UserPromptSubmit',id,await refreshContext(cfg,id,fetch,{notify:false}));
+    const context=await refreshHookContext('UserPromptSubmit',cfg,id,fetch,{notify:false});
     if(context)console.log(context.hookSpecificOutput.additionalContext);
   }catch{console.error('Unable to refresh shared goals: PCP context / grant unavailable. Retry on the next prompt.');}
 } catch {
