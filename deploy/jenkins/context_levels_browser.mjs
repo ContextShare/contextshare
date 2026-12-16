@@ -19,7 +19,7 @@ const [parent,home,sibling,child,linked,projectPeer,known] =
   ['parent','home','sibling','child','linked','project','known'].map(id);
 const project = 'levels-'+tag, repository = 'git:example.test/owner/'+project;
 const rule = 'Use the synthetic project convention '+tag+'.';
-const [reader,source] = [randomUUID(),randomUUID()].map(i=>'ses_'+i);
+const [reader,source,standalone] = [randomUUID(),randomUUID(),randomUUID()].map(i=>'ses_'+i);
 const deviceId = 'ci-levels-'+tag.slice(0,8), instanceId = 'levels-'+tag, externalKey = deviceId+':codex:'+native;
 const token = 'pcpi_'+randomBytes(32).toString('hex');
 const stateDir = '/tmp/context-levels-'+tag;
@@ -49,7 +49,11 @@ async function seed(sql) {
       VALUES ('reviewer',${node},1,'Context levels','published',${hash(rule)},'[]','Isolated CI rule')`;
     await tx`INSERT INTO sessions(id,title,task_id,project_id,owner_user_id,class,agent_name,device_id,external_key)
       VALUES (${reader},'Home session',${home},${project},'reviewer','trusted','codex',${deviceId},${externalKey}),
-        (${source},'Direct session',${known},NULL,'reviewer','trusted',NULL,NULL,NULL)`;
+        (${source},'Direct session',${known},NULL,'reviewer','trusted',NULL,NULL,NULL),
+        (${standalone},'Project session',NULL,${project},'reviewer','trusted',NULL,NULL,NULL)`;
+    await tx`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
+      (gen_random_uuid()::text,${standalone},1,'tool','Private tool metadata',now()),
+      (gen_random_uuid()::text,${standalone},2,'assistant','Shared project turn',now())`;
     await tx`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       SELECT gen_random_uuid()::text,${source},n,
         CASE n WHEN 1 THEN 'system' WHEN 2 THEN 'tool' WHEN 23 THEN 'correction' ELSE 'user' END,
@@ -175,6 +179,10 @@ async function verify() {
     for (const task of result.tasks) assert.deepEqual(Object.keys(task).sort(),['id','relation','session_count','title']);
     assert.doesNotMatch(JSON.stringify(result),/description|Direct message|Direct session|Private/);
   }
+  assert.equal(explicit.project_sessions,undefined);
+  assert.equal(near.project_sessions,undefined);
+  assert.deepEqual(tree.project_sessions,[{id:standalone,title:'Project session',
+    history_url:'/api/v1/agent/context/sources/'+standalone+'/messages'}]);
   const relations = data => Object.fromEntries(data.tasks.map(t=>[t.id,t.relation]));
   assert.deepEqual(relations(near),{[parent]:'parent',[sibling]:'sibling',[linked]:'bridge'});
   assert.deepEqual(relations(tree),{[parent]:'tree',[sibling]:'tree',[child]:'tree',[projectPeer]:'project'});
@@ -247,18 +255,31 @@ async function verify() {
   const latest=await usage();
   assert.equal(latest.requests,after.requests+3);
   assert.equal(latest.l1.requests,after.l1.requests);
+  phase = 'optional project session lookup and drift measurement';
+  cli([standalone,'--task',home],true);
+  const projectPage=cli([standalone]);
+  assert.equal(projectPage.source.relation,'project');
+  assert.equal(projectPage.source.task_id,null);
+  assert.deepEqual(projectPage.messages.map(m=>m.content),['Shared project turn']);
+  const bySession=await usage();
+  assert.equal(bySession.requests,latest.requests+1);
+  assert.equal(bySession.other_tasks,latest.other_tasks);
+  assert.equal(bySession.other_sessions,2);
+  assert.equal(bySession.external_content_bytes,latest.external_content_bytes+Buffer.byteLength('Shared project turn'));
+  assert.equal(bySession.l1.requests,latest.l1.requests);
+  console.log('Verified project-only sessions on demand and measured external text without a task.');
   console.log('Verified task version and description reads without a session list or L1 preflight.');
 }
 
 async function cleanup(sql) {
   await sql.begin(async tx => {
-    await tx`DELETE FROM events WHERE session_id IN (${reader},${source}) OR
+    await tx`DELETE FROM events WHERE session_id IN (${reader},${source},${standalone}) OR
       (action LIKE 'context.bridge_%' AND details_json->>'bridge_id'=${requestId})`;
     await tx`DELETE FROM task_bridges WHERE owner_id='reviewer' AND id=${requestId}`;
     await tx`DELETE FROM task_context_grants WHERE session_id=${reader} AND instance_id=${instanceId}`;
     await tx`DELETE FROM plugin_instances WHERE id=${instanceId} AND owner_user_id='reviewer'`;
-    await tx`DELETE FROM messages WHERE session_id=${source}`;
-    await tx`DELETE FROM sessions WHERE id IN (${reader},${source}) AND owner_user_id='reviewer'`;
+    await tx`DELETE FROM messages WHERE session_id IN (${source},${standalone})`;
+    await tx`DELETE FROM sessions WHERE id IN (${reader},${source},${standalone}) AND owner_user_id='reviewer'`;
     await tx`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
     await tx`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest=${hash(rule)}`;
     await tx`DELETE FROM tasks WHERE id IN (${parent},${linked},${projectPeer},${known}) AND owner_user_id='reviewer'`;

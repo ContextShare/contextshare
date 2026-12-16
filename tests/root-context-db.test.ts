@@ -218,6 +218,78 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect(refreshed.tasks.map((t:{id:string})=>t.id)).toContain('third');
   });
 
+  it('discovers unassigned sessions only in owned active L3 projects via tags or home sessions', async () => {
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,archived) VALUES
+      ('tag','tag','Tag','owner',false),('sensor','sensor','Sensor','owner',false),
+      ('unrelated','unrelated','Other project','owner',false),('arch','arch','Archived','owner',true),
+      ('foreign','foreign','Foreign project','other',false),('none','none','No owner',NULL,false)`;
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES
+      ('home','tag'),('home','arch'),('home','foreign'),('home','none')`;
+    await sql`UPDATE sessions SET project_id='sensor' WHERE id='s-home'`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,project_id)
+      SELECT 'only-'||id,display_name,'owner',id FROM projects`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,project_id,archived,class,mode) VALUES
+      ('inactive','Archive','owner','tag',true,'trusted','wild'),
+      ('shared','Group','owner','tag',false,'group','wild'),
+      ('locked','Private','owner','tag',false,'trusted','locked'),
+      ('other-session','Other user','other','tag',false,'trusted','wild'),
+      ('legacy','No owner',NULL,'tag',false,'trusted','wild')`;
+    const access = await token();
+    expect(await read(index.GET(request(access,'?level=L1')))).not.toHaveProperty('project_sessions');
+    expect(await read(list(access,'L2'))).not.toHaveProperty('project_sessions');
+    expect((await read(list(access,'L3'))).project_sessions).toEqual([
+      {id:'only-sensor',title:'Sensor',history_url:'/api/v1/agent/context/sources/only-sensor/messages'},
+      {id:'only-tag',title:'Tag',history_url:'/api/v1/agent/context/sources/only-tag/messages'},
+    ]);
+    for (const id of ['only-unrelated','only-arch','only-foreign','only-none','inactive','shared','locked','other-session','legacy']) {
+      expect((await page(access,id)).status).toBe(404);
+    }
+  });
+
+  it('shares one L3 cursor across tasks followed by project sessions', async () => {
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+    const baseline = await read(list(await token(),'L3'));
+    await sql`INSERT INTO sessions(id,title,owner_user_id,project_id)
+      SELECT 'a-'||n,'Standalone','owner','p' FROM generate_series(1,55) n`;
+    const access = await token();
+    const first = await read(list(access,'L3'));
+    expect(first.tasks).toEqual(baseline.tasks);
+    expect(first.project_sessions).toHaveLength(50 - first.tasks.length);
+    expect(first.next_offset).toBe(50);
+    const second = await read(list(access,'L3',first.next_offset));
+    expect(second.tasks).toEqual([]);
+    expect(second.next_offset).toBeNull();
+    const ids = [...first.project_sessions,...second.project_sessions].map(s=>s.id);
+    expect(ids.sort()).toEqual(Array.from({length:55},(_,i)=>'a-'+(i+1)).sort());
+  });
+
+  it('limits project-only transcripts to conversation and rechecks membership even for saved cursors', async () => {
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,project_id) VALUES ('solo','Standalone','owner','p')`;
+    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT 'solo-'||ordinal,'solo',ordinal,role,content,now() FROM messages WHERE session_id='s-remote'`;
+    const access = await token();
+    const first = await read(page(access,'solo','?limit=1'));
+    expect(first.source).toMatchObject({session_id:'solo',task_id:null,relation:'project'});
+    const cursor = '?snapshot='+first.snapshot+'&after='+first.next_after;
+    const rest = await read(page(access,'solo',cursor));
+    expect([...first.messages,...rest.messages].map(m=>m.role)).toEqual(['user','assistant','correction']);
+    expect((await page(access,'solo','?task_id=home')).status).toBe(404);
+    await sql`UPDATE projects SET archived=true WHERE id='p'`;
+    expect((await page(access,'solo',cursor)).status).toBe(404);
+    await sql`UPDATE projects SET archived=false WHERE id='p'`;
+    await sql`DELETE FROM task_projects WHERE task_id='home' AND project_id='p'`;
+    expect((await page(access,'solo',cursor)).status).toBe(404);
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+    await sql`UPDATE sessions SET task_id='third' WHERE id='solo'`;
+    expect((await page(access,'solo',cursor)).status).toBe(401);
+    const fresh = await token();
+    expect((await page(fresh,'solo')).status).toBe(404);
+    expect((await read(list(fresh,'L3'))).project_sessions ?? []).toEqual([]);
+  });
+
   it('paginates task discovery and preserves exact IDs for tasks without sessions', async () => {
     await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id)
       SELECT 'peer-'||n,repeat('é',200),'left','owner' FROM generate_series(1,53) n`;
