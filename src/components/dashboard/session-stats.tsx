@@ -8,6 +8,7 @@ import { clock, duration, type Entry, type Spotlight } from './stats-display';
 import { TokenBreakdown } from './stats-detail';
 import { ActivityChart } from './activity-chart';
 import { ActivityInspector } from './activity-inspector';
+import { ContextUsagePanel } from '../stats/context-usage';
 import { laneInfo, waiting } from './activity-labels';
 import { clipDuration, intervalEvents, intervalLabel, sameRange, zoomAt } from './stats-window';
 import styles from './session-stats.module.css';
@@ -39,6 +40,7 @@ function Summary({timeline:t, activity, turn}: {timeline:Timeline;activity:Retur
 }
 
 type Props = {
+  sessionId: string;
   open: boolean;
   onOpenChange: (value: boolean) => void;
   busy: boolean;
@@ -54,7 +56,7 @@ type Props = {
 };
 
 type Group = {kind:'keys';keys:string[]} | {kind:'range'} | {kind:'untimed'} | null;
-export function SessionStats({ open, onOpenChange, busy, timeline, entries = empty, decisionWaits, progress, spotlight, notice, error, refresh, choose }: Props) {
+export function SessionStats({ sessionId, open, onOpenChange, busy, timeline, entries = empty, decisionWaits, progress, spotlight, notice, error, refresh, choose }: Props) {
   const body=useId();
   const toggle=useRef<HTMLButtonElement>(null);
   const scroller=useRef<HTMLDivElement>(null);
@@ -287,6 +289,7 @@ export function SessionStats({ open, onOpenChange, busy, timeline, entries = emp
             <ActivityInspector items={items} selected={selected} entries={metadata} selection={selection}
               origin={domain?.[0]??0} grouped={!!group} open={inspect} back={back} returnToChart={returnToChart} jump={choose}/>
           </div>
+          <div className="px-3 pb-2"><ContextUsagePanel sessionId={sessionId} /></div>
         </>}
     </div>}
   </section>;

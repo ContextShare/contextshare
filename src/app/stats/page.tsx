@@ -8,6 +8,7 @@ import { SiteNav } from '@/components/site-nav';
 import { link, panel, quiet } from '@/components/stats/display';
 import { Overview } from '@/components/stats/overview';
 import { TaskForest } from '@/components/stats/forest';
+import { ContextUsagePanel, ContextUsageWindow } from '@/components/stats/context-usage';
 import { checkOverview, firstPage, overviewPath } from '@/components/stats/query';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import type { StatsOverview, StatsPage as PageQuery } from '@/lib/stats-overview';
@@ -139,7 +140,7 @@ export default function StatsPage() {
       </p> : !settings ? <p role="status" className={quiet}>Checking access…</p>
         : !settings.editable ? <p role="status">Sign in with a Casdoor account to see personal Stats.</p>
         : !available ? <p role="status">Stats is unavailable on this server.</p>
-        : !enabled ? <Disabled /> : <>
+        : !enabled ? <Disabled /> : <ContextUsageWindow.Provider value={{ days, refresh }}>
           <TaskForest />
           <h2 id="session-analytics" className="scroll-mt-20 pt-1 text-xl font-semibold">Session analytics</h2>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -170,8 +171,9 @@ export default function StatsPage() {
               </button>
             </div>
           </div>
+          <ContextUsagePanel />
           <Report key={`${days}-${refresh}-${approvalsEnabled}`} days={days} query={query} setQuery={setQuery} />
-        </>}
+        </ContextUsageWindow.Provider>}
     </main>
   </>;
 }

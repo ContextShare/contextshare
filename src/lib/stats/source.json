@@ -1,14 +1,14 @@
 {
   "repository": "https://github.com/ContextShare/contextstats",
-  "version": "0.4.1",
-  "commit": "073ebc7436db5f816d98fbb02756a54e5708ae67",
+  "version": "0.4.2",
+  "commit": "a323be2143acbbb39b2c17da41ada7bc5f7e2aaf",
   "directory": "src",
   "sha256": {
     "activity.d.mts": "5edc389604f9f2d2f588311f48e5daf8bad987f5a0be0fcc49432edc053131f1",
     "activity.mjs": "1b399057b9f40e9745ff609a04b86687a239a75a3cc1b14efeb53e8320de7ca2",
-    "branches.d.mts": "f96d3e0785a34ba6851baa0ded5edd6d853b4b4f531f9158942a06864939f69d",
+    "branches.d.mts": "063abbabc696c22055c7a0b6a5821c2b5bae7a7369a7fc849d11580db31e0ebb",
     "branches.mjs": "c3cb18fe9aadf25861e50d3aea015276ae275a0be51ebf238c86a5834cee58d2",
-    "forest.mjs": "e3b8a27bce8b871e7d774b5d45d18a12acacd67a4a42d88ef583616736fa3aec",
+    "forest.mjs": "0586cb17c1e659d3397676ff0aa6c2b9abd7532f9e438af1845d3e18a4afbbe7",
     "timeline.d.mts": "9a629635701f02d20295cca6fd0d98d10d40c043fb3323c08787549e7abca861",
     "timeline.mjs": "2f61b6038b9c1a99660a44cb3e758dd22490210a01f1d493182ba4e13430e5a2"
   }

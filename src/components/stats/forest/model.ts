@@ -17,6 +17,7 @@ export const referenceName: Record<ForestReference['type'], string> = {
   inherited_brief: 'Inherited brief',
   source_session: 'Source session',
   linked_session: 'Linked sessions',
+  task_bridge: 'Approved L2 bridge',
   cited_decision: 'Cited decision',
   dependency: 'Dependency',
 };

@@ -3,7 +3,7 @@
 const bands = new Map([
   ['planned', 0], ['active', 1], ['blocked', 1], ['completed', 2], ['unclassified', 3],
 ]);
-const types = new Set(['inherited_brief', 'cited_decision', 'source_session', 'dependency', 'linked_session']);
+const types = new Set(['inherited_brief', 'cited_decision', 'source_session', 'dependency', 'linked_session', 'task_bridge']);
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const validId = id => typeof id === 'string' && id.trim().length > 0;
 

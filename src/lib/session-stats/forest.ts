@@ -4,6 +4,7 @@ import { db } from '../db';
 import { LEASE_MS } from '../presence';
 import { visibleSessionsFilter } from '../session-access';
 import { LifecycleError } from '../session-writer-lock';
+import { approvedTaskBridgePairs } from '../task-bridges';
 import type { ForestReference, ForestTask, StatsForest } from '../stats-forest';
 import type { UiActor } from '../ui-auth';
 
@@ -176,6 +177,12 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
     const tasks = rows.map(({id, title, parent_id, completed, session_count, round_count, health, projects, updated_at}) => ({
       id, title, parent_id, completed, session_count, round_count, health, projects, updated_at: new Date(updated_at).toISOString(),
     }));
-    return {tasks, references: referencesFor(rows, links)};
+    const references = referencesFor(rows, links);
+    // Show explicit grants in the same owner snapshot. A common root alone
+    // never produces a pairwise connection or implies a recorded read.
+    for (const bridge of await approvedTaskBridgePairs(actor.userId, tx)) {
+      references.push({from: bridge.source_task_id, to: bridge.reader_task_id, type: 'task_bridge', revision: null});
+    }
+    return {tasks, references};
   }, {isolationLevel: 'repeatable read', accessMode: 'read only'});
 }

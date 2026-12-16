@@ -65,7 +65,7 @@ export const SessionTranscript = memo(function SessionTranscript({
         <CompactionList key={refreshKey} sessionId={sessionId} onLoaded={setCompactions} />
       </MessageList>}
     </div>
-    {enabled && <SessionStats open={open} onOpenChange={value => { setTarget(null); onOpenChange(value); }}
+    {enabled && <SessionStats sessionId={sessionId} open={open} onOpenChange={value => { setTarget(null); onOpenChange(value); }}
       busy={busy} timeline={view?.timeline} entries={view?.entries} spotlight={spotlight}
       decisionWaits={decisionWaits} progress={progress}
       notice={notice || (events?.length === 0 && messages.length ? 'Unmeasured activity. Only message timestamps and any available decision intervals are shown.' : '')}

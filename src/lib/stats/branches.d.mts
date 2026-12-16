@@ -1,5 +1,5 @@
 export type TaskStatus = 'planned' | 'active' | 'blocked' | 'completed' | 'unclassified';
-export type ReferenceType = 'inherited_brief' | 'cited_decision' | 'source_session' | 'dependency' | 'linked_session';
+export type ReferenceType = 'inherited_brief' | 'cited_decision' | 'source_session' | 'dependency' | 'linked_session' | 'task_bridge';
 export type BranchTask = {
   id: string;
   title?: string;

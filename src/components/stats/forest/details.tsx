@@ -3,6 +3,7 @@ import { ArrowDownLeft, ArrowUpRight, CheckCircle2, Circle, GitFork, Link2, X } 
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { control, count, link, quiet } from '../display';
 import { Measurements } from './health';
+import { ContextUsagePanel } from '../context-usage';
 import { referenceName, type Model, type Node } from './model';
 
 type Props = {model: Model; node: Node; close: () => void; jump: (id: string) => void};
@@ -42,6 +43,7 @@ export function Details({model,node,close,jump}: Props) {
       <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} · Updated {new Date(task.updated_at).toLocaleDateString()}</p>
       <code className="block break-all">{task.id}</code>
     </div>
+    <ContextUsagePanel taskId={task.id} />
     {rules && <Link href={'/rules?task_id='+encodeURIComponent(task.id)} prefetch={false} className={link}>
       View task prompt <ArrowUpRight size={15} aria-hidden />
     </Link>}
@@ -49,6 +51,8 @@ export function Details({model,node,close,jump}: Props) {
       <h4 className="flex items-center gap-2 font-medium"><Link2 size={15} aria-hidden />Context and links · {linked.length}</h4>
       {linked.some(edge => edge.type==='inherited_brief') &&
         <p className={'mt-1 text-xs leading-5 '+quiet}>The current policy allows these task instructions to be shared. This does not confirm they were read.</p>}
+      {linked.some(edge => edge.type==='task_bridge') &&
+        <p className={'mt-1 text-xs leading-5 '+quiet}>An arrow points from a source to the task with an L2 shortcut. The bridge alone does not confirm a read.</p>}
       {!linked.length ? <p className={'mt-2 text-xs ' + quiet}>No recorded links in this view.</p> :
         <ul className="mt-1 max-h-64 divide-y divide-slate-100 overflow-auto dark:divide-slate-800">
           {linked.map((edge,i) => {

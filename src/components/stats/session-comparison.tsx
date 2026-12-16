@@ -5,6 +5,7 @@ import type { SessionInsight, StatsOverview, StatsPage, StatsSort } from '@/lib/
 import { share } from './chart-data';
 import { control, count, duration, field, link, panel, quiet } from './display';
 import { PartialTokenCoverage } from './partial-usage';
+import { ContextUsagePanel } from './context-usage';
 import type { SessionHealth } from '@/lib/session-health/contract';
 import { HealthSummary } from '@/components/session-health/summary';
 import { useHealth } from '@/components/session-health/use-health';
@@ -79,6 +80,7 @@ function SessionRow({ session, expanded, toggle, health }: {
             </div>)}
           </dl>
           <PartialTokenCoverage partial={session.partial} />
+          <ContextUsagePanel sessionId={session.id} />
           <p className={'mt-3 text-xs leading-5 ' + quiet}>
             Cached input and reasoning output are subsets. Waiting is part of measured time.
             Elapsed time spans reported events. The timeline can extend to additional message timestamps.

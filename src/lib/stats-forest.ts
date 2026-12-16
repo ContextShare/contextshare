@@ -17,7 +17,7 @@ export type ForestTask = {
 export type ForestReference = {
   from: string;
   to: string;
-  type: 'inherited_brief' | 'source_session' | 'dependency' | 'cited_decision' | 'linked_session';
+  type: 'inherited_brief' | 'source_session' | 'dependency' | 'cited_decision' | 'linked_session' | 'task_bridge';
   revision: number | null;
 };
 
