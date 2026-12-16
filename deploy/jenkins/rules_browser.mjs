@@ -119,6 +119,7 @@ async function verify(browser, sql) {
     VALUES (${branch},'reviewer','["fixture"]',true,7)`;
   await button(page, 'Refresh tasks and prompt').click();
   await page.getByText('Approved connections only · policy rev 7', { exact: true }).waitFor();
+  await page.getByText('This preview follows the nearest configured sharing policy.', { exact: false }).waitFor();
   const restricted = await read(owner, leaf);
   assert.deepEqual(restricted.sources.map(s => s.id), [branch, leaf]);
   assert.ok(!restricted.text.includes(goal));

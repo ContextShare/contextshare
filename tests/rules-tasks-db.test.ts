@@ -88,6 +88,50 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
     expect(JSON.stringify(tasks)).not.toMatch(/outside|legacy|Active goal|description|hidden-/i);
   });
 
+  it('rechecks required group membership on list and detail without broadening admin access', async () => {
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'rules-readers');
+    try {
+      await sql`UPDATE users SET groups_json='["rules-readers"]' WHERE id='owner'`;
+      expect((await read(owner)).tasks).toHaveLength(4);
+      expect((await read(owner, '?task_id=root')).text).toContain('Active goal');
+      await sql`UPDATE users SET groups_json='[]' WHERE id='owner'`;
+      for (const query of ['', '?task_id=root']) {
+        expect(await read(owner, query, 403)).toEqual({code: 'GROUP_REQUIRED'});
+      }
+      expect((await read(other)).tasks.map((t: {id: string}) => t.id)).toEqual(['outside']);
+      await read(other, '?task_id=root', 404);
+    } finally {
+      vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+    }
+  });
+
+  it('rejects expiry, revocation or reassignment between UI authentication and the task transaction', async () => {
+    const auth = await import('../src/lib/ui-auth');
+    const web = await import('../src/lib/web-session');
+    const authenticate = auth.authenticateUi;
+    const probe = vi.spyOn(auth, 'authenticateUi');
+    try {
+      for (const [change, query] of [['revoke', ''], ['expire', '?task_id=root'], ['reassign', '?task_id=root']]) {
+        const {sessionValue} = await web.createWebSession('owner');
+        probe.mockImplementationOnce(async request => {
+          const result = await authenticate(request);
+          if (change === 'reassign') {
+            await sql`UPDATE web_sessions SET user_id='other' WHERE id_hash=${web.sha256Hex(sessionValue)}`;
+          } else if (change === 'expire') {
+            await sql`UPDATE web_sessions SET expires_at=clock_timestamp() WHERE id_hash=${web.sha256Hex(sessionValue)}`;
+          } else {
+            await web.destroyWebSession(sessionValue);
+          }
+          return result;
+        });
+        expect(await read(sessionValue, query, 401)).toEqual({code: 'SESSION_EXPIRED'});
+        await web.destroyWebSession(sessionValue);
+      }
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it('selects the latest owner publication and references in lineage order, then rechecks updates', async () => {
     const result = await read(owner, '?task_id=leaf');
     expect(result.sources).toMatchObject([
@@ -101,7 +145,9 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
     const limited = await read(owner, '?task_id=leaf');
     expect(limited).toMatchObject({ scope: 'restricted', policy: { revision: 5, repositoryBound: true } });
     expect(JSON.stringify(limited)).not.toMatch(/Active goal|hidden-|outside/);
-    await sql`UPDATE task_context_policies SET enabled=false WHERE task_id='child'`;
+    await sql`UPDATE task_context_policies SET owner_user_id='other' WHERE task_id='child'`;
+    expect(await read(owner, '?task_id=leaf')).toEqual({taskId:'leaf', scope:'disabled', sources:[], text:null});
+    await sql`UPDATE task_context_policies SET owner_user_id='owner', enabled=false WHERE task_id='child'`;
     expect((await read(owner, '?task_id=leaf')).text).toBeNull();
     await sql`UPDATE tasks SET parent_id=NULL WHERE id='leaf'`;
     expect((await read(owner, '?task_id=leaf')).sources).toHaveLength(1);
