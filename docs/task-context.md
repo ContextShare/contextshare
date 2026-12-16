@@ -14,7 +14,10 @@ Children inherit the boundary until they have a policy of their own.
 After a move, a historical continuation outside the current task and its
 direct parent cannot supply a preview. Retain the original history. Use the
 current task ID for a handoff. Never transfer a context token to another
-session.
+session. When reopening a previously verified thread, Codex keeps the
+existing handoff selection. If the obsolete local expectation was removed
+after a move, the original prompt in the recording cannot recreate it.
+PCP checks the destination session before uploading any further turns.
 
 ## Rules and history
 
@@ -254,7 +257,16 @@ a context grant; subsequent context reads require that separate credential.
 5. Refresh authorization on each prompt. Echo `X-PCP-L1-Revision` and
    `X-PCP-Rules-Revision` separately. Matching digests suppress the respective
    payloads. A changed child Rule does not resend unchanged session history.
-6. Record results only to the home session. Strip injected context from sync
+6. On a verified home binding with no continuation, an automatic first-page
+   check can send `Prefer: return=minimal`. If both validators match, PCP
+   returns a bodyless 204 with `Preference-Applied: return=minimal` and
+   `X-PCP-L1-Receipt`. Verify the lowercase SHA-256 hex digest of the UTF-8
+   encoded `JSON.stringify([home_session_id,task_id,revision,rules_revision])`.
+   An unexpected or mismatched 204 invalidates both receipts. The next
+   prompt requests both payloads. All other eligible reads return JSON.
+   The server checks the writer and permissions even on a 204. HTTP headers
+   still consume bandwidth.
+7. Record results only to the home session. Strip injected context from sync
    uploads so inherited transcripts do not feed back into PCP as new messages.
 
 A bootstrap bundle should cap injected text at about 8,000 characters, preserve

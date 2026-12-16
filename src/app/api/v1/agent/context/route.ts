@@ -36,7 +36,14 @@ export async function GET(request: NextRequest) {
     const ancestry=[...current.ancestors].reverse().map(t=>t.id);
     const rules=l1 && offset && !paths.length ? undefined
       : await deliveredRules(current.home,reader,ancestry,paths.length ? paths : null);
-    if (l1) return contextJson(await levelOne(current,result,changes,rules,request.headers,offset));
+    if (l1) {
+      const response=await levelOne(current,result,changes,rules,request.headers,offset);
+      if (response.receipt) return new Response(null,{status:204,headers:{
+        'Cache-Control':'no-store','Preference-Applied':'return=minimal',
+        'X-PCP-L1-Receipt':response.receipt,
+      }});
+      return contextJson(response.payload);
+    }
     if(!rules) {
       await measureLegacy(current,result);
       return contextJson(result);

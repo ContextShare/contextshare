@@ -12,13 +12,17 @@ Core records measurements without message contents, queries or credentials.
 Stats reads these events on demand. The default window is 30 days.
 Missing records remain **Unmeasured**.
 
-**L1 savings** compares each actual JSON response with the same request
-without revision validators. A check that returns only the receipt still
-uses a few bytes. The report separates home context responses, changes confined
-to Rules and unchanged checks. A home response can contain just a task brief
-and session list. The savings split shows the bytes avoided by
-suppressing history first and then Rules. Headers, compression and model
-token costs fall outside this measurement.
+**L1 savings** compares the actual response body with the full page and
+Rules for the same request without revision validators. The report separates
+home context responses, changes confined to Rules and unchanged checks.
+A home response can contain just a task brief and session list.
+
+An unchanged check normally returns a small JSON receipt. Clients can opt
+into an empty HTTP 204 response when there is no continuation. Stats counts
+that check as one measured request with **0 bytes** returned. The Rules savings
+stay the same as for the JSON receipt. History savings include the omitted
+receipt. Returned bytes plus both savings always equal the full response
+size. Headers, compression and model token costs fall outside this measurement.
 
 A session can raise a warning after reading five other tasks or five other
 sessions, receiving 256 KiB of external text, or receiving at least half of

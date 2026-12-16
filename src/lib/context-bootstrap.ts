@@ -78,17 +78,23 @@ export async function levelOne(
     }),
   } : full;
   const payload = sameRules ? {...withRules, rules_unchanged:true, rules:undefined} : withRules;
+  // Only a plain home task can be acknowledged without a body. A selected
+  // continuation carries its own binding, revision and synchronization state.
+  const noContent = unchanged && sameRules && !continuation &&
+    headers.get('prefer')?.trim().toLowerCase()==='return=minimal';
   await recordContextUsage({
     ownerId:home.ownerUserId!, sessionId:home.id, taskId:home.taskId,
     kind:offset ? 'list' : 'L1', level:'L1', response:payload,
-    l1:{full, withRules, result:!unchanged ? 'history' : sameRules ? 'unchanged' : 'rules_only'},
+    l1:{full, withRules, noContent, result:!unchanged ? 'history' : sameRules ? 'unchanged' : 'rules_only'},
     references: [
       ...payload.sources.map(s => ({taskId:s.task_id, sessionId:s.id, value:s})),
       ...(!unchanged && continuation && continuation.parent_id===home.taskId
         ? [{taskId:home.taskId,sessionId:continuation.source_id,value:continuation}] : []),
     ],
   });
-  return payload;
+  return noContent
+    ? {receipt:contextHash(JSON.stringify([home.id,home.taskId,revision,rulesRevision]))}
+    : {payload};
 }
 
 export async function measureLegacy(scope: Scope, manifest: Manifest) {

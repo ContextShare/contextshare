@@ -22,7 +22,9 @@ type Retrieval = {
     // Only descriptions and message bodies present in this reference.
     content?: ReadonlyArray<string | null>;
   }>;
-  l1?: {full: unknown; withRules: unknown; result: 'history' | 'rules_only' | 'unchanged'};
+  // For an empty unchanged check, response still holds the equivalent JSON
+  // receipt so Rules savings remain comparable across client versions.
+  l1?: {full: unknown; withRules: unknown; result: 'history' | 'rules_only' | 'unchanged'; noContent?: boolean};
 };
 
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
@@ -34,7 +36,7 @@ function sourceKey(owner: string, type: 'session' | 'task', id: string) {
 }
 
 /**
- * Measure a successful JSON response before HTTP compression. Each reference
+ * Measure a successful response body before HTTP compression. Each reference
  * is a disjoint piece of the response. Outer keys and separators count only
  * towards total bytes. The task and session dimensions can overlap.
  *
@@ -47,7 +49,10 @@ export async function recordContextUsage(input: Retrieval) {
     if (!ownerId || !sessionId || !taskId || !contextKinds.includes(kind) || !contextLevels.includes(level)) return;
     const tasks = new Set<string>(), sessions = new Set<string>();
     const readTasks = new Set<string>(), readSessions = new Set<string>();
-    const bytes = size(response);
+    const noContent = kind === 'L1' && level === 'L1' && input.l1?.result === 'unchanged' &&
+      input.l1.noContent === true && references.length === 0;
+    const jsonBytes = size(response);
+    const bytes = noContent ? 0 : jsonBytes;
     let otherTaskBytes = 0, otherSessionBytes = 0;
     let contentBytes = 0, externalContentBytes = 0;
     for (const ref of references) {
@@ -71,10 +76,12 @@ export async function recordContextUsage(input: Retrieval) {
     let l1;
     if (kind === 'L1' && input.l1) {
       const {full, withRules, result} = input.l1;
-      const withRulesBytes = withRules === response ? bytes : size(withRules);
+      const withRulesBytes = withRules === response ? jsonBytes : size(withRules);
       const fullBytes = full === withRules ? withRulesBytes : size(full);
-      l1 = {result, full_bytes:fullBytes, history_saved_bytes:fullBytes-withRulesBytes,
-        rules_saved_bytes:withRulesBytes-bytes};
+      // Omitting the receipt saves its envelope in addition to the history.
+      const rulesSaved = withRulesBytes - jsonBytes;
+      l1 = {result, full_bytes:fullBytes, history_saved_bytes:fullBytes - rulesSaved - bytes,
+        rules_saved_bytes:rulesSaved, ...(noContent ? {no_content:true} : {})};
     }
     const details = {
       v: 2, task_id: taskId, kind, level, bytes, l1,
@@ -164,7 +171,7 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
           AND e.details_json->'v' IN ('1'::jsonb,'2'::jsonb)
           AND e.details_json->>'kind' IN ('L1','list','detail','history','search')
           AND e.details_json->>'level' IN ('L1','L2','L3','direct')
-          AND jsonb_typeof(e.details_json->'bytes')='number' AND e.details_json->>'bytes' ~ '^[1-9][0-9]{0,11}$'
+          AND jsonb_typeof(e.details_json->'bytes')='number' AND e.details_json->>'bytes' ~ '^(0|[1-9][0-9]{0,11})$'
           AND jsonb_typeof(e.details_json->'other_task_bytes')='number'
           AND e.details_json->>'other_task_bytes' ~ '^[0-9]{1,12}$'
           AND jsonb_typeof(e.details_json->'other_session_bytes')='number'
@@ -205,6 +212,13 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
           AND (kind IN ('detail','history') OR content_bytes=0)
           AND (bootstrap IS NULL OR (bootstrap->>'full_bytes')::bigint
             = bytes+(bootstrap->>'history_saved_bytes')::bigint+(bootstrap->>'rules_saved_bytes')::bigint)
+          -- Zero is measured only for an explicitly empty, reference-free
+          -- unchanged L1 check. Legacy rows have no validated bootstrap.
+          AND ((bytes>0 AND (bootstrap->'no_content' IS NULL OR bootstrap->'no_content'='false'::jsonb))
+            OR (bytes=0 AND kind='L1' AND level='L1' AND bootstrap->>'result'='unchanged'
+              AND bootstrap->'no_content'='true'::jsonb AND (bootstrap->>'history_saved_bytes')::bigint>0
+              AND other_tasks='[]'::jsonb AND other_sessions='[]'::jsonb
+              AND read_tasks='[]'::jsonb AND read_sessions='[]'::jsonb))
           AND NOT EXISTS (
             SELECT 1 FROM jsonb_array_elements(other_tasks || other_sessions || read_tasks || read_sessions) ref
             WHERE jsonb_typeof(ref.value)<>'string' OR ref.value='""'::jsonb
