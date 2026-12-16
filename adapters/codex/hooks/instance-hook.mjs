@@ -62,7 +62,7 @@ export async function instanceHook(payload) {
   const transcriptPath = payload.transcript_path ? await track(config, payload).catch(() => undefined) : undefined;
   await trackActivity(config, payload, transcriptPath);
   // The poller owns retries and persists after the hook exits; no inbound server.
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/pcp-instance.mjs', import.meta.url)), 'watch'], { detached: true, stdio: 'ignore', windowsHide: true });
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/pcp-instance.mjs', import.meta.url)), 'watch-hook'], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
   let settings=await json(join(config.stateDir,'settings.json'),null);
   if(!settings){await cycle(config, request);settings=await json(join(config.stateDir,'settings.json'),null);}

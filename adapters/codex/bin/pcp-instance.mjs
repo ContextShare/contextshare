@@ -62,6 +62,16 @@ export async function main(args = process.argv.slice(2)) {
     console.info(`PCP workspace recovery: ${positionals[1]}.`);return;
   }
   if (command === 'watch') return watch(cfg);
+  if (command === 'watch-hook') {
+    // Only the detached child can negotiate a marketplace handoff. A manual
+    // watch command honors the installer target without changing it.
+    const {selectWatchTarget}=await import('../lib/watch-target.mjs');
+    if (await selectWatchTarget(cfg,VERSION,{fromHook:true}) !== 'ready') return;
+    // A long-running replacement can span a normal credential rotation.
+    const current=await load(file);
+    if (current.stateDir===cfg.stateDir && current.baseUrl===cfg.baseUrl) return watch(current);
+    return;
+  }
   if (command === 'once') { if (await cycle(cfg) === undefined) throw Error('CHECKIN_BUSY_RETRY'); console.info('PCP check-in completed.');return; }
   if (command === 'hook') {
     let text=''; for await (const chunk of process.stdin) text += chunk;

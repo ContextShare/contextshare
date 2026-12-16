@@ -40,6 +40,20 @@ legacy registration remains available until an instance is enrolled. See
 
 For script-only clients, use `node bin/pcp-sync.mjs login --base https://pcp.example.com`. See [connection purposes and device authorization](../../docs/plugin-protocol.md).
 
+## Updating a connected device
+
+Restart Codex after updating the plugin. On Windows, macOS and Linux, the
+release installer can wait up to 315 seconds for the previous PCP watcher
+to finish its polling cycle. The watcher releases its own lock. The existing
+enrollment, active sessions and sync receipts stay in place.
+
+For a direct marketplace upgrade the first hook starts the replacement in
+the background. It checks the registered PCP marketplace and plugin version
+before advancing an older watcher target. Keep the Codex CLI on PATH and
+the registered checkout available. If the version cannot be verified, use
+the verified release installer. To roll back, run the previous release's
+installer and restart Codex.
+
 ## Session lifecycle and task context
 
 The bound plugin uses the native thread title or asks the submitting agent for
@@ -62,6 +76,11 @@ and options. Help works without a connection.
 | Your task or conditional Rules | `--level L1` with optional `--path FILE` |
 | Parent, siblings or approved shortcuts | `--level L2` |
 | Same root or shared projects | `--level L3` |
+
+For later pages, repeat the same command with `--cursor=NEXT_CURSOR` when
+the server supplies a cursor. Otherwise use `--offset NEXT_OFFSET`. A long
+task description can continue with `--task TASK_ID --revision current
+--cursor=DESCRIPTION_CURSOR`. See [cursor details](../../docs/task-history-cursors.md).
 
 L2 and L3 are on demand. For project sessions without a task, use the
 session ID alone. Access depends on the device and task policies. Reading
