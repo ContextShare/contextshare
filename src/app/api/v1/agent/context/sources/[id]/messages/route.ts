@@ -36,8 +36,12 @@ export async function GET(request: NextRequest,{params}:{params:{id:string}}) {
     await db.insert(events).values({id:createId('evt'),sessionId:scope.home.id,action:'context.history_read',
       actor:`context:${scope.instance.id}`,detailsJson:{source_id:source.id,relation:source.relation,
         after:query.after,through,snapshot,...(query.ordinal===null ? {} : {offset:query.offset})}});
+    // Some authorized transcripts include tool output and system messages.
+    // Preserve the full response for traffic and use the same roles as
+    // conversationTurn for both sides of the drift share.
+    const content=page.filter(m=>m.role==='user' || m.role==='assistant' || m.role==='correction').map(m=>m.content);
     await recordContextUsage({ownerId:scope.instance.ownerUserId, sessionId:scope.home.id, taskId:scope.home.taskId,
-      kind:'history', level:'direct', response, references:[{taskId:allowed.task_id, sessionId:allowed.id, value:response, content:page.map(m=>m.content)}]});
+      kind:'history', level:'direct', response, references:[{taskId:allowed.task_id, sessionId:allowed.id, value:response, content}]});
     return contextJson(response);
   } catch(error) {return contextError(error);}
 }

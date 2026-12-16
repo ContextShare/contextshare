@@ -4,6 +4,11 @@ export type ContextKind = typeof contextKinds[number];
 export type ContextLevel = typeof contextLevels[number];
 export type ContextWarning = 'breadth' | 'volume' | 'share';
 export const warningPageSize = 5;
+
+export function validUsageId(id: string) {
+  return id !== '.' && id !== '..' && /^[A-Za-z0-9_.:-]{1,160}$/.test(id);
+}
+
 export type ContextWarningRow = {
   session_id: string;
   title: string;

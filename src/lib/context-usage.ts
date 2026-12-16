@@ -120,9 +120,13 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
     const eligible = sql`s.owner_user_id=${ownerId} AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked'`;
     const {days, sessionId, taskId, warningPage} = scope;
     if (sessionId || taskId) {
-      const [owned] = await tx.execute(sessionId
-        ? sql`SELECT 1 FROM sessions s WHERE ${eligible} AND s.id=${sessionId}`
-        : sql`SELECT 1 FROM tasks WHERE owner_user_id=${ownerId} AND id=${taskId}`);
+      // A session can move. Authorize both resources now and use the task
+      // recorded on the event below to preserve the original warning scope.
+      const [owned] = await tx.execute(sql`
+        SELECT 1 WHERE ${sessionId ? sql`EXISTS (
+          SELECT 1 FROM sessions s WHERE ${eligible} AND s.id=${sessionId})` : sql`true`}
+        AND ${taskId ? sql`EXISTS (
+          SELECT 1 FROM tasks WHERE owner_user_id=${ownerId} AND id=${taskId})` : sql`true`}`);
       if (!owned) throw new LifecycleError('NOT_FOUND', 404);
     }
 

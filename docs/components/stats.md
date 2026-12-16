@@ -2,8 +2,8 @@
 
 ## Context use
 
-The overview, task details and session view show how much history PCP
-returned. Open a session to check the number of requests and the share
+The overview, task details in the Stats forest and session view show how
+much history PCP returned. Open a session to check the request count and share
 from other tasks and sessions. Counts use UTF-8 JSON bytes before transport
 compression. The two shares can overlap. A list of titles costs fewer
 bytes than opening full sessions. Reads do not prove the model used the data.
@@ -22,12 +22,15 @@ token costs fall outside this measurement.
 
 A session can raise a warning after reading five other tasks or five other
 sessions, receiving 256 KiB of external text, or receiving at least half of
-32 KiB or more of text from elsewhere. Direct task descriptions, version
-text and conversational messages count. Each external text fragment counts
-once even if both its task and its session differ. Title lists, empty
-previews and validation responses contribute only to traffic. Earlier
-events without a text breakdown remain in the traffic totals. These signals
-help identify a session to review. They neither block retrieval nor establish
+32 KiB or more of text from elsewhere. Direct reads of task descriptions,
+prior descriptions and user, assistant and correction messages count.
+Each external text fragment counts once even if both its task and its
+session differ. Title lists, search results, tool output, system messages,
+empty previews and validation responses contribute only to traffic.
+Older transcript measurements can include tool output and system messages.
+PCP stores aggregate bytes, so those earlier counts cannot be separated.
+Events without a text breakdown remain in the traffic totals. The warning
+identifies a session to review. It neither blocks retrieval nor establishes
 that a model lost track of the task.
 
 **Flagged sessions** appears under a warning in the overview and task
@@ -40,6 +43,11 @@ the receiving session. Links from warnings and **Compare sessions** keep
 the selected 7, 30 or 90 days for the context summary. Opening the dashboard
 directly defaults to 30 days. The timeline always shows the full recording.
 
+Opening a warning from a task keeps the context summary limited to requests
+made under that task, even if the session later moved. Use **Show context
+for all tasks** to see the session totals for the same period. **Refresh
+forest** updates the selected task’s context summary as well as the tree.
+
 The warning window uses the time of each context request. A session can
 appear here even if its last message falls outside the comparison table's
 activity window. Task reports use the task that owned each request at the
@@ -50,9 +58,10 @@ source names, source identifiers and message contents private.
 For API readers, `GET /api/v1/stats/context-usage` returns aggregate
 measurements by default. Add `warning_page=1` to request the first page
 under `warning_page.items`. The optional `days`, `task_id` and
-`session_id` filters also apply to that page. Choose one task or one
-session per request. The total is `warning_sessions` and paging starts
-at one.
+`session_id` filters also apply to that page. Use both IDs to limit a
+session report to requests made under one task. PCP checks ownership of
+both the task and the session. The total is `warning_sessions` and paging
+starts at one.
 
 ## Task forest
 
