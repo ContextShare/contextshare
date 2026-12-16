@@ -105,6 +105,8 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     }
     expect(await read(user)).toMatchObject({days: 30, page: 1, limit: 10, total: 0, has_more: false,
       sort: 'recent', order: 'desc', sessions: [], actions: [], trend: {projects: []},
+      efficiency: {projects: [], overall: {sessions: 0, usage_events: 0,
+        complete: {count: 0, fresh: null, cached: null, output: null}, turns: {count: 0, p50_ms: null, p95_ms: null}}},
       summary: {timed_ms: null, wait_ms: null, usage: unknown, partial: noGaps, coverage: {timed: 0, total: 0}}});
     await raw`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id=${user.id}`;
     expect(await read(user)).toEqual({disabled: true});
@@ -138,6 +140,9 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
         usage: unknown, partial: noGaps, tools: null, failures: null, retries: null,
       }]);
       expect(overview.actions).toEqual([]);
+      expect(overview.efficiency.overall).toMatchObject({sessions: 1, usage_events: 0,
+        failures: {known: 0, reported: 0, count: null}, coverage: {count: 0, elapsed_ms: null}});
+      expect(overview.efficiency.projects).toMatchObject([{id: null, earlier: null, recent: {sessions: 1}}]);
     }
     expect((await load(foreign)).sessions.map(s => s.id)).toEqual(['foreign']);
     await raw`UPDATE sessions SET owner_user_id=${foreign.id} WHERE id='blank'`;
@@ -170,6 +175,7 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     expect(next.sessions[0].id).toBe('recent-026');
     const last = await load(user, '?page=999999999&limit=50');
     expect(last).toMatchObject({page: 5, total: 204, has_more: false, summary: overview.summary, actions: overview.actions});
+    expect(last.efficiency).toEqual(overview.efficiency);
     expect(last.sessions.map(s => s.id)).toEqual(['overflow','active','created','month']);
     expect((await ids('?sort=tokens&order=asc'))[0]).toBe('overflow');
     expect((await ids('?sort=tokens&order=desc'))[0]).toBe('overflow');
@@ -219,6 +225,9 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     expect(one.summary.usage).toEqual({input: 10, output: 10, total: 20, cached: 95, reasoning: 60});
     const subsetGaps = {...noGaps, missing_total: 2, cached_without_input: 1, reasoning_without_output: 1};
     expect(one.summary.partial).toEqual(subsetGaps);
+    expect(one.efficiency.overall).toMatchObject({usage_events: 3,
+      cache: {count: 0, input: null, cached: null}, output: {count: 1, tokens: 10},
+      complete: {count: 0, fresh: null, cached: null, output: null}});
     expect(one.sessions[0].partial).toEqual(subsetGaps);
 
     await session(user, 'unpaired', [
@@ -238,6 +247,53 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     expect(next.summary.partial).toEqual({...subsetGaps, missing_total: 4, input_without_output: 1,
       output_without_input: 1, total_without_pair: 1});
     expect(first.summary).toEqual(next.summary);
+  });
+
+  it('compares whole sessions by project and keeps usage events, turn samples and session intervals distinct', async () => {
+    const user = await account('efficiency');
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES ('p-efficiency','key-efficiency','Builds',${user.id})`;
+    await session(user, 'earlier', [
+      {kind: 'round', duration: 100}, {kind: 'round', duration: 300},
+      {kind: 'round', duration: 900, state: 'cancelled'}, {kind: 'round', start: 1000},
+      {kind: 'model', action: 'turn_ttft', start: 0, end: 20},
+      {kind: 'model', action: 'turn_ttft', start: 40, end: 100},
+      {kind: 'model', action: 'model_wait', start: 0, end: 50},
+      {kind: 'model', action: 'compaction', end: 400},
+      {kind: 'tool', tool: 'other', state: 'failed', start: 0, end: 200},
+      {kind: 'tool', tool: 'web', state: 'running'},
+      {kind: 'message', input: 100, cached: 40, output: 50, reasoning: 10, total: 150},
+      {kind: 'model', input: 8, cached: 2}, {kind: 'model', input: 17, output: 8},
+      {kind: 'model', cached: 10}, {kind: 'model', output: 6, reasoning: 4}, {kind: 'model', total: 400},
+    ]);
+    await session(user, 'recent', [
+      {kind: 'model', input: 0, cached: 0, output: 0},
+      {kind: 'tool', tool: 'read_file', start: 100, end: 400},
+    ]);
+    await raw`UPDATE sessions SET project_id='p-efficiency' WHERE owner_user_id=${user.id}`;
+    await raw`UPDATE sessions SET created_at=now()-interval '20 days', last_message_at=NULL WHERE id='earlier'`;
+    const {efficiency, summary} = await load(user);
+    expect(efficiency.overall).toEqual({
+      sessions: 2, usage_events: 7, cache: {count: 3, input: 108, cached: 42}, output: {count: 4, tokens: 64},
+      complete: {count: 2, fresh: 60, cached: 40, output: 50},
+      turns: {reported: 4, count: 2, p50_ms: 200, p95_ms: 290},
+      ttft: {reported: 2, count: 2, p50_ms: 40, p95_ms: 58},
+      failures: {count: 1, known: 12, reported: 13}, compactions: {count: 1, sessions: 1},
+      waiting: {count: 1, timed_ms: 200, wait_ms: 100},
+      coverage: {count: 2, elapsed_ms: 1300, unmeasured_ms: 800},
+    });
+    expect(efficiency.overall.waiting).toEqual(summary.paired);
+    expect(efficiency.projects).toMatchObject([{
+      id: 'p-efficiency', name: 'Builds',
+      earlier: {sessions: 1, usage_events: 6, complete: {count: 1, fresh: 60, cached: 40, output: 50}},
+      recent: {sessions: 1, usage_events: 1, complete: {count: 1, fresh: 0, cached: 0, output: 0},
+        waiting: {count: 0, timed_ms: null, wait_ms: null}, failures: {known: 2, count: 0},
+        compactions: {count: null, sessions: 0}, ttft: {count: 0, p50_ms: null, p95_ms: null}},
+    }]);
+    expect((await load(user, '?days=7')).efficiency.overall).toEqual(efficiency.projects[0].recent);
+    expect((await load(user, '?days=90')).efficiency.projects[0]).toMatchObject({
+      earlier: null, recent: efficiency.overall,
+    });
   });
 
   it('unions recorded intervals within a session and lane, excluding turns, while preserving token subsets', async () => {
@@ -336,12 +392,14 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
       FROM connection_sessions WHERE instance_id='plugin'`;
     const visible = await load(user);
     expect(visible.sessions[0]).toMatchObject({timed_ms: 600, wait_ms: 600, elapsed_ms: 600});
+    expect(visible.efficiency.overall.waiting).toEqual({count: 1, wait_ms: 600, timed_ms: 600});
     expect(visible.actions.find(a => a.lane === 'decision')).toEqual({lane: 'decision', count: 1, timed: 1, duration_ms: 500});
     for (const privateValue of [requestId, native, 'Private', 'board-task']) expect(JSON.stringify(visible)).not.toContain(privateValue);
     await raw`UPDATE users SET component_preferences='{"contextapproval":false}' WHERE id=${user.id}`;
     const hidden = await load(user);
     expect(hidden.actions.map(a => a.lane)).toEqual(['agent_wait']);
     expect(hidden.sessions[0]).toMatchObject({timed_ms: 500, wait_ms: 500});
+    expect(hidden.efficiency.overall.waiting).toEqual({count: 1, wait_ms: 500, timed_ms: 500});
     await raw`UPDATE users SET component_preferences='{}' WHERE id=${user.id}`;
     await raw`UPDATE plugin_instances SET revoked=true WHERE id='plugin'`;
     expect(await load(user)).toEqual(hidden);

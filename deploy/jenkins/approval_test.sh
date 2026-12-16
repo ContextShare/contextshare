@@ -22,7 +22,7 @@ ROOT="$PWD/.tmp-backup-test/$PROJECT"
 [[ "$BUILD_NUMBER" =~ ^[0-9]+$ && ! -L "$PWD/.tmp-backup-test" ]]
 mkdir -p "$PWD/.tmp-backup-test"
 mkdir -m 700 "$ROOT"
-mkdir -m 700 "$ROOT/blobs" "$ROOT/adapters" "$ROOT/backups"
+mkdir -m 700 "$ROOT/blobs" "$ROOT/adapters" "$ROOT/backups" "$ROOT/task-assets"
 echo "Blob fixture" > "$ROOT/blobs/sample.txt"
 # A single, shared one-pixel PNG for the protected content route.
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' \
@@ -82,9 +82,11 @@ export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/pcp_test"
 docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
   --mount "type=bind,src=$ROOT/blobs,dst=/app/blobs" \
+  --mount "type=bind,src=$ROOT/task-assets,dst=/app/task-assets" \
   --mount "type=bind,src=$ROOT/adapters,dst=/run/pcp-adapters,readonly" \
   -e PCP_SEARCH_URL="$PCP_TEST_SEARCH_URL" -e PCP_TEST_SEARCH_INDEX="$SEARCH" \
   -e PCP_BLOB_DIR=/app/blobs -e PCP_BLOB_HOST_DIR="$ROOT/blobs" \
+  -e PCP_RULES_DELIVERY=true -e PCP_TASK_ASSET_DIR=/app/task-assets -e PCP_TASK_ASSET_HOST_DIR="$ROOT/task-assets" \
   -e DATABASE_URL -e PCP_INSTANCE_SECRET -e PCP_APP_URL=http://127.0.0.1:3000 \
   -e PCP_BREAK_GLASS_ADMIN_LOGIN=1 -e PCP_BUILD_TARGET=jenkins-ci "$IMAGE" sleep 1000 >/dev/null
 # Restore the schema that actually preceded the pilot, including a linked row.
@@ -124,7 +126,8 @@ DO \$\$ BEGIN
       OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='session_stats'
                       AND column_name='action' AND is_nullable='YES')
       OR NOT EXISTS (SELECT FROM users WHERE id='reviewer' AND component_preferences='{}'::jsonb)
-      OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences', '048_session_stats_timing')) <> 3
+      OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences', '048_session_stats_timing',
+        '049_session_health', '050_task_assets', '051_conditional_rules')) <> 6
   THEN RAISE EXCEPTION 'Component migrations did not preserve the fixture'; END IF;
 END \$\$;
 INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('other','https://id.test','other','Other reviewer');
@@ -173,6 +176,8 @@ echo "Approval CI passed for $GIT_COMMIT (synthetic identity, isolated Chromium 
 run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT -e PCP_TEST_DATABASE_URL
 echo "Stats and Components CI passed for $GIT_COMMIT (synthetic turns and packaged CLI)"
+run_check deploy/jenkins/health_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
+  -e PCP_OTHER_SESSION -e GIT_COMMIT -e PCP_TEST_DATABASE_URL
 run_check deploy/jenkins/windows_presence_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT
 run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
@@ -206,7 +211,8 @@ bundle=("$ROOT"/backups/pcp-*)
 [[ "${#bundle[@]}" == 1 && -d "${bundle[0]}" ]]
 tar -tf "${bundle[0]}/blobs.tar" | grep -Eq '(^|/)sample.txt$'
 tar -tf "${bundle[0]}/adapters.tar" | grep -Eq '(^|/)execution-policy.json$'
-echo 'Verified the isolated backup includes both application bind directories.'
+tar -tf "${bundle[0]}/task-assets.tar" | grep -E '(^|/)[a-f0-9]{64}$' >/dev/null
+echo 'Verified the isolated backup includes blobs, task assets and adapter configuration.'
 # Check corruption detection against a private copy of the synthetic archive.
 copy="$ROOT/backups/tampered"
 cp -a -- "${bundle[0]}" "$copy"

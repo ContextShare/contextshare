@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic, json, load } from './lib/instance.mjs';
 import { lifecycleFile } from './lib/lifecycle.mjs';
-import { hookContext, refreshContext, readBoundContext } from './lib/context.mjs';
+import { contextQuery, hookContext, refreshContext, readBoundContext } from './lib/context.mjs';
 
 const root = '/api/v1/agent/context';
 const history = root + '/sources/ses_source/messages?after=0';
@@ -39,7 +39,7 @@ async function fixture(t) {
   const request = async (url, options) => {
     const path = new URL(url).pathname;
     f.calls.push(path);
-    const reply = await f.intercept?.(path, options);
+    const reply = await f.intercept?.(path, options, new URL(url).searchParams);
     if (reply) return reply;
     if (path.endsWith('/context-grants')) return Response.json(grant);
     if (path === root) return Response.json(manifest);
@@ -195,6 +195,88 @@ test('the context CLI refuses a foreign thread or disabled sync even with a fres
       return true;
     });
   }
+});
+
+test('manifest selections preserve order and exact names through a bound GET, without storing paths', async t => {
+  const f = await fixture(t);
+  const files = ['src/never opened/東京🎯.ts', 'README.md', 'docs/nonexistent#key&offset=99+%2f.md'];
+  const args = [f.id,'--path',files[0],'--offset','50','--path='+files[1],'--path',files[2]];
+  const {id,path} = contextQuery(args);
+  assert.equal(id,f.id);
+  assert.equal(contextQuery([id]).path,root);
+  assert.equal(contextQuery([id,'--offset','50']).path,root+'?offset=50');
+  assert.equal(contextQuery([id,'--search','a b']).path,root+'/search?q=a%20b');
+  assert.equal(contextQuery([id,'ses_source','5','rev']).path,root+'/sources/ses_source/messages?after=5&snapshot=rev');
+  const rules = {status:'ready',conditional:true,digest:'c'.repeat(64),text:'A current rule.',issues:[]};
+  const requests = [];
+  f.intercept = (route,options,params) => {
+    if (!params.has('path')) return;
+    assert.equal(route,root);
+    assert.equal(options.method ?? 'GET','GET');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.headers.authorization,'Bearer '+f.grant.access_token);
+    requests.push([...params]);
+    return Response.json({...f.manifest,rules});
+  };
+  assert.deepEqual((await f.read(path)).rules,rules);
+  assert.deepEqual(requests,[[['offset','50'],...files.map(file=>['path',file])]]);
+  assert.deepEqual(f.calls,['/api/v1/plugin/context-grants',root,root]);
+  const state = JSON.stringify(await f.local());
+  for (const name of files) assert.ok(!state.includes(name));
+  assert.ok(!state.includes('path=') && !state.includes(rules.text));
+  f.intercept = () => Response.json({}, {status:414});
+  await assert.rejects(f.read(path),{status:414});
+  assert.equal(JSON.stringify(await f.local()),state);
+  f.intercept = () => Response.json({...f.manifest,task_id:'tsk_foreign',rules});
+  await assert.rejects(f.read(path),/CONTEXT_NOT_ENABLED/);
+  assert.equal((await f.local()).context,null);
+});
+
+test('only distinct, literal repository paths can accompany a manifest query', () => {
+  const id = randomUUID();
+  const invalid = args => assert.throws(()=>contextQuery([id,...args]),{message:'INVALID_CONTEXT_ARGS'});
+  for (const file of ['', '.', '..', './a', '../a', 'a//b', 'a/.', 'a/../b', 'a/', '/tmp/a',
+    'C:/repo', 'a\\b', 'a/**', 'a?.js', 'a[1]', '{x,y}', ' a', 'a ', 'a\nb', 'a\0b', 'a\u007fb',
+    '\ud800', '\udfff', 'b'.repeat(513)]) invalid(['--path',file]);
+  for (const args of [['--path'],['--path=a','--path','a'],['ses_source','--path','a'],
+    ['--path','a','--search','q'],['--search=','--path','a']]) invalid(args);
+  const names = Array.from({length:256},(_,i)=>['--path',i===0 ? 'x'.repeat(512) : 'f'+i]).flat();
+  const query = new URL(contextQuery([id,...names]).path,'https://fixture.invalid').searchParams;
+  assert.equal(query.getAll('path').length,256);
+  invalid([...names,'--path','extra']);
+});
+
+test('invalid CLI file selections never echo option values, URLs or parser diagnostics', async t => {
+  const f = await fixture(t);
+  const cli = fileURLToPath(new URL('./bin/pcp-context.mjs',import.meta.url));
+  const env = {PCP_INSTANCE_CONFIG:f.cfg.configFile,CODEX_THREAD_ID:f.id};
+  for (const args of [['--path','../private-file'],['--path','--private-file'],
+    ['--search','private-query','--path','private-file']]) {
+    await assert.rejects(promisify(execFile)(process.execPath,[cli,f.id,...args],{env,timeout:5000}),error=>{
+      assert.equal(error.code,1);
+      assert.equal(error.stdout,'');
+      assert.match(error.stderr,/arguments/);
+      assert.doesNotMatch(error.stderr,/private-file|private-query|https:|pcpc_|pcpi_|ERR_PARSE_ARGS/);
+      return true;
+    });
+  }
+  assert.deepEqual(await f.local(),f.state);
+});
+
+test('the hook requests paths only when needed and uses the published brief exactly once', async t => {
+  const f = await fixture(t);
+  const hint = async () => (await f.hook()).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(await hint(),/--path/);
+  f.manifest.rules = {status:'paths_required',text:null,digest:'e'.repeat(64),conditional:true,issues:[]};
+  assert.match(await hint(),/--path REPO_RELATIVE_FILE/);
+  f.manifest.rules.status = 'blocked';
+  assert.match(await hint(),/Conditional Rules are blocked/);
+  f.manifest.rules.status = 'ready';
+  f.manifest.rules.text = 'Preserve this synthetic rule.';
+  f.manifest.briefs[0].owner_rules = f.manifest.rules.text;
+  const delivered = await hint();
+  assert.doesNotMatch(delivered,/--path/);
+  assert.equal(delivered.split(f.manifest.rules.text).length,2);
 });
 
 test('an unconfirmed source remains marked for the agent without repeating the same visible notice', async t => {

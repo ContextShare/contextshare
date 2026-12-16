@@ -40,69 +40,119 @@ async function request(path, token, status) {
   return response;
 }
 
-async function localFiles(page, phone) {
-  stage = phone ? 'single-file fallback' : 'local directory';
-  const marker = 'local-only-' + randomUUID();
+const task = 'tsk_' + randomUUID();
+const taskTitle = 'Private release ' + randomUUID();
+const taskPath = 'artifacts/tasks/' + task;
+
+async function verifyDownload(page, link, expected) {
+  const [download] = await Promise.all([page.waitForEvent('download'),link.click()]);
+  const digest = createHash('sha256');
+  for await (const part of await download.createReadStream()) digest.update(part);
+  assert.equal(digest.digest('hex'),expected);
+}
+
+async function taskFiles(page, phone) {
+  stage = phone ? 'private task folders on phone' : 'private task folders on desktop';
+  const token = phone ? PCP_PHONE_SESSION : PCP_UI_SESSION;
+  const marker = 'typed-' + randomUUID();
+  const text = marker + '\nA private handoff · 雪';
+  const name = phone ? 'phone.txt' : 'desktop.md';
+  const view = role(page,'region','Private task files');
+  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1);
+  let writes = 0;
   const leaks = [];
-  page.on('request', request => {
-    if (request.url().includes(marker) || request.postData()?.includes(marker) ||
-      request.url().startsWith(api+'search/')) leaks.push('unexpected network access');
-  });
-  // Install picker substitutes before mounting This device. Nothing on the
-  // Jenkins worker's filesystem is selected, read or written through the UI.
-  await page.evaluate(({marker, phone}) => {
-    const file = {kind:'file',name:marker+'.txt',getFile:async () => new File(
-      ['\ufeff'+marker+'\r\nβ\r\n'],marker+'.txt',{type:'text/plain'})};
-    const child = {kind:'directory',name:'notes',async *values(){yield file;}};
-    const root = {kind:'directory',name:'workspace',async *values(){
-      yield {kind:'file',name:'binary.bin',getFile:async () => new File(['\x00\x01'],'binary.bin')};
-      yield child;
-    }};
-    Object.defineProperty(window,'showOpenFilePicker',{value:phone ? undefined : async () => [file]});
-    Object.defineProperty(window,'showDirectoryPicker',{value:phone ? undefined : async options => {
-      if (options.mode!=='read') throw new Error('Folder access must start read-only');
-      return root;
-    }});
-  },{marker, phone});
-  await click(page,'This device');
-  const local = role(page,'region','This device');
-  const contents = local.getByLabel('File contents');
-  if (phone) {
-    assert.equal(await role(local,'button','Open folder').count(),0);
-    const [picker] = await Promise.all([page.waitForEvent('filechooser'),click(local,'Open file')]);
-    await picker.setFiles({name:marker+'.txt', mimeType:'text/plain', buffer:Buffer.from(marker+'\r\nβ\r\n')});
-  } else {
-    await click(local,'Open folder');
-    await click(local,'binary.bin');
-    await local.getByRole('alert').filter({hasText:/binary/}).waitFor();
-    await click(local,'Close local file');
-    await click(local,'notes');
-    await local.getByLabel('Filter this folder').fill(marker);
-    await click(local,marker+'.txt');
-    await local.getByText('UTF-8 with BOM').waitFor();
-  }
-  await contents.waitFor();
-  assert.equal(await contents.textContent(),marker+'\nβ\n');
-  await local.getByText('CRLF',{exact:true}).waitFor();
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
-  const find = role(role(page,'navigation','Primary'),'combobox','Find on page');
-  // The phrase spans two lines and appears only in the file, never the name.
-  await find.fill(marker+' β');
-  await role(page,'status','Page matches').filter({hasText:'1 of 1'}).waitFor();
-  await page.waitForTimeout(650);
-  await find.press('Escape');
-  await click(local,'Close local file');
-  if (!phone) {
-    await click(local,'Parent directory');
-    await role(local,'button','binary.bin').waitFor();
-    await click(local,'Close folder');
-    await click(local,'Open file');
-    await contents.waitFor();
-    await click(local,'Close local file');
-  }
+  const observe = request => {
+    const write = ['POST','PATCH'].includes(request.method()) && request.url().startsWith(api + taskPath);
+    if (write) writes++;
+    if ((!write && (request.url().includes(marker) || request.postData()?.includes(marker))) ||
+      request.url().startsWith(api+'search/')) leaks.push('unexpected request');
+  };
+  page.on('request',observe);
+  await view.getByLabel('Find a task folder').fill(taskTitle);
+  await click(view,'Search tasks');
+  await click(view,'Open task '+taskTitle);
+  await role(view,'heading',taskTitle).waitFor();
+  assert.equal(await page.locator('input[type=file]').count(),0);
+  assert.ok(await fits(),'Task folder exceeds viewport');
+  const media = role(view,'region','Task attachments');
+  await click(media,'Next task attachments');
+  await verifyDownload(page,role(media,'link','Download attachment pixel-01.png'),hash);
+  await click(media,'Previous task attachments');
+  await role(media,'link','Download attachment pixel-21.png').waitFor();
+  await request(taskPath+'/attachments/'+sid+'-21',PCP_OTHER_SESSION,404);
+
+  stage = 'explicit private UTF-8 save';
+  await click(view,'New file');
+  const editor = role(view,'region','Task file editor');
+  const filename = editor.getByLabel('Filename',{exact:true});
+  const contents = editor.getByLabel('File contents',{exact:true});
+  await filename.fill('../escape.txt');
+  await contents.fill(text);
+  assert.equal(await role(editor,'button','Save file').isDisabled(),true);
+  await filename.fill(name);
+  assert.ok(await fits(),'Editor exceeds viewport');
+  await role(role(page,'navigation','Primary'),'combobox','Find on page').fill(marker);
+  await page.waitForTimeout(600);
+  await role(role(page,'navigation','Primary'),'combobox','Find on page').press('Escape');
+  assert.equal(writes,0);
+  assert.deepEqual(leaks,[]);
+  await click(editor,'Save file');
+  await view.getByText('Saved '+name+' · Version 1',{exact:true}).waitFor();
+  assert.equal(writes,1);
   assert.ok(await page.evaluate(term =>
     ![localStorage,sessionStorage].some(storage => JSON.stringify(storage).includes(term)),marker));
+  const folder = await (await request(taskPath,token,200)).json();
+  const file = folder.files.find(f=>f.name===name);
+  assert.equal(file?.version,1);
+  assert.equal(file?.size,Buffer.byteLength(text));
+  assert.ok(!JSON.stringify(folder).includes(marker));
+  await request(taskPath+'/'+file.id,PCP_OTHER_SESSION,404);
+  await verifyDownload(page,role(view,'link','Download '+name),createHash('sha256').update(text).digest('hex'));
+
+  stage = 'reopen and versioned edit';
+  await page.reload();
+  await click(view,'Open file '+name);
+  await contents.waitFor();
+  assert.equal(await contents.inputValue(),text);
+  await contents.fill(text+'\nRevised');
+  await click(editor,'Save file');
+  await view.getByText('Saved '+name+' · Version 2',{exact:true}).waitFor();
+  assert.equal(writes,2);
+  if (!phone) {
+    stage = 'concurrent saves retain the draft and the newer version';
+    await click(view,'Open file '+name);
+    await contents.fill(text+'\nMy draft');
+    const alternate = await fetch(api+taskPath+'/'+file.id,{method:'PATCH',redirect:'error',
+      headers:{cookie:'__Host-pcp_session='+PCP_PHONE_SESSION,'X-PCP-CSRF':PCP_PHONE_CSRF,'Content-Type':'application/json'},
+      body:JSON.stringify({version:2,content:'Other tab'})});
+    assert.equal(alternate.status,200);
+    await click(editor,'Save file');
+    await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
+    assert.equal(await contents.inputValue(),text+'\nMy draft');
+    await click(editor,'Save as new file');
+    await filename.fill('draft.txt');
+    await click(editor,'Save file');
+    await view.getByText('Saved draft.txt · Version 1',{exact:true}).waitFor();
+    const current = await (await request(taskPath+'/'+file.id,token,200)).json();
+    assert.equal(current.content,'Other tab');
+    assert.equal(current.file.version,3);
+  }
   assert.deepEqual(leaks,[]);
+  page.off('request',observe);
+  stage = 'revoke private task access';
+  await sql`UPDATE tasks SET owner_user_id='other' WHERE id=${task} AND owner_user_id='reviewer'`;
+  try {
+    await click(view,'Refresh task files');
+    await view.getByRole('alert').filter({hasText:'unavailable'}).waitFor();
+    assert.ok(!(await view.innerText()).includes(taskTitle));
+    assert.equal(await role(view,'button','Open file '+name).count(),0);
+    await request(taskPath+'/'+file.id,token,404);
+    await request(taskPath+'/'+file.id,PCP_OTHER_SESSION,404);
+    await request(taskPath+'/attachments/'+sid+'-21',PCP_OTHER_SESSION,404);
+  } finally {
+    await sql`UPDATE tasks SET owner_user_id='reviewer' WHERE id=${task} AND owner_user_id='other'`;
+  }
+  await click(page,'Attachments');
 }
 
 async function checkFolderChanges(page) {
@@ -171,6 +221,7 @@ async function check(phone) {
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1);
   await page.goto(host + '/artifacts');
   await role(page,'heading','Artifacts').waitFor();
+  await taskFiles(page,phone);
   const map = role(page,'region','Attachment storage');
   await map.getByText('Mounted', {exact:true}).waitFor();
   await map.getByText('Storage map', {exact:true}).click();
@@ -208,12 +259,12 @@ async function check(phone) {
   await click(page,'Clear filter');
   await role(page,'navigation','Current folder').getByText('21 files',{exact:true}).waitFor();
   if (!phone) await checkFolderChanges(page);
-  await localFiles(page, phone);
   await context.close();
 }
 
 try {
-  await sql`INSERT INTO sessions(id,title,owner_user_id) VALUES (${sid},${title},'reviewer')`;
+  await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},${taskTitle},'reviewer')`;
+  await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES (${sid},${title},${task},'reviewer')`;
   await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
     VALUES (${mid},${sid},1,'user','Private file context fixture',now())`;
   await sql`INSERT INTO attachments(id,session_id,message_id,external_key,blob_sha256,upload_sha256,size_bytes,mime_type,filename,created_at)
@@ -221,6 +272,14 @@ try {
       'pixel-'||lpad(i::text,2,'0')||'.png', now()- (22-i)*interval '1 minute' FROM generate_series(1,21) g(i)`;
   stage = 'server authorization and mount';
   await request('artifacts', null, 401);
+  await request(taskPath,null,401);
+  await request(taskPath,PCP_OTHER_SESSION,404);
+  const folder = await (await request(taskPath,PCP_UI_SESSION,200)).json();
+  assert.equal(folder.task.attachment_count,21);
+  assert.equal(folder.storage.container,'/app/task-assets');
+  assert.equal(folder.storage.mounted,true);
+  assert.equal(folder.storage.host,null);
+  assert.ok(!JSON.stringify(folder).includes('Private file context fixture'));
   const scoped = 'artifacts?session=' + sid;
   const listing = await (await request(scoped, PCP_UI_SESSION, 200)).json();
   assert.equal(listing.storage.container, '/app/blobs');
@@ -239,13 +298,14 @@ try {
   await check(false);
   await check(true);
   assert.deepEqual(errors,[]);
-  console.log('Verified browser-only folder selection and single-file fallback with no indexed queries or uploads.');
+  console.log('Verified private task file saves, conflicts, downloads and revoked access on desktop and phone.');
   console.log('Verified Artifacts mount, account isolation, folder pages, preview and download checksum on desktop and phone.');
 } catch (error) {
   console.error('Artifacts check failed during ' + stage);
   throw error;
 } finally {
   await browser?.close();
+  // Keep only the private task and files for the isolated backup/restore drill.
   try {
     await sql.begin(async tx => {
       await tx`DELETE FROM attachments WHERE session_id=${sid} AND message_id=${mid}`;

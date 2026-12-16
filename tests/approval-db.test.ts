@@ -780,7 +780,8 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     // Simulate a pre-045 question so replay also exercises the ID backfill.
     await db`DELETE FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`;
     for (const name of ['043_approval', '044_approval_authority', '045_approval_request_ids',
-      '046_session_stats', '047_component_preferences', '048_session_stats_timing']) {
+      '046_session_stats', '047_component_preferences', '048_session_stats_timing',
+      '049_session_health', '050_task_assets', '051_conditional_rules']) {
       const migration = readFileSync('drizzle/' + name + '.sql', 'utf8');
       await db.unsafe(migration);
       await db.unsafe(migration);

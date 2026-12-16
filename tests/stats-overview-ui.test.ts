@@ -1,10 +1,11 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { StatsOverview } from '../src/lib/stats-overview';
+import type { EfficiencyMetrics, StatsOverview } from '../src/lib/stats-overview';
 import { Overview } from '../src/components/stats/overview';
 import { checkOverview, firstPage, overviewPath } from '../src/components/stats/query';
 import { axisStep, linePath, projectLines, sectors, share, sumMeasured, utcDays } from '../src/components/stats/chart-data';
+import { estimateCost, figures } from '../src/components/stats/efficiency-data';
 
 const usage = { total: 100, input: 75, cached: 60, output: 25, reasoning: 10 };
 const missing = { total: null, input: null, cached: null, output: null, reasoning: null };
@@ -12,8 +13,18 @@ const noGaps = { missing_total: 0, total_without_pair: 0, input_without_output: 
   output_without_input: 0, cached_without_input: 0, reasoning_without_output: 0 };
 
 function sample(): StatsOverview {
+  const overall: EfficiencyMetrics = {
+    sessions: 11, usage_events: 1, cache: {count: 1, input: 75, cached: 60}, output: {count: 1, tokens: 25},
+    complete: {count: 1, fresh: 15, cached: 60, output: 25},
+    turns: {reported: 3, count: 2, p50_ms: 400, p95_ms: 760},
+    ttft: {reported: 1, count: 1, p50_ms: 150, p95_ms: 150},
+    failures: {reported: 2, known: 1, count: 0}, compactions: {count: null, sessions: 0},
+    waiting: {count: 1, timed_ms: 1000, wait_ms: 1000},
+    coverage: {count: 2, elapsed_ms: 1250, unmeasured_ms: 50},
+  };
   return {
     ...firstPage, days: 7, total: 11, page: 2, has_more: false,
+    efficiency: {overall, projects: [{id: 'private-reference', name: '<New>', earlier: null, recent: overall}]},
     sessions: [{
       id: 'session/example', title: 'A <draft>', project_name: 'Example project', last_active: '2026-01-01T10:00:00Z',
       elapsed_ms: 250, timed_ms: 200, wait_ms: null, unmeasured_ms: 50, tools: 1, failures: 0, retries: null, usage: missing,
@@ -40,6 +51,50 @@ function sample(): StatsOverview {
 }
 
 describe('Stats overview projections', () => {
+  it('uses only complete event counts and all three explicit decimal rates for a what-if estimate', () => {
+    const metrics = sample().efficiency.overall;
+    const rates = {fresh: '2', cached: '.5', output: '10'};
+    // 15 fresh, 60 cached, 25 output. Extra incomplete events are unpriced.
+    metrics.usage_events = 4;
+    metrics.output.tokens = 3000;
+    metrics.cache.input = 2000;
+    expect(estimateCost(metrics, rates)).toBeCloseTo(310 / 1_000_000, 12);
+    expect(estimateCost(metrics, {fresh: '0', cached: '0.0', output: '0'})).toBe(0);
+    for (const bad of ['', ' ', '-1', '1e3', '1,2', '1.', '1.2.3', 'NaN', 'Infinity', '9'.repeat(400)]) {
+      for (const key of ['fresh', 'cached', 'output']) {
+        expect(estimateCost(metrics, {...rates, [key]: bad})).toBeNull();
+      }
+    }
+    metrics.complete = {count: 1, fresh: 0, cached: 0, output: 0};
+    expect(estimateCost(metrics, rates)).toBe(0);
+    expect(estimateCost(metrics, {...rates, cached: ''})).toBeNull();
+    for (const invalid of [null, -1, Number.MAX_SAFE_INTEGER + 1]) {
+      metrics.complete.fresh = invalid;
+      expect(estimateCost(metrics, rates)).toBeNull();
+    }
+    metrics.complete = {count: 0, fresh: null, cached: null, output: null};
+    expect(estimateCost(metrics, rates)).toBeNull();
+  });
+
+  it('distinguishes zero numerators, missing denominators and partial coverage', () => {
+    const metrics = sample().efficiency.overall;
+    const get = (label: string) => figures(metrics).find(item => item.label === label)!;
+    expect(get('Cache share').value).toBe('80%');
+    expect(get('Fresh input').value).toBe('15');
+    expect(get('Wait share').value).toBe('100%');
+    expect(get('Compactions').value).toBe('Unmeasured');
+    expect(get('Failures').value).toBe('0');
+    metrics.waiting.wait_ms = 0;
+    metrics.cache.cached = 0;
+    expect(get('Cache share').value).toBe('0%');
+    expect(get('Wait share').value).toBe('0%');
+    metrics.waiting.timed_ms = 0;
+    metrics.cache.input = 0;
+    expect(get('Cache share').value).toBe('Unmeasured');
+    expect(get('Fresh input').value).toBe('0');
+    expect(get('Wait share').value).toBe('Unmeasured');
+  });
+
   it('uses the displayed spans as denominator and renders single, missing, zero and very small shares honestly', () => {
     const result = sectors([1000, 1000, null, 0]);
     expect(result.total).toBe(2000);
@@ -101,6 +156,7 @@ describe('Stats overview projections', () => {
     expect(() => checkOverview(data, 7, query)).not.toThrow();
     expect(() => checkOverview({ ...data, page: 1 }, 7, query)).toThrow();
     expect(() => checkOverview(data, 30, query)).toThrow();
+    expect(() => checkOverview({...data, total: 12}, 7, query)).toThrow();
     expect(() => checkOverview(data, 7, { ...query, sort: 'timed' })).toThrow();
     data.trend.projects[0].days[0].day = '2025-11-30';
     expect(() => checkOverview(data, 7, query)).toThrow();
@@ -112,6 +168,26 @@ describe('Stats overview markup', () => {
   afterAll(() => { vi.unstubAllGlobals(); });
   const render = (data: StatsOverview) =>
     renderToStaticMarkup(React.createElement(Overview, { data, pending: false, change: vi.fn() }));
+
+  it('shows percentiles, sample sizes, sparse warnings and empty rates without offering estimates for incomplete counts', () => {
+    const data = sample();
+    const html = render(data);
+    expect(html).toContain('Time to first token');
+    expect(html).toContain('400 ms');
+    expect(html).toContain('760 ms at p95');
+    expect(html).toContain('2 of 3 records timed and complete');
+    expect(html).toContain('Sparse');
+    expect(html).toContain('50 ms');
+    expect(html).toContain('Compare similar work');
+    expect(html).toContain('both halves');
+    expect(html).toContain('What-if calculator');
+    expect(html).toContain('Enter all three rates');
+    expect(html).not.toContain('Estimate ·');
+    data.efficiency.overall.complete = {count: 0, fresh: null, cached: null, output: null};
+    const missing = render(data);
+    expect(missing).toContain('No estimate is available');
+    expect(missing).not.toContain('Uncached input rate');
+  });
 
   it('presents full-window totals, pie controls and links while displaying a later table page', () => {
     const html = render(sample());

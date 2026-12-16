@@ -317,19 +317,19 @@ async function comparisonFixtures() {
       await tx`INSERT INTO sessions(id,title,owner_user_id,project_id,created_at)
         SELECT 'stats-extra-' || n, 'Comparison ' || n, 'reviewer',
           CASE WHEN n = 1 THEN 'stats-iris' WHEN n IN (2,12) THEN 'stats-cedar' END,
-          now() - n * interval '1 day' FROM generate_series(1,12) AS fixture(n)`;
+          now() - (CASE WHEN n = 12 THEN 19 ELSE n END) * interval '1 day' FROM generate_series(1,12) AS fixture(n)`;
       await tx`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
         SELECT 'stats-message-' || n, 'stats-extra-' || n, 1, 'assistant', 'omit-chart-content',
-          repeat('a',64) || ':' || n, now() - n * interval '1 day'
+          repeat('a',64) || ':' || n, now() - (CASE WHEN n = 12 THEN 19 ELSE n END) * interval '1 day'
         FROM (VALUES (1),(2),(12)) AS fixture(n)`;
       await tx`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,
           end_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens)
         SELECT 'stats-extra-' || n, lpad(seq::text,64,'0'), 'stats-message-' || n,
           repeat('a',64) || ':' || n, 'model', 'complete', seq,
           floor(extract(epoch FROM now() - ago * interval '24 hours') * 1000)::bigint,
-          inp, outp, inp / 2, outp / 2, inp + outp
+          inp, outp, CASE WHEN n=12 AND seq=2 THEN NULL ELSE inp / 2 END, outp / 2, inp + outp
         FROM (VALUES (1,1,4,120,20),(1,2,3,24,16),(1,3,1,10,30),
-          (2,1,4,0,0),(2,2,3,4,1),(2,3,1,40,20),(12,1,12,900,60)) AS fixture(n,seq,ago,inp,outp)`;
+          (2,1,4,0,0),(2,2,3,4,1),(2,3,1,40,20),(12,1,19,900,60),(12,2,19,8,2)) AS fixture(n,seq,ago,inp,outp)`;
     });
   } finally { await sql.end({ timeout: 3 }); }
 }
@@ -398,6 +398,62 @@ async function charts(page, phone, data) {
   assert.equal(await output.getAttribute('aria-pressed'), 'true');
 }
 
+async function efficiency(page, phone, data) {
+  const panel = role(page, 'region', 'Efficiency');
+  const overall = data.efficiency.overall;
+  assert.deepEqual(overall.waiting, data.summary.paired);
+  assert.deepEqual(overall.turns, { count: 2, reported: 2, p50_ms: 1000, p95_ms: 1000 });
+  assert.deepEqual(overall.ttft, { count: 1, reported: 1, p50_ms: 80, p95_ms: 80 });
+  assert.equal(overall.usage_events, 10);
+  assert.deepEqual(overall.complete, { count: 9, fresh: 585, cached: 573, output: 163 });
+  assert.equal(overall.output.tokens, 165);
+  await panel.getByText('Median · 80 ms at p95', { exact: true }).waitFor();
+  await panel.getByText(/Sparse/).first().waitFor();
+
+  let reads = 0, leaked = false;
+  const monitor = request => {
+    if (request.url().startsWith(api('stats')) || request.method() !== 'GET') reads++;
+    if ((request.url() + (request.postData() ?? '')).includes('2.001314')) leaked = true;
+  };
+  page.on('request', monitor);
+  const compare = panel.locator('summary').filter({ hasText: 'Compare similar work' });
+  if (phone) await compare.tap(); else await compare.press('Enter');
+  const project = role(panel, 'combobox', 'Project to compare');
+  await project.selectOption({ label: 'Iris' });
+  await panel.getByText(/both halves/).waitFor();
+  await project.selectOption({ label: 'Cedar' });
+  const table = panel.locator('dl[aria-label="Project comparison"]');
+  await table.getByText('450', { exact: true }).waitFor();
+  await table.getByText('22', { exact: true }).waitFor();
+  const calc = panel.locator('summary').filter({ hasText: 'What-if calculator' });
+  if (phone) await calc.tap(); else await calc.press('Enter');
+  await panel.getByText(/9 of 10 usage events.*1 excluded/).waitFor();
+  const rate = name => role(panel, 'textbox', name + ' rate');
+  const input = rate('Uncached input'), cached = rate('Cached input'), output = rate('Output');
+  const estimate = panel.locator('output[aria-label="Estimated cost"]');
+  for (const field of [input, cached, output]) assert.equal(await field.inputValue(), '');
+  await input.fill('2.001314');
+  await cached.fill('0.5');
+  assert.doesNotMatch(await estimate.innerText(), /Estimate ·/);
+  await output.fill('-1');
+  assert.equal(await output.getAttribute('aria-invalid'), 'true');
+  assert.doesNotMatch(await estimate.innerText(), /Estimate ·/);
+  await output.fill('10');
+  const cost = (585 * 2.001314 + 573 * 0.5 + 163 * 10) / 1_000_000;
+  await estimate.getByText('Estimate · ' + cost.toLocaleString('en-US', { maximumSignificantDigits: 8 }),
+    { exact: true }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(await page.evaluate(() => !JSON.stringify([localStorage, sessionStorage]).includes('2.001314')));
+  await button(panel, 'Clear rates').click();
+  for (const field of [input, cached, output]) assert.equal(await field.inputValue(), '');
+  assert.doesNotMatch(await estimate.innerText(), /Estimate ·/);
+  await calc.click();
+  await compare.click();
+  page.off('request', monitor);
+  assert.equal(leaked, false, 'Rates must stay in memory');
+  assert.equal(reads, 0, 'Project comparisons and estimates must run without new API requests');
+}
+
 async function pages(page, phone, report, initial) {
   const table = role(report, 'table', 'Session comparison');
   const sort = role(report, 'combobox', 'Sort sessions');
@@ -409,6 +465,7 @@ async function pages(page, phone, report, initial) {
     for (const [key, value] of Object.entries(expected)) assert.equal(data[key], value, key);
     assert.equal(data.total, initial.total);
     assert.deepEqual(data.summary, initial.summary, 'Paging must not change summary coverage or totals');
+    assert.deepEqual(data.efficiency, initial.efficiency, 'Comparisons must use all pages');
     await report.locator('table[aria-busy=false]').waitFor();
     await table.locator('tbody tr').first().getByRole('heading', { name: data.sessions[0].title, exact: true }).waitFor();
     assert.equal(await table.getByRole('link', { name: 'View timeline' }).count(), data.sessions.length);
@@ -470,6 +527,7 @@ async function personalStats(page, phone, session) {
   await actions.getByText('Commands', { exact: true }).waitFor();
   await actions.getByText('Editing files', { exact: true }).waitFor();
   await charts(page, phone, snapshot);
+  await efficiency(page, phone, snapshot);
   await button(actions, 'Waits only').click();
   await actions.getByText('Subagent wait', { exact: true }).waitFor();
   assert.equal(await actions.getByText('Commands', { exact: true }).count(), 0);
@@ -546,6 +604,8 @@ async function approvalRefresh(page, data) {
   await decision.waitFor();
   await disableWhileVisible(api('stats?days=30'), async next => {
     assert.ok(!next.actions.some(row => row.lane === 'decision'));
+    assert.deepEqual(next.efficiency.overall.waiting, next.summary.paired);
+    assert.ok(next.efficiency.overall.waiting.count < data.efficiency.overall.waiting.count);
     assert.equal(next.sessions.find(row => row.id === session.id)?.wait_ms, null);
     await decision.waitFor({ state: 'hidden' });
     await actions.getByText('Subagent wait', { exact: true }).waitFor();
