@@ -126,6 +126,11 @@ try {
   throw error;
 } finally {
   await browser?.close();
-  await sql`DELETE FROM sessions WHERE id=${sid} AND owner_user_id='reviewer'`;
-  await sql.end();
+  try {
+    await sql.begin(async tx => {
+      await tx`DELETE FROM attachments WHERE session_id=${sid} AND message_id=${mid}`;
+      await tx`DELETE FROM messages WHERE session_id=${sid} AND id=${mid}`;
+      await tx`DELETE FROM sessions WHERE id=${sid} AND owner_user_id='reviewer'`;
+    });
+  } finally { await sql.end(); }
 }
