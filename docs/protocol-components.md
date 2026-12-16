@@ -63,6 +63,12 @@ a trimmed 1–500 character query, and returns up to five authorized titles
 plus the sample limit flag. Both require Search to be enabled. The POST
 requires UI CSRF for cookie callers. See [Scoped search](scoped-search.md).
 
+With the index service configured, a signed-in OIDC administrator also
+receives `operations` for the PCP index. It reports health, assigned and
+unassigned shards, storage, document counts, deletions and cumulative
+indexing and search activity. Unavailable readings are null. These
+diagnostics have a wider scope than the visible-session counters.
+
 ## Personal profile
 
 `GET /profile` requires web UI authentication. It returns `account_url` for

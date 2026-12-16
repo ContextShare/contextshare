@@ -1,10 +1,10 @@
 import { and, count, countDistinct, desc, eq, inArray } from 'drizzle-orm';
-import { os } from '../../search/client';
+import { indexHealth, indexStats, os } from '../../search/client';
 import { db } from './db';
 import { messages, sessions } from './schema';
 import { visibleSessionsFilter } from './session-access';
 import type { UiActor } from './ui-auth';
-import type { IndexCounts, SearchStatus } from './search-options';
+import type { IndexCounts, IndexOperations, SearchStatus } from './search-options';
 import { lexicalSessionQuery } from './session-search';
 
 // Bound the terms filter, database round trips and UI work. Full queries
@@ -43,10 +43,39 @@ export async function indexCounts(ids: string[]): Promise<IndexCounts> {
   return {sessions: total.value, messages, ready};
 }
 
+function counter(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** Index-wide data may include deleted sessions or nested passage documents.
+ * Only a signed-in OIDC administrator may trigger these probes. */
+export async function indexOperations(actor: UiActor): Promise<IndexOperations | undefined> {
+  if (actor.kind !== 'user' || !actor.isAdmin || !process.env.PCP_SEARCH_URL?.trim()) return;
+  const [health, stats] = await Promise.all([
+    indexHealth().catch(() => undefined), indexStats().catch(() => undefined),
+  ]);
+  const status = health?.status;
+  const primaries = counter(health?.number_of_shards);
+  const replicas = counter(health?.number_of_replicas);
+  return {
+    health: status === 'green' || status === 'yellow' || status === 'red' ? status : null,
+    active_shards: counter(health?.active_shards),
+    total_shards: primaries && replicas !== null ? counter(primaries * (1 + replicas)) : null,
+    unassigned_shards: counter(health?.unassigned_shards),
+    store_bytes: counter(stats?.total?.store?.size_in_bytes),
+    documents: counter(stats?.primaries?.docs?.count),
+    deleted_documents: counter(stats?.primaries?.docs?.deleted),
+    search_queries: counter(stats?.total?.search?.query_total),
+    index_operations: counter(stats?.primaries?.indexing?.index_total),
+  };
+}
+
 export async function searchStatus(actor: UiActor): Promise<SearchStatus> {
   const {ids, limited} = await visibleSlice(actor);
   const configured = Boolean(process.env.PCP_SEARCH_URL?.trim());
-  const indexed = configured ? await indexCounts(ids).catch(() => null) : null;
+  const [indexed, operations] = await Promise.all([
+    configured ? indexCounts(ids).catch(() => null) : null, indexOperations(actor),
+  ]);
   // Do not report stale totals if a grant, owner or membership changed.
   const [visible] = ids.length
     ? await db.select({sessions: countDistinct(sessions.id), messages: count(messages.id)})
@@ -56,7 +85,7 @@ export async function searchStatus(actor: UiActor): Promise<SearchStatus> {
   if (visible.sessions !== ids.length) throw new Error('Search scope changed');
   return {
     state: indexed ? 'available' : configured ? 'unavailable' : 'unconfigured',
-    visible, indexed, limited,
+    visible, indexed, limited, operations,
     checked_at: new Date().toISOString(), dashboards_url: dashboardsUrl(actor),
   };
 }
