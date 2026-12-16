@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
 import type { RuleCatalog, RuleProject } from './library-contract';
+import { ruleHash } from './guard.mjs';
 
 export class RuleProblem extends Error {
   constructor(readonly code: string, readonly status = 409) {
@@ -97,10 +98,17 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
   return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects) };
 }
 
+// Check the authenticated account in both the UI and the context reader.
+// A personal rollout must never change another publisher's delivery settings.
+export function ruleDeliveryEnabled(owner: string): boolean {
+  const mode = process.env.PCP_RULES_DELIVERY;
+  return !!owner && (mode === 'true' || mode === 'owner-sha256:' + ruleHash(owner));
+}
+
 export function catalog(scope: RuleScope): RuleCatalog {
   const { taskId, projects } = scope;
   const selected = projects.find(p => taskId === null || p.boundBy !== null)?.id ?? null;
-  return { taskId, projects, selected, delivery: process.env.PCP_RULES_DELIVERY === 'true' };
+  return { taskId, projects, selected, delivery: ruleDeliveryEnabled(scope.owner) };
 }
 
 export function scopedProject(scope: RuleScope, projectId: string, forBinding = false) {

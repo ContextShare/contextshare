@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { componentEnabled } from '../component-settings';
 import { db } from '../db';
 import { ruleHash } from './guard.mjs';
-import { RuleProblem, ruleScope } from './library-scope';
+import { ruleDeliveryEnabled, RuleProblem, ruleScope } from './library-scope';
 import { snapshots } from './library-store';
 import { resolveLibrary } from './resolve-library';
 
@@ -27,7 +27,7 @@ export async function deliveredRules(
   home: Home, reader: RuleReader | null, taskPath: string[], paths: string[] | null,
 ): Promise<DeliveredRules | undefined> {
   const owner = home.ownerUserId, taskId = home.taskId;
-  if (process.env.PCP_RULES_DELIVERY !== 'true' || !taskId || !owner || !reader || owner !== reader.owner) return;
+  if (!taskId || !owner || !reader || owner !== reader.owner || !ruleDeliveryEnabled(owner)) return;
   try {
     return await db.transaction(async tx => {
       if (!await componentEnabled('contextrules', owner, tx)) return;
