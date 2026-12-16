@@ -1,7 +1,7 @@
 // Only the private network created by approval_test.sh. The node fixture
 // seeds its own index. The actual browser only ever contacts PCP.
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { chromium } from 'playwright-core';
 
@@ -47,14 +47,14 @@ async function provision(path, body) {
     signal: AbortSignal.timeout(15000), headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
   assert.ok(response.ok, 'Fixture index could not be seeded');
 }
-async function newPage(phone = false) {
+async function newPage(phone = false, session = owner, proof = csrf) {
   const context = await browser.newContext(phone
     ? {viewport: {width: 320, height: 720}, isMobile: true, hasTouch: true}
     : {viewport: {width: 1280, height: 820}});
   const cookie = {url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax'};
   await context.addCookies([
-    {...cookie, name: '__Host-pcp_session', value: owner, httpOnly: true},
-    {...cookie, name: '__Host-pcp_csrf', value: csrf},
+    {...cookie, name: '__Host-pcp_session', value: session, httpOnly: true},
+    {...cookie, name: '__Host-pcp_csrf', value: proof},
   ]);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
@@ -63,6 +63,61 @@ async function newPage(phone = false) {
     if (req.url().startsWith(target) || new URL(req.url()).port === '9200') errors.push('direct index request');
   });
   return page;
+}
+async function checkIndexOperations() {
+  const uid = 'search-admin-' + randomUUID();
+  const session = randomBytes(32).toString('hex'), proof = randomBytes(32).toString('hex');
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
+    VALUES (${uid},'https://id.test',${uid},'Search administrator',true)`;
+  try {
+    await sql`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
+      VALUES (${hash(session)},${uid},${hash(proof)},now()+interval '15 minutes')`;
+    const status = await apiRead('search/status', 200, undefined, session, proof);
+    // The third document has no live session. It belongs in index diagnostics
+    // only, even for a user with access to all sessions.
+    assert.deepEqual(status.indexed, {sessions: 2, messages: 3, ready: 1});
+    const metrics = status.operations;
+    assert.deepEqual(Object.keys(metrics).sort(), ['active_shards','deleted_documents','documents','health',
+      'index_operations','search_queries','store_bytes','total_shards','unassigned_shards']);
+    stage = 'admin shard health';
+    assert.equal(metrics.health, 'green');
+    assert.equal(metrics.active_shards, 1);
+    assert.equal(metrics.total_shards, 1);
+    assert.equal(metrics.unassigned_shards, 0);
+    stage = 'admin index counters';
+    assert.equal(metrics.documents, 3);
+    assert.equal(metrics.deleted_documents, 0);
+    assert.ok(Number.isSafeInteger(metrics.store_bytes) && metrics.store_bytes > 0);
+    assert.ok(Number.isSafeInteger(metrics.search_queries) && metrics.search_queries > 0);
+    assert.ok(Number.isSafeInteger(metrics.index_operations) && metrics.index_operations >= 3);
+    assert.ok(!JSON.stringify(status).includes(index));
+    stage = 'admin index operations on mobile';
+    const page = await newPage(true, session, proof);
+    await page.bringToFront();
+    await page.goto(host + '/search');
+    const panel = role(page, 'region', 'Index operations');
+    await panel.getByText('Green', {exact: true}).waitFor();
+    for (const text of ['1 / 1', 'Index storage', 'Deleted documents', 'Shard queries', 'Indexing operations']) {
+      await panel.getByText(text, {exact: true}).waitFor();
+    }
+    assert.equal(await panel.getByText('Unknown', {exact: true}).count(), 0);
+    assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+      el.getBoundingClientRect().right <= innerWidth), true);
+    stage = 'admin access withdrawn';
+    await sql`UPDATE users SET is_admin=false WHERE id=${uid}`;
+    const updated = page.waitForResponse(r => r.url() === api('search/status') && r.ok());
+    await role(page, 'button', 'Refresh index status').click();
+    const ordinary = await (await updated).json();
+    assert.equal(ordinary.operations, undefined);
+    assert.equal(ordinary.dashboards_url, undefined);
+    await role(page, 'region', 'OpenSearch').getByText('Responding', {exact: true}).waitFor();
+    assert.equal(await panel.count(), 0);
+    await page.context().close();
+  } finally {
+    // The web session cascades with its dedicated synthetic user.
+    await sql`DELETE FROM users WHERE id=${uid} AND oidc_sub=${uid} AND oidc_issuer='https://id.test'`;
+  }
 }
 async function checkFind(page, available, mobile = false) {
   const settings = page.waitForResponse(r => r.url() === api('components') && r.ok());
@@ -171,12 +226,16 @@ try {
   await report.getByText('Responding', {exact: true}).waitFor();
   await report.getByText('Indexed messages', {exact: true}).waitFor();
   assert.equal(await report.getByRole('link').count(), 0);
+  assert.equal(await role(report, 'region', 'Index operations').count(), 0);
   const search = role(page, 'combobox', 'Search PCP');
   await search.fill(word);
   await search.press('Enter');
   await role(page, 'link', title).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('q'), word);
 
+  stage = 'isolated index administrator';
+  await checkIndexOperations();
+  await page.bringToFront();
   stage = 'page find, highlights and navigation';
   await checkFind(page, true);
   const phone = await newPage(true);
@@ -205,7 +264,7 @@ try {
   assert.equal(await report.count(), 0);
   assert.equal(reads, 0);
   assert.deepEqual(errors, []);
-  console.log('Verified scoped OpenSearch coverage, isolated lists, page find, mobile controls, access checks and disabled fallback.');
+  console.log('Verified scoped OpenSearch coverage, administrator metrics, page find, mobile controls, access checks and disabled fallback.');
 } catch {
   throw new Error('Search verification failed during ' + stage + '.');
 } finally {

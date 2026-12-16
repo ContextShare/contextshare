@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
+import config from '../search/config.json';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
 const url = base ? new URL(base) : undefined;
@@ -31,6 +32,7 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     vi.stubEnv('DATABASE_URL', url.toString());
     vi.stubEnv('PCP_SEARCH_ENABLED', 'true');
     vi.stubEnv('PCP_SEARCH_URL', 'http://search.test');
+    vi.stubEnv('PCP_TEST_SEARCH_INDEX', '');
     vi.stubEnv('PCP_SEARCH_DASHBOARDS_URL', 'https://dash.test/');
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', group);
     vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
@@ -106,6 +108,34 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     expect(await call('status', 200, admin)).toMatchObject({
       visible: {sessions: 4, messages: 2}, dashboards_url: 'https://dash.test/',
     });
+  });
+
+  it('keeps scoped coverage when monitoring is denied and checks live admin status before release', async () => {
+    let demote = false;
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'POST') return coverage();
+      if (!url.includes('/_cluster/')) return new Response('private operating details', {status: 403});
+      if (demote) await raw`UPDATE users SET is_admin=false WHERE id='admin'`;
+      return Response.json({timed_out: false, indices: {[config.index]: {status: 'green', active_shards: 1,
+        number_of_shards: 1, number_of_replicas: 0, unassigned_shards: 0}}});
+    });
+    vi.stubGlobal('fetch', fetch);
+    expect(await call('status', 200)).not.toHaveProperty('operations');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].method).toBe('POST');
+    const result = await call('status', 200, admin);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(result).toMatchObject({state: 'available', indexed: {sessions: 1, messages: 1, ready: 1}});
+    expect(result.operations).toEqual({health: 'green', active_shards: 1, total_shards: 1, unassigned_shards: 0,
+      store_bytes: null, documents: null, deleted_documents: null, search_queries: null, index_operations: null});
+    expect(JSON.stringify(result)).not.toContain('private operating details');
+    demote = true;
+    try {
+      const denied = await call('status', 403, admin);
+      expect(denied).toMatchObject({code: 'SEARCH_FORBIDDEN'});
+      expect(denied).not.toHaveProperty('operations');
+      expect(denied).not.toHaveProperty('dashboards_url');
+    } finally { await raw`UPDATE users SET is_admin=true WHERE id='admin'`; }
   });
 
   it('rejects unauthorized, invalid, disabled and CSRF-free requests before contacting the engine', async () => {
