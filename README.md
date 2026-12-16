@@ -21,8 +21,8 @@ task to inspect its links and open its inherited prompt in Rules.
 **Find on page** highlights rendered text. With Search enabled, the same
 box also lists visible OpenSearch sessions. **Search all** opens the index
 dashboard and full workspace for project tags, task names and session
-content. Try `project:pcp task:"Fix login" device:laptop timeout`. While
-viewing device files in Artifacts, find stays on the device.
+content. Try `project:pcp task:"Fix login" device:laptop timeout`. When editing private
+notes in Artifacts, find searches only the open page.
 See [search deployment](docs/deployment-docker-compose.md).
 
 Global sync tokens need **Manage projects** for project/task registration.

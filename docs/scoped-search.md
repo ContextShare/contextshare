@@ -14,8 +14,8 @@ When Search is enabled, the same term also goes to PCP for a separate
 **OpenSearch sessions** list after a short pause. Selecting a result opens
 its session. **Search all** opens the full workspace. With Search disabled,
 find stays on the device. Enabling Search does not send a term typed while
-it was off. Index failures leave local matches usable. While **This device**
-is selected in Artifacts, find operates locally even with Search enabled.
+it was off. Index failures leave local matches usable. In the **Task files**
+view of Artifacts, find operates locally even with Search enabled.
 
 ## Search dashboard
 
