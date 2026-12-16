@@ -8,8 +8,12 @@ import { windowsWaitReporter } from './windows-presence.mjs';
 import { ApprovalError, command, hash, maxBytes, question, redactApproval, requireValue, uuid } from './approval-input.mjs';
 
 const retryable = status => !status || status === 429 || status >= 500;
+const briefOutage = error => [502, 503, 504].includes(error.status) || (!error.status &&
+  (error instanceof TypeError || error.name === 'TimeoutError' ||
+    ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE'].includes(error.code)));
 const uncertainDelivery = 'DELIVERY_UNCERTAIN_RECONCILE_LOCALLY';
 const knownErrors = new Set(['SESSION_LOCK_REQUIRED', 'SESSION_RUN_ENDED', 'WAIT_EXPIRED', 'STALE_REVISION',
+  'SESSION_READ_ONLY', 'SESSION_OUTSIDE_CONNECTION_SCOPE', 'SYNC_DISABLED', 'BINDING_CHANGED',
   'INSTANCE_CREDENTIAL_REJECTED', 'LOCAL_ACTION_REQUIRED', 'NOT_BOUND_TO_WAITER', 'REQUEST_ID_REUSED',
   'CANNOT_CLARIFY', 'INVALID_EXPIRY', 'ALREADY_HANDLED', 'REVISION_NOT_REQUESTED', 'DECISION_MISMATCH']);
 
@@ -37,41 +41,58 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
   const { native_id, run_id, session_id, task_id } = bound;
   const reporter = platform === 'win32' ? windowsWaitReporter(cfg, bound).catch(() => undefined) : null;
   let nextHeartbeat = 0;
+  let leaseExpires = Infinity;
   let progressDue;
   async function recheck() {
-    requireValue(now() < deadline, 'QUESTION_EXPIRED');
     // A container's foreground process can legitimately be PID 1.
     requireValue(process.ppid === parent && parent > 0, 'CALLER_CLOSED');
     try { process.kill(parent, 0); } catch { throw new ApprovalError('CALLER_CLOSED'); }
     const fresh = await load(cfg.configFile);
     requireValue(fresh.stateDir === cfg.stateDir && hash(await binding(fresh, native)) === hash(bound), 'BINDING_CHANGED');
+    requireValue(now() < deadline, 'QUESTION_EXPIRED');
+    requireValue(now() < leaseExpires, 'WRITER_LEASE_EXPIRED');
     return fresh;
   }
-  async function post(route, body) {
+  async function post(route, body, recoverBy = Infinity) {
     requireValue(Buffer.byteLength(JSON.stringify(body)) <= maxBytes, 'REQUEST_TOO_LARGE');
     for (let attempt = 0; ; attempt++) {
+      if (attempt && body.action === 'poll') await heartbeat(recoverBy);
       const current = await recheck();
+      const remaining = Math.min(deadline, leaseExpires, recoverBy) - now();
+      requireValue(remaining > 0, 'WAIT_RECOVERY_EXPIRED');
       try {
-        return await call(current, route, body, request, Math.max(1, Math.min(deadline - now(), 8000)));
+        return await call(current, route, body, request, Math.min(remaining, 8000));
       } catch (error) {
-        if (attempt >= 2 || !retryable(error.status) || error.code === 'LOCAL_ACTION_REQUIRED') {
+        const recover = Number.isFinite(recoverBy) && briefOutage(error);
+        const pause = Math.min((attempt + 1) * 1000, 3000);
+        const denied = error.code === 'LOCAL_ACTION_REQUIRED' ||
+          (['poll', 'heartbeat'].includes(body.action) && knownErrors.has(error.code));
+        if (denied || !retryable(error.status) || attempt >= (recover ? 9 : 2) ||
+            now() + pause >= Math.min(leaseExpires, recoverBy)) {
           const cause = error.status ? 'HTTP_' + error.status : 'NETWORK_OR_RESPONSE_FAILURE';
           const detail = knownErrors.has(error.code) ? '_' + error.code : '';
           throw new ApprovalError(body.action.toUpperCase() + '_' + cause + detail);
         }
-        await sleep(Math.min((attempt + 1) * 1000, Math.max(0, deadline - now())));
+        await sleep(Math.min(pause, Math.max(0, deadline - now())));
       }
     }
   }
+  async function heartbeat(recoverBy) {
+    if (now() < nextHeartbeat) return;
+    const result = await post('lifecycle', { native_id, run_id, action: 'heartbeat' }, nextHeartbeat ? recoverBy : Infinity);
+    await recheck();
+    requireValue(result?.session_id === session_id && result.task_id === task_id && result.external_key === bound.external_key &&
+      result.lease?.run_id === run_id && Date.parse(result.lease.expires_at) > now(), 'HEARTBEAT_MISMATCH');
+    leaseExpires = Date.parse(result.lease.expires_at);
+    progressDue = { at: now(), expires: leaseExpires };
+    nextHeartbeat = progressDue.at + 18000;
+  }
   async function send(action) {
-    if (now() >= nextHeartbeat) {
-      const result = await post('lifecycle', { native_id, run_id, action: 'heartbeat' });
-      requireValue(result?.session_id === session_id && result.task_id === task_id && result.external_key === bound.external_key &&
-        result.lease?.run_id === run_id && Date.parse(result.lease.expires_at) > now(), 'HEARTBEAT_MISMATCH');
-      progressDue = { at: now(), expires: Date.parse(result.lease.expires_at) };
-      nextHeartbeat = progressDue.at + 18000;
-    }
-    const result = await post('approvals', { native_id, run_id, session_id, task_id, ...action });
+    // Only a confirmed poll and its ongoing heartbeat share a restart window.
+    // A successful heartbeat cannot restart the window or announce an open item.
+    const recoverBy = action.action === 'poll' ? now() + 25_000 : Infinity;
+    await heartbeat(recoverBy);
+    const result = await post('approvals', { native_id, run_id, session_id, task_id, ...action }, recoverBy);
     await recheck();
     return result?.item;
   }
