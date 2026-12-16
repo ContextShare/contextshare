@@ -389,3 +389,13 @@ idempotent and leaves existing events, receipts and Approval history intact.
 Older clients continue to omit the field. Apply this migration before
 advertising `stats_timing_version: 1`. On rollback keep the column and
 constraint so an older image can write events with no action.
+
+## 049 through 051
+
+Migration 049 adds versioned session outcome evidence and append-only
+owner decisions. Migration 050 records private task asset metadata and
+write quotas. Migration 051 adds owner-scoped rule content, nodes,
+revision history, private project bindings and delivery receipts. Both
+setup paths use the same SQL files. Jenkins replays them and verifies
+the schema and the existing Settings sign-in credential on a restored
+database. Importing Git snapshots is a separate operation.

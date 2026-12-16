@@ -1,4 +1,5 @@
-import { pgTable, text, timestamp, boolean, integer, bigint, jsonb, uniqueIndex, primaryKey, index, doublePrecision, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, integer, bigint, bigserial, jsonb, uuid, unique, foreignKey,
+  uniqueIndex, primaryKey, index, doublePrecision, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { APP_VERSION } from './version';
 
@@ -684,3 +685,83 @@ export const connectionSessions = pgTable('connection_sessions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, t => ({ pk: primaryKey({ columns: [t.instanceId, t.sessionId, t.purpose] }),
   localKeyIdx: uniqueIndex('connection_sessions_local_key_idx').on(t.instanceId, t.localKey) }));
+
+// 049. A verdict is append-only and names the exact evidence the owner saw.
+export const sessionOutcomes = pgTable('session_outcomes', {
+  id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+  sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  taskId: text('task_id'), outcome: text('outcome').notNull(), evidenceHash: text('evidence_hash').notNull(),
+  decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, t => ({ latest: index('session_outcomes_latest').on(t.sessionId, t.ownerId, t.id.desc()) }));
+
+export const sessionHealthRevisions = pgTable('session_health_revisions', {
+  sessionId: text('session_id').primaryKey().references(() => sessions.id, { onDelete: 'cascade' }),
+  generation: bigint('generation', { mode: 'number' }).notNull().default(1),
+  changedAt: timestamp('changed_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+});
+
+// 050. Immutable asset bytes live on the dedicated bind. Only metadata is stored here.
+export const taskAssets = pgTable('task_assets', {
+  id: uuid('id').primaryKey(),
+  ownerUserId: text('owner_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(), version: integer('version').notNull().default(1),
+  sha256: text('sha256').notNull(), sizeBytes: integer('size_bytes').notNull(),
+  writtenBytes: bigint('written_bytes', { mode: 'number' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, t => ({
+  name: uniqueIndex('task_assets_owner_task_name').on(t.ownerUserId, t.taskId, sql`lower(${t.name})`),
+  task: index('task_assets_task_id').on(t.taskId),
+}));
+
+// 051. A source reference never confers access to its project, task or content.
+export const ruleBodies = pgTable('rule_bodies', {
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  digest: text('digest').notNull(), body: text('body').notNull(),
+}, t => ({ pk: primaryKey({ columns: [t.ownerId, t.digest] }) }));
+
+export const ruleNodes = pgTable('rule_nodes', {
+  id: uuid('id').primaryKey(),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  repository: text('repository').notNull(),
+  taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+  kind: text('kind').notNull(), sourceKey: text('source_key'),
+}, t => ({
+  identity: unique().on(t.ownerId, t.id),
+  source: unique().on(t.ownerId, t.projectId, t.repository, t.sourceKey),
+  scope: index('rule_nodes_scope').on(t.ownerId, t.projectId, t.taskId),
+}));
+
+export const ruleRevisions = pgTable('rule_revisions', {
+  ownerId: text('owner_id').notNull(), nodeId: uuid('node_id').notNull(), revision: integer('revision').notNull(),
+  title: text('title').notNull(), state: text('state').notNull(), digest: text('digest').notNull(),
+  paths: jsonb('paths').notNull().default([]), source: jsonb('source'), rationale: text('rationale').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, t => ({
+  pk: primaryKey({ columns: [t.nodeId, t.revision] }),
+  node: foreignKey({ columns: [t.ownerId, t.nodeId], foreignColumns: [ruleNodes.ownerId, ruleNodes.id] }).onDelete('cascade'),
+  body: foreignKey({ columns: [t.ownerId, t.digest], foreignColumns: [ruleBodies.ownerId, ruleBodies.digest] }).onDelete('cascade'),
+  active: index('rule_revisions_active').on(t.nodeId, t.revision.desc()).where(sql`${t.state}<>'draft'`),
+}));
+
+export const ruleTaskProjects = pgTable('rule_task_projects', {
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  repository: text('repository').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, t => ({ pk: primaryKey({ columns: [t.ownerId, t.taskId, t.projectId] }) }));
+
+export const ruleDeliveries = pgTable('rule_deliveries', {
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  digest: text('digest').notNull(), manifest: jsonb('manifest').notNull(),
+  firstSeen: timestamp('first_seen', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  lastSeen: timestamp('last_seen', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  refreshes: bigint('refreshes', { mode: 'number' }).notNull().default(1),
+}, t => ({ pk: primaryKey({ columns: [t.ownerId, t.sessionId, t.taskId, t.projectId, t.digest] }) }));

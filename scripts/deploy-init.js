@@ -643,6 +643,12 @@ async function main() {
       if (!components) await tx.unsafe(await readFile(join(__dirname, '../drizzle/047_component_preferences.sql'), 'utf8'));
       const [statsTiming] = await tx`SELECT 1 FROM schema_migrations WHERE version = '048_session_stats_timing'`;
       if (!statsTiming) await tx.unsafe(await readFile(join(__dirname, '../drizzle/048_session_stats_timing.sql'), 'utf8'));
+      const [sessionHealth] = await tx`SELECT 1 FROM schema_migrations WHERE version = '049_session_health'`;
+      if (!sessionHealth) await tx.unsafe(await readFile(join(__dirname, '../drizzle/049_session_health.sql'), 'utf8'));
+      const [taskAssets] = await tx`SELECT 1 FROM schema_migrations WHERE version = '050_task_assets'`;
+      if (!taskAssets) await tx.unsafe(await readFile(join(__dirname, '../drizzle/050_task_assets.sql'), 'utf8'));
+      const [conditionalRules] = await tx`SELECT 1 FROM schema_migrations WHERE version = '051_conditional_rules'`;
+      if (!conditionalRules) await tx.unsafe(await readFile(join(__dirname, '../drizzle/051_conditional_rules.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });

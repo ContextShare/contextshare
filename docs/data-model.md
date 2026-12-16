@@ -748,3 +748,18 @@ the SHA-256 digest of each request UUID so an old review cannot apply to
 another question. `approval_previews` stores the owner,
 a digest of the exact reviewed list and a short expiry. Confirmation deletes
 the matching preview atomically. A subsequent preview cleans expired entries.
+
+## Private instructions, outcomes and task assets
+
+`rule_nodes` pins an owner, canonical Git identity and optional task.
+`rule_bodies` deduplicates Markdown by SHA-256 within that owner.
+`rule_revisions` preserves publication state, matching conditions and
+provenance. `rule_task_projects` links a branch privately. A
+`rule_deliveries` entry counts refreshes for an exact session, task,
+project and resolution digest without storing rendered prompts.
+
+`session_outcomes` records each owner decision against evidence from
+the recorded turn. `session_health_revisions` invalidates old evidence
+after mutable changes. `task_assets` stores the current hash, version,
+size and cumulative write count for each task note. See
+[the migration notes](migrations.md).
