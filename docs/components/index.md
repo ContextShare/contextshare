@@ -32,7 +32,7 @@ worker, but it is maintained in the core repository.
 Open **Components** to the left of search on desktop or tap its grid icon
 on a phone. **Approvals** is first. Signed-in owners can answer questions,
 review prior decisions and follow **Latest message** to the linked session.
-**Stats** opens personal totals. For a timeline open a session and choose
+**Stats** opens the personal analytics page. For a timeline open a session and choose
 **Session stats** at the bottom. **Search** opens the full search workspace.
 **Artifacts** opens Sessions for viewing attachments. **Conditional Rules**
 previews the effect of paths and a byte budget on sample instructions.
@@ -52,7 +52,7 @@ access checks.
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
 | [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
-| [Stats](stats.md) | `contextstats` | Profile totals and a session waterfall with token counts and timed operations. The library also models task relationships. |
+| [Stats](stats.md) | `contextstats` | Stateless comparisons of session times, waits and token use, a grouped timeline and a task forest model. PCP core owns the records. |
 | [Conditional Rules](../plans/minimal-core-roadmap.md#migrating-repository-instructions) | `contextrules` | Interactive preview of versioned example instructions. Explains matches and budget decisions without modifying a project. |
 | [Search](../scoped-search.md) | `contextsearch` | `search/` and `src/lib/session-search.ts`: index, rank and suggest authorized results. A core-only keyword fallback is still required. |
 | [Artifacts](../session-files.md) | `contextartifacts` | `src/lib/attachments.ts` and media handlers: store and normalize files, images and audio. Core retains references, hashes and access checks. |

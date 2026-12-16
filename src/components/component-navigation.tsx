@@ -17,8 +17,8 @@ type ComponentEntry = {
 const components: readonly ComponentEntry[] = [
   { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
     description: 'Review questions from waiting agents' },
-  { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/profile', personal: true,
-    description: 'See totals and explore a session’s timing and tokens' },
+  { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/stats', personal: true,
+    description: 'Compare time, waits and token use across sessions' },
   { id: 'contextsearch', label: 'Search', icon: Search, href: '/search',
     description: 'Search with filters and scopes' },
   { id: 'contextartifacts', label: 'Artifacts', icon: Paperclip, href: '/dashboard',
