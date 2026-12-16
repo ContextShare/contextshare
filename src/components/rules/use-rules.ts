@@ -3,12 +3,13 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import type { RuleChange, RuleChangeResult } from '@/lib/rules/library-contract';
+import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 
 export const libraryPath = '/api/v1/rules/library';
-export type RulesAccess = { current: () => boolean; block: (code: string) => void };
+export type RulesAccess = { current: () => boolean; block: (code: string) => void; snapshot?: string };
 export const Access = createContext<RulesAccess | null>(null);
 
-type Result<T> = { status: 'ready'; data: T } |
+type Result<T> = { status: 'ready'; data: T; snapshot: string | null } |
   { status: 'loading' | 'failed' | 'missing' | 'denied'; code?: string };
 
 // Validate the same personal login before sending private input and before
@@ -21,6 +22,7 @@ async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POS
     access.block('IDENTITY');
     return {status: 'denied'};
   }
+  if (access.snapshot) headers[taskSnapshotHeader] = access.snapshot;
   const response = await fetch(url, {
     method, signal, body, cache: 'no-store', redirect: 'error',
     headers: body === undefined ? headers : {...headers, 'Content-Type': 'application/json'},
@@ -31,7 +33,16 @@ async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POS
     access.block('IDENTITY');
     return {status: 'denied'};
   }
-  if (response.ok && data != null) return {status: 'ready', data};
+  if (response.ok && data != null) {
+    const snapshot = response.headers.get(taskSnapshotHeader);
+    // A proxy or older server may omit the guard. Never pair an unverified
+    // result with task text or automatically repeat an uncertain write.
+    if (access.snapshot && snapshot !== access.snapshot) {
+      access.block(method === 'PUT' ? 'UNCERTAIN' : 'TASK_PROMPT_CHANGED');
+      return {status: 'denied'};
+    }
+    return {status: 'ready', data, snapshot};
+  }
   const code = typeof data?.code === 'string' ? data.code : '';
   if ([401, 403, 404, 409].includes(response.status)) {
     access.block(response.status === 401 ? 'LOGIN' : code);
@@ -47,7 +58,7 @@ export function useRules<T>(url: string, body?: string) {
   const access = useContext(Access);
   const [attempt, setAttempt] = useState(0);
   const [saved, setSaved] = useState<{
-    url: string; body?: string; attempt: number; state: Result<T>;
+    access: RulesAccess; url: string; body?: string; attempt: number; state: Result<T>;
   }>();
   useEffect(() => {
     if (!access) return;
@@ -55,7 +66,7 @@ export function useRules<T>(url: string, body?: string) {
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     let active = true;
     function finish(state: Result<T>) {
-      if (active) setSaved({url, body, attempt, state});
+      if (active && access) setSaved({access, url, body, attempt, state});
     }
     void request<T>(access, url, body === undefined ? 'GET' : 'POST', controller.signal, body)
       .then(result => finish(controller.signal.aborted ? {status: 'failed'} : result))
@@ -67,7 +78,7 @@ export function useRules<T>(url: string, body?: string) {
     };
   }, [access, url, body, attempt]);
   // Never render an earlier project or a now-invalid prompt during an effect transition.
-  const state: Result<T> = saved?.url === url && saved.body === body && saved.attempt === attempt
+  const state: Result<T> = saved && saved.access === access && saved.url === url && saved.body === body && saved.attempt === attempt
     ? saved.state : {status: 'loading'};
   return {state, refresh: () => setAttempt(value => value + 1)};
 }

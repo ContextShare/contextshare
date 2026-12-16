@@ -1,9 +1,10 @@
 'use client';
 
 import { LockKeyhole, RotateCw } from 'lucide-react';
+import { useContext, useMemo, useState } from 'react';
 import { sourceLabel, type TaskPrompt } from '@/lib/rules/task-prompts';
 import { RuleLibrary } from './library';
-import { useRules } from './use-rules';
+import { Access, useRules, type RulesAccess } from './use-rules';
 
 const small = 'text-sm leading-6 text-slate-600 dark:text-slate-300';
 const action = 'inline-flex min-h-10 items-center gap-1.5 rounded-md border border-slate-300 px-3 text-sm font-medium hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-sky-500 dark:border-slate-600 dark:hover:bg-slate-800';
@@ -43,8 +44,26 @@ function PromptText({ prompt }: { prompt: Extract<TaskPrompt, { text: string }> 
 
 export function Prompt({ id, reload }: { id: string; reload: () => void }) {
   const { state, refresh } = useRules<TaskPrompt>('/api/v1/rules/tasks?task_id=' + encodeURIComponent(id));
+  const parent = useContext(Access);
+  const [stale, setStale] = useState(false);
+  const snapshot = state.status === 'ready' ? state.snapshot : null;
+  // Scope every nested library request, including history and writes, to
+  // the exact task text shown here. Reload the tree as well on a conflict.
+  const access = useMemo<RulesAccess | null>(() => {
+    if (!parent || !snapshot || !/^[a-f0-9]{64}$/.test(snapshot)) return null;
+    return { ...parent, snapshot, block(code) {
+      if (code === 'TASK_PROMPT_CHANGED' || code === 'TASK_NOT_FOUND') setStale(true);
+      else parent.block(code);
+    }};
+  }, [parent, snapshot]);
+  if (stale) return <div role="alert" className="space-y-3">
+    <p className={small}>The task or its sharing policy changed. Reload the prompt to review the current instructions.</p>
+    <button className={action} type="button" onClick={reload}>
+      <RotateCw size={15} aria-hidden />Reload task and prompt
+    </button>
+  </div>;
   if (state.status === 'loading') return <p role="status" className={small}>Loading task prompt…</p>;
-  if (state.status !== 'ready' || state.data.taskId !== id) {
+  if (state.status !== 'ready' || state.data.taskId !== id || (state.data.text !== null && !access)) {
     const missing = state.status === 'missing' || state.status === 'denied';
     return <div role="alert" className="space-y-3">
       <p className={small}>{missing ? 'This prompt is no longer available to your account.' : 'The Rules service could not load this prompt.'}</p>
@@ -61,5 +80,5 @@ export function Prompt({ id, reload }: { id: string; reload: () => void }) {
         : 'The prompt is unavailable. Check for an invalid brief, a cycle or more than 32 tasks in the branch.'}</p>
     </div>;
   }
-  return <PromptText prompt={state.data} />;
+  return <Access.Provider value={access}><PromptText prompt={state.data} /></Access.Provider>;
 }
