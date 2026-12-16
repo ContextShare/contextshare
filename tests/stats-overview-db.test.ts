@@ -184,8 +184,8 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
       VALUES ('p-trend','key-trend','Daily project',${user.id}),('p-hidden','key-hidden','Old name',${user.id})`;
     await session(user, 'trend1', [
       {kind: 'message', input: 3, output: 4, cached: 1, reasoning: 2, start: ago(3)-1, end: ago(3)},
-      {kind: 'message', input: 8, start: ago(6)}, {kind: 'message', total: 71},
-      {kind: 'model', total: 12, start: ago(6)-1}, {kind: 'message', total: 77, end: ago(-1)},
+      {kind: 'model', input: 8, start: ago(6)}, {kind: 'model', total: 71},
+      {kind: 'model', total: 12, start: ago(6)-1}, {kind: 'model', total: 77, end: ago(-1)},
     ]);
     await session(user, 'trend2', [{kind: 'model', total: 5, end: ago(3)}]);
     await session(user, 'trend3', [{kind: 'message', total: 0, start: ago(1)}]);
@@ -224,11 +224,13 @@ describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () =>
     await session(user, 'concurrent', [agent]);
     const overview = await load(user);
     expect(overview.sessions.find(s => s.id === 'primary')).toEqual({
-      id: 'primary', title: 'Title primary', last_active: expect.any(String),
+      id: 'primary', title: 'Title primary', project_name: null, last_active: expect.any(String),
       elapsed_ms: 1200, timed_ms: 1000, unmeasured_ms: 200, wait_ms: 900,
       tools: 6, retries: 1, failures: 1, usage: {input: 18, output: 3, cached: 7, reasoning: 2, total: 21},
     });
     expect(overview.sessions.find(s => s.id === 'concurrent')).toMatchObject({timed_ms: 500, wait_ms: 500, usage: unknown});
+    expect(overview.summary).toMatchObject({timed_ms: 1500, wait_ms: 1400,
+      paired: {timed_ms: 1500, wait_ms: 1400, count: 2}, coverage: {timed: 2, waiting: 2, total: 1}});
     const lanes = new Map(overview.actions.map(a => [a.lane, a]));
     expect(lanes.has('turns')).toBe(false);
     expect(lanes.has('unmeasured')).toBe(false);
