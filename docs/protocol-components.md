@@ -217,8 +217,10 @@ The digest and ordered references are recorded without prompt bodies.
 
 [Task files](components/artifacts.md) use `GET /api/v1/artifacts/tasks`
 for paged folders and GET or POST on `/api/v1/artifacts/tasks/:task` for
-listing or creation. GET or PATCH a file by ID under the task. Saves use
-a version check. The attachment download route rechecks the private
+listing or creation. GET or PATCH `/api/v1/artifacts/tasks/:task/:file`
+to read or update an individual file. Saves use a version check. Append
+`?download=1` for a download. The read-only attachment route
+`GET /api/v1/artifacts/tasks/:task/attachments/:id` rechecks private
 session and task ownership. No device file API is exposed.
 
 [Session outcomes](session-health.md) use GET and PUT on
