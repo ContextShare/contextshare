@@ -14,8 +14,9 @@ Missing records remain **Unmeasured**.
 
 **L1 savings** compares each actual JSON response with the same request
 without revision validators. A check that returns only the receipt still
-uses a few bytes. The report separates history deliveries, changes confined
-to Rules and unchanged checks. The savings split shows the bytes avoided by
+uses a few bytes. The report separates home context responses, changes confined
+to Rules and unchanged checks. A home response can contain just a task brief
+and session list. The savings split shows the bytes avoided by
 suppressing history first and then Rules. Headers, compression and model
 token costs fall outside this measurement.
 
@@ -28,6 +29,30 @@ previews and validation responses contribute only to traffic. Earlier
 events without a text breakdown remain in the traffic totals. These signals
 help identify a session to review. They neither block retrieval nor establish
 that a model lost track of the task.
+
+**Flagged sessions** appears under a warning in the overview and task
+details. It lists up to five sessions per page, ordered by their most
+recent external read in the selected window. Each row shows the signals
+that crossed a threshold, counts of other tasks and sessions that supplied
+text, and the exact external byte count and share. A single task preview
+can return text from several sessions. Use **Full timeline** to review
+the receiving session. Links from warnings and **Compare sessions** keep
+the selected 7, 30 or 90 days for the context summary. Opening the dashboard
+directly defaults to 30 days. The timeline always shows the full recording.
+
+The warning window uses the time of each context request. A session can
+appear here even if its last message falls outside the comparison table's
+activity window. Task reports use the task that owned each request at the
+time. PCP checks current ownership on each page and hides locked, archived
+and group sessions. The list identifies your receiving sessions and keeps
+source names, source identifiers and message contents private.
+
+For API readers, `GET /api/v1/stats/context-usage` returns aggregate
+measurements by default. Add `warning_page=1` to request the first page
+under `warning_page.items`. The optional `days`, `task_id` and
+`session_id` filters also apply to that page. Choose one task or one
+session per request. The total is `warning_sessions` and paging starts
+at one.
 
 ## Task forest
 

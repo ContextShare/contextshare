@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EfficiencyMetrics, StatsOverview } from '../src/lib/stats-overview';
 import { Overview } from '../src/components/stats/overview';
-import { checkOverview, firstPage, overviewPath } from '../src/components/stats/query';
+import { checkOverview, firstPage, overviewPath, timelineDays, timelinePath } from '../src/components/stats/query';
 import { axisStep, linePath, projectLines, sectors, share, sumMeasured, utcDays } from '../src/components/stats/chart-data';
 import { estimateCost, figures } from '../src/components/stats/efficiency-data';
 
@@ -51,6 +51,21 @@ function sample(): StatsOverview {
 }
 
 describe('Stats overview projections', () => {
+  it('keeps the selected context window and rejects ambiguous or unsupported timeline values', () => {
+    for (const days of [7, 30, 90]) {
+      const path = timelinePath('session&stats_days=15', days);
+      const query = new URL(path, 'https://pcp.test').searchParams;
+      expect(query.get('session')).toBe('session&stats_days=15');
+      expect(timelineDays(query)).toBe(days);
+      expect(query.getAll('stats_days')).toEqual(days === 30 ? [] : [String(days)]);
+    }
+    expect(timelineDays(new URLSearchParams('stats_days=30'))).toBe(30);
+    for (const value of ['', '07', '7.0', '90days', '1e1', '365', '-7', '7&stats_days=90', '90&stats_days=90']) {
+      expect(timelineDays(new URLSearchParams('stats_days=' + value))).toBe(30);
+    }
+    expect(timelinePath('session', 365)).toBe('/dashboard?session=session&stats=1');
+  });
+
   it('uses only complete event counts and all three explicit decimal rates for a what-if estimate', () => {
     const metrics = sample().efficiency.overall;
     const rates = {fresh: '2', cached: '.5', output: '10'};
@@ -200,7 +215,7 @@ describe('Stats overview markup', () => {
     expect(html).not.toContain('Partial token coverage');
     expect(html).toContain('aria-label="Inspect token day"');
     expect(html).toContain('aria-sort="descending"');
-    expect(html).toContain('href="/dashboard?session=session%2Fexample&amp;stats=1"');
+    expect(html).toContain('href="/dashboard?session=session%2Fexample&amp;stats=1&amp;stats_days=7"');
     expect(html).toContain('A &lt;draft&gt;');
     expect(html).toContain('&lt;New&gt;');
     expect(html).not.toContain('private-reference');

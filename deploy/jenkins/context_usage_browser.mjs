@@ -8,6 +8,7 @@ const endpoint = host+'/api/v1/stats/context-usage';
 const { PCP_TEST_DATABASE_URL:database, PCP_UI_BASE, GIT_COMMIT, PCP_OTHER_SESSION } = process.env;
 const owner = 'ctx_'+randomUUID(), task = 'tsk_'+owner, empty = task+'_empty';
 const [home,steady,unknown,locked] = Array.from({length:4},()=> 'ses_'+randomUUID());
+const earlier = Array.from({length:5},()=> 'ses_'+randomUUID());
 const session = randomBytes(32).toString('hex'), csrf = randomBytes(32).toString('hex');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const errors = [];
@@ -47,6 +48,11 @@ async function seed(sql) {
     await event(home,'list','L3',30000,20000,0,[2,3,4,5],[],1);
     await event(home,'history','direct',340000,270000,320000,[1],[1,2],1);
     await event(steady,'L1','L1',100000,0,0,[],[],14);
+    for (const [index,id] of earlier.entries()) {
+      await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class,created_at)
+        VALUES (${id},${'Earlier reader '+(index+1)},${task},${owner},'trusted',now()-interval '100 days')`;
+      await event(id,'history','direct',340000,0,320000,[],[1,2,3,4,5],40+index);
+    }
   });
 }
 
@@ -56,7 +62,8 @@ async function read(query,cookie=session,status=200) {
   assert.equal(response.status,status);
   assert.match(response.headers.get('cache-control') || '',/no-store/i);
   const text = await response.text();
-  assert.doesNotMatch(text,/omit-|Context reader|Local reader|Measured task/);
+  assert.doesNotMatch(text,/omit-|Local reader|Measured task|Locked recording/);
+  if (!query.includes('warning_page=') || cookie!==session) assert.doesNotMatch(text,/Context reader|Earlier reader/);
   return JSON.parse(text);
 }
 
@@ -88,11 +95,22 @@ async function checkScope() {
   assert.equal((await read('?task_id='+task+'&days=7')).bytes,400000);
   assert.equal((await read('?session_id='+steady)).status,'measured');
   assert.equal((await read('?task_id='+empty)).status,'unmeasured');
+  assert.ok(!Object.hasOwn(overview,'warning_page'));
+  await read('?warning_page=0',session,400);
+  await read('?warning_page=1&task_id='+task,PCP_OTHER_SESSION,404);
+  const flagged = await read('?warning_page=1&days=90&task_id='+task);
+  assert.equal(flagged.warning_sessions,6);
+  assert.deepEqual(flagged.warning_page.items.map(item=>item.session_id),[home,...earlier.slice(0,4)]);
+  assert.equal(flagged.warning_page.items[0].read_tasks,1);
+  assert.equal(flagged.warning_page.items[0].read_sessions,2);
+  const last = await read('?warning_page=2&days=90&task_id='+task);
+  assert.deepEqual(last.warning_page.items.map(item=>item.session_id),earlier.slice(4));
+  assert.deepEqual(last.warning_page.items[0].reasons,['breadth','volume','share']);
 }
 
 async function breakdown(scope,touch) {
   const bootstrap = role(scope,'group','Home context');
-  await exact(bootstrap,'L1 history returned in 1 of 3 requests').waitFor();
+  await exact(bootstrap,'L1 home context returned in 1 of 3 requests').waitFor();
   await exact(bootstrap,'Rules only · 1 · Unchanged · 1').waitFor();
   assert.ok(Number.isFinite(Date.parse(await bootstrap.locator('time').getAttribute('datetime'))));
   await exact(bootstrap,'8,000 bytes avoided').waitFor();
@@ -145,8 +163,33 @@ async function verify(browser,touch) {
   assert.match(await warning.innerText(),/Access is unchanged/);
   await breakdown(overview,touch);
 
-  phase = device+' reporting window and measured session';
+  phase = device+' owner-only warning evidence and bounded session pages';
+  const flagged = role(overview,'group','Flagged sessions');
+  const timeline = scope => scope.getByRole('link',{name:/Context reader.*Full timeline/});
+  await exact(flagged,'1 other task · 2 other sessions').waitFor();
+  assert.equal(await timeline(flagged).getAttribute('href'),'/dashboard?session='+home+'&stats=1');
+  assert.match(await flagged.innerText(),/300,000 bytes external \(100%\) of 300,000 bytes direct text/);
+  assert.doesNotMatch(await flagged.innerText(),/omit-|Earlier reader|Local reader/);
   const ranges = role(page,'group','Session activity window');
+  await activate(button(ranges,'90 days'));
+  await exact(flagged,'Flagged sessions · 1–5 of 6').waitFor();
+  assert.equal(await flagged.getByRole('link').count(),5);
+  const pager = role(flagged,'navigation','Flagged session pages');
+  const turn = async name => touch ? button(pager,name).tap() : button(pager,name).press('Enter');
+  await turn('Next');
+  await exact(flagged,'Flagged sessions · 6–6 of 6').waitFor();
+  if (!touch) await flagged.locator('h4:focus').waitFor();
+  assert.equal(await flagged.getByRole('link').count(),1);
+  assert.equal(await flagged.getByRole('link').getAttribute('href'),'/dashboard?session='+earlier[4]+'&stats=1&stats_days=90');
+  assert.match(await flagged.innerText(),/Triggered by session count · external volume · external share/);
+  await exact(flagged,'0 other tasks · 5 other sessions').waitFor();
+  assert.ok(await button(pager,'Next').isDisabled());
+  await turn('Previous');
+  await exact(flagged,'Flagged sessions · 1–5 of 6').waitFor();
+  assert.ok(await button(pager,'Previous').isDisabled());
+  assert.ok(await flagged.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+
+  phase = device+' reporting window and measured session';
   await activate(button(ranges,'7 days'));
   await exact(overview,'6 requests · 400,000 bytes').waitFor();
   assert.doesNotMatch(await overview.innerText(),/Partial coverage/);
@@ -159,6 +202,7 @@ async function verify(browser,touch) {
   await activate(button(row('Context reader'),'Details'));
   const selected = region(compare,'Session context usage');
   await exact(selected,'6 requests · 400,000 bytes').waitFor();
+  await exact(selected,'1 other task · 2 other sessions').waitFor();
   await breakdown(selected,touch);
   await activate(button(row('No evidence'),'Details'));
   await exact(selected,'Unmeasured').waitFor();
@@ -177,17 +221,29 @@ async function verify(browser,touch) {
   await activate(button(forest,'Inspect Measured task'));
   const taskPanel = region(forest,'Task context usage');
   await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
+  assert.equal(await timeline(taskPanel).getAttribute('href'),'/dashboard?session='+home+'&stats=1');
   await breakdown(taskPanel,touch);
   await activate(button(forest,'Inspect Unmeasured task'));
   await exact(taskPanel,'Unmeasured').waitFor();
   assert.equal(await taskPanel.getByRole('status').count(),0);
 
-  phase = device+' dashboard session details';
-  await activate(role(row('Context reader'),'link','View timeline'));
-  await page.waitForURL(host+'/dashboard?session='+home+'&stats=1');
+  phase = device+' dashboard session details preserve the selected context window';
+  assert.equal(await role(row('Context reader'),'link','View timeline').getAttribute('href'),'/dashboard?session='+home+'&stats=1');
+  const days = touch ? 7 : 90;
+  await activate(button(ranges,days+' days'));
+  await exact(overview,'All sessions · Last '+days+' days').waitFor();
+  if (touch) await timeline(flagged).tap(); else await timeline(flagged).press('Enter');
+  const dashboard = host+'/dashboard?session='+home;
+  await page.waitForURL(dashboard+'&stats=1&stats_days='+days);
   const sessionPanel = region(region(page,'Session stats panel'),'Session context usage');
+  await exact(sessionPanel,'Session · Last '+days+' days').waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
   await breakdown(sessionPanel,touch);
+  await activate(button(page,'Close session stats'));
+  await page.waitForURL(dashboard);
+  await page.goto(dashboard+'&stats=1&stats_days='+(touch ? '07' : '90&stats_days=7'));
+  await exact(sessionPanel,'Session · Last 30 days').waitFor();
+  await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
   await context.close();
 }
 
@@ -209,13 +265,13 @@ async function main() {
     await verify(browser,false);
     await verify(browser,true);
     assert.deepEqual(errors,[]);
-    console.log('Verified desktop and phone context usage, weighted shares, soft signals, task and session scopes and unmeasured history.');
+    console.log('Verified desktop and phone context usage, weighted shares, paged warning evidence, timeline links and unmeasured history.');
   } finally {
     try { await browser?.close(); }
     finally {
       try {
         if (seeded) await sql.begin(async tx => {
-          await tx`DELETE FROM events WHERE session_id IN (${home},${steady},${unknown})`;
+          await tx`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE owner_user_id=${owner})`;
           await tx`DELETE FROM sessions WHERE owner_user_id=${owner}`;
           await tx`DELETE FROM tasks WHERE owner_user_id=${owner}`;
           await tx`DELETE FROM users WHERE id=${owner}`;

@@ -101,7 +101,9 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     await read('?task_id=foreign',404);
     for (const id of ['theirs','group','archived','locked','missing']) await read('?session_id='+id,404);
     for (const invalid of ['?days=', '?days=01', '?days=-1', '?days=366', '?days=7&days=7', '?session_id=',
-      '?session_id=mine&task_id=eligible', '?task_id=eligible&task_id=eligible', '?owner_id=owner']) {
+      '?session_id=mine&task_id=eligible', '?task_id=eligible&task_id=eligible', '?owner_id=owner',
+      '?warning_page=', '?warning_page=0', '?warning_page=01', '?warning_page=-1', '?warning_page=1.5',
+      '?warning_page=1000000000', '?warning_page=1&warning_page=2']) {
       await read(invalid,400);
     }
     expect(await read('?session_id=mine&days=365')).toMatchObject({days:365,status:'unmeasured',requests:0,reasons:[]});
@@ -241,6 +243,49 @@ describe.skipIf(!safe)('core context bandwidth and private Stats reports (isolat
     expect(await read('?task_id=safe')).toMatchObject({
       status:'measured',reasons:[],home_sessions:2,warning_sessions:0,other_tasks:6,other_task_bytes:294143,
     });
+  });
+
+  it('pages only flagged home sessions, rechecks the owner and excludes source details', async () => {
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('flags','Flagged task','owner')`;
+    await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
+      SELECT 'reader-'||n,CASE WHEN n=1 THEN repeat('R',300) ELSE 'Reader '||n END,'flags','owner'
+      FROM generate_series(1,7) n`;
+    for (let i=1;i<=7;i++) {
+      await event('reader-'+i,'flags',40000,30000,i===1 ? ['ref1','ref2','ref3','ref4','ref5'] : ['ref1']);
+    }
+    // Six recent events with the same timestamp need a stable ID tiebreak.
+    await sql`UPDATE events SET created_at=now()-(CASE WHEN session_id='reader-7' THEN 45 ELSE 1 END)*interval '1 day'
+      WHERE action='context.usage' AND details_json->>'task_id'='flags'`;
+    const query = '?task_id=flags&warning_page=';
+    expect(await read('?task_id=flags')).not.toHaveProperty('warning_page');
+    const first = await read(query+'1');
+    expect(first.warning_sessions).toBe(6);
+    expect(first.warning_page.items.map((r:{session_id:string})=>r.session_id))
+      .toEqual(['reader-1','reader-2','reader-3','reader-4','reader-5']);
+    expect(first.warning_page.items[0]).toEqual({
+      session_id:'reader-1',title:'R'.repeat(180),content_bytes:40000,external_content_bytes:30000,
+      last_external_at:expect.any(String),read_tasks:5,read_sessions:0,reasons:['breadth','share'],
+    });
+    expect(first.warning_page.items[1].reasons).toEqual(['share']);
+    expect(JSON.stringify(first)).not.toMatch(/ref[1-5]|Flagged task|Reader 6|Reader 7/);
+    const second = await read(query+'2');
+    expect(second.warning_page.items).toHaveLength(1);
+    expect(second.warning_page.items[0].session_id).toBe('reader-6');
+    expect((await read(query+'2&days=90')).warning_page.items).toHaveLength(2);
+    expect((await read(query+'3')).warning_page).toEqual({page:3,items:[]});
+    expect((await read('?session_id=reader-1&warning_page=1')).warning_page.items)
+      .toEqual([first.warning_page.items[0]]);
+    await read(query+'1',404,admin);
+    await read(query+'1',401,null);
+    await sql`UPDATE sessions SET mode='locked' WHERE id='reader-1'`;
+    await sql`UPDATE sessions SET archived=true WHERE id='reader-2'`;
+    await sql`UPDATE sessions SET owner_user_id='other',task_id='foreign' WHERE id='reader-3'`;
+    const current = await read(query+'1');
+    expect(current.warning_sessions).toBe(3);
+    expect(current.warning_page.items.map((r:{session_id:string})=>r.session_id))
+      .toEqual(['reader-4','reader-5','reader-6']);
+    expect((await read('?warning_page=1',200,admin)).warning_page.items).toEqual([]);
+    await read('?session_id=reader-1&warning_page=1',404);
   });
 
   it('uses retrieval time, excludes corrupt and future rows and preserves the original task across moves', async () => {

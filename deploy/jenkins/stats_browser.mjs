@@ -499,7 +499,7 @@ async function personalStats(page, phone, session) {
   const report = role(page, 'region', 'Compare sessions');
   const actions = role(page, 'region', 'Time by action');
   const ranges = role(page, 'group', 'Session activity window');
-  const timeline = 'a[href="/dashboard?session=' + sid + '&stats=1"]';
+  const timeline = 'a[href^="/dashboard?session=' + sid + '&stats=1"]';
   const row = report.getByRole('row').filter({ has: page.locator(timeline) });
   const open = role(row, 'link', 'View timeline');
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
@@ -522,6 +522,8 @@ async function personalStats(page, phone, session) {
     snapshot = await response.json();
     assert.equal(snapshot.days, days);
     await open.waitFor();
+    assert.equal(await open.getAttribute('href'), '/dashboard?session=' + sid + '&stats=1' +
+      (days === 30 ? '' : '&stats_days=' + days));
     assert.equal(await option.getAttribute('aria-pressed'), 'true');
   }
   await actions.getByText('Commands', { exact: true }).waitFor();

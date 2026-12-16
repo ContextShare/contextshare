@@ -6,6 +6,7 @@ import { share } from './chart-data';
 import { control, count, duration, field, link, panel, quiet } from './display';
 import { PartialTokenCoverage } from './partial-usage';
 import { ContextUsagePanel } from './context-usage';
+import { timelinePath } from './query';
 import type { SessionHealth } from '@/lib/session-health/contract';
 import { HealthSummary } from '@/components/session-health/summary';
 import { useHealth } from '@/components/session-health/use-health';
@@ -17,7 +18,8 @@ const labels = {
 const columns = Object.keys(labels) as StatsSort[];
 const widths = ['21%', '12%', '10%', '10%', '10%', '8%', '8%', '8%', '13%'];
 
-function SessionRow({ session, expanded, toggle, health }: {
+function SessionRow({ session, days, expanded, toggle, health }: {
+  days: StatsOverview['days'];
   session: SessionInsight; expanded: boolean; toggle: () => void; health?: SessionHealth;
 }) {
   const label = useId();
@@ -60,7 +62,7 @@ function SessionRow({ session, expanded, toggle, health }: {
       </td>)}
       <td role="cell" className="col-span-3 lg:py-1 lg:pl-1 lg:pr-4">
         <div className="flex flex-wrap items-center justify-between gap-x-1 lg:flex-col lg:items-end">
-          <Link href={'/dashboard?session=' + encodeURIComponent(session.id) + '&stats=1'} prefetch={false}
+          <Link href={timelinePath(session.id, days)} prefetch={false}
             className={link + ' lg:min-h-8 lg:text-xs'} aria-describedby={label}>
             View timeline <ArrowRight size={14} aria-hidden />
           </Link>
@@ -168,7 +170,7 @@ export function SessionComparison({ data, pending, change }: ComparisonProps) {
       </thead>
       <tbody role="rowgroup" className="block lg:table-row-group">
         {sessions.map(session => <SessionRow key={session.id} session={session} expanded={expanded === session.id}
-          health={health.items?.get(session.id)}
+          days={data.days} health={health.items?.get(session.id)}
           toggle={() => setExpanded(expanded === session.id ? null : session.id)} />)}
       </tbody>
     </table>

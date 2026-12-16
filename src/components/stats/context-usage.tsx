@@ -1,12 +1,17 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { uiAuthHeaders } from '@/lib/client-auth';
-import { contextKinds, contextLevels, contextThresholds as limits, type BootstrapUsage, type ContextUsage, type ContextWarning } from '@/lib/context-usage-contract';
+import {
+  contextKinds, contextLevels, contextThresholds as limits, warningPageSize,
+  type BootstrapUsage, type ContextUsage, type ContextWarning, type ContextWarningRow,
+} from '@/lib/context-usage-contract';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { share } from './chart-data';
-import { count, link, panel, quiet } from './display';
+import { control, count, link, panel, quiet } from './display';
+import { timelinePath } from './query';
 
 // Keep the forest selection intact when the owner changes the reporting window.
 export const ContextUsageWindow = createContext({ days: 30, refresh: 0 });
@@ -46,17 +51,71 @@ function HomeContext({ data }: { data: BootstrapUsage | null }) {
   if (!data) return <p className={quiet}>L1 history and savings · Unmeasured</p>;
   const saved = data.history_saved_bytes + data.rules_saved_bytes;
   return <div role="group" aria-label="Home context" className="rounded-md bg-sky-50 px-3 py-2 dark:bg-sky-950/40">
-    <p className="font-medium">L1 history returned in {count(data.history)} of {requests(data.requests)}</p>
-    {data.last_history_at && <p className={quiet}>Last history response <time dateTime={data.last_history_at}>
+    <p className="font-medium">L1 home context returned in {count(data.history)} of {requests(data.requests)}</p>
+    {data.last_history_at && <p className={quiet}>Last home context response <time dateTime={data.last_history_at}>
       {new Date(data.last_history_at).toLocaleString()}</time></p>}
     <p className={quiet}>Rules only · {count(data.rules_only)} · Unchanged · {count(data.unchanged)}</p>
     <p className="mt-1"><strong>{bytes(saved)} avoided</strong> ({share(saved, data.full_bytes)})</p>
-    <p className={quiet}>{bytes(data.bytes)} returned · {bytes(data.full_bytes)} with full history and Rules each time</p>
+    <p className={quiet}>{bytes(data.bytes)} returned · {bytes(data.full_bytes)} with the full L1 page and Rules each time</p>
     <p className={quiet}>Saved by skipping history {bytes(data.history_saved_bytes)} · Rules {bytes(data.rules_saved_bytes)}</p>
   </div>;
 }
 
-function Metrics({ value }: { value: ContextUsage }) {
+function Evidence({ row }: { row: ContextWarningRow }) {
+  const reasons = [];
+  if (row.reasons.includes('breadth')) {
+    if (row.read_tasks >= limits.otherTasks) reasons.push('task count');
+    if (row.read_sessions >= limits.otherSessions) reasons.push('session count');
+  }
+  if (row.reasons.includes('volume')) reasons.push('external volume');
+  if (row.reasons.includes('share')) reasons.push('external share');
+  return <>
+    <p className="font-medium">Triggered by {reasons.join(' · ')}</p>
+    <p>{count(row.read_tasks)} other {row.read_tasks===1?'task':'tasks'} · {count(row.read_sessions)} other {row.read_sessions===1?'session':'sessions'}</p>
+    <p>{bytes(row.external_content_bytes)} external ({share(row.external_content_bytes, row.content_bytes)}) of {bytes(row.content_bytes)} direct text</p>
+    <p className={quiet}>Last external read <time dateTime={row.last_external_at}>{new Date(row.last_external_at).toLocaleString()}</time></p>
+  </>;
+}
+
+type Pages = {value: ContextUsage; single: boolean; pending: boolean; change: (page: number) => void};
+function FlaggedSessions({ value, single, pending, change }: Pages) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { warning_page: data, warning_sessions: total } = value;
+  const previous = useRef(data?.page);
+  useEffect(() => {
+    if (previous.current === data?.page) return;
+    previous.current = data?.page;
+    heading.current?.focus({preventScroll:true});
+    heading.current?.scrollIntoView({block:'nearest'});
+  }, [data?.page]);
+  if (!data?.items.length) return null;
+  if (single) return <div className="py-1"><Evidence row={data.items[0]} /></div>;
+  const start = (data.page - 1) * warningPageSize;
+  return <div role="group" aria-label="Flagged sessions" aria-busy={pending} className="pt-2">
+    <h4 ref={heading} tabIndex={-1} className="scroll-mt-24 font-semibold">
+      Flagged sessions · {count(start+1)}–{count(start+data.items.length)} of {count(total)}
+    </h4>
+    <ul className="divide-y divide-slate-200 dark:divide-slate-700">
+      {data.items.map(row => <li key={row.session_id} className="min-w-0 pb-2">
+        <Link href={timelinePath(row.session_id, value.days)} prefetch={false}
+          className={link+' w-full flex-wrap justify-between gap-x-2 gap-y-0 py-1 text-left'}>
+          <bdi className="min-w-0 max-w-full">{row.title || row.session_id}</bdi>
+          <span className="text-xs">Full timeline →</span>
+        </Link>
+        <Evidence row={row} />
+      </li>)}
+    </ul>
+    {total>warningPageSize && <nav aria-label="Flagged session pages" className="flex flex-wrap items-center justify-between gap-2 py-1">
+      <button type="button" disabled={pending || data.page===1} className={control}
+        onClick={() => change(data.page-1)}>Previous</button>
+      <button type="button" disabled={pending || start+data.items.length>=total} className={control}
+        onClick={() => change(data.page+1)}>Next</button>
+    </nav>}
+  </div>;
+}
+
+function Metrics(props: Pages) {
+  const { value } = props;
   if (value.status === 'unmeasured') return <p className={quiet}>
     <strong>Unmeasured</strong> · No context requests were recorded in this window.
   </p>;
@@ -82,13 +141,15 @@ function Metrics({ value }: { value: ContextUsage }) {
       <ul className="my-1 list-disc space-y-1 pl-5">
         {value.reasons.map(reason => <li key={reason}>{explanations[reason]}</li>)}
       </ul>
-      <p>Review whether these sources helped. Each signal is evaluated per session. Access is unchanged.</p>
+      <p>Each signal is evaluated per session. One task preview can include text from several sessions. Access is unchanged.</p>
     </div>}
+    {warned && <FlaggedSessions {...props} />}
     <details>
       <summary className="w-fit cursor-pointer py-2 font-medium text-sky-800 hover:underline dark:text-sky-300">Context breakdown</summary>
       <div className="space-y-3 pb-1">
         <p>{count(value.home_sessions)} measured {value.home_sessions === 1 ? 'session' : 'sessions'} · {count(value.other_tasks)} distinct other tasks ({bytes(value.other_task_bytes)}) · {count(value.other_sessions)} distinct other sessions ({bytes(value.other_session_bytes)})</p>
-        <p className={quiet}>Task and session shares include discovery and can overlap. Drift uses UTF-8 bytes of descriptions and
+        <p className={quiet}>L1 home context can consist of just a task brief and session list. Task and session shares include
+          discovery and can overlap. Drift uses UTF-8 bytes of descriptions and
           messages returned by direct task and transcript requests. It counts each external passage once per response and excludes
           titles, empty previews and refreshes. A warning cannot establish whether a response helped or hurt the result.</p>
         <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
@@ -107,6 +168,7 @@ function Metrics({ value }: { value: ContextUsage }) {
 function UsageReport({ scope, path, days }: { scope: string; path: string; days: number }) {
   const [value, setValue] = useState<ContextUsage | 'error' | 'off' | null>(null);
   const [retry, setRetry] = useState(0);
+  const [page, setPage] = useState(1);
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 15000);
@@ -114,7 +176,7 @@ function UsageReport({ scope, path, days }: { scope: string; path: string; days:
     const auth = uiAuthHeaders();
     async function read() {
       if (!auth['X-PCP-CSRF'] || auth.Authorization) return setValue('off');
-      const response = await fetch(path, { headers: auth, cache: 'no-store', redirect: 'error', signal: controller.signal });
+      const response = await fetch(path+'&warning_page='+page, { headers: auth, cache: 'no-store', redirect: 'error', signal: controller.signal });
       if (!current) return;
       if (response.status === 401 || response.status === 403) {
         refreshComponentSettings();
@@ -133,12 +195,19 @@ function UsageReport({ scope, path, days }: { scope: string; path: string; days:
       }
       if (data?.days !== days || !['warning', 'measured', 'unmeasured'].includes(data.status) ||
           !Array.isArray(data.reasons) || !Array.isArray(data.by_level) || !Array.isArray(data.by_kind)) throw Error();
+      if (data.warning_page?.page !== page || !Array.isArray(data.warning_page.items) ||
+          data.warning_page.items.length > warningPageSize) throw Error();
+      // Recompute if a session was archived, locked or removed between pages.
+      if (page>1 && !data.warning_page.items.length) {
+        setValue(null);
+        return setPage(1);
+      }
       setValue(data);
     }
     void read().catch(() => { if (current) setValue('error'); })
       .finally(() => window.clearTimeout(timer));
     return () => { current = false; controller.abort(); window.clearTimeout(timer); };
-  }, [path, days, retry, scope]);
+  }, [path, days, retry, scope, page]);
 
   if (value === 'off') return null;
   const name = scope ? scope + ' context usage' : 'Context usage overview';
@@ -151,7 +220,8 @@ function UsageReport({ scope, path, days }: { scope: string; path: string; days:
     {value === 'error'
       ? <p role="alert">Context measurements are unavailable. <button type="button" className={link}
           onClick={() => { setValue(null); setRetry(n => n + 1); }}>Retry</button></p>
-      : value ? <Metrics value={value} /> : <p className={quiet}>Loading context usage…</p>}
+      : value ? <Metrics value={value} single={scope==='Session'} pending={value.warning_page?.page!==page} change={setPage} />
+        : <p className={quiet}>Loading context usage…</p>}
   </section>;
 }
 

@@ -4,7 +4,7 @@ import { componentAvailable } from './component-settings';
 import { db } from './db';
 import { LifecycleError } from './session-writer-lock';
 import {
-  contextKinds, contextLevels, contextThresholds as thresholds,
+  contextKinds, contextLevels, contextThresholds as thresholds, warningPageSize,
   type ContextKind, type ContextLevel, type ContextUsage, type ContextWarning,
 } from './context-usage-contract';
 
@@ -99,7 +99,7 @@ export async function recordContextUsage(input: Retrieval) {
   }
 }
 
-type Scope = {sessionId: string | null; taskId: string | null; days: number};
+type Scope = {sessionId: string | null; taskId: string | null; days: number; warningPage?: number};
 type Aggregate = Omit<ContextUsage, 'days' | 'status' | 'reasons'> & Record<ContextWarning, boolean | null>;
 
 /** Report only measurements for owned, individual home sessions. Filter by
@@ -118,7 +118,7 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
     if (!owner.enabled || !componentAvailable('contextstats')) return {disabled: true as const};
 
     const eligible = sql`s.owner_user_id=${ownerId} AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked'`;
-    const {days, sessionId, taskId} = scope;
+    const {days, sessionId, taskId, warningPage} = scope;
     if (sessionId || taskId) {
       const [owned] = await tx.execute(sessionId
         ? sql`SELECT 1 FROM sessions s WHERE ${eligible} AND s.id=${sessionId}`
@@ -126,8 +126,27 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
       if (!owned) throw new LifecycleError('NOT_FOUND', 404);
     }
 
-    // Group within PostgreSQL. The Stats component receives only aggregates,
-    // even when the requested interval covers many retrievals. Validate the
+    // Resolve titles only for the requested page of eligible home sessions.
+    // Neither hashed references nor source session names leave the database.
+    const warnings = warningPage ? sql`, 'warning_page', (
+      SELECT jsonb_build_object('page',${warningPage}::int,
+        'items',coalesce(jsonb_agg(w ORDER BY w.last_external_at DESC,w.session_id),'[]'::jsonb))
+      FROM (
+        SELECT sig.session_id,left(s.title,180) AS title,sig.last_external_at,
+          sig.read_tasks,sig.read_sessions,sig.content_bytes,sig.external_bytes AS external_content_bytes,
+          array_remove(ARRAY[
+            CASE WHEN sig.breadth THEN 'breadth' END,
+            CASE WHEN sig.volume THEN 'volume' END,
+            CASE WHEN sig.share THEN 'share' END
+          ],NULL) AS reasons
+        FROM signals sig JOIN sessions s ON s.id=sig.session_id
+        WHERE ${eligible} AND (sig.breadth OR sig.volume OR sig.share)
+        ORDER BY sig.last_external_at DESC,sig.session_id
+        LIMIT ${warningPageSize} OFFSET ${(warningPage-1)*warningPageSize}
+      ) w
+    )` : sql``;
+
+    // Aggregate in the same snapshot as the optional page. Validate the
     // event format before casting to ignore legacy or partial measurements.
     const [result] = await tx.execute<{report: Aggregate}>(sql`
       WITH raw AS MATERIALIZED (
@@ -201,26 +220,26 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
         FROM measured CROSS JOIN LATERAL jsonb_array_elements_text(other_tasks) t(id)
       ), reads AS (
         SELECT * FROM measured WHERE external_bytes>0
-      ), widths AS (
-        SELECT session_id, bool_or(wide) AS breadth FROM (
-          SELECT session_id, count(DISTINCT t.id)>=${thresholds.otherTasks} AS wide
-            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(read_tasks) t(id) GROUP BY session_id
-          UNION ALL
-          SELECT session_id, count(DISTINCT s.id)>=${thresholds.otherSessions} AS wide
-            FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(read_sessions) s(id) GROUP BY session_id
-        ) dimensions GROUP BY session_id
+      ), task_widths AS (
+        SELECT session_id,count(DISTINCT t.id) AS read_tasks
+        FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(read_tasks) t(id) GROUP BY session_id
+      ), session_widths AS (
+        SELECT session_id,count(DISTINCT s.id) AS read_sessions
+        FROM reads CROSS JOIN LATERAL jsonb_array_elements_text(read_sessions) s(id) GROUP BY session_id
       ), totals AS (
         SELECT session_id,count(*) AS requests,sum(bytes) AS bytes,
           sum(task_bytes) AS task_bytes,sum(session_bytes) AS session_bytes,
           count(*) FILTER (WHERE legacy) AS legacy_requests,
           count(*) FILTER (WHERE content_bytes>0) AS content_reads,
+          max(created_at) FILTER (WHERE external_bytes>0) AS last_external_at,
           sum(content_bytes) AS content_bytes, sum(external_bytes) AS external_bytes
         FROM measured GROUP BY session_id
       ), signals AS (
-        SELECT totals.*,coalesce(widths.breadth,false) AS breadth,
+        SELECT totals.*,coalesce(read_tasks,0) AS read_tasks,coalesce(read_sessions,0) AS read_sessions,
+          coalesce(read_tasks,0)>=${thresholds.otherTasks} OR coalesce(read_sessions,0)>=${thresholds.otherSessions} AS breadth,
           external_bytes>=${thresholds.otherTaskBytes} AS volume,
           content_bytes>=${thresholds.shareMinimumBytes} AND external_bytes*100>=content_bytes*${thresholds.sharePercent} AS share
-        FROM totals LEFT JOIN widths USING (session_id)
+        FROM totals LEFT JOIN task_widths USING (session_id) LEFT JOIN session_widths USING (session_id)
       ), kinds AS (
         SELECT kind,count(*) AS requests,sum(bytes) AS bytes FROM measured GROUP BY kind
       ), levels AS (
@@ -240,6 +259,7 @@ export async function readContextUsage(ownerId: string, cookieHash: string, scop
         'breadth',bool_or(breadth),'volume',bool_or(volume),'share',bool_or(share),
         'by_kind',coalesce((SELECT jsonb_agg(k ORDER BY kind) FROM kinds k),'[]'::jsonb),
         'by_level',coalesce((SELECT jsonb_agg(l ORDER BY level) FROM levels l),'[]'::jsonb)
+        ${warnings}
       ) AS report FROM signals`);
     const {breadth, volume, share, ...summary} = result.report;
     const reasons: ContextWarning[] = [];

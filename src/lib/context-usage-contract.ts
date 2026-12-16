@@ -3,6 +3,17 @@ export const contextLevels = ['L1', 'L2', 'L3', 'direct'] as const;
 export type ContextKind = typeof contextKinds[number];
 export type ContextLevel = typeof contextLevels[number];
 export type ContextWarning = 'breadth' | 'volume' | 'share';
+export const warningPageSize = 5;
+export type ContextWarningRow = {
+  session_id: string;
+  title: string;
+  last_external_at: string;
+  read_tasks: number;
+  read_sessions: number;
+  content_bytes: number;
+  external_content_bytes: number;
+  reasons: ContextWarning[];
+};
 
 // Apply these independently to each home session over the selected window.
 // These are inspection prompts. They never affect retrieval permissions.
@@ -40,6 +51,7 @@ export type ContextUsage = Count & {
   other_sessions: number;
   home_sessions: number;
   warning_sessions: number;
+  warning_page?: {page: number; items: ContextWarningRow[]};
   by_kind: Array<Count & {kind: ContextKind}>;
   by_level: Array<Count & {level: ContextLevel}>;
 };

@@ -6,7 +6,7 @@ import { readContextUsage } from '@/lib/context-usage';
 
 export const dynamic = 'force-dynamic';
 
-const keys = new Set(['days', 'session_id', 'task_id']);
+const keys = new Set(['days', 'session_id', 'task_id', 'warning_page']);
 const validId = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 function parse(query: URLSearchParams) {
@@ -17,7 +17,9 @@ function parse(query: URLSearchParams) {
     || (taskId !== null && !validId.test(taskId))) return;
   const days = query.get('days') ?? '30';
   if (!/^[1-9]\d{0,2}$/.test(days) || Number(days) > 365) return;
-  return {sessionId, taskId, days: Number(days)};
+  const page = query.get('warning_page');
+  if (page !== null && !/^[1-9]\d{0,8}$/.test(page)) return;
+  return {sessionId, taskId, days: Number(days), warningPage: page === null ? undefined : Number(page)};
 }
 
 export async function GET(request: NextRequest) {

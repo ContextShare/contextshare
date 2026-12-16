@@ -4,6 +4,19 @@ import { utcDays } from './chart-data';
 
 export const firstPage: StatsPage = { page: 1, limit: 10, sort: 'recent', order: 'desc' };
 
+// The recording always spans the whole session. Only its context report
+// inherits the overview window. Keep old 30-day bookmarks unchanged.
+export function timelinePath(sessionId: string, days: number) {
+  const path = '/dashboard?session=' + encodeURIComponent(sessionId) + '&stats=1';
+  return days === 7 || days === 90 ? path + '&stats_days=' + days : path;
+}
+
+export function timelineDays(query: Pick<URLSearchParams, 'getAll'>): StatsOverview['days'] {
+  const values = query.getAll('stats_days');
+  if (values.length !== 1) return 30;
+  return values[0] === '7' ? 7 : values[0] === '90' ? 90 : 30;
+}
+
 export function overviewPath(days: StatsOverview['days'], query: StatsPage) {
   const params = new URLSearchParams({ days: String(days) });
   if (query.page !== firstPage.page) params.set('page', String(query.page));
