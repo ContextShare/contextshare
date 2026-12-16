@@ -126,8 +126,13 @@ switches are never inferred from a missing file.
 Review exact sources, exclude secrets, executable hooks, unrelated
 templates and lookalike documentation before import. The recognizer is
 a secondary check. An existing alias conflict, changed identity, stale
-plan or changed owner blocks the transaction. First imports register
-missing canonical Git projects for that owner. Existing project metadata
+plan or changed owner blocks the transaction. For a renamed GitHub repository, verify the old and new API names
+return the same numeric repository ID and current name. Only then supply
+`registration` with the existing canonical `key` and string `githubId`.
+The operator provides this evidence. The importer does not access GitHub.
+It rejects a missing old registration or an occupied new identity.
+No alias, project metadata or launch policy is rewritten. First imports
+register missing canonical Git projects for that owner. Existing project metadata
 and Git files stay intact. Recheck a docs path, a migration path, both
 together, and an unrelated project before enabling delivery.
 

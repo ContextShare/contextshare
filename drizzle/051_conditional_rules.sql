@@ -71,5 +71,20 @@ CREATE TABLE IF NOT EXISTS rule_deliveries (
   PRIMARY KEY(owner_id,session_id,task_id,project_id,digest)
 );
 
+-- A grant belongs to the home session's project and unlocked lifecycle.
+-- Delete its private snapshots by cascade. A later reversal must not revive
+-- the grant, and other sessions using the same connection stay independent.
+CREATE INDEX IF NOT EXISTS task_context_grants_home_idx ON task_context_grants(session_id);
+CREATE OR REPLACE FUNCTION pcp_revoke_home_context() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM task_context_grants WHERE session_id=OLD.id;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER pcp_context_home_changed
+  AFTER UPDATE OF mode,project_id ON sessions FOR EACH ROW WHEN (
+    (OLD.mode='locked') IS DISTINCT FROM (NEW.mode='locked') OR
+    OLD.project_id IS DISTINCT FROM NEW.project_id)
+  EXECUTE FUNCTION pcp_revoke_home_context();
+
 INSERT INTO schema_migrations(version,checksum) VALUES ('051_conditional_rules','conditional_rules_v1')
   ON CONFLICT DO NOTHING;

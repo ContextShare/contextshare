@@ -28,7 +28,7 @@ export type RuleRevision = {
   text: string;
   paths: string[];
   digest: string;
-  source: { repository: string; commit: string; path: string; parentCommit: string } | null;
+  source: { repository: string; commit: string; path: string; parentCommit: string; githubId?: string } | null;
   rationale: string;
   createdAt: string;
 };

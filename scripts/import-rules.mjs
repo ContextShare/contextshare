@@ -29,6 +29,10 @@ const payload = z.object({
   repositories: z.array(z.object({
     repository: repo, commit: ref, rules: z.array(entry).min(1).max(256),
     linkOwnerTask: z.boolean().optional(),
+    // The operator verifies both names against GitHub's immutable numeric
+    // repository ID before supplying a redirect. This is private provenance,
+    // never an instruction to change a project or a launch policy.
+    registration: z.object({ key:repo, githubId:z.string().regex(/^[1-9][0-9]{0,19}$/) }).strict().optional(),
   }).strict()).min(1).max(512),
 }).strict();
 
@@ -38,6 +42,12 @@ function validate(snapshot) {
   for (const project of input.repositories) {
     requireSafe(!seen.has(project.repository), 'DUPLICATE_REPOSITORY');
     seen.add(project.repository);
+    if (project.registration) {
+      const from = project.registration.key;
+      requireSafe(!seen.has(from) && /^git:github\.com\/[^/]+\/[^/]+$/.test(from)
+        && /^git:github\.com\/[^/]+\/[^/]+$/.test(project.repository), 'INVALID_REGISTRATION');
+      seen.add(from);
+    }
     const paths = new Set();
     for (const r of project.rules) {
       const issue = ruleTextIssue(r.text);
@@ -85,19 +95,23 @@ async function projectIdentity(tx, actor, repository) {
 }
 
 async function planProject(tx, actor, p, ownerTask) {
-  const id = await projectIdentity(tx, actor, p.repository);
+  const registered = p.registration?.key ?? p.repository;
+  const id = await projectIdentity(tx, actor, registered);
+  if (p.registration) {
+    requireSafe(id && !(await projectIdentity(tx, actor, p.repository)), 'REGISTRATION_CONFLICT');
+  }
   const prior = id ? await tx`
     SELECT n.id,n.source_key,n.kind,v.digest,v.revision,v.paths,v.source,b.body
     FROM rule_nodes n JOIN LATERAL (
       SELECT revision,digest,paths,source FROM rule_revisions
       WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1
     ) v ON true JOIN rule_bodies b ON b.owner_id=n.owner_id AND b.digest=v.digest
-    WHERE n.owner_id=${actor.id} AND n.repository=${p.repository}
+    WHERE n.owner_id=${actor.id} AND n.repository=${registered}
       AND n.project_id=${id} AND n.task_id IS NULL FOR SHARE OF n` : [];
   const rules = p.rules.map(r => {
     const old = prior.find(n => n.source_key === r.path);
     requireSafe(!old || (old.kind === r.kind && old.source.repository === r.repository &&
-      old.source.path === r.path && ruleHash(old.body) === old.digest), 'SOURCE_CHANGED');
+      old.source.path === r.path && old.source.githubId === p.registration?.githubId && ruleHash(old.body) === old.digest), 'SOURCE_CHANGED');
     const same = !!old && old.digest === r.digest && JSON.stringify(old.paths) === JSON.stringify(r.paths);
     if (!same && old) requireSafe(r.expected?.revision === old.revision && r.expected.digest === old.digest, 'REVISION_CONFLICT');
     if (!old) requireSafe(!r.expected, 'REVISION_CONFLICT');
@@ -108,7 +122,7 @@ async function planProject(tx, actor, p, ownerTask) {
   if (p.linkOwnerTask) {
     const [current] = id ? await tx`SELECT repository FROM rule_task_projects
       WHERE owner_id=${actor.id} AND task_id=${ownerTask} AND project_id=${id} FOR SHARE` : [];
-    if (current) requireSafe(current.repository === p.repository, 'TASK_LINK_CHANGED');
+    if (current) requireSafe(current.repository === registered, 'TASK_LINK_CHANGED');
     const [boundary] = await tx`WITH RECURSIVE chain AS (
       SELECT id,parent_id,1 AS depth FROM tasks WHERE id=${ownerTask} AND owner_user_id=${actor.id}
       UNION ALL SELECT t.id,t.parent_id,c.depth+1 FROM chain c JOIN tasks t ON t.id=c.parent_id
@@ -117,10 +131,10 @@ async function planProject(tx, actor, p, ownerTask) {
       JOIN task_context_policies p ON p.task_id=c.id ORDER BY c.depth LIMIT 1`;
     requireSafe(!boundary || (boundary.enabled && boundary.owner_user_id===actor.id &&
       Array.isArray(boundary.instance_ids) && boundary.instance_ids.length &&
-      (!boundary.launch_key || boundary.launch_key===p.repository)), 'TASK_POLICY_CONFLICT');
+      (!boundary.launch_key || boundary.launch_key===registered)), 'TASK_POLICY_CONFLICT');
     link = !current;
   }
-  return { id, link, rules };
+  return { id, registered, link, rules };
 }
 
 async function applyProject(tx, owner, ownerTask, p, plan) {
@@ -130,14 +144,15 @@ async function applyProject(tx, owner, ownerTask, p, plan) {
       VALUES (${id},${p.repository},${p.repository.split('/').at(-1)},${tx.json([p.repository.slice(4)])},${owner})`;
   }
   if (plan.link) await tx`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
-    VALUES(${owner},${ownerTask},${id},${p.repository})`;
+    VALUES(${owner},${ownerTask},${id},${plan.registered})`;
   for (const [i,r] of p.rules.entries()) {
     const item = plan.rules[i];
     if (item.same) continue;
     const node = item.id ?? randomUUID();
     if (!item.id) await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
-      VALUES(${node},${owner},${id},${p.repository},${r.kind},${r.path})`;
-    const source = { repository:r.repository,commit:r.commit,path:r.path,parentCommit:p.commit };
+      VALUES(${node},${owner},${id},${plan.registered},${r.kind},${r.path})`;
+    const source = { repository:r.repository, commit:r.commit, path:r.path, parentCommit:p.commit,
+      ...(p.registration ? { githubId:p.registration.githubId } : {}) };
     await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES(${owner},${r.digest},${r.text})
       ON CONFLICT DO NOTHING`;
     const [verified] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale)

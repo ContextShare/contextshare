@@ -13,6 +13,7 @@ export type RuleScope = {
   // Ordered from the policy boundary to the selected leaf.
   ancestry: string[];
   launchKey: string | null;
+  policy: { id: string; revision: number } | null;
   projects: RuleProject[];
 };
 type ScopeRow = {
@@ -25,6 +26,7 @@ type ScopeRow = {
 export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string | null): Promise<RuleScope> {
   let ancestry: string[] = [];
   let launchKey: string | null = null;
+  let policy: RuleScope['policy'] = null;
   if (taskId !== null) {
     // Do not pass a private or disabled boundary, even when the reader owns
     // a continuation, can administer the site or owns the parent project.
@@ -45,6 +47,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     if (boundary >= 0) {
       if (!rows[boundary].enabled) throw new RuleProblem('TASK_NOT_FOUND', 404);
       launchKey = rows[boundary].launch_key;
+      policy = { id: rows[boundary].id, revision: rows[boundary].revision! };
     }
     ancestry = rows.slice(0, boundary < 0 ? rows.length : boundary + 1).map(row => row.id).reverse();
   }
@@ -67,7 +70,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       FROM links WHERE depth=(SELECT max(depth) FROM links) GROUP BY project_id,id
     )
     SELECT p.id, p.display_name AS name, p.canonical_key AS repository,
-      coalesce(n.id,CASE WHEN p.canonical_key=${launchKey} THEN ${ancestry[0] ?? null}::text END) AS "boundBy",
+      coalesce(n.id,CASE WHEN NOT EXISTS (SELECT 1 FROM nearest) AND p.canonical_key=${launchKey} THEN ${ancestry[0] ?? null}::text END) AS "boundBy",
       coalesce(n.id=${taskId} AND n.removable,false) AS removable,
       counts.mirrors,counts.published,counts.drafts
     FROM projects p JOIN users u ON u.id=${owner}
@@ -89,7 +92,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       AND (${launchKey}::text IS NULL OR p.canonical_key=${launchKey})
     ORDER BY n.main DESC NULLS LAST, (counts.mirrors+counts.published+counts.drafts>0) DESC,
       lower(p.display_name),p.id`);
-  return { owner, taskId, ancestry, launchKey, projects: Array.from(projects) };
+  return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects) };
 }
 
 export function catalog(scope: RuleScope): RuleCatalog {
