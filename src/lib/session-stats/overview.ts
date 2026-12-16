@@ -3,30 +3,22 @@ import { decisionWaitsBySession } from '../approval/decision-waits';
 import { componentAvailable } from '../component-settings';
 import { db } from '../db';
 import { visibleSessionsFilter } from '../session-access';
-import { LifecycleError, type LifecycleTx } from '../session-writer-lock';
-import type { Lane } from '../stats/activity.mjs';
-import type { ActionInsight, SessionInsight, StatsOverview } from '../stats-overview';
+import { LifecycleError } from '../session-writer-lock';
+import type { StatsOverview, StatsPage } from '../stats-overview';
 import type { UiActor } from '../ui-auth';
+import { projectReport } from './report';
 
-const limit = 40;
 type Personal = Extract<UiActor, {kind: 'user'}>;
-type Recent = {id: string; title: string; last_active: string};
-type Totals = {
-  session_id: string; lane: Lane | null; count: number; timed: number;
-  elapsed_ms: number | null; duration_ms: number | null; wait_ms: number | null;
-  tools: number | null; failures: number | null; retries: number | null;
-  input: number | null; output: number | null; cached: number | null;
-  reasoning: number | null; total: number | null;
-};
+type Report = Omit<StatsOverview,'days' | 'limit' | 'order' | 'sort'>;
 
 // Keep board and telemetry reads in the same snapshot as the owner check.
 // An admin's broad session visibility and linked identities never expand it.
-export async function readStatsOverview(actor: Personal, cookieHash: string, days: StatsOverview['days'])
+export async function readStatsOverview(actor: Personal, cookieHash: string, days: StatsOverview['days'], paging: StatsPage)
   : Promise<StatsOverview | {disabled: true}> {
   return db.transaction(async tx => {
     const group = process.env.PCP_OIDC_REQUIRED_GROUP;
     const [owner] = await tx.execute<{permitted: boolean; enabled: boolean}>(sql`
-      SELECT ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::jsonb)` : sql`true`} AS permitted,
+      SELECT ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS permitted,
         u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS enabled
       FROM users u JOIN web_sessions w ON w.user_id=u.id
       WHERE u.id=${actor.userId} AND w.id_hash=${cookieHash} AND w.expires_at>clock_timestamp()`);
@@ -34,59 +26,31 @@ export async function readStatsOverview(actor: Personal, cookieHash: string, day
     if (!owner.permitted) throw new LifecycleError('FORBIDDEN', 403);
     if (!owner.enabled || !componentAvailable('contextstats')) return {disabled: true as const};
 
-    const recent = await tx.execute<Recent>(sql`
-      SELECT id, title, greatest(created_at, last_message_at) AS last_active
-      FROM sessions WHERE owner_user_id=${actor.userId} AND NOT archived AND class<>'group'
+    const cohort = sql`
+      SELECT sessions.id, sessions.title, greatest(sessions.created_at,sessions.last_message_at) AS last_active,
+        p.id AS project_id, p.display_name AS project_name
+      FROM sessions LEFT JOIN projects p ON sessions.project_id=p.id AND NOT p.archived
+      WHERE sessions.owner_user_id=${actor.userId} AND NOT sessions.archived AND sessions.class<>'group'
         AND (${visibleSessionsFilter(actor) ?? sql`true`})
-        AND greatest(created_at, last_message_at) BETWEEN
-          now()-${days}::integer * interval '24 hours' AND now()
-      ORDER BY last_active DESC, id LIMIT ${limit + 1}`);
-    const selected = recent.slice(0, limit);
-    const rows = selected.length ? await aggregate(tx, actor, cookieHash, selected.map(s => s.id)) : [];
-    const totals = new Map<string, Totals>();
-    const lanes = new Map<Lane, ActionInsight>();
-    for (const row of rows) {
-      if (!row.lane) {
-        totals.set(row.session_id, row);
-        continue;
-      }
-      // Simultaneous actions in different sessions have independent clocks.
-      const lane: ActionInsight = lanes.get(row.lane) ?? {lane: row.lane, count: 0, timed: 0, duration_ms: null};
-      lane.count += row.count;
-      lane.timed += row.timed;
-      if (row.duration_ms !== null) lane.duration_ms = (lane.duration_ms ?? 0) + row.duration_ms;
-      lanes.set(row.lane, lane);
+        AND greatest(sessions.created_at,sessions.last_message_at) BETWEEN
+          now()-${days}::integer * interval '24 hours' AND now()`;
+
+    // Only request board history for eligible sessions with decisions, in
+    // batches within the board's visibility limit. Include no question text.
+    const asked = await tx.execute<{id: string}>(sql`
+      SELECT c.id FROM (${cohort}) c WHERE EXISTS (
+        SELECT 1 FROM approval_questions q WHERE q.owner_id=${actor.userId} AND q.session_id=c.id)`);
+    const decisions: Array<{session_id: string; start_ms: number; end_ms: number}> = [];
+    for (let i = 0; i < asked.length; i += 200) {
+      const ids = asked.slice(i, i+200).map(s => s.id);
+      const board = await decisionWaitsBySession(actor, cookieHash, ids, tx);
+      for (const [session_id, waits] of board) for (const wait of waits) decisions.push({session_id, ...wait});
     }
-    const sessions = selected.map(s => insight(s, totals.get(s.id)));
-    const actions = [...lanes.values()].sort((a,b) =>
-      (b.duration_ms ?? -1) - (a.duration_ms ?? -1) || b.count - a.count || a.lane.localeCompare(b.lane));
-    return {days, limit, has_more: recent.length > limit, sessions, actions};
-  }, {isolationLevel: 'repeatable read', accessMode: 'read only'});
-}
 
-function insight(session: Recent, row?: Totals): SessionInsight {
-  const elapsed_ms = row?.elapsed_ms ?? null;
-  return {
-    id: session.id, title: session.title, last_active: new Date(session.last_active).toISOString(),
-    elapsed_ms, timed_ms: row?.duration_ms ?? null, wait_ms: row?.wait_ms ?? null,
-    unmeasured_ms: elapsed_ms === null ? null : elapsed_ms - (row?.duration_ms ?? 0),
-    tools: row?.tools ?? null, failures: row?.failures ?? null, retries: row?.retries ?? null,
-    usage: {
-      input: row?.input ?? null, output: row?.output ?? null, cached: row?.cached ?? null,
-      reasoning: row?.reasoning ?? null, total: row?.total ?? null,
-    },
-  };
-}
-
-/** The selected session IDs came from this same read-only transaction.
- * Return one summary and at most one row per action lane per session.
- * Never select transcript content, event keys or user-supplied tool text. */
-async function aggregate(tx: LifecycleTx, actor: Personal, cookieHash: string, ids: string[]) {
-  const board = await decisionWaitsBySession(actor, cookieHash, ids, tx);
-  const decisions = [...board].flatMap(([session_id, waits]) => waits.map(w => ({session_id, ...w})));
-  return tx.execute<Totals>(sql`
-    WITH observations AS (
+    const [row] = await tx.execute<{report: Report}>(sql`
+    WITH cohort AS (${cohort}), observations AS (
       SELECT s.session_id, s.kind, s.state,
+        to_timestamp(coalesce(s.end_ms,s.start_ms) / 1000.0) AS recorded,
         CASE
           WHEN s.kind='round' THEN NULL
           WHEN s.kind='message' THEN 'messages'
@@ -106,13 +70,13 @@ async function aggregate(tx: LifecycleTx, actor: Personal, cookieHash: string, i
         s.input_tokens, s.output_tokens, s.cached_tokens, s.reasoning_tokens,
         coalesce(s.total_tokens::bigint, s.input_tokens::bigint + s.output_tokens) AS total_tokens
       FROM session_stats s JOIN messages m ON m.id=s.message_id AND m.session_id=s.session_id
-      WHERE s.session_id IN (${sql.join(ids.map(id => sql`${id}`), sql`,`)})
-        AND (m.external_message_id=s.message_key OR
+      JOIN cohort c ON c.id=s.session_id
+      WHERE (m.external_message_id=s.message_key OR
           (m.external_message_id IS NULL AND EXISTS (
             SELECT 1 FROM message_sync_keys k WHERE k.session_id=m.session_id
               AND k.message_id=m.id AND k.external_id=s.message_key)))
       UNION ALL
-      SELECT session_id, 'decision', 'complete', 'decision', start_ms, end_ms, NULL, NULL, NULL, NULL, NULL
+      SELECT session_id, 'decision', 'complete', NULL, 'decision', start_ms, end_ms, NULL, NULL, NULL, NULL, NULL
       FROM jsonb_to_recordset(${JSON.stringify(decisions)}::text::jsonb)
         AS d(session_id text, start_ms bigint, end_ms bigint)
     ), measured AS (
@@ -142,12 +106,15 @@ async function aggregate(tx: LifecycleTx, actor: Personal, cookieHash: string, i
         sum(total_tokens)::float8 AS total
       FROM measured GROUP BY GROUPING SETS ((session_id), (session_id,lane))
       HAVING grouping(lane)=1 OR lane IS NOT NULL
-    )
+    ), totals AS (
     SELECT session_id, lane, count, timed, tools, failures, retries, input, output, cached, reasoning, total,
       CASE WHEN latest>earliest OR timed>0 THEN (latest-earliest)::float8 END AS elapsed_ms,
       CASE WHEN timed>0 THEN coalesce(
         (SELECT sum(upper(r)-lower(r))::float8 FROM unnest(spans) AS parts(r)), 0) END AS duration_ms,
       CASE WHEN timed_waits>0 THEN coalesce(
         (SELECT sum(upper(r)-lower(r))::float8 FROM unnest(waits) AS parts(r)), 0) END AS wait_ms
-    FROM grouped`);
+    FROM grouped)
+    ${projectReport(days, paging)}`);
+    return { days, limit: paging.limit, sort: paging.sort, order: paging.order, ...row.report };
+  }, {isolationLevel: 'repeatable read', accessMode: 'read only'});
 }
