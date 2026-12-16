@@ -141,13 +141,17 @@ DO $$ BEGIN
        AND subscriptions=ARRAY['task.created'])
   THEN RAISE EXCEPTION 'Preflight changed runtime baseline or existing Bark settings'; END IF;
 END $$;
-UPDATE notification_runtime SET version='0.4.36' WHERE id='instance_1';
+-- Preserve the restored 0.4.37 marker until the actual startup below.
 INSERT INTO notification_settings(user_id,id,nickname,provider,subscriptions)
   VALUES ('reviewer','web','Web','web',ARRAY['pcp.upgraded']);
 SQL
 upgrade_init
+[[ $(docker exec "$DB" psql -XqAtw -U postgres -d upgrade_test -v ON_ERROR_STOP=1 \
+  -c "SELECT version FROM notification_runtime WHERE id='instance_1'") == 0.4.37 ]]
 upgrade_init --startup
 upgrade_init --startup
+[[ $(docker exec "$DB" psql -XqAtw -U postgres -d upgrade_test -v ON_ERROR_STOP=1 \
+  -c "SELECT version FROM notification_runtime WHERE id='instance_1'") == "$VERSION" ]]
 docker exec -i "$DB" psql -U postgres -d upgrade_test -v ON_ERROR_STOP=1 <<'SQL'
 DO $$ BEGIN
   IF (SELECT count(*) FROM notification_inbox i JOIN app_instance a ON i.object_id=a.version
@@ -157,7 +161,7 @@ DO $$ BEGIN
 END $$;
 SQL
 [[ $(admin_fingerprint upgrade_test) == "$before_admin" ]] || { echo 'Prior administrator credential changed' >&2; exit 1; }
-echo 'Verified 051 restore, Bark preservation and one upgrade reminder across repeated startups.'
+echo "Verified 0.4.37 to $VERSION startup, unchanged Bark settings and exactly one opt-in upgrade reminder."
 for run in 1 2; do
   echo "Migrating restored fixture (pass $run)"
   docker exec "$APP" node scripts/deploy-init.js >/dev/null
