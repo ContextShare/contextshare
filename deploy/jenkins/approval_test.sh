@@ -105,8 +105,10 @@ DO \$\$ BEGIN
       AND owner_user_id='reviewer' AND title='Kept on restore') OR to_regclass('approval_questions') IS NULL
       OR to_regclass('approval_request_ids') IS NULL
       OR to_regclass('session_stats') IS NULL
+      OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='session_stats'
+                      AND column_name='action' AND is_nullable='YES')
       OR NOT EXISTS (SELECT FROM users WHERE id='reviewer' AND component_preferences='{}'::jsonb)
-      OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences')) <> 2
+      OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences', '048_session_stats_timing')) <> 3
   THEN RAISE EXCEPTION 'Component migrations did not preserve the fixture'; END IF;
 END \$\$;
 INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('other','https://id.test','other','Other reviewer');

@@ -35,6 +35,55 @@ describe('private session statistics contract', () => {
     ]) expect(statsUpload.safeParse({...batch, ...override}).success).toBe(false);
   });
 
+  it('round-trips only compatible timing actions and explicit model intervals', () => {
+    const end_ms = event.start_ms! + 20;
+    const interval = {...event, state: 'complete', end_ms};
+    const model = {...interval, kind: 'model'};
+    for (const [tool, action] of [
+      ['agent', 'agent_wait'], ['approval', 'user_wait'], ['write_stdin', 'command_poll'], ['other', 'sleep'],
+    ]) {
+      const timed = {...interval, kind: 'tool', tool, action};
+      expect(recordedEvent(statsRow('s', 'm', statsEvent.parse(timed)))).toEqual(timed);
+      expect(statsEvent.safeParse({...timed, tool: 'mcp'}).success).toBe(false);
+      expect(statsEvent.safeParse({...model, action}).success).toBe(false);
+    }
+    for (const action of ['model_wait', 'turn_ttft', 'api_retry', 'streaming', 'queue', 'compaction', 'idle']) {
+      const timed = {...model, action};
+      expect(recordedEvent(statsRow('s', 'm', statsEvent.parse(timed)))).toEqual(timed);
+      expect(statsEvent.safeParse({...timed, start_ms: undefined, duration_ms: 20}).success).toBe(true);
+      expect(statsEvent.safeParse({...timed, end_ms: undefined, duration_ms: 20}).success).toBe(true);
+      expect(statsEvent.safeParse({...timed, start_ms: undefined}).success).toBe(action === 'compaction');
+      for (const override of [
+        {usage: {input: 0}}, {end_ms: undefined}, {duration_ms: 1}, {kind: 'message'}, {kind: 'round'},
+        {kind: 'tool', tool: 'other'}, {start_ms: undefined, end_ms: undefined, duration_ms: 20},
+      ]) expect(statsEvent.safeParse({...timed, ...override}).success).toBe(false);
+    }
+    const sleep = {...interval, kind: 'tool', tool: 'other', action: 'sleep'};
+    for (const override of [{end_ms: undefined}, {start_ms: undefined}, {state: 'running'}, {state: 'cancelled'}]) {
+      expect(statsEvent.safeParse({...sleep, ...override}).success).toBe(false);
+    }
+    expect(statsEvent.safeParse({...model, action: 'private-command'}).success).toBe(false);
+    expect(statsEvent.safeParse({...model, action: 'compaction', start_ms: undefined, state: 'running'}).success).toBe(false);
+  });
+
+  it('preserves timing detail across upgrades and legacy replays without reclassifying known events', () => {
+    const old: StatsEvent = {...event, kind: 'tool', tool: 'other'};
+    for (const [tool, action] of [['agent', 'agent_wait'], ['approval', 'user_wait']] as const) {
+      const timed: StatsEvent = {...old, tool, action};
+      expect(mergeStatsEvent(old, timed)).toEqual(timed);
+      expect(mergeStatsEvent(timed, old)).toEqual(timed);
+      expect(mergeStatsEvent(timed, {...timed, action: undefined})).toEqual(timed);
+      expect(mergeStatsEvent({...old, tool: 'mcp'}, timed)).toBeNull();
+      expect(mergeStatsEvent(old, {...old, tool})).toBeNull();
+      expect(mergeStatsEvent(old, {...timed, key: 'e'.repeat(64)})).toBeNull();
+    }
+    expect(mergeStatsEvent(old, {...old, tool: 'write_stdin', action: 'command_poll'})).toBeNull();
+    const timed: StatsEvent = {...event, kind: 'model', action: 'turn_ttft', duration_ms: 0};
+    expect(mergeStatsEvent(timed, {...timed, action: 'model_wait'})).toBeNull();
+    expect(mergeStatsEvent(timed, {...timed, action: undefined, usage: {input: 1}})).toBeNull();
+    expect(mergeStatsEvent({...timed, action: undefined, usage: {input: 1}}, timed)).toBeNull();
+  });
+
   it('keeps arbitrary strings, tools, raw IDs, unexpected fields and invalid ranges out', () => {
     for (const override of [
       {key: key.toUpperCase()}, {key: key.slice(1)}, {kind: 'action'}, {state: 'success'},

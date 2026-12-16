@@ -75,10 +75,12 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
     execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
     expect(await raw`SELECT to_regclass('session_stats') AS relation`).toMatchObject([{relation: 'session_stats'}]);
     // Verify both initializers and a replay against the pre-existing table.
-    await raw`DELETE FROM schema_migrations WHERE version='046_session_stats'`;
+    expect(await raw`SELECT 1 FROM schema_migrations WHERE version='048_session_stats_timing'`).toHaveLength(1);
+    await raw`DELETE FROM schema_migrations WHERE version IN ('046_session_stats','048_session_stats_timing')`;
     const {ensureDatabaseSchema} = await import('../src/lib/setup-schema');
     await ensureDatabaseSchema();
     expect(await raw`SELECT 1 FROM schema_migrations WHERE version='046_session_stats'`).toHaveLength(1);
+    expect(await raw`SELECT 1 FROM schema_migrations WHERE version='048_session_stats_timing'`).toHaveLength(1);
     await raw`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name) VALUES
       ('owner', 'https://id.test', 'one', 'Owner'), ('other', 'https://id.test', 'two', 'Other')`;
     const {createWebSession} = await import('../src/lib/web-session');
@@ -124,11 +126,12 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
     const fingerprint = hash(randomUUID());
     const merged = await response(send({...run, fingerprint, messages: [message]}));
     expect(merged).not.toHaveProperty('stats_version');
+    expect(merged).not.toHaveProperty('stats_timing_version');
     const [{id: messageId}] = await raw`SELECT id FROM messages WHERE session_id=${id}`;
     const f = {id, run, message, fingerprint, messageId};
     if (verifyNow) {
       const verified = await response(verify(f));
-      expect(verified).toMatchObject({session_id: id, verified: true, stats_version: 1});
+      expect(verified).toMatchObject({session_id: id, verified: true, stats_version: 1, stats_timing_version: 1});
       expect(verified.sync).not.toHaveProperty('stats_run_id');
       const [{snapshot_hash}] = await raw`SELECT snapshot_hash FROM sync_receipts WHERE session_id=${id}`;
       expect(snapshot_hash).toBe(hash(JSON.stringify([{role: message.role, content: message.content, ordinal: 1}])));
@@ -180,6 +183,7 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
       const verified = await response(verify(f));
       expect(verified.verified).toBe(true);
       expect(verified).not.toHaveProperty('stats_version');
+      expect(verified).not.toHaveProperty('stats_timing_version');
     } finally { vi.stubEnv('PCP_STATS_ENABLED', 'true'); }
     await response(submit(batch(f)), 409);
     await response(verify(f));
@@ -306,6 +310,36 @@ describe.skipIf(!enabled)('session statistics (disposable PostgreSQL)', () => {
     expect(page.events[1]).toMatchObject({tool: 'mcp', duration_ms: 2_678_400_000});
     await raw.unsafe(readFileSync('drizzle/046_session_stats.sql', 'utf8'));
     expect(await response(get(f.id))).toEqual(page);
+  });
+
+  it('persists optional timing labels, rejects conflicting evidence and preserves labels on downgrade', async () => {
+    const f = await fixture();
+    const start_ms = 1_700_000_000_000, end_ms = start_ms + 250;
+    const tool = (i: number) => ({...event(f, i), kind: 'tool', tool: 'other', start_ms});
+    const old = [tool(1), tool(2), tool(3), {...tool(4), tool: 'write_stdin'}];
+    await response(submit(batch(f, old)));
+    const enhanced = [
+      {...old[0], end_ms, tool: 'agent', action: 'agent_wait'},
+      {...old[1], end_ms, tool: 'approval', action: 'user_wait'},
+      {...old[2], end_ms, action: 'sleep'},
+      {...old[3], end_ms, action: 'command_poll'},
+      {...event(f, 5), start_ms, end_ms, action: 'turn_ttft'},
+      {...event(f, 6), end_ms, action: 'compaction'},
+    ];
+    await response(submit(batch(f, enhanced)));
+    await response(submit(batch(f, old)));
+    const expected = enhanced.map(({message_key: _, ...e}) => ({...e, message_id: f.messageId}));
+    expect((await response(get(f.id))).events).toEqual(expected);
+    await response(submit(batch(f, [{...old[0], tool: 'mcp'}])), 409);
+    await response(submit(batch(f, [{...enhanced[4], action: 'api_retry'}])), 409);
+    await response(submit(batch(f, [{...enhanced[4], usage: {total: 1}}])), 400);
+    await response(submit(batch(f, [{...enhanced[0], action: 'sleep'}])), 400);
+    await expect(raw`UPDATE session_stats SET action='user_wait' WHERE session_id=${f.id} AND event_key=${key(1)}`)
+      .rejects.toMatchObject({code: '23514'});
+    await expect(raw`UPDATE session_stats SET input_tokens=1 WHERE session_id=${f.id} AND event_key=${key(5)}`)
+      .rejects.toMatchObject({code: '23514'});
+    await raw.unsafe(readFileSync('drizzle/048_session_stats_timing.sql', 'utf8'));
+    expect((await response(get(f.id))).events).toEqual(expected);
   });
 
   it('serializes concurrent retries, keeps one terminal outcome, and isolates identical keys in other sessions', async () => {

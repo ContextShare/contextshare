@@ -82,6 +82,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
     vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+    vi.stubEnv('PCP_STATS_ENABLED', 'true');
     vi.stubEnv('PCP_APP_URL', 'https://pcp.test');
     vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
     db = postgres(url.toString(), {onnotice: () => {}});
@@ -120,6 +121,15 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
   const inbox = (auth: Auth = owner) => approvals.GET(request('approvals', auth));
   const latest = (id: string, auth?: Auth) =>
     context.GET(request('approvals/' + id + '/context', auth), {params: {id}});
+  async function timeline(p: Binding, auth: Auth = owner, query = '') {
+    const {GET} = await import('../src/app/api/v1/sessions/[id]/stats/route');
+    const res = await GET(request('sessions/' + p.session_id + '/stats' + query, auth), {params: {id: p.session_id}});
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    return success(Promise.resolve(res));
+  }
+  const span = (item: ApprovalItem, i = 0) => ({
+    start_ms: Date.parse(item.history[i].at), end_ms: Date.parse(item.history[i + 1].at),
+  });
   const agent = (body: object, auth: Auth = token) => plugin.POST(request('plugin/approvals', auth, body));
   const item = async (res: Promise<Response>) => (await success<{item: ApprovalItem}>(res)).item;
   const items = async (auth?: Auth) => (await success<{items: ApprovalItem[]}>(inbox(auth))).items;
@@ -366,6 +376,100 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect(await item(submit(answer(p, 'index', 2)))).toMatchObject({revision: 2, decision: {choice_id: 'index'}});
   });
 
+  it('projects only closed board intervals per revision without acknowledgment or clarification latency', async () => {
+    const p = await open(await bind());
+    const empty = {events: [], next: null};
+    expect(await timeline(p)).toEqual(empty);
+    const first = await item(submit({...ref(p), action: 'clarify', text: 'What is the budget?'}));
+    const one = {...empty, decision_waits: [span(first)]};
+    expect(await timeline(p)).toEqual(one);
+    await item(agent({...p, action: 'revise', revision: 1, question, response: 'Use index limits.'}));
+    expect(await timeline(p)).toEqual(one);
+    const second = await item(submit(answer(p, 'index', 2)));
+    const expected = {...empty, decision_waits: [span(first), span(second, 2)]};
+    expect(await timeline(p)).toEqual(expected);
+    const requestId = {...p, revision: 2, decision_id: second.decision!.id};
+    await item(agent({...requestId, action: 'consume'}));
+    await item(agent({...requestId, action: 'ack'}));
+    expect(await timeline(p)).toEqual(expected);
+    expect(await timeline(p, owner, '?after=' + 'a'.repeat(64))).toEqual(empty);
+    await success(lifecycle.POST(request('plugin/lifecycle', token,
+      {native_id: p.native_id, run_id: p.run_id, action: 'end'})));
+    expect(await timeline(p)).toEqual(expected);
+  });
+
+  it('closes at bulk answer, handoff, cancel or expiry and ignores local-only creation', async () => {
+    const binding = await bind();
+    await item(agent({...body({...binding, id: randomUUID()}), capabilities: []}));
+    expect(await timeline(binding)).toEqual({events: [], next: null});
+    const p = await open(binding);
+    const preview = await success<Preview>(submit({action: 'preview', items: [ref(p)]}));
+    await success(submit({action: 'confirm', preview_id: preview.preview_id, items: preview.eligible}));
+    const bulk = await item(poll(p));
+    const local = await item(submit({...ref(await open(binding)), action: 'local'}));
+    const cancelled = await item(agent({...await open(binding), action: 'cancel', revision: 1}));
+    const expires = await open(binding);
+    // Use a past synthetic deadline rather than sleeping in the test.
+    await db`UPDATE approval_questions SET
+      history=jsonb_set(history,'{0,at}','"2001-01-01T00:00:00.000Z"'::jsonb),
+      expires_at='2001-01-01T00:01:00.000Z' WHERE id=${expires.id}`;
+    expect(await timeline(binding)).toEqual({
+      events: [], next: null,
+      decision_waits: [
+        {start_ms: Date.UTC(2001, 0, 1), end_ms: Date.UTC(2001, 0, 1, 0, 1)},
+        span(bulk), span(local), span(cancelled),
+      ],
+    });
+  });
+
+  it('keeps decision waits private to the current signed-in owner, bindings and component preferences', async () => {
+    const {decisionWaitsBySession} = await import('../src/lib/approval/decision-waits');
+    const {sha256Hex} = await import('../src/lib/web-session');
+    const p = await open(await bind()), other = await open(await bind());
+    const closed = span(await item(submit(answer(p))));
+    const closedOther = span(await item(submit(answer(other))));
+    const identity = {kind: 'user' as const, userId: 'owner', displayName: 'Owner', isAdmin: false};
+    const cookie = sha256Hex(owner.sessionValue);
+    const ids = [p.session_id, other.session_id, p.session_id, 'missing'];
+    expect(await decisionWaitsBySession(identity, cookie, ids)).toEqual(
+      new Map([[p.session_id, [closed]], [other.session_id, [closedOther]]]));
+    expect(await decisionWaitsBySession(identity, sha256Hex(stranger.sessionValue), ids)).toEqual(new Map());
+    expect(await decisionWaitsBySession(identity, cookie, [...ids, ...Array.from({length: 201}, (_, i) => String(i))]))
+      .toEqual(new Map());
+    const empty = {events: [], next: null};
+    const allowed = {...empty, decision_waits: [closed]};
+    expect(await timeline(p)).toEqual(allowed);
+    await db`UPDATE sessions SET principal='test:waits' WHERE id=${p.session_id}`;
+    await db`INSERT INTO identities(principal, user_id, link_method) VALUES ('test:waits','other','admin')`;
+    try {
+      expect(await timeline(p, stranger)).toEqual(empty);
+      await db`UPDATE users SET is_admin=true WHERE id='other'`;
+      expect(await timeline(p, stranger)).toEqual(empty);
+      vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'withdrawn');
+      expect(await timeline(p)).toEqual(empty);
+      vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+      vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
+      expect(await timeline(p)).toEqual(empty);
+      vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+      await db`UPDATE users SET component_preferences='{"contextapproval":false}' WHERE id='owner'`;
+      expect(await timeline(p)).toEqual(empty);
+      await db`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id='owner'`;
+      expect(await timeline(p)).toEqual({...empty, disabled: true});
+      expect(await decisionWaitsBySession(identity, cookie, ids)).toEqual(new Map());
+    } finally {
+      vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+      vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+      await db`DELETE FROM identities WHERE principal='test:waits'`;
+      await db`UPDATE users SET is_admin=false WHERE id='other'`;
+      await db`UPDATE users SET component_preferences='{}' WHERE id='owner'`;
+    }
+    expect(await timeline(p)).toEqual(allowed);
+    await db`UPDATE sessions SET task_id=${other.task_id} WHERE id=${p.session_id}`;
+    expect(await timeline(p)).toEqual(empty);
+    await db`UPDATE sessions SET archived=true WHERE id=${other.session_id}`;
+    expect(await timeline(other)).toEqual(empty);
+  });
+
   it('elects one reviewer, delivers only to the original run and acknowledges idempotently', async () => {
     const p = await open(await bind());
     const results = await Promise.all([submit(answer(p)), submit(answer(p, 'index'), secondTab)]);
@@ -521,6 +625,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     await db`DELETE FROM connection_sessions WHERE instance_id = 'desktop' AND session_id = ${p.session_id}`;
     await db`INSERT INTO connection_sessions (instance_id, session_id, purpose, local_key)
       SELECT 'desktop', id, 'upload', external_key FROM sessions WHERE id = ${p.session_id}`;
+    expect(await timeline(p)).not.toHaveProperty('decision_waits');
     const consume = {...p, revision: 1, action: 'consume', decision_id: decision.id};
     expect((await agent(consume)).status).toBe(403);
     expect((await items()).find(row => row.id === p.id)?.state).toBe('cancelled');
@@ -549,9 +654,11 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
       const key = await bind(secret);
       const p = await open(key, {}, secret), q = await open(key, {}, secret);
       const decision = (await item(submit(answer(p)))).decision!;
+      expect(await timeline(p)).toHaveProperty('decision_waits');
       if (id === 'revoked') await db`UPDATE plugin_instances SET revoked = true WHERE id = ${id}`;
       if (id === 'unlinked') await db`DELETE FROM connection_sessions WHERE instance_id = ${id} AND session_id = ${p.session_id}`;
       if (id === 'paused') await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":false}' WHERE id = ${id}`;
+      expect(await timeline(p)).not.toHaveProperty('decision_waits');
       const denied = await agent({...p, action: 'consume', revision: 1, decision_id: decision.id}, secret);
       expect(id === 'revoked' ? [401] : [403, 404, 409]).toContain(denied.status);
       expect([403, 404, 409]).toContain((await submit(answer(q))).status);
@@ -673,7 +780,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     // Simulate a pre-045 question so replay also exercises the ID backfill.
     await db`DELETE FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${p.id}::uuid))`;
     for (const name of ['043_approval', '044_approval_authority', '045_approval_request_ids',
-      '046_session_stats', '047_component_preferences']) {
+      '046_session_stats', '047_component_preferences', '048_session_stats_timing']) {
       const migration = readFileSync('drizzle/' + name + '.sql', 'utf8');
       await db.unsafe(migration);
       await db.unsafe(migration);

@@ -1,0 +1,267 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import type { StatsOverview } from '../src/lib/stats-overview';
+
+const base = process.env.PCP_TEST_DATABASE_URL;
+const url = base ? new URL(base) : undefined;
+const enabled = !!url && /test/i.test(url.pathname) && (
+  ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
+);
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const epoch = Date.UTC(2020, 0, 1);
+const unknown = {input: null, output: null, cached: null, reasoning: null, total: null};
+type Browser = {id: string; sessionValue: string};
+type Event = {
+  kind: 'round' | 'message' | 'tool' | 'model';
+  state?: string; tool?: string; action?: string; start?: number; end?: number; duration?: number;
+  input?: number; output?: number; cached?: number; reasoning?: number; total?: number;
+};
+
+describe.skipIf(!enabled)('personal Stats overview (isolated PostgreSQL)', () => {
+  const database = 'pcp_test_overview_' + randomUUID().replaceAll('-', '');
+  const adminToken = randomBytes(32).toString('hex');
+  let created = false;
+  let raw: ReturnType<typeof postgres>;
+  let route: typeof import('../src/app/api/v1/stats/route');
+  let web: typeof import('../src/lib/web-session');
+
+  beforeAll(async () => {
+    if (!enabled || !url) throw new Error('Stats overview requires a disposable test database');
+    const admin = postgres(url.toString(), {max: 1});
+    try {
+      await admin.unsafe(`CREATE DATABASE "${database}"`);
+      created = true;
+    } finally { await admin.end(); }
+    url.pathname = '/' + database;
+    vi.stubEnv('DATABASE_URL', url.toString());
+    vi.stubEnv('PCP_STATS_ENABLED', 'true');
+    vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
+    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
+    vi.stubEnv('PCP_APP_URL', 'https://pcp.test');
+    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
+    const env = {...process.env, PCP_ADMIN_TOKEN: adminToken};
+    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
+    raw = postgres(url.toString(), {onnotice: () => {}});
+    web = await import('../src/lib/web-session');
+    route = await import('../src/app/api/v1/stats/route');
+  }, 30000);
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await raw?.end();
+    if (!created || !base) return;
+    const admin = postgres(base, {max: 1});
+    try { await admin.unsafe(`DROP DATABASE "${database}" WITH (FORCE)`); }
+    finally { await admin.end(); }
+  });
+
+  async function account(id: string): Promise<Browser> {
+    await raw`INSERT INTO users(id, oidc_issuer, oidc_sub, display_name)
+      VALUES (${id}, 'https://id.test', ${id}, ${id})`;
+    return {id, ...await web.createWebSession(id)};
+  }
+  async function read(auth?: Browser | string, query = '', status = 200) {
+    const headers: Record<string, string> = {};
+    if (typeof auth === 'string') headers.authorization = 'Bearer ' + auth;
+    else if (auth) headers.cookie = web.SESSION_COOKIE + '=' + auth.sessionValue;
+    const res = await route.GET(new NextRequest('https://pcp.test/api/v1/stats' + query, {headers}));
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const result = await res.json();
+    expect(res.status, result.code).toBe(status);
+    return result;
+  }
+  const load = (user: Browser, query?: string): Promise<StatsOverview> => read(user, query);
+  async function session(owner: Browser, id: string, events: Event[] = []) {
+    await raw`INSERT INTO sessions(id, title, owner_user_id) VALUES (${id}, ${'Title ' + id}, ${owner.id})`;
+    if (!events.length) return;
+    const external = hash(id) + ':1';
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
+      VALUES (${'m-' + id},${id},1,'assistant','Private transcript content',${external},now())`;
+    const rows = events.map((e, i) => ({...e, seq: i, key: hash(String(i))}));
+    await raw`INSERT INTO session_stats (session_id, event_key, message_id, message_key, kind, state, sequence,
+        tool, action, start_ms, end_ms, duration_ms, input_tokens, output_tokens, cached_tokens, reasoning_tokens, total_tokens)
+      SELECT ${id}, key, ${'m-' + id}, ${external}, kind, coalesce(state, 'complete'), seq, tool, action,
+        ${epoch}::bigint + "start", ${epoch}::bigint + "end", duration, input, output, cached, reasoning, total
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS e(seq int,key text,kind text,state text,tool text,
+        action text,"start" bigint,"end" bigint,duration bigint,input int,output int,cached int,reasoning int,total int)`;
+  }
+
+  it('validates a real browser cookie, exact day choices and both Stats switches on every read', async () => {
+    const user = await account('switches');
+    await read(undefined, '', 401);
+    await read('plugin-token', '', 401);
+    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
+    try { await read(adminToken, '', 403); }
+    finally { vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0'); }
+    for (const query of ['?days=', '?days=07', '?days=8', '?days=30&days=30', '?days=90&x=1', '?user_id=other']) {
+      await read(user, query, 400);
+    }
+    expect(await read(user)).toEqual({days: 30, limit: 40, has_more: false, sessions: [], actions: []});
+    await raw`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id=${user.id}`;
+    expect(await read(user)).toEqual({disabled: true});
+    await raw`UPDATE users SET component_preferences='{}' WHERE id=${user.id}`;
+    vi.stubEnv('PCP_STATS_ENABLED', 'false');
+    try { expect(await read(user)).toEqual({disabled: true}); }
+    finally { vi.stubEnv('PCP_STATS_ENABLED', 'true'); }
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'withdrawn');
+    try { await read(user, '', 403); }
+    finally { vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', ''); }
+    await web.destroyWebSession(user.sessionValue);
+    await read(user, '', 401);
+  });
+
+  it('keeps titles and totals personal for members and admins, excluding linked, grouped and archived sessions', async () => {
+    const user = await account('reader'), foreign = await account('other');
+    await session(user, 'blank');
+    await session(user, 'group', [{kind: 'message', total: 20}]);
+    await session(user, 'archived', [{kind: 'message', total: 30}]);
+    await session(foreign, 'foreign', [{kind: 'tool', tool: 'web', start: 100, end: 300}]);
+    await raw`UPDATE sessions SET class='group' WHERE id='group'`;
+    await raw`UPDATE sessions SET archived=true WHERE id='archived'`;
+    await raw`UPDATE sessions SET principal='test:shared' WHERE id='foreign'`;
+    await raw`INSERT INTO identities(principal,user_id,link_method) VALUES ('test:shared',${user.id},'admin')`;
+    for (const admin of [false, true]) {
+      await raw`UPDATE users SET is_admin=${admin} WHERE id=${user.id}`;
+      const overview = await load(user);
+      expect(overview.sessions).toEqual([{
+        id: 'blank', title: 'Title blank', last_active: expect.any(String),
+        elapsed_ms: null, timed_ms: null, wait_ms: null, unmeasured_ms: null,
+        usage: unknown, tools: 0, failures: 0, retries: 0,
+      }]);
+      expect(overview.actions).toEqual([]);
+    }
+    expect((await load(foreign)).sessions.map(s => s.id)).toEqual(['foreign']);
+    await raw`UPDATE sessions SET owner_user_id=${foreign.id} WHERE id='blank'`;
+    expect((await load(user)).sessions).toEqual([]);
+  });
+
+  it('selects by latest activity, keeps stable ties, and never mixes totals from the overflow row', async () => {
+    const user = await account('dates');
+    await raw`INSERT INTO sessions(id,title,owner_user_id,created_at,last_message_at) VALUES
+      ('active','Active',${user.id},now()-interval '120 days',now()-interval '1 hour'),
+      ('created','Created',${user.id},now()-interval '2 days',now()-interval '10 days'),
+      ('month','Month',${user.id},now()-interval '15 days',NULL),
+      ('quarter','Quarter',${user.id},now()-interval '60 days',NULL),
+      ('old','Old',${user.id},now()-interval '100 days',NULL)`;
+    const ids = async (query: string) => (await load(user, query)).sessions.map(s => s.id);
+    expect(await ids('?days=7')).toEqual(['active','created']);
+    expect(await ids('?days=30')).toEqual(['active','created','month']);
+    expect(await ids('?days=90')).toEqual(['active','created','month','quarter']);
+    await session(user, 'overflow', [{kind: 'message', total: 99}]);
+    await raw`UPDATE sessions SET created_at=now()-interval '5 minutes',last_message_at=NULL WHERE id='overflow'`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id)
+      SELECT 'recent-'||lpad(i::text,2,'0'), 'Recent', ${user.id} FROM generate_series(1,40) t(i)`;
+    const overview = await load(user);
+    expect(overview.has_more).toBe(true);
+    expect(overview.sessions.map(s => s.id)).toEqual(Array.from({length: 40}, (_,i) => 'recent-' + String(i+1).padStart(2,'0')));
+    expect(overview.actions).toEqual([]);
+  });
+
+  it('unions recorded intervals within a session and lane, excluding turns, while preserving token subsets', async () => {
+    const user = await account('clock');
+    const agent: Event = {kind: 'tool', tool: 'agent', action: 'agent_wait', start: 0, end: 500};
+    await session(user, 'primary', [
+      {kind: 'round', start: 0, end: 1200},
+      agent, {...agent, start: 200, end: 700, state: 'failed'},
+      {kind: 'tool', tool: 'read_file', start: 400, end: 800},
+      {kind: 'tool', tool: 'list_dir', duration: 100, end: 850},
+      {kind: 'tool', tool: 'read_file', start: 870},
+      {kind: 'model', action: 'api_retry', start: 650, duration: 100},
+      {kind: 'model', action: 'turn_ttft', start: 200, end: 250},
+      {kind: 'tool', tool: 'write_stdin', action: 'command_poll', start: 950, end: 1100},
+      {kind: 'model', action: 'compaction', end: 900},
+      {kind: 'message', input: 10, output: 3, cached: 4, reasoning: 2},
+      {kind: 'model', input: 8, output: 0, cached: 3, reasoning: 0, total: 8},
+    ]);
+    await session(user, 'concurrent', [agent]);
+    const overview = await load(user);
+    expect(overview.sessions.find(s => s.id === 'primary')).toEqual({
+      id: 'primary', title: 'Title primary', last_active: expect.any(String),
+      elapsed_ms: 1200, timed_ms: 1000, unmeasured_ms: 200, wait_ms: 900,
+      tools: 6, retries: 1, failures: 1, usage: {input: 18, output: 3, cached: 7, reasoning: 2, total: 21},
+    });
+    expect(overview.sessions.find(s => s.id === 'concurrent')).toMatchObject({timed_ms: 500, wait_ms: 500, usage: unknown});
+    const lanes = new Map(overview.actions.map(a => [a.lane, a]));
+    expect(lanes.has('turns')).toBe(false);
+    expect(lanes.has('unmeasured')).toBe(false);
+    expect(lanes.get('agent_wait')).toEqual({lane: 'agent_wait', count: 3, timed: 3, duration_ms: 1200});
+    expect(lanes.get('read')).toEqual({lane: 'read', count: 3, timed: 2, duration_ms: 450});
+    expect(lanes.get('compaction')).toEqual({lane: 'compaction', count: 1, timed: 0, duration_ms: null});
+    expect(lanes.get('api_retry')).toMatchObject({count: 1, timed: 1, duration_ms: 100});
+    expect(lanes.get('model')).toMatchObject({count: 1, timed: 0, duration_ms: null});
+    expect(JSON.stringify(overview)).not.toContain('Private transcript');
+    expect(JSON.stringify(overview)).not.toContain(hash('primary'));
+    expect(JSON.stringify(overview)).not.toContain(hash('0'));
+  });
+
+  it('distinguishes explicit zero, a measured parent only, an unplaced duration and absent counters', async () => {
+    const user = await account('nullable');
+    await session(user, 'zero', [{kind: 'tool', tool: 'other', action: 'sleep', start: 20, end: 20},
+      {kind: 'model', total: 0}]);
+    await session(user, 'parent', [{kind: 'round', start: 100, end: 350}, {kind: 'tool', tool: 'web', duration: 123}]);
+    await session(user, 'point', [{kind: 'message', start: 100, input: 0}]);
+    const overview = await load(user);
+    const byId = new Map(overview.sessions.map(s => [s.id,s]));
+    expect(byId.get('zero')).toMatchObject({timed_ms: 0, elapsed_ms: 0, unmeasured_ms: 0, wait_ms: 0,
+      usage: {...unknown, total: 0}});
+    expect(byId.get('parent')).toMatchObject({timed_ms: null, elapsed_ms: 250, unmeasured_ms: 250, wait_ms: null});
+    expect(byId.get('point')).toMatchObject({timed_ms: null, elapsed_ms: null, wait_ms: null,
+      usage: {...unknown, input: 0}});
+    expect(overview.actions.find(a => a.lane === 'web')).toMatchObject({count: 1, timed: 0, duration_ms: null});
+  });
+
+  it('checks current anchor keys, imported aliases and foreign message references before counting', async () => {
+    const user = await account('anchors');
+    await session(user, 'original', [{kind: 'message', total: 4}]);
+    await session(user, 'another', [{kind: 'message', total: 9}]);
+    const total = async () => (await load(user)).sessions.find(s => s.id === 'original')!.usage.total;
+    expect(await total()).toBe(4);
+    await raw`UPDATE messages SET external_message_id=NULL WHERE id='m-original'`;
+    expect(await total()).toBeNull();
+    await raw`INSERT INTO message_sync_keys(session_id, external_id, message_id)
+      VALUES ('original', ${hash('original') + ':1'}, 'm-original')`;
+    expect(await total()).toBe(4);
+    await raw`UPDATE messages SET external_message_id=${hash('new') + ':2'} WHERE id='m-original'`;
+    expect(await total()).toBeNull();
+    await raw`UPDATE session_stats SET message_id='m-another',message_key=${hash('another') + ':1'} WHERE session_id='original'`;
+    expect(await total()).toBeNull();
+  });
+
+  it('combines owner-only board waits with overlapping tools without exposing any decision material', async () => {
+    const user = await account('board');
+    await session(user, 'board-session', [{kind: 'tool', tool: 'agent', action: 'agent_wait', start: 0, end: 500}]);
+    await raw`INSERT INTO tasks (id, title, owner_user_id) VALUES ('board-task', 'Private task', ${user.id})`;
+    const native = randomUUID(), requestId = randomUUID(), external = 'device:codex:' + native;
+    await raw`UPDATE sessions SET task_id='board-task', agent_name='codex', device_id='device',
+      external_key=${external} WHERE id='board-session'`;
+    await raw`INSERT INTO plugin_instances (id, owner_user_id, device_id, label, token_hash, desired_config, credential_expires_at)
+      VALUES ('plugin', ${user.id}, 'device', 'Private device', ${hash(randomUUID())},
+        '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 day')`;
+    await raw`INSERT INTO connection_sessions(instance_id,session_id,purpose,local_key)
+      VALUES ('plugin','board-session','upload',${external})`;
+    const history = [
+      {action: 'create', revision: 1, at: new Date(epoch + 100).toISOString(), text: 'Private question'},
+      {action: 'answer', revision: 1, at: new Date(epoch + 600).toISOString(), text: 'Private answer'},
+    ];
+    await raw`INSERT INTO approval_questions (id,owner_id,session_id,task_id,instance_id,device_id,agent,
+        native_id,run_id,grant_created_at,state,can_clarify,request_hash,question,history,expires_at)
+      SELECT ${requestId},${user.id},session_id,'board-task',instance_id,'device','codex',
+        ${native},${randomUUID()},created_at,'consumed',false,'secret','{"title":"Private title"}',${JSON.stringify(history)}::jsonb,now()
+      FROM connection_sessions WHERE instance_id='plugin'`;
+    const visible = await load(user);
+    expect(visible.sessions[0]).toMatchObject({timed_ms: 600, wait_ms: 600, elapsed_ms: 600});
+    expect(visible.actions.find(a => a.lane === 'decision')).toEqual({lane: 'decision', count: 1, timed: 1, duration_ms: 500});
+    for (const privateValue of [requestId, native, 'Private', 'board-task']) expect(JSON.stringify(visible)).not.toContain(privateValue);
+    await raw`UPDATE users SET component_preferences='{"contextapproval":false}' WHERE id=${user.id}`;
+    const hidden = await load(user);
+    expect(hidden.actions.map(a => a.lane)).toEqual(['agent_wait']);
+    expect(hidden.sessions[0]).toMatchObject({timed_ms: 500, wait_ms: 500});
+    await raw`UPDATE users SET component_preferences='{}' WHERE id=${user.id}`;
+    await raw`UPDATE plugin_instances SET revoked=true WHERE id='plugin'`;
+    expect(await load(user)).toEqual(hidden);
+  });
+});
