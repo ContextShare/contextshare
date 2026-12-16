@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
-import { sendDeviceTest, withNotificationUser } from '@/lib/notification-devices';
+import { sendDeviceTest } from '@/lib/notification-devices';
+import { personal } from '@/lib/notifications/access';
 
 export function POST(request: NextRequest, { params }: { params: { id: string } }) {
-  return withNotificationUser(request, userId => sendDeviceTest(userId, params.id));
+  return personal(request, account => sendDeviceTest(account, params.id));
 }

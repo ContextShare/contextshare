@@ -160,10 +160,17 @@ the published archive digest to the archived Jenkins checksum before
 installing or advertising the new version. Jenkins deploys the server from
 `main`. See the [release procedure](releases/codex-0.4.0.md).
 
-## Bark notification worker
+## Notification worker
 
 Run `node scripts/notification-worker.js` on an always-on host for event
 notifications and heartbeat expiry. Set `PCP_NOTIFICATION_APP_URL` to the
 PCP HTTPS origin and use the same `PCP_INSTANCE_SECRET` as the app. Docker
 Compose starts the worker alongside PCP. Keep the instance secret stable to
-preserve access to saved Bark device keys.
+preserve access to saved Bark keys and SMTP credentials.
+
+For additional trusted SMTP relays, set `PCP_SMTP_ALLOWED_HOSTS` to a
+comma-separated list of exact public DNS hostnames on the app. Allow outbound
+TLS on 465 or STARTTLS on 587 as needed. Verify the account email in
+**Settings → Notifications**. An upgrade preserves all existing choices.
+Run the provided start script to check for a newer PCP version. Preflight
+and build invocations of deploy-init do not send upgrade events.

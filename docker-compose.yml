@@ -24,6 +24,7 @@ services:
       PCP_ARTIFACTS_ENABLED: ${PCP_ARTIFACTS_ENABLED:-true}
       PCP_RULES_ENABLED: ${PCP_RULES_ENABLED:-true}
       PCP_RULES_DELIVERY: ${PCP_RULES_DELIVERY:-false}
+      PCP_SMTP_ALLOWED_HOSTS: ${PCP_SMTP_ALLOWED_HOSTS:-}
       PCP_ADMIN_TOKEN: ${PCP_ADMIN_TOKEN:-}
       # Casdoor OIDC sign-in. Login stays disabled until all six are set.
       PCP_OIDC_ISSUER: ${PCP_OIDC_ISSUER:-}

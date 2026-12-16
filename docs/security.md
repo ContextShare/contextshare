@@ -278,3 +278,18 @@ The [Artifacts](components/artifacts.md) editor accepts small private text
 files on a dedicated bind. Git stays the main repository. Device access,
 arbitrary host paths and edits to existing attachment blobs are unavailable.
 Session health suggestions carry no authority to close a task.
+
+## Notifications and storage settings
+
+Private inbox links require access to their source. Reading an alert cannot
+approve a decision. Dispatch rechecks subscriptions and current access.
+Decision reminders omit prompt text. SMTP is opt-in and requires proof of
+control of the signed-in account email. Changing the address invalidates
+that proof. The app checks approved hostnames, rejects non-public IPv4
+answers, connects to a checked address and verifies TLS against the hostname.
+Keep the instance secret stable and limit additional SMTP hosts to trusted
+operators. Never log verification codes, passwords or device keys.
+
+Only personal administrators can request host mappings and capacity through
+Artifacts settings. File listings omit host paths and filesystem capacity
+for all roles. The storage endpoint accepts no caller-supplied paths.

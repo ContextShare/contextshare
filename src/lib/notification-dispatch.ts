@@ -1,21 +1,20 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { db } from './db';
 import { decryptBarkKey, sendBark } from './bark';
-import { visibleTasksFilter } from './board-access';
-import { visibleSessionsFilter } from './session-access';
-import { sessions, tasks } from './schema';
 import { isPluginOutdated, releaseInfo } from './plugin-contract';
-import { approvalComponent } from './approval/component';
 import { rows, item } from './approval/store';
 import { LEASE_MS } from './presence';
-import { notificationEvents, type NotificationDeliveryStatus } from './notification-types';
+import type { NotificationDeliveryStatus } from './notification-types';
+import { eventBody, labels, safeText, visibleEvent } from './notifications/events';
+import { accountAddress, decryptConnection, matchesProof, proof, smtpHosts } from './notifications/smtp-config';
+import { sendSmtp, smtpDetail } from './notifications/smtp';
 
-const labels = new Map<string, string>(notificationEvents);
 type Delivery = {
   id: string;
   user_id: string;
   kind: string;
   object_id: string;
+  object_revision: number | null;
   fields: string[];
   attempts: number;
   device_id: string;
@@ -23,6 +22,16 @@ type Delivery = {
   event_id: string;
   event_at: string;
 };
+type Recipient = {
+  provider: 'bark' | 'smtp';
+  nickname: string;
+  bark_key: string | null;
+  email: string | null;
+  smtp_connection: string | null;
+  verified_for: string | null;
+};
+type BarkSender = (key: string, title: string, body: string) => ReturnType<typeof sendBark>;
+type Attempt = { status: NotificationDeliveryStatus; detail: string };
 
 export async function expireSessionConnections() {
   await db.transaction(async tx => {
@@ -46,11 +55,13 @@ export async function expireSessionConnections() {
   });
 }
 
-async function deliveryBody(delivery: Delivery, isAdmin: boolean) {
+async function deliveryBody(delivery: Delivery) {
+  if (delivery.kind === 'pcp.upgraded') return eventBody(delivery.kind, delivery.object_id);
   if (delivery.kind === 'approval.requested') {
-    if (!approvalComponent().enabled) return null;
-    const [question] = await db.transaction(tx =>
-      rows(tx, delivery.user_id, sql`q.id::text=${delivery.object_id}`));
+    // A revision replaces the earlier prompt. A retry for an old revision
+    // cannot alert on its replacement. Pre-migration entries were all v1.
+    const [question] = await db.transaction(tx => rows(tx, delivery.user_id,
+      sql`q.id::text=${delivery.object_id} AND q.revision=${delivery.object_revision ?? 1}`));
     if (!question || item(question).state !== 'open') return null;
     const message = 'Review a pending question in PCP.';
     const origin = process.env.PCP_APP_URL;
@@ -60,25 +71,52 @@ async function deliveryBody(delivery: Delivery, isAdmin: boolean) {
   if (delivery.kind === 'plugin.outdated') {
     const release = releaseInfo();
     if (delivery.fields[0] !== release.version) return null;
-    const [plugin] = await db.execute<{ label: string; device_id: string; installed: string }>(sql`
+    const [plugin] = await db.execute<{label: string; device_id: string; installed: string}>(sql`
       SELECT label, device_id, report->>'plugin_version' AS installed FROM plugin_instances
       WHERE id = ${delivery.object_id} AND owner_user_id = ${delivery.user_id}
-        AND NOT revoked AND credential_expires_at > now() AND client_type <> 'manual'`);
+        AND NOT revoked AND credential_expires_at > clock_timestamp() AND client_type <> 'manual'`);
     if (!plugin || !isPluginOutdated(plugin.installed, release.version)) return null;
-    return `${plugin.label} (${plugin.device_id})\nInstalled: ${plugin.installed} · Available: ${release.version}\n${release.url}`;
+    return safeText(`${plugin.label} (${plugin.device_id})\nInstalled: ${plugin.installed} · Available: ${release.version}\n${release.url}`);
   }
-  const actor = { kind: 'user' as const, userId: delivery.user_id, displayName: '', isAdmin };
-  const [object] = delivery.kind.startsWith('task.')
-    ? await db.select({ title: tasks.title }).from(tasks).where(and(eq(tasks.id, delivery.object_id), visibleTasksFilter(actor)))
-    : await db.select({ title: sessions.title }).from(sessions).where(and(eq(sessions.id, delivery.object_id), visibleSessionsFilter(actor)));
+  const [object] = await db.execute<{title: string}>(delivery.kind.startsWith('task.')
+    ? sql`SELECT title FROM tasks WHERE id=${delivery.object_id} AND owner_user_id=${delivery.user_id}`
+    : sql`SELECT title FROM sessions WHERE id=${delivery.object_id} AND owner_user_id=${delivery.user_id}
+        AND NOT archived AND class <> 'group'`);
   if (!object) return null;
-  const fields = delivery.fields.length ? `\nChanged: ${delivery.fields.join(', ')}` : '';
-  return `${object.title.slice(0, 140)}${fields}`;
+  const fields = delivery.fields.length ? '\nChanged: ' + safeText(delivery.fields.join(', ')) : '';
+  return eventBody(delivery.kind, object.title) + fields;
 }
 
-export async function dispatchNotifications(
-  send: (key: string, title: string, body: string) => ReturnType<typeof sendBark> = sendBark,
-) {
+async function attempt(
+  delivery: Delivery, recipient: Recipient, title: string, body: string, bark: BarkSender, smtp: typeof sendSmtp,
+): Promise<Attempt> {
+  const retry = delivery.attempts < 5;
+  if (recipient.provider === 'smtp') {
+    const address = accountAddress(recipient.email);
+    const encrypted = recipient.smtp_connection;
+    const config = encrypted && decryptConnection(delivery.user_id, encrypted);
+    if (!address || !encrypted || !config || !smtpHosts().includes(config.host)
+        || !matchesProof(recipient.verified_for, proof(delivery.user_id, encrypted, address))) {
+      return { status: 'failed', detail: smtpDetail.invalid };
+    }
+    const result = await smtp(config, address, title, body);
+    const status = result === 'sent' ? 'sent' : result === 'retry' && retry ? 'retrying' : 'failed';
+    return { status, detail: smtpDetail[result] + (status === 'retrying' ? ' Another attempt is scheduled.' : '') };
+  }
+  let key: string | undefined;
+  try {
+    if (recipient.bark_key) key = decryptBarkKey(recipient.bark_key, delivery.user_id);
+  } catch { /* The instance secret may have changed. Never log the saved key. */ }
+  if (!key) return { status: 'failed', detail: 'The saved Bark key could not be read. Re-enter it in Settings.' };
+  const result = await bark(key, title, body);
+  const status = result === 'sent' ? 'sent' : result === 'retry' && retry ? 'retrying' : 'failed';
+  const detail = result === 'sent' ? 'Bark accepted the notification.' : result === 'rejected'
+    ? 'Bark rejected the notification.' : status === 'retrying' ? 'Temporary Bark error. Another attempt is scheduled.'
+      : 'Bark could not be reached after five attempts.';
+  return { status, detail };
+}
+
+export async function dispatchNotifications(bark: BarkSender = sendBark, smtp: typeof sendSmtp = sendSmtp) {
   await expireSessionConnections();
   const deliveries = await db.execute<Delivery>(sql`
     WITH due AS (
@@ -87,38 +125,28 @@ export async function dispatchNotifications(
     )
     UPDATE notification_deliveries d SET available_at = now() + interval '90 seconds', attempts = attempts + 1
     FROM due WHERE d.id = due.id
-    RETURNING d.id::text, d.user_id, d.kind, d.object_id, d.fields, d.attempts, d.device_id,
+    RETURNING d.id::text, d.user_id, d.kind, d.object_id, d.object_revision, d.fields, d.attempts, d.device_id,
       d.device_nickname, d.event_id::text, d.created_at::text AS event_at`);
+  const group = process.env.PCP_OIDC_REQUIRED_GROUP?.trim();
   await Promise.all(deliveries.map(async delivery => {
-    const [recipient] = await db.execute<{ bark_key: string; is_admin: boolean; nickname: string }>(sql`
-      SELECT n.bark_key, u.is_admin, n.nickname FROM notification_settings n JOIN users u ON u.id = n.user_id
-      JOIN notification_deliveries d ON d.user_id = n.user_id AND d.device_id = n.id
-      WHERE d.id = ${delivery.id} AND ${delivery.kind} = ANY(n.subscriptions)`);
     const label = labels.get(delivery.kind);
-    let status: NotificationDeliveryStatus = 'skipped';
-    let title = label ?? delivery.kind;
-    let body = '';
-    let detail = delivery.kind === 'plugin.outdated' ? 'The subscription or plugin update no longer applies.'
-      : 'The subscription or the task/session was unavailable.';
-    if (recipient && label) {
-      const message = await deliveryBody(delivery, recipient.is_admin);
-      if (message !== null) {
-        let key: string | undefined;
-        try { key = decryptBarkKey(recipient.bark_key, delivery.user_id); } catch { /* Re-enter the key after rotating the instance secret. */ }
-        if (key) {
-          title = `PCP · ${label}`;
-          body = message;
-          const result = await send(key, title, body);
-          status = result === 'sent' ? 'sent' : result === 'retry' && delivery.attempts < 5 ? 'retrying' : 'failed';
-          detail = result === 'sent' ? 'Bark accepted the notification.' : result === 'rejected'
-            ? 'Bark rejected the notification.' : status === 'retrying' ? 'Temporary Bark error. Another attempt is scheduled.'
-              : 'Bark could not be reached after five attempts.';
-        } else {
-          status = 'failed';
-          detail = 'The saved Bark key could not be read. Re-enter it in Settings.';
-        }
-      }
-    }
+    const message = label ? await deliveryBody(delivery) : null;
+    // Make this the final database check before sending. Replacing a provider,
+    // transferring the source, or revoking group access invalidates pending work.
+    const [recipient] = await db.execute<Recipient>(sql`
+      SELECT p.bark_key, p.nickname, p.provider, p.smtp_connection, p.verified_for, u.email
+      FROM notification_deliveries n JOIN notification_settings p ON p.user_id=n.user_id AND p.id=n.device_id
+      JOIN users u ON u.id=n.user_id
+      WHERE n.id=${delivery.id} AND n.user_id=${delivery.user_id} AND n.attempts=${delivery.attempts}
+        AND p.enabled AND p.provider IN ('bark','smtp') AND n.kind=ANY(p.subscriptions)
+        ${group ? sql`AND (u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql``}
+        AND (${visibleEvent()})`);
+    const title = 'PCP · ' + (label ?? 'Notification');
+    const body = recipient && message !== null && label ? message : '';
+    const result: Attempt = recipient && message !== null && label
+      ? await attempt(delivery, recipient, title, body, bark, smtp)
+      : { status: 'skipped', detail: 'This subscription, event or account is no longer eligible for notification.' };
+    const {status, detail} = result;
     await db.transaction(async tx => {
       const current = sql`id = ${delivery.id} AND attempts = ${delivery.attempts}`;
       const [changed] = status === 'retrying'
@@ -127,12 +155,16 @@ export async function dispatchNotifications(
             WHERE ${current} RETURNING id`)
         : await tx.execute(sql`DELETE FROM notification_deliveries WHERE ${current} RETURNING id`);
       if (changed || status !== 'skipped') {
-        // Removing/replacing a device can clear a claimed queue row while Bark is answering.
-        // Keep the result of actual attempts. A deleted user has no history to keep.
+        // Removing a destination while a provider responds can cancel a
+        // claimed delivery. Preserve actual attempts without promising retries.
+        const cancelled = !changed && status === 'retrying';
+        const provider = recipient?.provider ?? (delivery.device_id === 'smtp' ? 'smtp' : 'bark');
         await tx.execute(sql`INSERT INTO notification_history
-          (user_id, kind, object_id, status, title, body, detail, attempt, device_id, device_nickname, event_id, event_at)
-          SELECT id, ${delivery.kind}, ${delivery.object_id}, ${status}, ${title}, ${body}, ${detail}, ${delivery.attempts},
-            ${delivery.device_id}, ${recipient?.nickname ?? delivery.device_nickname}, ${delivery.event_id}::bigint, ${delivery.event_at}::timestamptz
+          (user_id,kind,object_id,status,title,body,detail,attempt,device_id,device_nickname,event_id,event_at,provider)
+          SELECT id, ${delivery.kind}, ${delivery.object_id}, ${cancelled ? 'failed' : status}, ${title}, ${body},
+            ${cancelled ? 'Delivery failed. Settings changed before another attempt could be scheduled.' : detail},
+            ${delivery.attempts}, ${delivery.device_id}, ${recipient?.nickname ?? delivery.device_nickname},
+            ${delivery.event_id}::bigint, ${delivery.event_at}::timestamptz, ${provider}
           FROM users WHERE id = ${delivery.user_id} FOR KEY SHARE`);
       }
     });

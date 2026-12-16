@@ -73,6 +73,13 @@ export const FEATURES: Feature[] = [
     routes: ['/api/v1/notifications/devices', '/api/v1/notifications/history'],
     description: 'Per-device subscriptions and test results with event-grouped delivery history.',
   },
+  {
+    id: 'notification-providers',
+    label: 'Notification inbox and email',
+    migration: '052_notification_providers',
+    routes: ['/api/v1/notifications/inbox', '/api/v1/notifications/providers'],
+    description: 'Personal event subscriptions, read receipts and verified SMTP delivery.',
+  },
 ]
 
 export type FeatureStatus = Feature & { present: boolean }

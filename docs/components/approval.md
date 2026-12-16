@@ -7,7 +7,9 @@ from PCP on another device. A decision answers that question only. It does
 not start jobs, grant shell access or bypass a local permission prompt.
 
 For a new blocker the server queues one [core notification](service-structure.md#core-notifications)
-for subscribed Bark devices. The link requires sign-in. Email is planned. A delivery failure leaves the question open in the inbox. Neither
+for each subscribed destination. The web bell, verified email and Bark
+devices use separate event choices. The link requires sign-in. A delivery
+failure leaves the question open in the inbox. Neither
 email replies nor external chat messages authorize a choice.
 
 ## What the developer sees

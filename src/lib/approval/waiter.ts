@@ -61,12 +61,7 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
   if (b.action === 'create') {
     if (row.request_hash !== digest(b) || row.revision !== 1) throw new ApprovalError('REQUEST_ID_REUSED');
     if (created && row.state === 'open') {
-      // An existing core subscription fans out one event to eligible devices.
-      await tx.execute(sql`WITH event AS MATERIALIZED (SELECT nextval('notification_event_id_seq') AS id)
-        INSERT INTO notification_deliveries(user_id,device_id,device_nickname,event_id,kind,object_id,fields)
-        SELECT n.user_id,n.id,n.nickname,event.id,'approval.requested',${b.id},ARRAY[]::text[]
-        FROM notification_settings n CROSS JOIN event WHERE n.user_id=${owner}
-          AND 'approval.requested'=ANY(n.subscriptions)`);
+      await tx.execute(sql`SELECT pcp_queue_notification('approval.requested',${b.id})`);
     }
     return item(row);
   }
@@ -91,7 +86,10 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
     row.clarification = null;
     row.question = b.question;
     row.state = 'open';
-    return save(tx, row, actor, 'revise', b.response);
+    const revised = await save(tx, row, actor, 'revise', b.response);
+    // The idempotent replay path above returns without queuing this revision again.
+    await tx.execute(sql`SELECT pcp_queue_notification('approval.requested',${b.id})`);
+    return revised;
   }
   if (!row.decision || row.decision.id !== b.decision_id) throw new ApprovalError('DECISION_MISMATCH');
   if (b.action === 'consume') {

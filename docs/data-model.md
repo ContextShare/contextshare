@@ -763,3 +763,13 @@ the recorded turn. `session_health_revisions` invalidates old evidence
 after mutable changes. `task_assets` stores the current hash, version,
 size and cumulative write count for each task note. See
 [the migration notes](migrations.md).
+
+## Notification destinations and startup
+
+Migration 052 extends `notification_settings` with the provider and enabled
+state. The web inbox and SMTP each use one row per user. Bark retains one
+row per device. `notification_inbox` stores the event identity, kind, source
+reference and read time. Delivery history identifies the provider. SMTP
+settings hold an encrypted connection, verification digest and an expiring
+challenge. `notification_smtp_rate` limits test mail per account.
+`notification_runtime` records the newest version observed at app startup.

@@ -967,7 +967,7 @@ Destinations originate from the signed platform stamp, never from model output.
 ## Connections, presence, and session files
 
 See [connection and presence APIs](protocol-connections.md) for device pairing,
-credential lifecycle, session continuation, presence, notifications, scoped search,
+credential lifecycle, session continuation, presence, [inbox and provider subscriptions](protocol-connections.md#notifications), scoped search,
 and session file import/export.
 
 ## Session lifecycle and context reads (0.4.19)
@@ -986,5 +986,5 @@ have distinct roles.
 
 See the [component API reference](protocol-components.md) for the
 private project and task rule library, path previews, publication,
-task files and session outcome checks. Git mirrors remain separate
+task files, Settings-only storage maps and session outcome checks. Git mirrors remain separate
 from published additions.

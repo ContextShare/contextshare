@@ -587,6 +587,63 @@ async function storeAdminToken(sql, token, source) {
   `;
 }
 
+// VERSION accepts a release triple and optional prerelease identifiers.
+// Compare decimal fields as integers, including e.g. rc.10 after rc.9.
+function parts(version) {
+  if (typeof version !== 'string' || version.length > 128) return null;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z0-9-]+(?:[.][a-zA-Z0-9-]+)*))?$/.exec(version);
+  if (!match) return null;
+  const identifiers = match[4]?.split('.') ?? [];
+  if ([...match.slice(1, 4), ...identifiers].some(part => /^0\d+$/.test(part))) return null;
+  return [...match.slice(1, 4), ...identifiers].map(part => /^\d+$/.test(part) ? BigInt(part) : part);
+}
+
+function newer(current, previous) {
+  for (let i = 0; i < Math.min(current.length, previous.length); i++) {
+    if (current[i] === previous[i]) continue;
+    if (typeof current[i] !== typeof previous[i]) return typeof current[i] === 'string';
+    return current[i] > previous[i];
+  }
+  if (current.length === previous.length) return false;
+  if (current.length === 3 || previous.length === 3) return current.length === 3;
+  return current.length > previous.length;
+}
+
+// Runs only from npm start. A build or preflight may write app_instance
+// with the next release before the new process has ever started.
+async function recordStartup(tx, version, group) {
+  const current = parts(version);
+  if (!current) return false;
+  const [installed] = await tx`INSERT INTO notification_runtime(id,version)
+    VALUES ('instance_1',${version}) ON CONFLICT(id) DO NOTHING RETURNING id`;
+  if (installed) return false;
+  const [runtime] = await tx`SELECT version FROM notification_runtime WHERE id='instance_1' FOR UPDATE`;
+  const previous = parts(runtime.version);
+  if (previous && !newer(current, previous)) return false;
+  await tx`UPDATE notification_runtime SET version=${version} WHERE id='instance_1'`;
+  if (!previous) return false;
+
+  // Commit the version and one event per account together, even if several
+  // replicas boot at once. Do not make any outbound request during startup.
+  await tx`WITH opted AS MATERIALIZED (
+      SELECT n.user_id,n.id,n.nickname,n.provider FROM notification_settings n
+      JOIN users u ON u.id=n.user_id
+      WHERE n.enabled AND 'pcp.upgraded'=ANY(n.subscriptions)
+        AND (${!group} OR u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)
+      FOR SHARE OF n,u
+    ), events AS MATERIALIZED (
+      SELECT user_id,nextval('notification_event_id_seq') AS event_id FROM (SELECT DISTINCT user_id FROM opted) owners
+    ), posted AS (
+      INSERT INTO notification_inbox(user_id,event_id,kind,object_id)
+      SELECT user_id,event_id,'pcp.upgraded',${version} FROM opted JOIN events USING(user_id)
+        WHERE provider='web'
+    )
+    INSERT INTO notification_deliveries(user_id,device_id,device_nickname,event_id,kind,object_id)
+    SELECT user_id,id,nickname,event_id,'pcp.upgraded',${version} FROM opted JOIN events USING(user_id)
+      WHERE provider IN ('bark','smtp')`;
+  return true;
+}
+
 async function main() {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
@@ -649,6 +706,8 @@ async function main() {
       if (!taskAssets) await tx.unsafe(await readFile(join(__dirname, '../drizzle/050_task_assets.sql'), 'utf8'));
       const [conditionalRules] = await tx`SELECT 1 FROM schema_migrations WHERE version = '051_conditional_rules'`;
       if (!conditionalRules) await tx.unsafe(await readFile(join(__dirname, '../drizzle/051_conditional_rules.sql'), 'utf8'));
+      const [notificationProviders] = await tx`SELECT 1 FROM schema_migrations WHERE version = '052_notification_providers'`;
+      if (!notificationProviders) await tx.unsafe(await readFile(join(__dirname, '../drizzle/052_notification_providers.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });
@@ -754,19 +813,25 @@ async function main() {
       );
     }
 
-    await sql`
-      INSERT INTO app_instance (id, initialized_at, version)
-      VALUES ('instance_1', now(), ${VERSION})
-      ON CONFLICT (id) DO UPDATE SET
-        initialized_at = COALESCE(app_instance.initialized_at, EXCLUDED.initialized_at),
-        version = EXCLUDED.version
-    `;
+    await sql.begin(async tx => {
+      await tx`
+        INSERT INTO app_instance (id, initialized_at, version)
+        VALUES ('instance_1', now(), ${VERSION})
+        ON CONFLICT (id) DO UPDATE SET
+          initialized_at = COALESCE(app_instance.initialized_at, EXCLUDED.initialized_at),
+          version = EXCLUDED.version
+      `;
+      if (process.argv.includes('--startup')) {
+        await recordStartup(tx, VERSION, process.env.PCP_OIDC_REQUIRED_GROUP?.trim() || '');
+      }
+    });
   } finally {
     await sql.end({ timeout: 5 });
   }
 }
 
-main().catch((error) => {
+module.exports = { recordStartup };
+if (require.main === module) main().catch((error) => {
   const message = error instanceof Error ? error.message : 'unknown error';
   console.error(`${PROJECT} v${VERSION} deploy initialization failed: database bootstrap / build-start initialization - ${message}`);
   process.exit(1);

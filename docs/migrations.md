@@ -399,3 +399,12 @@ revision history, private project bindings and delivery receipts. Both
 setup paths use the same SQL files. Jenkins replays them and verifies
 the schema and the existing Settings sign-in credential on a restored
 database. Importing Git snapshots is a separate operation.
+
+### 052_notification_providers
+
+Migration 052 preserves each Bark key, device, subscription list, queued
+delivery and history entry. It adds provider state, private inbox rows,
+SMTP verification and test throttling, approval revision checks and an
+upgrade marker initialized from the last installed version. Startup updates
+the marker and queues eligible events in one transaction. The Jenkins
+restore test covers 051 data, repeat initialization and a second startup.

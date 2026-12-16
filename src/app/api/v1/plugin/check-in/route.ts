@@ -18,21 +18,16 @@ export async function POST(request: NextRequest) {
       eq(pluginInstances.id, instance.id), eq(pluginInstances.revoked, false),
     )).returning();
     if (!updated || !outdated) return updated;
-    // Claim only when there is a subscriber. Every device shares one event ID.
+    // Claim a release only when a destination opted in. One event per release.
     await tx.execute(sql`
-      WITH recipients AS MATERIALIZED (
-        SELECT user_id, id, nickname FROM notification_settings
-        WHERE user_id = ${updated.ownerUserId} AND 'plugin.outdated' = ANY(subscriptions)
-        FOR KEY SHARE
-      ), claimed AS (
+      WITH claimed AS (
         INSERT INTO plugin_update_notifications (instance_id, release_version)
-        SELECT ${updated.id}, ${release.version} WHERE EXISTS (SELECT FROM recipients)
-        ON CONFLICT DO NOTHING RETURNING nextval('notification_event_id_seq') AS event_id
+        SELECT ${updated.id}, ${release.version} WHERE EXISTS (
+          SELECT FROM notification_settings WHERE user_id=${updated.ownerUserId}
+            AND enabled AND 'plugin.outdated'=ANY(subscriptions) FOR SHARE)
+        ON CONFLICT DO NOTHING RETURNING instance_id, release_version
       )
-      INSERT INTO notification_deliveries
-        (user_id, device_id, device_nickname, event_id, kind, object_id, fields)
-      SELECT user_id, id, nickname, event_id, 'plugin.outdated', ${updated.id}, ARRAY[${release.version}]::text[]
-      FROM claimed CROSS JOIN recipients`);
+      SELECT pcp_queue_notification('plugin.outdated',instance_id,ARRAY[release_version]) FROM claimed`);
     return updated;
   });
   if (!row) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);

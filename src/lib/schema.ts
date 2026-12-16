@@ -643,6 +643,25 @@ export const sessionSpawns = pgTable('session_spawns', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, t => ({ parentIdx: index('session_spawns_parent_idx').on(t.parentId) }));
 
+export const notificationInbox = pgTable('notification_inbox', {
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  eventId: bigint('event_id', { mode: 'bigint' }).notNull().default(sql`nextval('notification_event_id_seq')`),
+  kind: text('kind').notNull(),
+  objectId: text('object_id').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  readAt: timestamp('read_at', { withTimezone: true }),
+}, table => ({ pk: primaryKey({ columns: [table.userId,table.eventId] }) }));
+
+export const notificationRuntime = pgTable('notification_runtime', {
+  id: text('id').primaryKey(),
+  version: text('version').notNull(),
+});
+
+export const notificationSmtpRate = pgTable('notification_smtp_rate', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  lastTestAt: timestamp('last_test_at', { withTimezone: true }).notNull(),
+});
+
 export const pluginUpdateNotifications = pgTable('plugin_update_notifications', {
   instanceId: text('instance_id').notNull().references(() => pluginInstances.id, { onDelete: 'cascade' }),
   releaseVersion: text('release_version').notNull(),
