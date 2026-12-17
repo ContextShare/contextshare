@@ -514,7 +514,17 @@ test('SessionEnd never creates a run or closes a different enrollment, owner, se
     await writeFile(file,JSON.stringify(first));
     await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,end,request));
     await writeFile(file,JSON.stringify({...first,...change}));
-    await runLifecycle(cfg,{session_id:id},request,{poll:true,confirmWriter:async()=>true});
+    const poll=()=>runLifecycle(cfg,{session_id:id},request,{poll:true,confirmWriter:async()=>true});
+    if (change.remoteId) {
+      // The stale end must be ignored. The fixture server still returns the
+      // original session, so the active writer must also reject the rebind.
+      const prior=calls.length;
+      await assert.rejects(poll(),/REMOTE_TRANSCRIPT_MISMATCH/);
+      assert.deepEqual(calls.slice(prior).map(c=>c.body.action),['start']);
+      const current=await json(file);
+      assert.equal(current.remoteId,change.remoteId);
+      assert.equal(current.lastError,'REMOTE_TRANSCRIPT_MISMATCH');
+    } else await poll();
     assert.equal(JSON.parse(await readFile(file)).status,'active');
   }
   assert.ok(!calls.some(c=>c.body.action==='end'));
