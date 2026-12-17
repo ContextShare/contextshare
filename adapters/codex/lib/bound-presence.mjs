@@ -4,7 +4,7 @@ import { readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, call, json, locked } from './instance.mjs';
 import { completedTurn, currentActivity, findThreadWriter, writerIsLive } from './local-activity.mjs';
-import { windowsActivity, windowsPresenceDir, windowsPrompt } from './windows-presence.mjs';
+import { freshnessMs, latestActivity, recoverActivity, windowsActivity, windowsPresenceDir, windowsPrompt } from './windows-presence.mjs';
 
 const lifecycleEvents = new Set(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']);
 const presenceDir = (cfg, platform = process.platform) => platform === 'win32' ? windowsPresenceDir(cfg) : cfg.stateDir;
@@ -15,7 +15,8 @@ export async function trackActivity(cfg, hook, transcriptPath, recoveredOwner, {
   if (!validId(id) || !lifecycleEvents.has(hook.hook_event_name)) return;
   const dir = presenceDir(cfg, platform);
   const path = join(dir, 'activity', `${id}.json`);
-  const previous = await json(path, null);
+  const recorded = await json(path, null);
+  const previous = platform === 'win32' ? await latestActivity(cfg, id, recorded) : recorded;
   const prompt = hook.hook_event_name === 'UserPromptSubmit';
   const changedAt = recoveredOwner ? 0 : now();
   const windows = !recoveredOwner && platform === 'win32' && prompt
@@ -49,12 +50,22 @@ export async function refreshActivity(cfg, id, settings, request = fetch, depend
   // Share the lock and completion queue across versions while retaining
   // delivery of pre-upgrade completion IDs. Never import their lease acks.
   return locked(join(cfg.stateDir, 'activity', `${id}.lock`), async () => {
-    const activity = await json(path, null) ??
-      (dir !== cfg.stateDir ? { closed: true, run: null } : null);
-    if (!activity) return;
+    let activity = await json(path, null);
     const sentPath = join(dir, 'activity-acks', `${id}.json`);
     const previous = await json(sentPath, null);
-    const acknowledged = previous?.run === activity.run && previous.baseUrl === cfg.baseUrl && previous.instanceId === settings.instance_id;
+    const now = (dependencies.now ?? Date.now)();
+    const sameDevice = previous && previous.baseUrl === cfg.baseUrl && previous.instanceId === settings.instance_id;
+    const freshness = freshnessMs(sameDevice ? previous.cutoffSeconds : undefined);
+    if (dir !== cfg.stateDir) {
+      activity = await latestActivity(cfg, id, activity);
+      if (!activity || activity.closed || activity.activity !== 'working' ||
+          (activity.run === previous?.run && (previous.ended || previous.windows?.status === 'quiet'))) {
+        const recovered = await recoverActivity(cfg, id, settings, activity, now, freshness).catch(() => undefined);
+        activity = recovered ?? activity ?? { closed: true, run: null };
+      }
+    }
+    if (!activity) return;
+    const acknowledged = sameDevice && previous.run === activity.run;
     const completionDir = join(cfg.stateDir, 'completions', id);
     const names = (await readdir(completionDir).catch(() => [])).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).slice(0, 32);
     const completions = await Promise.all(names.map(name => json(join(completionDir, name))));
@@ -65,7 +76,7 @@ export async function refreshActivity(cfg, id, settings, request = fetch, depend
         prior?.status !== 'idle') {
       hook = await json(join(cfg.stateDir, 'sessions', `${id}.json`), null);
       windows = await windowsActivity(cfg, id, settings, activity, hook, prior,
-        (dependencies.now ?? Date.now)()).catch(() => undefined);
+        now, freshness).catch(() => undefined);
     }
     const live = open && (activity.windows ? ['working', 'idle'].includes(windows?.status) : await confirmWriter(activity.owner));
     // A quiet close never reuses the closed server lease. Reserve its
@@ -94,6 +105,7 @@ export async function refreshActivity(cfg, id, settings, request = fetch, depend
     if (!lease && !completions.length) return;
     const result = await call(cfg, 'presence', { native_id: id, lease, completions, source_fingerprint: sourceFingerprint }, request, 4500);
     if (lease) await atomic(sentPath, JSON.stringify({ run: activity.run, baseUrl: cfg.baseUrl, instanceId: settings.instance_id,
+      cutoffSeconds: freshnessMs(result.cutoffSeconds) / 1000,
       ended: !result.lease_accepted || (lease.state === 'closed' && windows?.status !== 'quiet'),
       windows: windows && { ...windows, presenceRun: windows.status === 'quiet' ? randomUUID() : run },
     }));
@@ -110,5 +122,17 @@ export async function refreshAllActivity(cfg, request = fetch, dependencies = {}
     const names = await readdir(join(dir, 'activity')).catch(() => []);
     for (const name of names) if (name.endsWith('.json')) ids.add(name.slice(0, -5));
   }
-  await Promise.allSettled([...ids].map(id => refreshActivity(cfg, id, settings, request, dependencies)));
+  if ((dependencies.platform ?? process.platform) === 'win32') {
+    // Only locally registered sessions, never scan arbitrary editor history.
+    for (const name of await readdir(join(cfg.stateDir, 'sessions')).catch(() => [])) {
+      if (name.endsWith('.json')) ids.add(name.slice(0, -5));
+    }
+  }
+  // Limit concurrent rollout buffers and open lock files when many sessions
+  // are registered. Prioritize IDs already known to the presence watcher.
+  const remaining = ids.values();
+  async function worker() {
+    for (const id of remaining) await refreshActivity(cfg, id, settings, request, dependencies).catch(() => {});
+  }
+  await Promise.all(Array.from({ length: Math.min(16, ids.size) }, worker));
 }

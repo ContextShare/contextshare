@@ -95,6 +95,43 @@ describe.skipIf(!safe)('component preferences (disposable PostgreSQL)', () => {
   const read = async (who: Auth, id: ComponentId) =>
     (await success(get(who))).components.find(item => item.id === id);
 
+  it('protects site defaults, checks both updates and rejects stale edits', async () => {
+    const settings = await import('../src/app/api/v1/admin/settings/route');
+    const { defaults } = await import('../src/lib/site-preferences');
+    const getSettings = (who: Auth) => settings.GET(request(who));
+    const put = (who: Auth, body: unknown) => settings.PUT(new NextRequest(endpoint, {
+      method:'PUT', headers:request(who).headers, body:JSON.stringify(body),
+    }));
+    const colors = {primary:'#123456',secondary:'#876543',revision:0};
+    expect((await getSettings(undefined)).status).toBe(401);
+    expect((await getSettings(owner)).status).toBe(403);
+    expect((await put(owner,colors)).status).toBe(403);
+    const initial = await getSettings(other);
+    expect(initial.headers.get('cache-control')).toBe('private, no-store');
+    expect((await initial.json()).settings).toEqual(defaults);
+    expect((await put({...other, csrfValue:'wrong'},colors)).status).toBe(403);
+    for (const invalid of [{primary:'#abc'}, {secondary:'url(abc)'}, {group:'admin'}, {revision:null}]) {
+      expect((await put(other,{...colors,...invalid})).status).toBe(400);
+    }
+    const attempts = await Promise.all([put(other,colors),put(other,colors)]);
+    expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
+    const intervals = {cutoffSeconds:45,refreshSeconds:3,bellSeconds:20,connectionsSeconds:7,approvalsSeconds:10,revision:1};
+    for (const invalid of [{cutoffSeconds:19},{refreshSeconds:0},{cutoffSeconds:301},{bellSeconds:1.5}]) {
+      expect((await put(other,{...intervals,...invalid})).status).toBe(400);
+    }
+    const saved = await put(other,intervals);
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).settings).toEqual({...colors,...intervals,revision:2});
+    const audit = await client`SELECT id FROM events WHERE action = 'site.settings.updated'`;
+    expect(audit).toHaveLength(2);
+    try {
+      await client`UPDATE users SET is_admin=false WHERE id='other'`;
+      expect((await put(other,{...colors,revision:2})).status).toBe(403);
+    } finally {
+      await client`UPDATE users SET is_admin=true WHERE id='other'`;
+    }
+  });
+
   it('defaults to all five components and returns only public settings fields', async () => {
     const defaults = componentIds.map(id => ({ id, available: true, preferred: true, enabled: true }));
     expect(await success(get())).toEqual({ editable: false, components: defaults });

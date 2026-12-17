@@ -3,7 +3,6 @@ import { db } from './db';
 import { decryptBarkKey, sendBark } from './bark';
 import { isPluginOutdated, releaseInfo } from './plugin-contract';
 import { rows, item } from './approval/store';
-import { LEASE_MS } from './presence';
 import type { NotificationDeliveryStatus } from './notification-types';
 import { eventBody, labels, safeText, visibleEvent } from './notifications/events';
 import { accountAddress, decryptConnection, matchesProof, proof, smtpHosts } from './notifications/smtp-config';
@@ -41,14 +40,14 @@ export async function expireSessionConnections() {
       WITH expired AS (
         UPDATE session_presence p SET expired_at = now()
         WHERE p.state <> 'closed' AND p.expired_at IS NULL
-          AND p.seen_at <= now() - ${LEASE_MS} * interval '1 millisecond'
+          AND p.seen_at <= now() - (SELECT cutoff_seconds FROM site_settings WHERE id=1) * interval '1 second'
         RETURNING p.session_id, p.seen_at
       )
       SELECT pcp_queue_notification('session.connection_lost', candidate.session_id)
       FROM (SELECT session_id, max(seen_at) AS seen_at FROM expired GROUP BY session_id) candidate
       WHERE NOT EXISTS (
         SELECT 1 FROM session_presence other WHERE other.session_id = candidate.session_id AND (
-          (other.state <> 'closed' AND other.seen_at > now() - ${LEASE_MS} * interval '1 millisecond') OR
+          (other.state <> 'closed' AND other.seen_at > now() - (SELECT cutoff_seconds FROM site_settings WHERE id=1) * interval '1 second') OR
           (other.state = 'closed' AND other.seen_at > candidate.seen_at)
         )
       )`);

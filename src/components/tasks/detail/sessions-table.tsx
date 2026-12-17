@@ -2,6 +2,7 @@
 
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
 
+import { sessionActivityLight } from '@/lib/presence';
 import { ExternalLink, Link2, Unlink } from 'lucide-react';
 import type { TaskSession } from '@/lib/task-types';
 import { LiveTime } from '@/components/live-time';
@@ -26,18 +27,20 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
   busy: boolean;
 }) {
   const lights = useLights();
+  const activity = sessionActivityLight(lights, session.id);
+  const warning = lights.sessions[session.id] === 'problem' && lights.connection[session.id] !== 'lost';
   const sync = lights.sync[session.id] ?? { state: session.sync_state, cursor: session.sync_cursor, confirmedAt: session.sync_confirmed_at ? Date.parse(session.sync_confirmed_at) : null, attemptedAt: session.sync_attempted_at ? Date.parse(session.sync_attempted_at) : null, lastError: session.sync_last_error };
 
   return (
     <tr
       className="cursor-pointer border-t border-slate-100 first:border-t-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50"
-      data-presence={lights.sessions[session.id]}
+      data-presence={activity}
       onClick={() => window.open(session.session_url, '_blank', 'noopener,noreferrer')}
       title="View session"
     >
       <td className="whitespace-nowrap px-3 py-2">
-        <PresenceLight state={lights.sessions[session.id]} />
-        {lights.sessions[session.id] === 'problem' && <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300">Live warning</span>}
+        <PresenceLight state={activity} />
+        {warning && <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300">Sync warning</span>}
         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${HEALTH_STYLE[session.health]}`}
           title={session.health === 'drift' ? 'This session belongs to a project outside the task’s linked projects.' : undefined}>
           {session.health === 'drift' ? 'Project mismatch' : session.health}

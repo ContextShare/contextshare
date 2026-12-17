@@ -5,13 +5,14 @@ import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { sessionPresence, sessions, syncReceipts, tasks } from '@/lib/schema';
+import { readSiteSettings } from '@/lib/site-settings';
 import { presenceLights } from '@/lib/presence';
 
 export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   const auth = await authenticateUi(request);
   if ('error' in auth) return authErrorResponse(auth);
-  const rows = await db
+  const [settings, rows] = await Promise.all([readSiteSettings(), db
     .select({
       id: sessions.id,
       taskId: sessions.taskId,
@@ -25,17 +26,17 @@ export async function GET(request: NextRequest) {
       syncLastError: syncReceipts.lastError,
     })
     .from(sessions)
-    .leftJoin(sessionPresence, eq(sessions.id, sessionPresence.sessionId))
+    .innerJoin(sessionPresence, eq(sessions.id, sessionPresence.sessionId))
     .leftJoin(syncReceipts, eq(syncReceipts.sessionId, sessions.id))
-    .where(visibleSessionsFilter(auth.actor));
+    .where(visibleSessionsFilter(auth.actor))]);
   const parents =
     rows.length
       ? await db.select({ id: tasks.id, parentId: tasks.parentId }).from(tasks).where(visibleTasksFilter(auth.actor))
       : [];
-  const lights = presenceLights(rows.flatMap(row => row.seenAt ? [{
+  const lights = presenceLights(rows.map(row => ({
     id: row.id,
     taskId: row.taskId,
-    state: row.state ?? 'closed',
+    state: row.state,
     seenAt: row.seenAt,
     activity: row.activity,
     sync: {
@@ -45,7 +46,7 @@ export async function GET(request: NextRequest) {
       attemptedAt: row.syncAttemptedAt?.getTime() ?? null,
       lastError: row.syncLastError,
     },
-  }] : []), parents, Date.now());
+  })), parents, Date.now(), settings);
   return NextResponse.json(lights, {
     headers: { 'Cache-Control': 'private, no-store' },
   });

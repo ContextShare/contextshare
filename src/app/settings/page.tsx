@@ -3,6 +3,9 @@
 import { NotificationSettingsPanel } from '@/components/notification-settings';
 import { ComponentSettingsPanel } from '@/components/component-settings';
 
+import { AdminAccess } from '@/components/admin-access';
+import { AdminSettings } from '@/components/admin-settings';
+import { group, muted, SettingRow, sub } from '@/components/setting-row';
 import Link from 'next/link';
 import { PluginInstances } from '@/components/plugin-instances';
 import { useRouter } from 'next/navigation';
@@ -37,7 +40,10 @@ export default function SettingsPage() {
       });
     }
     function changed() {
-      if (csrf === csrfCookie() && recovery === breakGlassToken()) return;
+      if (csrf === csrfCookie() && recovery === breakGlassToken()) {
+        if (!document.hidden) load();
+        return;
+      }
       csrf = csrfCookie();
       recovery = breakGlassToken();
       setUser(null);
@@ -62,11 +68,13 @@ export default function SettingsPage() {
     <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       {!user ? <p className="mx-auto max-w-7xl px-6 py-8 text-sm" role="status">Loading settings…</p> :
-        <SettingsLayout key={user.user_id} personal={personal}>
+        <SettingsLayout key={user.user_id} personal={personal} admin={user.is_admin}>
           {(page, component) => {
             if (component || page === 'components') return <ComponentSettingsPanel selected={component} />;
             if (page === 'diagnostics') return <DiagnosticsPanel enabled />;
-            if (!personal && page === 'admin-token') return <RecoverySettings />;
+            if (user.is_admin && page === 'access') return <AdminAccess />;
+            if (user.is_admin && ['deployment','site-colors','refresh'].includes(page)) return <AdminSettings page={page} />;
+            if (user.is_admin && !personal && page === 'admin-token') return <RecoverySettings />;
             if (personal) {
               if (page === 'notifications') return <NotificationSettingsPanel />;
               if (page === 'installed-plugins') return <PluginInstances />;
@@ -79,27 +87,53 @@ export default function SettingsPage() {
   );
 }
 
+const widths = [
+  {key:'pcp_sidebar_w',label:'Session sidebar',min:220,max:620,initial:320},
+  {key:'pcp_projects_detail_w',label:'Task details',min:320,max:720,initial:480},
+];
+
 function GeneralSettings() {
   const [status, setStatus] = useState('');
-  return <section aria-labelledby="general-heading" className={card}>
+  const [values,setValues] = useState<Record<string,number>>({});
+  useEffect(()=>{
+    try {
+      setValues(Object.fromEntries(widths.map(w=>{
+        const saved = Number(localStorage.getItem(w.key));
+        return [w.key,saved>=w.min && saved<=w.max?saved:w.initial];
+      })));
+    } catch {setStatus('Browser storage is unavailable.');}
+  },[]);
+  return <section aria-labelledby="general-heading">
     <h1 id="general-heading" className="text-xl font-semibold">General</h1>
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="font-medium">Appearance</h2>
-      <ThemeToggle />
+    <p className={muted}>Preferences for this browser</p>
+    <h2 className={sub}>Display</h2>
+    <div className={group}>
+      <SettingRow label="Appearance" help="Choose light, dark or match the system. Site colors are shared by everyone.">
+        <ThemeToggle />
+      </SettingRow>
+      {widths.map(w=><SettingRow key={w.key} label={w.label} help={'Width in pixels when opening this panel on desktop. The default is '+w.initial+' pixels. You can also drag the panel edge.'}>
+        <span className="flex items-center gap-3">
+          <input type="range" min={w.min} max={w.max} aria-label={w.label} value={values[w.key]??w.initial} onChange={e=>{
+            const value = Number(e.target.value);
+            try {
+              localStorage.setItem(w.key,String(value));
+              setValues(old=>({...old,[w.key]:value}));
+            } catch { setStatus('Could not save this browser preference.'); }
+          }}/>
+          <span className="text-sm tabular-nums">{values[w.key]??w.initial} px</span>
+        </span>
+      </SettingRow>)}
     </div>
-    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-      <h2 className="font-medium">Dismissed warnings</h2>
-      <p className="text-sm text-slate-600 dark:text-slate-300">
-        Restore the warning that appears before moving a task in this browser.
-      </p>
-      <button type="button" className={action} onClick={() => {
-        try {
-          localStorage.removeItem('pcp_move_task_warn_off');
-          setStatus('Move-task warning re-enabled.');
-        } catch { setStatus('Unable to restore the move-task warning. General settings cannot access browser storage.'); }
-      }}>Re-enable move-task warning</button>
-      <p role="status" className="text-sm">{status}</p>
+    <h2 className={sub}>Confirmation</h2>
+    <div className={group}>
+      <SettingRow label="Moving tasks" help="Restore the confirmation before moving a task if you previously dismissed it.">
+        <button type="button" className="py-2 text-primary-700 dark:text-primary-300" onClick={()=>{
+          try { localStorage.removeItem('pcp_move_task_warn_off'); setStatus('Move-task warning re-enabled.'); }
+          catch {setStatus('Could not restore the warning in this browser.');}
+        }}>Re-enable move-task warning</button>
+      </SettingRow>
     </div>
+    <p role="status" className={muted}>{status}</p>
   </section>;
 }
 

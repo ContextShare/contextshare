@@ -114,14 +114,27 @@ describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
     expect((await snapshot()).connection.session).toBe('working');
     expect((await snapshot()).sessions.session).toBe('problem'); // No matching sync receipt.
     expect((await snapshot(other)).connection.session).toBeUndefined();
+    expect((await snapshot(other)).leases).toEqual([]);
+    await raw`UPDATE site_settings SET cutoff_seconds=60, refresh_seconds=3 WHERE id=1`;
+    expect(await (await report({ run, start: false, state: 'synced', activity: 'working' })).json())
+      .toEqual({ lease_accepted: true, cutoffSeconds: 60 });
+    await raw`UPDATE session_presence SET seen_at=now()-interval '31 seconds' WHERE session_id='session'`;
+    expect(await snapshot()).toMatchObject({ cutoffSeconds: 60, refreshSeconds: 3, connection: { session: 'working' } });
+    await delivery.expireSessionConnections();
+    expect(await raw`SELECT id FROM notification_deliveries WHERE kind='session.connection_lost'`).toHaveLength(0);
+    await raw`UPDATE site_settings SET cutoff_seconds=30, refresh_seconds=5 WHERE id=1`;
+    expect(await snapshot()).toMatchObject({ cutoffSeconds: 30, refreshSeconds: 5, connection: { session: 'lost' }, leases: [] });
+    expect(await (await report({ run, start: false, state: 'synced', activity: 'working' })).json())
+      .toEqual({ lease_accepted: true, cutoffSeconds: 30 });
+    expect((await snapshot()).connection.session).toBe('working');
     await report({ run, start: false, state: 'unsynced', activity: 'idle' }, ['turn-1']);
     await report({ run, start: false, state: 'unsynced', activity: 'idle' }, ['turn-1']);
     expect((await snapshot()).connection.session).toBe('idle');
     await raw`INSERT INTO session_presence (session_id, reporter, run_id, state) VALUES ('session', 'opencode', ${randomUUID()}, 'synced')`;
-    await raw`UPDATE session_presence SET seen_at = now() - interval '66 seconds' WHERE reporter = 'codex'`;
+    await raw`UPDATE session_presence SET seen_at = now() - interval '31 seconds' WHERE reporter = 'codex'`;
     await delivery.expireSessionConnections();
     expect((await snapshot()).connection.session).toBe('connected');
-    await raw`UPDATE session_presence SET seen_at = now() - interval '66 seconds' WHERE reporter = 'opencode'`;
+    await raw`UPDATE session_presence SET seen_at = now() - interval '31 seconds' WHERE reporter = 'opencode'`;
     await Promise.all([delivery.expireSessionConnections(), delivery.expireSessionConnections()]);
     expect((await snapshot()).connection.session).toBe('lost');
     expect((await raw`SELECT kind, user_id FROM notification_deliveries ORDER BY id`)).toEqual([
@@ -130,7 +143,7 @@ describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
     await raw`DELETE FROM session_presence WHERE reporter = 'opencode'`;
     await report({ run, start: false, state: 'closed' });
     expect((await snapshot()).connection.session).toBe('closed');
-    expect(await (await report({ run, start: true, state: 'unsynced' })).json()).toEqual({ lease_accepted: false });
+    expect(await (await report({ run, start: true, state: 'unsynced' })).json()).toEqual({ lease_accepted: false, cutoffSeconds: 30 });
     await delivery.expireSessionConnections();
     expect((await raw`SELECT id FROM notification_deliveries`).length).toBe(2);
     expect((await settings.DELETE(request('DELETE', owner))).status).toBe(200);
@@ -174,6 +187,6 @@ describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
     expect(await delivery.dispatchNotifications(async () => { throw Error('obsolete push'); })).toBe(2);
     expect(await raw`SELECT id FROM notification_history WHERE event_id = ${queue[0].event_id} AND status = 'skipped'`).toHaveLength(2);
     await poll();
-    expect(await raw`SELECT id FROM notification_deliveries`).toHaveLength(0);
+    expect(await raw`SELECT id FROM notification_deliveries WHERE kind='session.connection_lost'`).toHaveLength(0);
   });
 });

@@ -1,5 +1,6 @@
 'use client';
 
+import { useSitePreferences } from '@/components/site-preferences';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck, RefreshCw, Settings2 } from 'lucide-react';
@@ -9,6 +10,7 @@ import { sourceLink, unreadBadge, unreadText } from './model';
 import { button, focus, link, muted, note, warning } from './styles';
 
 function useInbox(api: NotificationApi | null, compact: boolean) {
+  const { bellSeconds } = useSitePreferences();
   const [data, setData] = useState<NotificationInbox | null>(null);
   const [cursors, setCursors] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,7 +48,7 @@ function useInbox(api: NotificationApi | null, compact: boolean) {
     };
     // One periodic read for the persistent bell. The full list is refreshed
     // by explicit actions, visibility changes and same-tab read receipts.
-    const timer = compact ? window.setInterval(refresh, 60000) : undefined;
+    const timer = compact ? window.setInterval(refresh, bellSeconds * 1000) : undefined;
     document.addEventListener('visibilitychange', visible);
     window.addEventListener(inboxChange, refresh);
     return () => {
@@ -55,7 +57,7 @@ function useInbox(api: NotificationApi | null, compact: boolean) {
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener(inboxChange, refresh);
     };
-  }, [api, compact, refresh]);
+  }, [api, compact, refresh, bellSeconds]);
 
   async function mark(body: { id: string; read: boolean } | { all: true }) {
     if (!api || saving) return;

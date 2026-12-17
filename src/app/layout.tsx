@@ -1,7 +1,13 @@
 import type { Metadata } from 'next';
 import { ThemeProvider } from '@/components/theme-provider';
 import { SiteFooter } from '@/components/site-footer';
+import { readSiteSettings } from '@/lib/site-settings';
+import { defaults } from '@/lib/site-preferences';
+import { siteColorStyle } from '@/lib/site-colors';
+import { SitePreferences } from '@/components/site-preferences';
 import './globals.css';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: 'Personal Context Protocol',
@@ -19,20 +25,24 @@ const themeScript = `
   } catch (error) {}
 })();`;
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  // Setup and recovery must still be accessible before migrations run.
+  const preferences = await readSiteSettings().catch(() => defaults);
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" style={siteColorStyle(preferences)} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="flex min-h-[100dvh] flex-col">
         <ThemeProvider>
+          <SitePreferences value={preferences}>
           <div className="pcp-page min-w-0 flex-1">{children}</div>
           <SiteFooter />
+          </SitePreferences>
         </ThemeProvider>
       </body>
     </html>

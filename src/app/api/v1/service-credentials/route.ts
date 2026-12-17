@@ -30,13 +30,14 @@ export async function GET(request: NextRequest) {
       credentials: rows.map((row) => ({
         id: row.id,
         name: row.name,
+        kind: row.kind,
         principal_prefixes: row.principalPrefixesJson,
         status: tokenStatus(row, now),
         created_at: row.createdAt,
         expires_at: row.expiresAt,
         last_used_at: row.lastUsedAt,
       })),
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     logError({ consequence: 'Unable to list service credentials', moduleProcess: 'service credential administration / list', cause: 'credential query failed', error });
     return NextResponse.json({ error: 'Unable to list service credentials: service credential administration / list - credential query failed', code: 'INTERNAL_ERROR' }, { status: 500 });
@@ -68,7 +69,7 @@ export async function POST(request: NextRequest) {
       detailsJson: { credential_id: id, name: parsed.data.name, principal_prefixes: parsed.data.principal_prefixes, by: gate.actor.userId },
       createdAt: now,
     });
-    return NextResponse.json({ success: true, id, token, expires_at: expiresAt?.toISOString() ?? null });
+    return NextResponse.json({ success: true, id, token, expires_at: expiresAt?.toISOString() ?? null }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     logError({ consequence: 'Unable to create service credential', moduleProcess: 'service credential administration / create', cause: 'credential hash or insert failed', error });
     return NextResponse.json({ error: 'Unable to create service credential: service credential administration / create - credential hash or insert failed', code: 'INTERNAL_ERROR' }, { status: 500 });

@@ -1,3 +1,4 @@
+import { useSitePreferences } from '@/components/site-preferences';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApprovalItem, HumanRequest } from '@/lib/approval/contract';
 import { BREAK_GLASS_STORAGE_KEY, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
@@ -27,6 +28,7 @@ const guidance = new Map([
 ]);
 
 export function useApprovals(initialId: string) {
+  const { approvalsSeconds } = useSitePreferences();
   // Search links can point outside the recent history window.
   const inboxUrl = '/api/v1/approvals' + (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(initialId)
     ? '?id=' + encodeURIComponent(initialId) : '');
@@ -129,7 +131,7 @@ export function useApprovals(initialId: string) {
     }
     function poll() { if (!document.hidden) void refresh(); }
     void refresh();
-    const timer = window.setInterval(poll, 8000);
+    const timer = window.setInterval(poll, approvalsSeconds * 1000);
     document.addEventListener('visibilitychange', poll);
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', poll);
@@ -141,7 +143,7 @@ export function useApprovals(initialId: string) {
       pending.current?.controller.abort();
       pending.current = null;
     };
-  }, [refresh]);
+  }, [refresh, approvalsSeconds]);
 
   useEffect(() => {
     if (!notice) return;

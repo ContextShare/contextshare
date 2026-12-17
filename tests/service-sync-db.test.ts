@@ -95,6 +95,7 @@ describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (da
     other = (await createServiceCredential('other channel', ['discord:'], null)).token;
 
     routes = {
+      identities: await import('../src/app/api/v1/identities/route'),
       creds: await import('../src/app/api/v1/service-credentials/route'),
       grants: await import('../src/app/api/v1/service/grants/route'),
       sync: await import('../src/app/api/v1/service/sync/route'),
@@ -118,8 +119,35 @@ describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (da
     openclaw = minted.body.token;
     expect(openclaw).toMatch(/^pcps_[0-9a-f]{64}$/);
     const list = await call('creds', 'GET', { browser: adminBrowser });
+    expect(list.body.credentials).toContainEqual(expect.objectContaining({ name: 'openclaw-pcp', kind: 'channel' }));
     expect(JSON.stringify(list.body)).not.toContain(openclaw);
     expect(JSON.stringify(list.body)).not.toContain('token_hash');
+  });
+
+  it('bounds identity unlink to the displayed owner and revision', async () => {
+    const { db, sql } = lib;
+    const principal = 'telegram:stale';
+    await db.execute(sql`INSERT INTO identities (principal, user_id, link_method) VALUES ('telegram:stale','usr_alice','admin')`);
+    const current = async () => {
+      const response = await call('identities', 'GET', { browser: adminBrowser });
+      expect(response.status).toBe(200);
+      const link = response.body.identities.find((row: {principal: string}) => row.principal === principal);
+      expect(link.revision).toEqual(expect.any(String));
+      return { principal, expected_user_id: link.user_id, expected_revision: link.revision };
+    };
+    const first = await current();
+    await db.execute(sql`UPDATE identities SET linked_at=linked_at+interval '1 microsecond' WHERE principal='telegram:stale'`);
+    expect((await call('identities', 'DELETE', { browser: adminBrowser, body: first })).status).toBe(409);
+    const second = await current();
+    await db.execute(sql`UPDATE identities SET user_id='usr_bob' WHERE principal='telegram:stale'`);
+    expect((await call('identities', 'DELETE', { browser: adminBrowser, body: second })).status).toBe(409);
+    const latest = await current();
+    expect((await call('identities', 'DELETE', { browser: aliceBrowser, body: latest })).status).toBe(409);
+    expect((await call('identities', 'DELETE', { browser: adminBrowser, body: latest })).status).toBe(200);
+    const audit = await db.execute(sql`SELECT details_json->>'user_id' AS owner FROM events
+      WHERE action='identity.unlinked' AND details_json->>'principal'='telegram:stale'`);
+    expect(audit).toHaveLength(1);
+    expect(audit[0].owner).toBe('usr_bob');
   });
 
   it('service routes need a valid service credential, and service credentials are nothing else', async () => {

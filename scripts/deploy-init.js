@@ -720,6 +720,8 @@ async function main() {
       if (!notificationProviders) await tx.unsafe(await readFile(join(__dirname, '../drizzle/052_notification_providers.sql'), 'utf8'));
       const [taskBridges] = await tx`SELECT 1 FROM schema_migrations WHERE version = '053_task_bridges'`;
       if (!taskBridges) await tx.unsafe(await readFile(join(__dirname, '../drizzle/053_task_bridges.sql'), 'utf8'));
+      const [sitePreferences] = await tx`SELECT 1 FROM schema_migrations WHERE version = '054_site_settings'`;
+      if (!sitePreferences) await tx.unsafe(await readFile(join(__dirname, '../drizzle/054_site_settings.sql'), 'utf8'));
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });

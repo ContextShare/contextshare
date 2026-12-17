@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { LEASE_MS, presenceLights, sessionActivityLight } from '../src/lib/presence';
+import { expireLights, LEASE_MS, presenceLights, sessionActivityLight } from '../src/lib/presence';
 const now = 100_000;
 const tree = [{ id: 'child', parentId: 'root' }, { id: 'root', parentId: null }];
 const report = (state: string, age = 0, id = 'session') => ({ id, taskId: 'child', state, seenAt: new Date(now - age) });
@@ -49,4 +49,34 @@ it('preserves latest heartbeat, sync warnings and live ancestors regardless of r
   }
   expect(presenceLights(reports, [], now).taskSeenAt).toEqual({});
   expect(presenceLights(reports, [{ id: 'child', parentId: 'child' }], now).tasks.child).toBe('live');
+});
+
+it('expires on the exact cutoff before the next poll and preserves live siblings', () => {
+  expect(LEASE_MS).toBe(30_000);
+  for (const cutoffSeconds of [20, 30, 300]) {
+    const period = cutoffSeconds * 1000;
+    const first = { ...report('synced', period - 10), activity: 'working' as const };
+    const sibling = { ...report('unsynced', period - 100, 'second'), activity: 'working' as const };
+    const snapshot = presenceLights([first, sibling], tree, now, { cutoffSeconds, refreshSeconds: 10 });
+    expect(sessionActivityLight(expireLights(snapshot, now + 9), 'session')).toBe('live');
+    const elapsed = expireLights(snapshot, now + 10);
+    expect(elapsed.connection.session).toBe('lost');
+    expect(sessionActivityLight(elapsed, 'session')).toBeUndefined();
+    expect(elapsed.tasks.root).toBe('live');
+    expect(sessionActivityLight(elapsed, 'second')).toBe('live');
+    expect(expireLights(elapsed, now + 100).tasks).toEqual({});
+    expect(snapshot.connection.session).toBe('working');
+  }
+});
+
+it('falls back to fresh idle when work times out and never reopens an explicit close', () => {
+  const idle = { ...report('synced'), activity: 'idle' as const };
+  const worker = { ...report('synced', LEASE_MS - 1), activity: 'working' as const };
+  const snapshot = presenceLights([idle, worker, report('closed', 0, 'explicit')], tree, now);
+  expect(snapshot.leases.map(lease => lease.id)).toEqual(['session', 'session']);
+  const elapsed = expireLights(snapshot, now + 1);
+  expect(elapsed.connection).toEqual({ session: 'idle', explicit: 'closed' });
+  expect(elapsed.tasks).toEqual({});
+  expect(sessionActivityLight(elapsed, 'session')).toBeUndefined();
+  expect(expireLights(elapsed, now + LEASE_MS).connection.session).toBe('lost');
 });

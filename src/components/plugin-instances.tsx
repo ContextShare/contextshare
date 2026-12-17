@@ -1,4 +1,5 @@
 'use client';
+import { useSitePreferences } from '@/components/site-preferences';
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -14,6 +15,7 @@ const initial: PluginConfig = { schema_version: 1, model: null, reasoning_effort
 const input = 'w-full rounded border border-slate-300 bg-transparent p-2 dark:border-slate-700';
 const when = (value: string | null) => value ? new Date(value).toLocaleString() : 'Never';
 export function PluginInstances() {
+  const { connectionsSeconds } = useSitePreferences();
   const [instances, setInstances] = useState<Instance[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [release, setRelease] = useState<{version:string;url:string} | null>(null);
@@ -38,8 +40,8 @@ export function PluginInstances() {
     fetch('/api/v1/sessions',{headers:uiAuthHeaders()}).then(r=>r.json()).then(d=>setSessions(d.sessions || [])).catch(()=>{});
     const marker=sessionStorage.getItem('pcp.plugin.just-bound');sessionStorage.removeItem('pcp.plugin.just-bound');
     if(marker)try{const row=JSON.parse(marker);if(Date.now()-row.at<60000)setHighlight(row.id);}catch{}
-    const run=()=>void refresh().catch(e=>setError(e.message));run();const timer=setInterval(run,15000);return()=>clearInterval(timer);
-  },[refresh]);
+    const run=()=>void refresh().catch(e=>setError(e.message));run();const timer=setInterval(run, connectionsSeconds * 1000);return()=>clearInterval(timer);
+  },[refresh, connectionsSeconds]);
   useEffect(()=>{if(highlight&&instances.some(i=>i.id===highlight))document.getElementById(`plugin-${highlight}`)?.scrollIntoView({block:'center'});},[highlight,instances]);
   useEffect(()=>{if(!highlight)return;const timer=setTimeout(()=>setHighlight(null),8000);return()=>clearTimeout(timer);},[highlight]);
   async function send(path:string,body:unknown,method='POST') {

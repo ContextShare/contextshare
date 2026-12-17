@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity, Bell, ChevronDown, KeyRound, LayoutGrid, Plug,
+  Palette, Shield, Timer, Server, Activity, Bell, ChevronDown, KeyRound, LayoutGrid, Plug,
   Settings2, SlidersHorizontal, type LucideIcon,
 } from 'lucide-react';
 import { components } from './component-navigation';
@@ -11,7 +11,7 @@ import type { ComponentId } from '@/lib/component-contract';
 type Entry = { key: string; label: string; icon: LucideIcon; component?: ComponentId };
 type Group = { label: string; items: Entry[] };
 
-function sections(personal: boolean): Group[] {
+function sections(personal: boolean, admin: boolean): Group[] {
   return [
     { label: 'Application Settings', items: [
       {key: 'general', label: 'General', icon: Settings2},
@@ -25,10 +25,16 @@ function sections(personal: boolean): Group[] {
       ...components.map(({href, id, label, icon}) => ({key: href.slice(1), component: id, label, icon})),
     ]},
     { label: 'Developer Settings', items: [
-      personal ? {key:'credentials', label: 'Integration credentials', icon: KeyRound}
-        : {key: 'admin-token', label: 'Admin token', icon: KeyRound},
+      ...personal ? [{key:'credentials', label: 'Integration credentials', icon: KeyRound}] : [],
       {key: 'diagnostics', label: 'Diagnostics', icon: Activity},
     ]},
+    ...admin ? [{ label: 'Admin Settings', items: [
+      {key:'site-colors', label:'Site colors', icon:Palette},
+      {key:'refresh', label:'Live sessions & refresh', icon:Timer},
+      {key:'access', label:'Access', icon:Shield},
+      {key:'deployment', label:'Deployment', icon:Server},
+      ...personal ? [] : [{key:'admin-token', label:'Admin token', icon:KeyRound}],
+    ]}] : [],
   ];
 }
 
@@ -42,16 +48,17 @@ function sectionKey(hash: string) {
   return aliases.get(key) ?? (key.startsWith('plugin-') ? 'installed-plugins' : key);
 }
 
-export function SettingsLayout({ personal, children }: {
+export function SettingsLayout({ personal, admin, children }: {
   personal: boolean;
+  admin: boolean;
   children: (page: string, component?: ComponentId) => ReactNode;
 }) {
-  const groups = sections(personal);
+  const groups = sections(personal, admin);
   const [hash, setHash] = useState(() => typeof window === 'undefined' ? '' : window.location.hash);
   const [expanded, setExpanded] = useState(false);
   const menu = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLDivElement>(null);
-  const fallback = personal ? 'general' : 'admin-token';
+  const fallback = personal || !admin ? 'general' : 'admin-token';
   const entries = groups.flatMap(group => group.items);
   const selected = entries.find(item => item.key === sectionKey(hash)) ?? entries.find(item => item.key === fallback)!;
   useEffect(() => {
@@ -99,7 +106,7 @@ export function SettingsLayout({ personal, children }: {
         <ChevronDown aria-hidden size={16} className={'ml-auto shrink-0 ' + (expanded?'rotate-180':'')} />
       </button>
       <nav aria-label="Settings" id="settings-navigation"
-        className={(expanded ? 'block ' : 'hidden ') + 'mt-2 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white px-3 dark:divide-slate-800 dark:border-slate-700 dark:bg-slate-900 md:mt-0 md:block md:border-0 md:bg-transparent md:px-0 dark:md:bg-transparent'}>
+        className={(expanded ? 'block ' : 'hidden ') + 'mt-2 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white px-3 dark:divide-slate-800 dark:border-slate-700 dark:bg-slate-900 md:mt-0 md:block md:shadow-sm'}>
         {groups.map(group => <div key={group.label} className="py-3 md:first:pt-0">
           <p className="px-3 pb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400">{group.label}</p>
           <ul className="space-y-0.5">

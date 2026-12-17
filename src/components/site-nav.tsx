@@ -69,7 +69,7 @@ function NavDisclosure({ components = false, active = false, children }: {
         aria-controls={open ? id : undefined} className={`${ENTRY} ${open || active ? ACTIVE : ''}`}
         onClick={() => setOpen(value => !value)}>
         {components ? <>
-          <LayoutGrid size={17} aria-hidden />
+          <LayoutGrid size={17} aria-hidden className="text-secondary-700 dark:text-secondary-300" />
           <span className="hidden lg:inline">Components</span>
           <ChevronDown size={14} aria-hidden className={`hidden lg:block ${open ? 'rotate-180' : ''}`} />
         </> : open ? <X size={16} aria-hidden /> : <Menu size={16} aria-hidden />}
@@ -134,7 +134,7 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
         <Link href="/" aria-label="ContextShare home" title="ContextShare home" className="inline-flex shrink-0 items-center gap-3 text-slate-950 dark:text-slate-50">
           <Image src="/icon.svg" alt="" width={34} height={34} priority unoptimized />
           <span className="hidden min-w-0 xl:block">
-            <span className="block truncate text-sm font-semibold">ContextShare</span>
+            <span className="block truncate text-sm font-semibold text-primary-700 dark:text-primary-300">ContextShare</span>
             <span className="block text-xs leading-4 text-slate-500 dark:text-slate-400">v {APP_VERSION}</span>
           </span>
         </Link>

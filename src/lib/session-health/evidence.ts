@@ -1,5 +1,4 @@
 import { sql } from 'drizzle-orm';
-import { LEASE_MS } from '../presence';
 import { visibleSessionsFilter } from '../session-access';
 import type { LifecycleTx } from '../session-writer-lock';
 import type { UiActor } from '../ui-auth';
@@ -110,7 +109,7 @@ export async function snapshots(tx: LifecycleTx, actor: Owner, ids: string[], st
     LEFT JOIN LATERAL (
       SELECT count(*)>0 AS reported, bool_or(fresh) AS fresh, bool_or(fresh AND activity='working') AS working,
         bool_or(fresh AND state='unsynced') AS unsynced
-      FROM (SELECT state,activity,seen_at>statement_timestamp()-${LEASE_MS}::int*interval '1 millisecond' AS fresh
+      FROM (SELECT state,activity,seen_at>statement_timestamp()-(SELECT cutoff_seconds FROM site_settings WHERE id=1) * interval '1 second' AS fresh
         FROM session_presence WHERE session_id=s.id AND state<>'closed') reports
     ) p ON true
     CROSS JOIN LATERAL (SELECT coalesce(

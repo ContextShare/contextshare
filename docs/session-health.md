@@ -8,13 +8,13 @@ have different answers to all three.
 
 | Signal | What to check | What it establishes |
 | --- | --- | --- |
-| Working | `session_presence.activity = working`, a non-closed `state` and server `seen_at` less than 65 seconds old | The reporter recently observed work. A fresh idle report keeps the connection alive. Legacy reporters without activity can light the UI based on freshness alone. |
+| Working | `session_presence.activity = working`, a non-closed `state` and server `seen_at` within the site inactivity cutoff (default 30 seconds) | The reporter recently observed work. A fresh idle report keeps the connection alive. Legacy reporters without activity can light the UI based on freshness alone. |
 | Waiting for approval | The authorized [Approval](components/approval.md) item is `open` for this session, task, writer run and revision | The owner owes a decision on that question. Independent work may continue. `clarification` puts the next action with the agent. `answered`, `claimed` and `consumed` track delivery, without proving execution. |
 | Turn complete | The verified recording ends in a measured message belonging to the latest `session_stats` round with `state = complete` | A turn ended. A late `notification_completions` entry alone cannot identify the last recorded turn. |
 | Interrupted | The same evidence with `state = cancelled`, such as a recorded Codex `turn_aborted` | That turn was interrupted. A failed tool describes that operation only. Missing Stop, a lost connection or an unfinished timer leaves the outcome unknown. |
 | Owner outcome | The latest `session_outcomes` decision for this owner matches the current verified result | The owner chose Ready for review, Done or Terminated for this recording. A clear decision removes the mark. |
 | Task complete | `tasks.completed` and `completed_at`, with task audit or `delegation.completed` events for provenance | A board action or delegated completion can close a task. Later work can reopen it. Session outcomes leave this control independent. |
-| Stale or unavailable | A non-closed presence report is at least 65 seconds old, or the latest sync cannot be verified | Show loss of contact and recording freshness separately. A never-monitored session has no liveness evidence. |
+| Stale or unavailable | A non-closed presence report has reached the site inactivity cutoff, or the latest sync cannot be verified | Show loss of contact and recording freshness separately. A never-monitored session has no liveness evidence. |
 | Unmeasured | Missing Stats data or a gap outside the union of measured action intervals | Time is unclassified. Keep overlapping actions from double counting. A turn bounds the clock but does not explain every gap. |
 
 Read presence through `src/lib/presence.ts` and `session-presence-store.ts`.

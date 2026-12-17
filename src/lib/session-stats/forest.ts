@@ -1,7 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { componentAvailable } from '../component-settings';
 import { db } from '../db';
-import { LEASE_MS } from '../presence';
 import { visibleSessionsFilter } from '../session-access';
 import { LifecycleError } from '../session-writer-lock';
 import { approvedTaskBridgePairs } from '../task-bridges';
@@ -74,7 +73,7 @@ const taskSignals = sql`
   CROSS JOIN LATERAL (
     SELECT max(seen_at) AS seen_at, bool_or(fresh) AS fresh, bool_or(fresh AND activity='working') AS working
     FROM (SELECT seen_at, activity,
-      seen_at>statement_timestamp()-${LEASE_MS}::int*interval '1 millisecond' AS fresh
+      seen_at>statement_timestamp()-(SELECT cutoff_seconds FROM site_settings WHERE id=1) * interval '1 second' AS fresh
       FROM session_presence WHERE session_id=e.id AND state<>'closed') reports
   ) p
   CROSS JOIN LATERAL (

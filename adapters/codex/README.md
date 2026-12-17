@@ -14,16 +14,18 @@ reuses the external key rather than creating a second task.
 
 ## Live presence
 
-SessionStart on Linux starts a 5-second presence heartbeat tied to an open file descriptor
-for that exact thread in the Codex host process. It cannot keep a crashed thread
-alive just because the editor is still running. SessionEnd closes the lease.
-Without a verifiable thread owner, the reporter does not claim a green light.
-The board and dashboard poll every 5 seconds. Idle and closed sessions stop
-flashing. The bound watcher checks recent turn markers to recover a missed Stop
-and closes the presence lease when the writer disappears. If the watcher itself
-disappears, the server expires the lease after 65 seconds. The dashboard
-does not use message age to infer liveness. Without a matching OpenCode session-manager
-push receipt, a registered session is not verified in sync and stays red.
+The enrolled watcher reports each working session every five seconds. On Linux
+it checks an open thread writer descriptor. On Windows it follows a validated
+prompt and recent structured turn events or an active PCP approval wait.
+If the desktop misses a prompt hook, the watcher can recover a recent turn
+start on a registered rollout with a matching, current writer and enrollment.
+This does not start a session, renew its writer, or scan unrelated history.
+
+Stop, abort and SessionEnd clear activity. PCP expires a silent reporter
+after the site inactivity cutoff (30 seconds by default). Windows uses the
+same cutoff after its first heartbeat response. A long silent turn without
+fresh evidence can go inactive until work is observed again. Transcript sync
+is verified independently from presence using the corresponding receipt.
 
 The `pcp-resume` skill loads recorded history from an explicitly selected source key. For exact native continuation on the source host see [the adapter guide](../../docs/adapter-install.md).
 

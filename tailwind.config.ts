@@ -1,5 +1,15 @@
 import type { Config } from 'tailwindcss';
 
+// RGB channels keep Tailwind's opacity utilities working with the site palette.
+function palette(name: 'primary' | 'secondary') {
+  return Object.fromEntries([50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950].map(level =>
+    [level, 'rgb(var(--pcp-' + name + '-' + level + ') / <alpha-value>)'],
+  ));
+}
+
+const primary = palette('primary');
+const secondary = palette('secondary');
+
 const config: Config = {
   darkMode: 'class',
   content: [
@@ -7,6 +17,7 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      colors: { primary, secondary, sky: primary, violet: secondary },
       boxShadow: {
         soft: '0 18px 50px rgba(15, 23, 42, 0.08)',
       },

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, json } from './instance.mjs';
 import { rolloutTail, turnId } from './local-activity.mjs';
@@ -5,9 +7,11 @@ import { source } from './transcript.mjs';
 
 // Windows has no /proc writer descriptor. A real prompt is short-lived
 // evidence for the presence light only. It never grants or renews a writer.
-const freshness = 45_000;
+export function freshnessMs(seconds) {
+  return Number.isInteger(seconds) && seconds >= 20 && seconds <= 300 ? seconds * 1000 : 30_000;
+}
 const maxQuiet = 24 * 60 * 60_000;
-const recent = (at, now) => Number.isSafeInteger(at) && at <= now && now - at < freshness;
+const recent = (at, now, freshness) => Number.isSafeInteger(at) && at <= now && now - at < freshness;
 const stopped = new Set(['task_complete', 'turn_complete', 'turn_completed', 'turn_aborted']);
 const started = new Set(['task_started', 'turn_started']);
 const events = new Set(['token_count', 'exec_command_begin', 'exec_command_end', 'patch_apply_begin',
@@ -16,6 +20,48 @@ const items = new Set(['function_call', 'function_call_output', 'custom_tool_cal
 // A still-running pre-0.4.14 watcher treats an ownerless prompt as a closed
 // Linux descriptor. Keep both the prompt and its ack outside its scan.
 export const windowsPresenceDir = cfg => join(cfg.stateDir, 'windows-presence');
+// Separate from hook writes so a recovery scan cannot overwrite a concurrent
+// Stop or prompt. Prefer the hook if the timestamps coincide.
+const recoveryFile = (cfg, id) => join(windowsPresenceDir(cfg), 'recovered', id + '.json');
+export async function latestActivity(cfg, id, hook) {
+  const recovered = await json(recoveryFile(cfg, id), null);
+  return recovered && (!hook || recovered.changedAt > hook.changedAt) ? recovered : hook;
+}
+
+// An editor upgrade, a late-created rollout, or a missed prompt hook can leave
+// a registered thread without a reporter. Require a native start with a turn
+// ID and recent work in the same turn. File age alone never establishes work.
+export async function recoverActivity(cfg, id, settings, previous, now, freshness) {
+  if (settings.purpose !== 'upload' || settings.config?.sync_enabled !== true ||
+      !settings.instance_id || !settings.device_id) return;
+  const state = await json(join(cfg.stateDir, 'lifecycle', id + '.json'), null);
+  if (state?.status !== 'active' || state.baseUrl !== cfg.baseUrl || !state.runId || !state.remoteId ||
+      state.instanceId !== settings.instance_id || state.externalKey !== settings.device_id + ':codex:' + id ||
+      !(Date.parse(state.expiresAt) > now) || (settings.session_id && settings.session_id !== state.remoteId)) return;
+  const hook = await json(join(cfg.stateDir, 'sessions', id + '.json'), null);
+  if (hook?.session_id !== id || hook.transcript_path !== state.transcript_path ||
+      await source(cfg, hook) !== state.transcript_path) return;
+  const path = state.transcript_path;
+  if ((await stat(path)).mtimeMs <= now - freshness) return;
+  const activeTurns = new Set();
+  for await (const record of rolloutTail(path)) {
+    if (record?.type !== 'event_msg') continue;
+    const { type, turn_id: turn } = record.payload ?? {};
+    if (stopped.has(type)) return;
+    const at = Date.parse(record.timestamp);
+    if (turnId(turn) && events.has(type) && recent(at, now, freshness)) activeTurns.add(turn);
+    if (!started.has(type)) continue;
+    if (!turnId(turn) || !Number.isSafeInteger(at) || at > now || now - at >= maxQuiet ||
+        (!recent(at, now, freshness) && !activeTurns.has(turn)) ||
+        (previous && (at <= previous.changedAt || previous.windows?.turn === turn))) return;
+    const windows = { path, at, turn, baseUrl: cfg.baseUrl, instanceId: settings.instance_id,
+      deviceId: settings.device_id, recoveredWriter: state.runId, recoveredSession: state.remoteId };
+    const activity = { windows, changedAt: at, activity: 'working', run: randomUUID(), closed: false };
+    await atomic(recoveryFile(cfg, id), JSON.stringify(activity));
+    return activity;
+  }
+}
+
 const stampFile = (cfg, id) => join(windowsPresenceDir(cfg), 'waits', id + '.json');
 
 export async function windowsPrompt(cfg, hook, path, at) {
@@ -35,8 +81,8 @@ export async function windowsPrompt(cfg, hook, path, at) {
 
 // Only application-level markers can extend a prompt. Neither mtime nor
 // recent message content, editor uptime, or a stale lock file is evidence.
-async function turnStatus(prompt, now, waiting) {
-  let active = recent(prompt.at, now) || waiting;
+async function turnStatus(prompt, now, waiting, freshness) {
+  let active = recent(prompt.at, now, freshness) || waiting;
   for await (const record of rolloutTail(prompt.path)) {
     const at = Date.parse(record?.timestamp);
     if (!Number.isFinite(at) || at > now) continue;
@@ -46,12 +92,12 @@ async function turnStatus(prompt, now, waiting) {
     if (marker && (started.has(type) || stopped.has(type))) {
       if (prompt.turn && turn != null && prompt.turn !== turn) return 'idle';
       if (stopped.has(type)) return 'idle';
-      active ||= recent(at, now);
+      active ||= recent(at, now, freshness);
       break;
     }
     if (prompt.turn && turn != null && prompt.turn !== turn) continue;
     if ((marker && events.has(type)) || (record.type === 'response_item' && items.has(type))) {
-      active ||= recent(at, now);
+      active ||= recent(at, now, freshness);
     }
   }
   if (active) return 'working';
@@ -60,7 +106,8 @@ async function turnStatus(prompt, now, waiting) {
 // Capture the original prompt once. A previous waiter cannot keep a later
 // turn alive, even when both turns share the same native and lifecycle IDs.
 export async function windowsWaitReporter(cfg, bound) {
-  const activity = await json(join(windowsPresenceDir(cfg), 'activity', bound.native_id + '.json'), null);
+  const activity = await latestActivity(cfg, bound.native_id,
+    await json(join(windowsPresenceDir(cfg), 'activity', bound.native_id + '.json'), null));
   const prompt = activity?.windows;
   if (!prompt || activity.closed || activity.activity !== 'working' || prompt.baseUrl !== cfg.baseUrl ||
       prompt.instanceId !== bound.instance_id || prompt.deviceId !== bound.device_id) return;
@@ -69,7 +116,7 @@ export async function windowsWaitReporter(cfg, bound) {
   }));
 }
 
-export async function windowsActivity(cfg, id, settings, activity, hook, prior, now) {
+export async function windowsActivity(cfg, id, settings, activity, hook, prior, now, freshness) {
   const prompt = activity.windows;
   if (!prompt || prompt.baseUrl !== cfg.baseUrl || prompt.instanceId !== settings.instance_id ||
       prompt.deviceId !== settings.device_id || settings.config?.sync_enabled !== true || settings.purpose !== 'upload' ||
@@ -79,14 +126,15 @@ export async function windowsActivity(cfg, id, settings, activity, hook, prior, 
   if (state?.status !== 'active' || !state.runId || !state.remoteId || state.baseUrl !== cfg.baseUrl ||
       state.instanceId !== prompt.instanceId || state.externalKey !== prompt.deviceId + ':codex:' + id ||
       state.transcript_path !== prompt.path || (settings.session_id && settings.session_id !== state.remoteId) ||
+      (prompt.recoveredWriter && (state.runId !== prompt.recoveredWriter || state.remoteId !== prompt.recoveredSession)) ||
       (prior && (prior.writer !== state.runId || prior.session !== state.remoteId))) return;
   const stamp = await json(stampFile(cfg, id), null);
   const waiting = stamp?.run === activity.run && stamp.writer === state.runId && stamp.session === state.remoteId &&
-    stamp.at >= prompt.at && recent(stamp.at, now) && stamp.expires > now;
+    stamp.at >= prompt.at && recent(stamp.at, now, freshness) && stamp.expires > now;
   const binding = { writer: state.runId, session: state.remoteId };
   if (waiting || Date.parse(state.expiresAt) > now) {
     if (await source(cfg, hook) !== prompt.path) return;
-    const status = activity.activity === 'idle' ? 'idle' : await turnStatus(prompt, now, waiting);
+    const status = activity.activity === 'idle' ? 'idle' : await turnStatus(prompt, now, waiting, freshness);
     if (status) return { ...binding, status };
   }
   // A quiet subagent wait can outlive the writer lease. Never renew it from

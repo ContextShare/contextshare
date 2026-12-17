@@ -6,6 +6,7 @@ import { sessions, connectionSessions } from '@/lib/schema';
 import { authenticatePlugin, authorizeConnectionSession, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
 import { boundedText } from '@/lib/bounded-body';
+import { readSiteSettings } from '@/lib/site-settings';
 import { completionId, presenceReport, recordSessionPresence, validLease } from '@/lib/session-presence-store';
 
 const schema = z.object({
@@ -32,7 +33,8 @@ export async function POST(request: NextRequest) {
     eq(sessions.ownerUserId, instance.ownerUserId),
   ));
   if (!session || !await authorizeConnectionSession(instance, session, 'upload')) return pluginError('SESSION_NOT_FOUND', 404);
+  const { cutoffSeconds } = await readSiteSettings();
   const accepted = await recordSessionPresence(session.id, { reporter: 'codex', lease: body.lease,
     completions: [...new Set(body.completions)], sourceFingerprint: body.source_fingerprint, verifyReceipt: true });
-  return NextResponse.json({ lease_accepted: accepted });
+  return NextResponse.json({ lease_accepted: accepted, cutoffSeconds });
 }

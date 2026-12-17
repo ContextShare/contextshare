@@ -33,17 +33,23 @@ A 409 means the lease ended or a new run replaced this one. Stop renewing it.
 and up to 32 stable `completions`. A report must include a lease or completions.
 The instance can report only for its own device-scoped session with sync enabled.
 A `synced` lease requires `source_fingerprint` matching PCP's confirmed receipt.
-The response contains `lease_accepted`, which is false for a superseded lease.
+The response contains `lease_accepted`, which is false for a superseded lease,
+and the site inactivity cutoff in seconds as `cutoffSeconds`.
 Repeated completion IDs are recorded once per session and reporter.
 
 `GET /api/v1/presence` is an authenticated, non-cacheable UI snapshot. It maps
 visible session IDs to activity and sync warnings (`live`, `problem` or absent)
 and visible task IDs to fresh activity (`live` or absent). `sessionSeenAt` and
 `taskSeenAt` carry the latest non-idle, non-closed heartbeat in milliseconds;
-`asOf` is the server clock for the snapshot. The UI polls every 5 seconds and
-refreshes on return to the tab. Idle reports maintain the connection but do
-not light a session, task or parent. Older reporters without an activity field
-use heartbeat freshness. The fallback lease is 65 seconds. A closed or never-monitored session
+`asOf` is the server clock for the snapshot. The UI checks every
+`refreshSeconds` (default 5) and on return to the tab. Each fresh reporter
+contributes a deadline in `leases`. The browser clears live highlights at
+`cutoffSeconds` (default 30) after the last working heartbeat, even between
+polls. Site admins can set the cutoff to 20-300 seconds and the refresh
+interval to 2-10 seconds. An idle report keeps the connection open and clears
+activity for that reporter. Older reporters without an activity field use
+heartbeat freshness. Expiry shows Inactive and leaves transcript writer
+authority unchanged. A closed or never-monitored session
 is neutral in the activity lights. `connection` maps monitored sessions to
 `working`, `idle`, `connected`, `lost`, or `closed`. When several reporters
 cover a session, any fresh lease takes precedence over expired or closed leases.

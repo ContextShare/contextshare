@@ -23,7 +23,7 @@ async function fixture(t) {
   const path = join(root, 'sessions', 'rollout-' + id + '.jsonl');
   await atomic(path, JSON.stringify({ type: 'session_meta', payload: { id } }) + '\n');
   const file = await track(cfg, { session_id: id, transcript_path: path });
-  const f = { id, cfg, file, settings, now: Date.parse('2026-05-10T00:00:00Z'), reports: [], accepted: true, write };
+  const f = { id, cfg, file, settings, now: Date.now(), reports: [], accepted: true, write };
   const runtime = { platform, now: () => f.now };
   const state = f.state = { status: 'active', runId: randomUUID(), remoteId: 'ses_fixture', instanceId: 'i',
     baseUrl: cfg.baseUrl, externalKey: 'd:codex:' + id, transcript_path: file };
@@ -43,7 +43,7 @@ async function fixture(t) {
       assert.equal(url, cfg.baseUrl + '/api/v1/plugin/presence');
       assert.doesNotMatch(opts.body, /fixture-secret|rollout-|turn-one-secret|activity-waits|ses_fixture/);
       f.reports.push(JSON.parse(opts.body));
-      return Response.json({ lease_accepted: f.accepted });
+      return Response.json({ lease_accepted: f.accepted, cutoffSeconds: f.cutoffSeconds });
     }, runtime);
     return f.reports[count]?.lease;
   };
@@ -117,13 +117,13 @@ test('Windows prompt after plugin upgrade lights the matching session and requir
   assert.equal(f.reports.length, 5);
 });
 
-test('Windows hard crash expires at 45s, a new prompt starts a new run and a delayed Stop cannot stop it', async t => {
+test('Windows hard crash expires at 30s by default, a new prompt starts a new run and a delayed Stop cannot stop it', async t => {
   const f = await fixture(t);
   await f.notify('SessionStart');
   assert.equal(await f.refresh(), undefined);
   await f.notify('UserPromptSubmit');
   const first = await f.refresh();
-  f.now += 44_999;
+  f.now += 29_999;
   assert.equal((await f.refresh()).activity, 'working');
   f.now++;
   assert.equal((await f.refresh()).state, 'closed');
@@ -250,4 +250,77 @@ test('the same verified Approval waiter can sustain a quiet turn only until its 
   f.now += 46_000;
   await report(f.now, f.now + 65_000);
   assert.equal((await f.refresh()).state, 'closed');
+});
+
+test('Windows desktop watcher recovers a missed prompt on its registered session and stops on abort', async t => {
+  const f = await fixture(t);
+  const runtime = { platform, now: () => f.now };
+  const tick = () => refreshAllActivity(f.cfg, async (url, opts) => {
+    assert.equal(url, f.cfg.baseUrl + '/api/v1/plugin/presence');
+    assert.doesNotMatch(opts.body, /fixture-secret|rollout-|turn-one|ses_fixture/);
+    f.reports.push(JSON.parse(opts.body));
+    return Response.json({ lease_accepted: true, cutoffSeconds: 30 });
+  }, runtime);
+  await f.append({ type: 'task_started', turn_id: 'turn-one' });
+  await tick();
+  const first = f.reports[0].lease;
+  assert.equal(first.start, true);
+  assert.equal(first.activity, 'working');
+  f.now += 5000;
+  await tick();
+  assert.deepEqual(f.reports[1].lease, { ...first, start: false });
+  await f.append({ type: 'turn_aborted', turn_id: 'turn-one' });
+  await tick();
+  assert.equal(f.reports[2].lease.activity, 'idle');
+  await tick();
+  assert.equal(f.reports[3].lease.state, 'closed');
+  await tick();
+  assert.equal(f.reports.length, 4);
+  f.now += 5000;
+  await f.append({ type: 'turn_started', turn_id: 'next' });
+  await tick();
+  assert.notEqual(f.reports[4].lease.run, first.run);
+  await f.notify('Stop', 'next');
+  await tick();
+  assert.equal(f.reports[5].lease.activity, 'idle');
+  assert.deepEqual(f.reports[5].completions, ['next']);
+  assert.deepEqual(await json(join(f.cfg.stateDir, 'lifecycle', f.id + '.json')), f.state);
+});
+
+test('recovery ignores idle registrations, old markers, unbound sessions and replacement writers', async t => {
+  const f = await fixture(t);
+  await f.append({ type: 'task_started', turn_id: 'old' }, 'event_msg', f.now - 30_000);
+  await f.append({ type: 'message', content: 'fixture-secret' }, 'response_item');
+  assert.equal(await f.refresh(), undefined);
+  await f.append({ type: 'task_started', turn_id: 'turn-one' });
+  f.settings.session_id = 'another-session';
+  assert.equal(await f.refresh(), undefined);
+  f.settings.session_id = null;
+  assert.equal((await f.refresh()).activity, 'working');
+  f.state.runId = randomUUID();
+  await f.renew();
+  assert.equal((await f.refresh()).state, 'closed');
+  assert.equal(await f.refresh(), undefined);
+});
+
+test('Windows evidence follows the server cutoff and rejects invalid values', async t => {
+  for (const [value, cutoff] of [[20, 20], [60, 60], [19, 30], [301, 30], ['120', 30]]) {
+    const f = await fixture(t);
+    f.cutoffSeconds = value;
+    await f.notify('UserPromptSubmit');
+    assert.equal((await f.refresh()).activity, 'working');
+    f.now += cutoff * 1000 - 1;
+    assert.equal((await f.refresh()).activity, 'working');
+    f.now++;
+    assert.equal((await f.refresh()).state, 'closed');
+  }
+});
+
+test('watcher restart during ongoing work requires a fresh event on that same turn', async t => {
+  const f = await fixture(t);
+  await f.append({ type: 'task_started', turn_id: 'turn-one' }, 'event_msg', f.now - 90_000);
+  await f.append({ type: 'token_count', turn_id: 'elsewhere' });
+  assert.equal(await f.refresh(), undefined);
+  await f.append({ type: 'token_count', turn_id: 'turn-one' });
+  assert.equal((await f.refresh()).activity, 'working');
 });

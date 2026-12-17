@@ -3,6 +3,18 @@ import { pgTable, text, timestamp, boolean, integer, bigint, bigserial, jsonb, u
 import { sql } from 'drizzle-orm';
 import { APP_VERSION } from './version';
 
+export const siteSettings = pgTable('site_settings', {
+  id: integer('id').primaryKey(),
+  primary: text('primary_color').notNull(),
+  secondary: text('secondary_color').notNull(),
+  cutoffSeconds: integer('cutoff_seconds').notNull(),
+  refreshSeconds: integer('refresh_seconds').notNull(),
+  approvalsSeconds: integer('approvals_seconds').notNull(),
+  bellSeconds: integer('bell_seconds').notNull(),
+  connectionsSeconds: integer('connections_seconds').notNull(),
+  revision: integer('revision').notNull().default(0),
+});
+
 // App instance (single row)
 export const appInstance = pgTable('app_instance', {
   id: text('id').primaryKey().$default(() => 'instance_1'),

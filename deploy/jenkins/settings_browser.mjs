@@ -53,6 +53,22 @@ async function fits(page) {
   }),0,'Duplicate element IDs');
 }
 
+const siteEndpoint = api+'admin/settings';
+const adminEntries = [['Site colors','site-colors'],['Live sessions & refresh','refresh'],['Access','access'],['Deployment','deployment']];
+const primary = p => role(panel(p),'textbox','Primary color');
+const secondary = p => role(panel(p),'textbox','Secondary color');
+const cutoff = p => role(panel(p),'spinbutton','Inactivity cutoff');
+const interval = p => role(panel(p),'spinbutton','Live session refresh');
+const palette = p => p.evaluate(()=>['primary','secondary'].map(k=>getComputedStyle(document.documentElement).getPropertyValue('--pcp-'+k).trim()));
+async function saveSite(p,button) {
+  const put = p.waitForResponse(r=>r.url()===siteEndpoint && r.request().method()==='PUT');
+  await btn(panel(p),button).click();
+  const result = await put;
+  assert.equal(result.status(),200);
+  await panel(p).getByText(button==='Save colors'?'Site colors saved.':'Refresh settings saved.',{exact:true}).waitFor();
+  return (await result.json()).settings;
+}
+
 async function verifyStorage(page,admin) {
   const settings = panel(page);
   await role(settings,'heading','Storage map').waitFor();
@@ -130,10 +146,84 @@ try {
   await dialog.waitFor({state:'hidden'});
   await link(page,'Diagnostics').click();
   await role(panel(page),'heading','Diagnostics').waitFor();
+  phase = 'member admin route denial';
+  await page.goto(host+'/settings#site-colors');
+  await role(panel(page),'heading','General').waitFor();
+  assert.equal(await sidebar(page).getByText('Admin Settings',{exact:true}).count(),0);
+  for (const [name] of adminEntries) assert.equal(await link(page,name).count(),0);
+  assert.ok(!reads.includes('admin/settings'));
+  for (const method of ['GET','PUT']) {
+    const res = await fetch(siteEndpoint,{method,redirect:'error',headers:{
+      cookie:'__Host-pcp_session='+PCP_UI_SESSION,'X-PCP-CSRF':PCP_UI_CSRF,'Content-Type':'application/json'},
+      body:method==='PUT'?JSON.stringify({revision:0,primary:'#123456',secondary:'#abcdef'}):undefined});
+    assert.equal(res.status,403);
+  }
+
+  phase = 'desktop administrator group and color preview';
+  const admin = await pageFor(1280,true);
+  await admin.goto(host+'/settings#site-colors');
+  await primary(admin).waitFor();
+  assert.equal(await sidebar(admin).locator('p').last().innerText(),'Admin Settings');
+  for (const [name,key] of adminEntries) assert.equal(await link(admin,name).getAttribute('href'),'#'+key);
+  const original = await palette(admin);
+  const custom = ['#005533','#993311'];
+  await primary(admin).fill(custom[0]);
+  await secondary(admin).fill(custom[1]);
+  assert.deepEqual(await palette(admin),original);
+  assert.equal(await panel(admin).getByLabel('Pick primary color',{exact:true}).inputValue(),custom[0]);
+  await saveSite(admin,'Save colors');
+  await admin.reload();
+  await primary(admin).waitFor();
+  assert.deepEqual(await palette(admin),custom);
+  assert.equal(await secondary(admin).inputValue(),custom[1]);
+  await page.reload();
+  await role(panel(page),'heading','General').waitFor();
+  assert.deepEqual(await palette(page),custom);
+  assert.equal(await primary(page).count(),0);
   await page.context().close();
 
+  phase = 'administrator refresh settings';
+  await link(admin,'Live sessions & refresh').click();
+  await cutoff(admin).fill('45');
+  await interval(admin).fill('3');
+  const saved = await saveSite(admin,'Save intervals');
+  assert.equal(saved.cutoffSeconds,45);
+  assert.equal(saved.refreshSeconds,3);
+  assert.equal(saved.primary,custom[0]);
+  const visible = await fetch(api+'presence',{headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION}}).then(r=>r.json());
+  assert.equal(visible.cutoffSeconds,45);
+  assert.equal(visible.refreshSeconds,3);
+
+  phase = 'phone administrator persistence and reset';
+  const compact = await pageFor(320,true);
+  await compact.goto(host+'/settings#refresh');
+  await cutoff(compact).waitFor();
+  assert.equal(await cutoff(compact).inputValue(),'45');
+  assert.equal(await interval(compact).inputValue(),'3');
+  await fits(compact);
+  await btn(panel(compact),'Reset to defaults').tap();
+  const reset = await saveSite(compact,'Save intervals');
+  assert.equal(reset.cutoffSeconds,30);
+  assert.equal(reset.refreshSeconds,5);
+  await btn(compact,'Settings menu').tap();
+  await link(compact,'Site colors').tap();
+  await primary(compact).waitFor();
+  assert.deepEqual(await palette(compact),custom);
+  assert.equal(await primary(compact).inputValue(),custom[0]);
+  await fits(compact);
+  await btn(panel(compact),'Reset to defaults').tap();
+  await saveSite(compact,'Save colors');
+  await compact.reload();
+  await primary(compact).waitFor();
+  assert.deepEqual(await palette(compact),original);
+  await compact.context().close();
+
+  phase = 'administrator deployment policy';
+  await link(admin,'Deployment').click();
+  await role(panel(admin),'heading','Deployment').waitFor();
+  assert.equal(await panel(admin).locator('input,select,textarea').count(),0);
+  await fits(admin);
   phase = 'direct admin link, refresh after loss of administrator access';
-  const admin = await pageFor(1280,true);
   await admin.goto(host+'/settings#artifacts');
   await verifyStorage(admin,true);
   await sql`UPDATE users SET is_admin=false WHERE id=${uid}`;
@@ -186,7 +276,7 @@ try {
   assert.ok(await role(panel(recovery),'checkbox','Artifacts').isDisabled());
   await recovery.context().close();
   assert.deepEqual(errors,[]);
-  console.log('Verified Settings groups, five individual panels, keyboard, history, mobile menu, scopes and storage privacy.');
+  console.log('Verified Settings groups, five individual panels, keyboard, history, mobile menu, scopes, storage privacy, admin-only colors and live refresh settings.');
 } catch (err) {
   console.error('Settings failed during '+phase+'.');
   throw err;

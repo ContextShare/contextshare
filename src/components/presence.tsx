@@ -2,11 +2,10 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
-import type { Connection, Light, Lights } from '@/lib/presence';
+import { expireLights, presenceLights, type Connection, type Light, type Lights } from '@/lib/presence';
 
-const empty: Lights = { sessions: {}, connection: {}, sync: {}, tasks: {}, sessionSeenAt: {}, taskSeenAt: {}, asOf: 0 };
+const empty = presenceLights([], [], 0);
 const Presence = createContext(empty);
-const POLL_MS = 5_000;
 
 /** One lightweight poll per page, independent of task drafts and the transcript. */
 export function PresenceProvider({ children }: { children: ReactNode }) {
@@ -14,11 +13,30 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
   const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     let pending: AbortController | undefined;
+    let refreshTimer: number | undefined;
+    let expiryTimer: number | undefined;
+    let snapshot = empty;
+    let pollMs = empty.refreshSeconds * 1000;
+    let receivedAt = 0;
+
+    // Use elapsed time from receipt so a skewed desktop clock does not keep a
+    // session live. A slow or suspended poll cannot extend the last heartbeat.
+    function expire() {
+      clearTimeout(expiryTimer);
+      const now = snapshot.asOf + Math.max(0, Date.now() - receivedAt);
+      const current = expireLights(snapshot, now);
+      setLights(current);
+      if (current.leases.length) {
+        expiryTimer = window.setTimeout(expire, current.leases[0].until - now);
+      }
+    }
     async function refresh() {
       if (pending) return;
+      clearTimeout(refreshTimer);
+      const started = performance.now();
       const controller = new AbortController();
       pending = controller;
-      const timeout = window.setTimeout(() => controller.abort(), POLL_MS - 500);
+      const timeout = window.setTimeout(() => controller.abort(), 5_000);
       try {
         const res = await fetch('/api/v1/presence', {
           headers: uiAuthHeaders(),
@@ -28,28 +46,38 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
         if (!res.ok) throw Error('Unavailable');
         const data: Lights = await res.json();
         if (pending === controller) {
-          setLights(data);
+          snapshot = data;
+          pollMs = data.refreshSeconds * 1000;
+          receivedAt = Date.now();
+          expire();
           setUnavailable(false);
         }
       } catch {
         if (pending === controller) {
-          setLights(empty);
+          snapshot = empty;
+          expire();
           setUnavailable(true);
         }
       } finally {
         clearTimeout(timeout);
-        pending = undefined;
+        if (pending === controller) {
+          pending = undefined;
+          refreshTimer = window.setTimeout(refresh, Math.max(250, pollMs - (performance.now() - started)));
+        }
       }
     }
     function resume() {
-      if (!document.hidden) void refresh();
+      if (!document.hidden) {
+        expire();
+        void refresh();
+      }
     }
     void refresh();
-    const timer = window.setInterval(refresh, POLL_MS);
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('pageshow', resume);
     return () => {
-      clearInterval(timer);
+      clearTimeout(refreshTimer);
+      clearTimeout(expiryTimer);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('pageshow', resume);
       pending?.abort();
@@ -60,7 +88,7 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
     <Presence.Provider value={lights}>
       {unavailable && (
         <p role="status" className="text-center text-xs text-amber-700">
-          Live activity unavailable: presence refresh failed. Retrying in 5 seconds.
+          Live activity is unavailable. Retrying automatically.
         </p>
       )}
       {children}
@@ -85,7 +113,7 @@ export function PresenceLight({ state, task = false }: { state?: Light; task?: b
 }
 
 const connectionLabels: Record<Connection, string> = {
-  working: 'Working', idle: 'Idle', connected: 'Connected', lost: 'Connection lost', closed: 'Closed',
+  working: 'Working', idle: 'Idle', connected: 'Connected', lost: 'Inactive', closed: 'Closed',
 };
 
 export function SessionConnectionStatus({ connection }: { connection?: Connection }) {
