@@ -1,34 +1,38 @@
-import { describe, expect, it } from 'vitest';
-import {
-  canLaunchWindowsCodexApp,
-  codexAppUrl,
-  codexNativeSessionId,
-  detectBrowserEnvironment,
-} from '../src/lib/session-launch';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { POST as issue } from '../src/app/api/v1/tasks/[id]/launch/route';
+import { POST as redeem } from '../src/app/api/v1/plugin/task-launch/route';
+import { CopyTaskId } from '../src/components/tasks/copy-task-id';
+import { ResourcesPanel } from '../src/components/tasks/detail/resources-panel';
 
-describe('session launch experiment', () => {
-  it('only exposes a valid thread for the matching device and a permitted account', () => {
-    const actor = {kind: 'user' as const, userId: 'owner', displayName: 'Owner', isAdmin: false};
-    const id = '01234567-89ab-cdef-0123-456789abcdef';
-    const row = {external_key: `pc:codex:${id}`, device_id: 'pc', agent_name: 'codex',
-      owner_user_id: 'owner', archived: false, class: 'trusted'};
-    expect(codexNativeSessionId(actor, row)).toBe(id);
-    for (const change of [{device_id:'other'}, {owner_user_id:'other'}, {class:'group'}, {archived:true},
-      {agent_name:'claude'}, {external_key:'pc:codex:invalid'}]) {
-      expect(codexNativeSessionId(actor, {...row,...change})).toBeNull();
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('local-only agent startup', () => {
+  it('retires issuance and redemption without exposing a capability', async () => {
+    for (const post of [issue, redeem]) {
+      const response = await post();
+      expect(response.status).toBe(410);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toEqual({code:'REMOTE_LAUNCH_RETIRED',error:expect.any(String)});
     }
   });
 
-  it('recognizes Windows Firefox and Chrome', () => {
-    expect(detectBrowserEnvironment({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/145.0' })).toEqual({ platform: 'windows', browser: 'firefox' });
-    expect(detectBrowserEnvironment({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36' })).toEqual({ platform: 'windows', browser: 'chrome' });
+  it('offers a task ID with no desktop link or executable payload', () => {
+    vi.stubGlobal('React', React);
+    const render = (id: string) => renderToStaticMarkup(React.createElement(CopyTaskId, {id}));
+    expect(render('tsk_example')).toContain('Copy task ID');
+    expect(render('tsk_example')).not.toContain('href=');
+    expect(render('tsk_example\nrun a command')).toBe('');
   });
 
-  it('only enables the first implementation for inactive Windows Codex sessions', () => {
-    const base = { enabled: true, platform: 'windows' as const, browser: 'chrome' as const, nativeSessionId: 'thread-123', inactive: true };
-    expect(canLaunchWindowsCodexApp(base)).toBe(true);
-    expect(canLaunchWindowsCodexApp({ ...base, inactive: false })).toBe(false);
-    expect(canLaunchWindowsCodexApp({ ...base, platform: 'macos' })).toBe(false);
-    expect(codexAppUrl('thread 123')).toBe('codex://threads/thread%20123');
+  it('shows local resources and legacy executable URIs only as text', () => {
+    vi.stubGlobal('React', React);
+    const html = renderToStaticMarkup(React.createElement(ResourcesPanel, {
+      busy: false, onAdd: async () => false, onRemove: vi.fn(),
+      resources: ['codex://threads/x', 'file:///x', 'javascript:alert(1)', 'https://example.org/'].map(url =>
+        ({ id:url, url, title:'Reference', kind:'doc' as const, source:'human' as const, created_at:'' })),
+    }));
+    expect(html.match(/href="[^"]*"/g)).toEqual(['href="https://example.org/"']);
   });
 });

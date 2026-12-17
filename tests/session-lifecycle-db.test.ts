@@ -236,12 +236,14 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     expect(child.status).toBe(200);
     const id=(await child.json()).task_id;
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${id}`)[0].parent_id).toBe('parent');
-    expect(await raw`SELECT id FROM tasks WHERE completed AND id IN ('parent','sibling','foreign')`).toEqual([{id:'foreign'}]);
+    expect(await raw`SELECT id FROM tasks WHERE completed AND id IN ('parent','sibling','foreign') ORDER BY id`).toEqual([{id:'foreign'},{id:'sibling'}]);
     const grant=(await (await grants.POST(req(identity))).json()).access_token;
     const manifest=await (await context.GET(req(undefined,grant,'GET'))).json();
     expect(manifest.briefs[0].publication.sources[0].message_id).toBe('ref');
+    await raw`UPDATE tasks SET completed=true,completed_at=now() WHERE id IN ('parent',${id})`;
     const nested=await lifecycle.POST(req({native_id:randomUUID(),run_id:randomUUID(),action:'start',title:'Verify inherited delivery',project_key,parent_native_id:identity.native_id}));
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${(await nested.json()).task_id}`)[0].parent_id).toBe(id);
+    expect(await raw`SELECT id FROM tasks WHERE completed AND id IN ('parent',${id},'sibling')`).toEqual([{id:'sibling'}]);
   });
   it('checks session project membership against all linked projects and keeps stale precedence',async()=>{
     const {taskDetail}=await import('../src/lib/task-views');
@@ -268,79 +270,38 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     await raw`DELETE FROM task_projects WHERE task_id='badge_task'`;
     expect(await health()).toEqual({...expected,s_other:'healthy'});
   });
-  it('opens visible legacy Codex imports without granting continuation or guessing native IDs',async()=>{
+  it('shows legacy recordings without exposing native thread identifiers or launch actions',async()=>{
     const {taskDetail}=await import('../src/lib/task-views');
-    const {sessionActions}=await import('../src/lib/task-types');
     const actor={kind:'user' as const,userId:'u1',isAdmin:true,displayName:'One'};
     const thread=randomUUID(),key='win-test:codex:'+thread;
     await raw`INSERT INTO tasks(id,title,completed) VALUES ('tsk_old','Imported',true)`;
     await raw`INSERT INTO sessions(id,title,task_id,external_key,device_id,agent_name)
       VALUES ('ses_old','Imported','tsk_old',${key},'win-test','codex')`;
-    const detail=async()=>(await taskDetail(actor,'tsk_old'))!.sessions[0];
-    const legacy=await detail();
-    expect(legacy).toMatchObject({codex_thread_id:thread,can_copy_resume:false});
-    expect(sessionActions(legacy,'win-test')).toEqual({primary:'open',href:'codex://threads/'+thread});
-    expect(sessionActions(legacy,'other')).toEqual({primary:'view',href:null});
-    expect(sessionActions(legacy,null)).toEqual({primary:'open',href:'codex://threads/'+thread});
     expect(await taskDetail({...actor,isAdmin:false},'tsk_old')).toBeNull();
-    await raw`UPDATE tasks SET owner_user_id='u1' WHERE id='tsk_old'`;
-    await raw`UPDATE sessions SET owner_user_id='u1' WHERE id='ses_old'`;
-    const owned=await detail();
-    expect(owned.can_copy_resume).toBe(true);
-    expect(sessionActions(owned,'win-test').primary).toBe('open');
-    expect(sessionActions(owned,'other')).toEqual({primary:'copy',href:null});
-    expect(sessionActions(owned,null).primary).toBe('copy');
-    await raw`UPDATE sessions SET owner_user_id='u2' WHERE id='ses_old'`;
-    expect(await detail()).toMatchObject({codex_thread_id:null,can_copy_resume:false});
-    await raw`UPDATE sessions SET owner_user_id='u1',class='group' WHERE id='ses_old'`;
-    expect(await detail()).toMatchObject({codex_thread_id:null,can_copy_resume:false});
-    await raw`UPDATE sessions SET class='trusted',archived=true WHERE id='ses_old'`;
-    expect(await detail()).toMatchObject({codex_thread_id:null,can_copy_resume:false});
-    await raw`INSERT INTO sessions(id,title,task_id,external_key,device_id,agent_name) VALUES
-      ('ses_wrong','Other machine','tsk_old',${'other:codex:'+randomUUID()},'win-test','codex'),
-      ('ses_bad','Invalid UUID','tsk_old',${key+'?x'},'win-test','codex')`;
-    const rows=(await taskDetail(actor,'tsk_old'))!.sessions;
-    expect(rows).toHaveLength(3);
-    expect(rows.every(s=>s.codex_thread_id===null)).toBe(true);
+    for (const owned of [false,true]) {
+      if (owned) {
+        await raw`UPDATE tasks SET owner_user_id='u1' WHERE id='tsk_old'`;
+        await raw`UPDATE sessions SET owner_user_id='u1' WHERE id='ses_old'`;
+      }
+      const detail=await taskDetail({...actor,isAdmin:!owned},'tsk_old');
+      expect(detail?.task).not.toHaveProperty('can_launch');
+      expect(detail?.sessions[0]).toMatchObject({session_url:'/dashboard?session=ses_old',hosted_machine:'win-test'});
+      expect(JSON.stringify(detail?.sessions)).not.toContain(thread);
+    }
   });
-  it('binds one fresh local thread to an owned, unassigned board task without rewriting it',async()=>{
-    const issue=await import('../src/app/api/v1/tasks/[id]/launch/route');
-    const preview=await import('../src/app/api/v1/plugin/task-launch/route');
-    const {taskDetail}=await import('../src/lib/task-views');
-    const id='tsk_launch', second='pcpi_'+'f'.repeat(64);
-    const detail=()=>taskDetail({kind:'user',userId:'u1',isAdmin:false,displayName:'One'},id);
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${id},'Launch from board','u1'),('tsk_others','Other board','u2')`;
-    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-      SELECT 'pin_second','u1','second','Second',${hash(second)},desired_config,credential_expires_at FROM plugin_instances WHERE id='pin_life'`;
-    const ticket=(user=browser,task=id)=>issue.POST(req({instance_id:'pin_life'},user),{params:{id:task}});
-    expect((await detail())?.task.can_launch).toBe(true);
-    expect((await ticket({...browser,csrfValue:''})).status).toBe(403);
-    expect((await ticket(other)).status).toBe(403);
-    expect((await ticket(browser,'tsk_others')).status).toBe(403);
-    const expired=await (await ticket()).json();
-    await raw`UPDATE events SET created_at=now()-interval '2 minutes' WHERE id=${'evt_launch_'+hash(expired.ticket)}`;
-    expect((await preview.POST(req(expired))).status).toBe(403);
-    const first=await (await ticket()).json();
-    expect((await preview.POST(req(first,second))).status).toBe(403);
-    expect(await (await preview.POST(req(first))).json()).toMatchObject({task_id:id,title:'Launch from board'});
-    expect((await start(run,{launch_ticket:first.ticket})).status).toBe(409);
-    expect((await start(run,{action:'heartbeat',launch_ticket:first.ticket})).status).toBe(400);
-    const bind=(launch_ticket:string)=>start(randomUUID(),{native_id:randomUUID(),launch_ticket,title:'Generated agent name',summary:'Generated summary'});
-    const before=await raw`SELECT count(*) FROM tasks`;
-    const candidates=[first.ticket,(await (await ticket()).json()).ticket];
-    const results=await Promise.all(candidates.map(bind));
-    expect(results.map(r=>r.status).sort()).toEqual([200,409]);
-    expect((await results.find(r=>r.ok)!.json()).task_id).toBe(id);
-    expect(await raw`SELECT count(*) FROM tasks`).toEqual(before);
-    expect((await detail())?.task).toMatchObject({can_launch:false,session_count:1,title:'Launch from board',description:null});
-    expect((await ticket()).status).toBe(409);
-    await raw`UPDATE sessions SET archived=true WHERE task_id=${id}`;
-    const [used]=await raw`SELECT id FROM events WHERE action='task.launch_bound' AND details_json->>'task_id'=${id}`;
-    const winner=candidates[results.findIndex(r=>r.ok)];
-    expect(used.id).toBe('evt_launch_used_'+hash(winner));
-    expect((await bind(winner)).status).toBe(403);
-    await raw`UPDATE tasks SET completed=true WHERE id=${id}`;
-    expect((await ticket()).status).toBe(409);
+  it('rejects even previously issued tickets before creating or binding a session',async()=>{
+    const ticket='ab'.repeat(32), id='tsk_launch';
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${id},'Legacy board task','u1')`;
+    await raw`INSERT INTO events(id,actor,action,details_json) VALUES
+      (${'evt_launch_'+hash(ticket)},'human:u1','task.launch_requested',${raw.json({task_id:id,instance_id:'pin_life'})})`;
+    const before=await raw`SELECT (SELECT count(*) FROM tasks) AS tasks,count(*) AS sessions FROM sessions`;
+    for (const action of ['start','heartbeat','end']) {
+      const response=await start(randomUUID(),{action,native_id:randomUUID(),launch_ticket:ticket,title:'Remote start'});
+      expect(response.status).toBe(400);
+      expect((await response.json()).code).toBe('INVALID_LIFECYCLE_REQUEST');
+    }
+    expect(await raw`SELECT (SELECT count(*) FROM tasks) AS tasks,count(*) AS sessions FROM sessions`).toEqual(before);
+    expect(await raw`SELECT id FROM events WHERE action='task.launch_bound'`).toHaveLength(0);
   });
   it('retires only the changed home grant across lock reversal and project switches',async()=>{
     const open=async(title:string)=>{

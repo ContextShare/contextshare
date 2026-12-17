@@ -48,7 +48,7 @@ const components = {
   Approvals: '/approvals', Stats: '/stats', Search: '/search', Artifacts: '/artifacts', 'Conditional Rules': '/rules',
 };
 const core = {
-  Sessions: '/dashboard', Projects: '/projects', Connections: '/settings#installed-plugins',
+  Sessions: '/dashboard', Projects: '/projects',
 };
 
 async function navEntry(page, name) {
@@ -171,6 +171,9 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
         await mobilePanel.getByRole('link').count() === Object.keys(core).length);
       if (width === original.width) await shot('menu');
     }
+    check(label + 'Connections is absent from primary navigation',
+      await nav.locator('a[href="/settings#installed-plugins"]').count() === 0 &&
+      await role(nav, 'link', 'Connections').count() === 0);
     for (const [name, href] of Object.entries(core)) {
       const entry = await navEntry(page, name);
       check(label + name + ' core destination', await entry.getAttribute('href') === href);
@@ -315,10 +318,10 @@ async function visibility({ page, admin, check, stage }) {
 async function connection(run) {
   const { page, admin, check, stage, shot } = run;
   const id = admin ? 'ses_ui_admin' : 'ses_ui_owned';
-  const opener = button(page, 'Resume or connect');
+  const opener = button(page, 'Session connection');
   await checkDialog(run, 'Connection', opener, async panel => {
     stage('workspace recording URL');
-    await panel.getByText('Loading parent task…').waitFor({ state: 'hidden' });
+    check('no desktop links or resume prompts', await page.locator('a[href^="codex:"]').count() === 0 && await button(panel, 'Copy resume prompt').count() === 0);
     await panel.getByText('No temporary link yet.', { exact: true }).waitFor();
     check('workspace recording URL belongs to selected session',
       await panel.locator('code').evaluate((el, id) => el.textContent === location.origin + '/r/' + id, id));
@@ -444,7 +447,11 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
 async function credentials(run) {
   const { page, admin, check, stage, shot } = run;
   stage('Connections advanced credentials');
-  await (await navEntry(page, 'Connections')).click();
+  await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
+  await role(page.locator('#account-options'), 'link', 'Settings').click();
+  if (page.viewportSize().width < 768) await button(page, 'Settings menu').click();
+  await role(role(page, 'navigation', 'Settings'), 'link', 'Connections').click();
+  await page.waitForURL('**/settings#installed-plugins');
   const plugins = page.locator('#installed-plugins');
   await plugins.locator('summary').filter({ hasText: 'Advanced' }).click();
   const opener = button(plugins, 'Manage integration credentials');

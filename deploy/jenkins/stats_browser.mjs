@@ -694,7 +694,7 @@ async function preferences(page) {
   await page.goto(host + '/profile');
   await role(page, 'heading', 'Personal sessions').waitFor();
   await page.goto(dashboard + '&stats=1');
-  await button(page, 'Resume or connect').waitFor();
+  await button(page, 'Session connection').waitFor();
   assert.equal(await button(page, 'Session stats').count(), 0);
   await page.goto(host + '/settings#components');
   await settings.getByRole('checkbox', { name: 'Stats', exact: true, checked: false }).waitFor();

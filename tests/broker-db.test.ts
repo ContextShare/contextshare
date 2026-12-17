@@ -256,36 +256,32 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
     const all = await lib.db.execute(lib.sql`SELECT count(*)::int AS n FROM messages WHERE session_id = 'ses_sync'`) as unknown as Array<{ n: number }>;
     expect(all[0].n).toBe(6);
   });
-  it('execution is tied to a live grant, exact agent, identity, and revocable policy', async () => {
+  it('keeps the owner and group in chat even with an execution policy installed', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pcp-execution-'));
     const file = path.join(dir, 'policy.json');
     process.env.PCP_EXECUTION_POLICY_FILE = file;
     fs.writeFileSync(file, JSON.stringify({ owner: { agent: 'astrbot-exec', tools: ['exec'] }, groups: [] }));
     try {
       const execute = (await import('../src/app/api/v1/service/execution/route')).POST;
-      const allowed = await prepare(body(stamp(), 'run a task'));
-      expect(allowed.body.agent).toBe('astrbot-exec');
-      const check = async (key: string, token = tok.openclaw) => execute(req({ authorization: `Bearer ${token}` }, JSON.stringify({ session_key: key, tool_name: 'exec' })));
-      expect((await check(allowed.body.session_key)).status).toBe(200);
-      expect((await check(allowed.body.session_key, tok.other)).status).toBe(403);
-      expect((await check(allowed.body.session_key.replace('astrbot-exec:', 'main:'))).status).toBe(403);
+      const owner = await prepare(body(stamp(), 'run a task'));
+      expect(owner.body.agent).toBe('relay-owner');
       fs.writeFileSync(file, JSON.stringify({ owner: { agent: 'astrbot-exec', tools: ['exec'] }, groups: [
         { platform: 'qq', group_id: '888888', senders: [STRANGER_QQ], agent: 'astrbot-exec-testgroup', tools: ['pcp_execute'] },
       ] }));
       const selected = await prepare(body(stamp({ sender_id: STRANGER_QQ, chat: 'group', group_id: '888888' }), 'execute in isolation'));
-      expect(selected.body.agent).toBe('astrbot-exec-testgroup');
-      const groupExec = await execute(req({ authorization: `Bearer ${tok.openclaw}` }, JSON.stringify({ session_key: selected.body.session_key, tool_name: 'pcp_execute' })));
-      expect(groupExec.status).toBe(200);
-      expect((await check(selected.body.session_key)).status).toBe(403);
+      expect(selected.body.agent).toBe('relay');
       const forbidden = await tool('search', tok.openclaw, { session_key: selected.body.session_key, query: 'BLUE HERON' });
       expect(forbidden.body.results).toEqual([]);
-      const group = await prepare(body(stamp({ chat: 'group', group_id: GROUP }), 'run a task'));
-      expect(group.body.agent).toBe('relay');
-      expect((await check(group.body.session_key)).status).toBe(403);
-      fs.writeFileSync(file, JSON.stringify({ groups: [] }));
-      expect((await check(allowed.body.session_key)).status).toBe(403);
-      await complete(allowed.body.turn_id, 'done');
-      expect((await check(allowed.body.session_key)).status).toBe(403);
+      for (const turn of [owner, selected]) {
+        expect(turn.body.messages[0].content).not.toContain('Execution is enabled');
+        for (const tool_name of ['exec','pcp_execute','sessions_spawn']) {
+          const denied = await execute(req({ authorization: `Bearer ${tok.openclaw}` },
+            JSON.stringify({session_key:turn.body.session_key, tool_name})));
+          expect(denied.status).toBe(403);
+          expect(await denied.json()).toMatchObject({allowed:false,code:'EXECUTION_DENIED'});
+        }
+        await complete(turn.body.turn_id, 'done');
+      }
     } finally { delete process.env.PCP_EXECUTION_POLICY_FILE; fs.rmSync(dir, { recursive: true, force: true }); }
   });
 

@@ -155,12 +155,24 @@ async function concurrentEdits(browser,sql) {
 async function verify(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
+  const launchRequests = [];
+  page.on('request',request => {
+    const url = new URL(request.url());
+    if (url.port === '17643' || url.pathname.endsWith('/launch') || url.pathname.endsWith('/task-launch'))
+      launchRequests.push(url.pathname);
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async value => {window.copiedTask = value;}}});
+  });
   page.on('request',request => {
     if (request.url()===host+'/api/v1/tasks/'+id && request.method()==='PATCH') writes++;
   });
   phase = 'checklist disclosure and Rules eligibility';
   await page.goto(task);
   await full(page,description);
+  assert.equal(await page.locator('a[href^="codex:"]').count(),0);
+  await button(page,'Copy task ID').click();
+  assert.equal(await page.evaluate(() => window.copiedTask),id);
   await counts(page,3,2);
   assert.equal(await rules(page).getAttribute('href'),rulePath);
   await toggle(page);
@@ -202,6 +214,7 @@ async function verify(browser,sql) {
   await full(page,updated);
   await counts(drawer,2,3);
   assert.equal(await rules(drawer).getAttribute('href'),rulePath);
+  assert.deepEqual(launchRequests,[]);
   await button(drawer,'Close task detail').click();
   await drawer.waitFor({state:'hidden'});
 

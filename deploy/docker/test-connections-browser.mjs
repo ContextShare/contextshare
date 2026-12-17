@@ -162,10 +162,9 @@ async function main() {
     step = 'destination helper login by device code';
     const destination = await login(page, 'destination', true);
     step = 'owner resume without a separate grant';
-    const output = join(root, 'resumed.md');
-    await exec(process.execPath, [cli, 'resume', '--config', destination.file, '--session', sid,
-      '--output', output], { env, timeout: 30000 });
-    assert.match(await readFile(output, 'utf8'), /Browser migration fixture/);
+    const { stdout } = await exec(process.execPath,
+      [cli, 'resume', '--config', destination.file, '--session', sid], { env, timeout: 30000 });
+    assert.match(stdout, /Browser migration fixture/);
 
     step = 'temporary destination activity reports';
     const panel = page.locator('#installed-plugins');

@@ -116,11 +116,11 @@ try {
   await link(page,'Approvals').click();
   await role(panel(page),'link','Choose notification events').click();
   await role(panel(page),'heading','Notifications').waitFor();
-  await role(role(page,'navigation','Primary'),'link','Connections').click();
+  await link(page,'Connections').click();
+  await page.waitForURL('**/settings#installed-plugins');
   await role(panel(page),'heading','Connections').waitFor();
   assert.equal(await page.locator('#installed-plugins').count(),1);
-  await link(page,'Session launch').click();
-  await role(panel(page),'heading','Experimental session launch').waitFor();
+  assert.equal(await link(page,'Session launch').count(),0);
   await link(page,'Integration credentials').click();
   await btn(panel(page),'Manage scoped tokens').click();
   const dialog = role(page,'dialog','Token manager');
@@ -177,7 +177,7 @@ try {
   const recovery = await pageFor(1152,false,true);
   await recovery.goto(host+'/settings#notifications');
   await role(panel(recovery),'heading','Admin token').waitFor();
-  for (const item of ['Notifications','Connections','Session launch','Integration credentials']) {
+  for (const item of ['Notifications','Connections','Integration credentials']) {
     assert.equal(await link(recovery,item).count(),0);
   }
   await link(recovery,'Artifacts').click();
