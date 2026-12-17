@@ -58,6 +58,9 @@ export async function instanceHook(payload) {
   const { request, deadline } = hookNetwork(payload);
   let config;
   try { config = await load(); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+  // Share the hook's deadline with both prompt lock acquisitions and the
+  // optional reread. Never extend it when a background upload finishes.
+  config.hookDeadline = deadline;
   // SessionStart can precede creation of the rollout file.
   const transcriptPath = payload.transcript_path ? await track(config, payload).catch(() => undefined) : undefined;
   await trackActivity(config, payload, transcriptPath);

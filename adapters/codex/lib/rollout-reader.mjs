@@ -63,36 +63,73 @@ function sameFile(before, after) {
     before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
 }
 
+// Only a local observation of growth is retryable. A server error with the
+// same code, a replaced file or an incomplete read must not enter this path.
+export class RolloutGrew extends Error {
+  #prefix;
+  constructor({ file, identity, bytes, fingerprint }) {
+    super('SOURCE_CHANGED');
+    this.#prefix = { file, identity, bytes, fingerprint };
+  }
+  get prefix() { return this.#prefix; }
+}
+
+const identityOf = info => [info.dev, info.ino].join('/');
+
 // Read a fixed extent so a busy writer cannot indefinitely extend this poll.
 // Keep incomplete records out of sync and retry from the next complete file.
-export async function scan(file, visit, expectedBytes) {
+export async function scan(file, visit, expectedBytes, { prefix, verify } = {}) {
   const input = await open(file, 'r');
   try {
     const before = await input.stat();
     if (!before.isFile()) throw Error('TRANSCRIPT_OUTSIDE_CODEX');
+    const identity = identityOf(before);
+    const prior = prefix || verify;
+    if (prior && (prior.file !== file || prior.identity !== identity)) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
+    if (verify && before.size > verify.bytes) throw new RolloutGrew(verify);
+    if (prefix && before.size <= prefix.bytes) throw Error('TRANSCRIPT_PREFIX_MISMATCH');
     if (expectedBytes !== undefined && before.size !== expectedBytes) return;
     const hash = createHash('sha256'), rows = visit && decoder(visit);
     let offset = 0;
     while (offset < before.size) {
-      const chunk = Buffer.allocUnsafe(Math.min(before.size - offset, 256 * 1024));
+      // Validate the exact old bytes in the same pass that parses the retry.
+      const end = prefix && offset < prefix.bytes ? prefix.bytes : before.size;
+      const chunk = Buffer.allocUnsafe(Math.min(end - offset, 256 * 1024));
       const { bytesRead } = await input.read(chunk, 0, chunk.length, offset);
       if (!bytesRead) throw Error('SOURCE_CHANGED');
       const data = chunk.subarray(0, bytesRead);
       hash.update(data);
+      if (prefix && offset + bytesRead === prefix.bytes && hash.copy().digest('hex') !== prefix.fingerprint) {
+        throw Error('TRANSCRIPT_PREFIX_MISMATCH');
+      }
       rows?.write(data);
       offset += bytesRead;
     }
-    rows?.finish();
-    if (!sameFile(before, await input.stat()) || !sameFile(before, await stat(file))) throw Error('SOURCE_CHANGED');
-    return { fingerprint: hash.digest('hex'), bytes: offset };
+    // A partial final line may already have been completed by the writer.
+    // Suppress its syntax error only when we can observe concurrent growth.
+    let incomplete;
+    try { rows?.finish(); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      incomplete = error;
+    }
+    const proof = { fingerprint: hash.digest('hex'), bytes: offset, identity };
+    const handle = await input.stat(), path = await stat(file);
+    if (!sameFile(before, handle) || !sameFile(before, path)) {
+      if (identityOf(handle) === identity && identityOf(path) === identity && path.size > before.size &&
+          (!verify || proof.fingerprint === verify.fingerprint)) throw new RolloutGrew({ ...proof, file });
+      throw Error('SOURCE_CHANGED');
+    }
+    if (incomplete) throw incomplete;
+    return proof;
   } finally {
     await input.close();
   }
 }
 
-export async function matchesSource(cfg, hook, proof) {
+export async function matchesSource(cfg, hook, proof, verify) {
   if (!proof?.fingerprint) return false;
   const file = await source(cfg, hook);
-  const current = await scan(file, undefined, proof.bytes);
+  const current = await scan(file, undefined, proof.bytes, { verify });
   return current?.fingerprint === proof.fingerprint;
 }

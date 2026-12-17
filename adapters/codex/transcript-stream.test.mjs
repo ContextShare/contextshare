@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { atomic, observations } from './lib/instance.mjs';
 import { metadata } from './lib/lifecycle.mjs';
+import { RolloutGrew, scan } from './lib/rollout-reader.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
-import { parseRollout, receiptMatches, syncTranscript, track } from './lib/transcript.mjs';
+import { parseRollout, readRollout, receiptMatches, syncTranscript, track } from './lib/transcript.mjs';
 
 const MiB = 1024 * 1024;
 const id = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
@@ -258,6 +260,33 @@ test('a changed source during verification is queued again without confirming or
   assert.equal(calls.at(-1).body.expected_ids, undefined);
   assert.equal((await observations(cfg)).sync_pending, 1);
   await assert.rejects(read(receipt), { code: 'ENOENT' });
+});
+
+test('growth during a scan can only retry the original bytes in the same file',async t=>{
+  const {cfg,hook,file,calls,receipt}=await fixture(t);
+  const full=lines([meta,message('user','Café 𠀀'),message('assistant','Final bytes')]);
+  const partial=full.slice(0,-4);
+  await writeFile(file,partial);
+  let changed;
+  // The header arrives before the incomplete last line. Append after the
+  // fixed extent is captured without relying on filesystem or timer speed.
+  await assert.rejects(scan(await realpath(file),(_,i)=>{
+    if(i===0)appendFileSync(file,full.slice(-4));
+  }),error=>{
+    changed=error;
+    return error instanceof RolloutGrew;
+  });
+  assert.equal(changed.prefix.fingerprint,digest(partial));
+  assert.equal(changed.prefix.bytes,Buffer.byteLength(partial));
+  assert.ok(!JSON.stringify(changed).includes(file));
+  const next=await readRollout(cfg,hook,{prefix:changed.prefix});
+  assert.equal(next.fingerprint,digest(full));
+  assert.equal(next.messages.length,2);
+  await assert.rejects(readRollout(cfg,hook,{prefix:{...changed.prefix,identity:'different'}}),/TRANSCRIPT_IDENTITY_MISMATCH/);
+  await writeFile(file,full.replace('Café','café'));
+  await assert.rejects(readRollout(cfg,hook,{prefix:changed.prefix}),/TRANSCRIPT_PREFIX_MISMATCH/);
+  assert.equal(calls.length,0);
+  await assert.rejects(read(receipt),{code:'ENOENT'});
 });
 
 test('a growing active rollout retries just the proved prefix and still verifies all rows', async t => {

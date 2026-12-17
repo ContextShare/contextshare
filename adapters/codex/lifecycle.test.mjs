@@ -8,6 +8,7 @@ import { refreshContext,hookContext,readBoundContext } from './lib/context.mjs';
 import { failedHook } from './hooks/instance-hook.mjs';
 import { parseTranscript } from './lib/transcript.mjs';
 import { diagnose } from './lib/doctor.mjs';
+import { atomic, json, locked, observations } from './lib/instance.mjs';
 const id='01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
 async function fixture(){
   const root=await mkdtemp(join(tmpdir(),'pcp-life-'));
@@ -50,6 +51,164 @@ test('a failed prompt sync drops the grant under the lifecycle lock until a veri
   await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context',request),/CONTEXT_TEMPORARY/);
   assert.equal((await refreshContext(cfg,id,request)).revision,'rev');
   assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id),'utf8')).contextLoss,undefined);
+});
+
+async function activeRollout() {
+  const f=await fixture();
+  const {cfg,hook,request,calls}=f;
+  await f.transcript();
+  hook.task_title='Retry active upload';
+  f.first=await runLifecycle(cfg,hook,request);
+  await refreshContext(cfg,id,request);
+  hook.hook_event_name='UserPromptSubmit';
+  f.local=()=>json(lifecycleFile(cfg,id));
+  f.receipt=()=>json(join(cfg.stateDir,'receipts',id+'.json'));
+  f.append=content=>appendFile(hook.transcript_path,JSON.stringify({
+    type:'response_item',payload:{type:'message',role:'assistant',content},
+  })+'\n');
+  f.duringProof=change=>async(url,opts)=>{
+    const reply=await request(url,opts);
+    if(calls.at(-1).body.expected_ids)await change();
+    return reply;
+  };
+  await f.append('Ready for verification');
+  calls.length=0;
+  return f;
+}
+
+test('an active poll keeps an append pending without reporting a failed sync or dropping the grant',async()=>{
+  const f=await activeRollout();
+  const {cfg,calls,request}=f, before=await f.receipt(), grant=(await f.local()).context;
+  const poll=send=>runLifecycle(cfg,{session_id:id},send,{poll:true});
+  assert.equal(await poll(f.duringProof(()=>f.append('Late bytes'))),undefined);
+  const pending=await f.local();
+  assert.equal(pending.lastError,'SOURCE_CHANGED');
+  assert.equal(pending.status,'active');
+  assert.deepEqual(pending.context,grant);
+  assert.deepEqual(await f.receipt(),before);
+  assert.equal((await observations(cfg)).sync_pending,1);
+  assert.deepEqual((await json(join(cfg.stateDir,'diagnostics.json'))).map(row=>row.code),
+    ['SYNC_CONFIRMED','SOURCE_CHANGED']);
+  assert.deepEqual(calls.at(-1).body.messages,[]);
+  assert.equal(calls.at(-1).body.expected_ids,undefined);
+  assert.equal((await poll(request)).runId,f.first.runId);
+  assert.equal((await f.receipt()).turns,3);
+  assert.equal((await f.local()).lastError,undefined);
+  assert.equal((await observations(cfg)).sync_pending,0);
+});
+
+test('one prompt retry checks the complete snapshot and compaction under the original start',async()=>{
+  const f=await activeRollout();
+  const {cfg,hook,calls,request}=f;
+  let attempts=0;
+  const stamp='2026-12-08T13:15:00Z';
+  const state=await runLifecycle(cfg,hook,f.duringProof(async()=>{
+    if(++attempts!==1)return;
+    await appendFile(hook.transcript_path,JSON.stringify({type:'compacted',timestamp:stamp,payload:{message:'private-summary'}})+'\n');
+    await f.append('Late message');
+  }));
+  assert.equal(state.runId,f.first.runId);
+  assert.equal(state.compaction,'3:'+Date.parse(stamp));
+  assert.equal((await f.local()).compaction,state.compaction);
+  assert.equal(calls.filter(c=>c.body.action==='start').length,1);
+  assert.deepEqual(calls.flatMap(c=>c.body.expected_ids?[c.body.expected_ids.length]:[]),[2,3]);
+  assert.ok(calls.every(c=>c.body.run_id===state.runId));
+  assert.ok(!JSON.stringify(calls).includes('private-summary'));
+  assert.equal((await f.receipt()).turns,3);
+  assert.equal((await refreshContext(cfg,id,request,{session:state})).revision,'rev');
+  assert.equal((await f.local()).context.compaction,state.compaction);
+});
+
+test('a cached proof is rechecked after start and cannot follow a different destination',async()=>{
+  const f=await activeRollout();
+  const {cfg,hook,calls,request}=f;
+  await runLifecycle(cfg,hook,request);
+  calls.length=0;
+  const race=async(url,opts)=>{
+    const reply=await request(url,opts);
+    if(calls.at(-1).body.action==='start')await f.append('After the cached proof');
+    return reply;
+  };
+  const state=await runLifecycle(cfg,hook,race);
+  assert.equal(state.remoteId,f.first.remoteId);
+  assert.equal(calls.filter(c=>c.body.action==='start').length,1);
+  assert.deepEqual(calls.flatMap(c=>c.body.expected_ids?[c.body.expected_ids.length]:[]),[3]);
+  assert.equal((await f.receipt()).turns,3);
+  calls.length=0;
+  await assert.rejects(runLifecycle(cfg,hook,async(url,opts)=>{
+    const result=await (await request(url,opts)).json();
+    return Response.json({...result,session_id:'ses_changed'});
+  }),/REMOTE_TRANSCRIPT_MISMATCH/);
+  assert.equal(calls.length,1);
+  assert.equal((await f.local()).remoteId,f.first.remoteId);
+  assert.equal((await f.local()).context,null);
+});
+
+test('repeated appends and an expired budget withhold context until a later successful prompt refresh',async()=>{
+  for(const expired of [false,true]){
+    const f=await activeRollout();
+    const {cfg,hook,calls,request}=f, before=await f.receipt();
+    const clock=new AbortController();
+    cfg.hookDeadline=clock.signal;
+    const race=f.duringProof(async()=>{
+      await f.append('Another append');
+      if(expired)clock.abort();
+    });
+    await assert.rejects(runLifecycle(cfg,hook,race),/SOURCE_CHANGED/);
+    assert.equal(calls.filter(c=>c.body.action==='start').length,1);
+    assert.equal(calls.filter(c=>c.body.expected_ids).length,expired?1:2);
+    assert.deepEqual(await f.receipt(),before);
+    assert.equal((await f.local()).context,null);
+    assert.equal((await f.local()).contextLoss.reason,'temporary');
+    delete cfg.hookDeadline;
+    await runLifecycle(cfg,{session_id:id},request,{poll:true});
+    await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context',request),/CONTEXT_TEMPORARY/);
+    await refreshContext(cfg,id,request);
+    assert.equal((await f.local()).contextLoss,undefined);
+  }
+});
+
+test('a busy sync lock, a changed prefix and a server error cannot authorize an append retry',async()=>{
+  for(const mode of ['busy','rewrite','server']){
+    const f=await activeRollout();
+    const {cfg,hook,calls,request}=f, before=await f.receipt();
+    if(mode==='busy'){
+      await locked(join(cfg.stateDir,id+'.lock'),()=>assert.rejects(runLifecycle(cfg,hook,request),/FINAL_SYNC_NOT_CONFIRMED/));
+      assert.equal(calls.length,1);
+    } else if(mode==='rewrite'){
+      const race=f.duringProof(async()=>{
+        const text=await readFile(hook.transcript_path,'utf8');
+        await writeFile(hook.transcript_path,text.replace('Fix task names','Rewritten request with longer content'));
+      });
+      await assert.rejects(runLifecycle(cfg,hook,race),/TRANSCRIPT_PREFIX_MISMATCH/);
+      assert.equal(calls.filter(c=>c.body.expected_ids).length,1);
+    } else {
+      let syncs=0;
+      const denied=(url,opts)=>{
+        if(!url.endsWith('/sync'))return request(url,opts);
+        syncs++;
+        return Response.json({code:'SOURCE_CHANGED'},{status:409});
+      };
+      await assert.rejects(runLifecycle(cfg,hook,denied),/HTTP_409/);
+      assert.equal(syncs,1);
+    }
+    assert.deepEqual(await f.receipt(),before);
+    assert.equal((await f.local()).context,null);
+    assert.equal((await f.local()).lastError,'SYNC_FAILED');
+  }
+});
+
+test('an append cannot carry a prompt retry into a replacement run',async()=>{
+  const f=await activeRollout();
+  const {cfg,hook,calls}=f;
+  const replacement={...await f.local(),runId:'01a26797-4086-7f02-919f-aa29fb245141',context:null};
+  const race=f.duringProof(async()=>{
+    await f.append('New writer');
+    await atomic(lifecycleFile(cfg,id),JSON.stringify(replacement));
+  });
+  await assert.rejects(runLifecycle(cfg,hook,race),/LIFECYCLE_BINDING_CHANGED/);
+  assert.deepEqual(await f.local(),replacement);
+  assert.equal(calls.filter(c=>c.body.expected_ids).length,1);
 });
 
 test('failed startup and prompt hooks retain writer and resume guidance without leaking error details', () => {

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { atomic, call, json, locked, diagnostic } from './instance.mjs';
+import { atomic, call, json, locked, diagnostic, load } from './instance.mjs';
 import { failureReason, loseContext } from './context-state.mjs';
+import { RolloutGrew } from './rollout-reader.mjs';
 import { readRollout, receiptMatches, syncTranscript, track, visibleText } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
@@ -57,21 +58,31 @@ export async function busyRevision(cfg, id, runId) {
   return revision ?? undefined;
 }
 
-// A watcher may be finishing a heartbeat just as a user submits a prompt.
-// Wait at most half a second for the existing lock. Never replay an operation
-// that acquired it, including one that intentionally returned undefined.
+// A watcher can be finishing a large upload when a prompt arrives. Give a
+// timed hook up to five seconds at each lock, inside its one network deadline.
+// Untimed callers keep the short wait. Never replay an acquired operation.
+const briefWait = [0, 50, 150, 300];
+const promptWait = [...briefWait, ...Array(18).fill(250)];
 export async function withLifecycleLock(cfg, id, wait, operation) {
   const lock = join(cfg.stateDir, 'lifecycle', id + '.lock');
+  const signal = wait && cfg.hookDeadline instanceof AbortSignal ? cfg.hookDeadline : undefined;
   let runId;
-  for (const ms of wait ? [0, 50, 150, 300] : [0]) {
-    if (ms) await delay(ms);
-    const result = await locked(lock, async () => ({ value: await operation() }));
+  for (const ms of !wait ? [0] : signal ? promptWait : briefWait) {
+    if (ms) {
+      try { await delay(ms, undefined, { signal }); }
+      catch (error) { if (signal?.aborted) break; throw error; }
+    }
+    const result = signal?.aborted ? undefined : await locked(lock, async () => {
+      if (signal?.aborted) return;
+      return { value: await operation() };
+    });
     if (result) return result.value;
     if (wait && !ms) {
       const state = await json(lifecycleFile(cfg, id), null);
       if (state?.status === 'active' && state.baseUrl === cfg.baseUrl && state.instanceId === cfg.instanceId &&
           validId(state.runId)) runId = state.runId;
     }
+    if (signal?.aborted) break;
   }
   if (runId) await atomic(busyFile(cfg, id, runId), JSON.stringify(randomUUID()));
 }
@@ -163,6 +174,31 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     if(!checkChanges)await atomic(file,JSON.stringify(state));
     if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
     if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
+    // One shared retry for the initial scan or the post-upload proof. Never
+    // repeat lifecycle start, redemption of a ticket or a final release.
+    let retried=false, superseded=false;
+    async function retryGrowth(error) {
+      if(!(error instanceof RolloutGrew) || retried || !starting || poll || recover || launchTicket ||
+          !['starting','active'].includes(state.status) || cfg.hookDeadline?.aborted)throw error;
+      retried=true;
+      // An enrollment change can race the local lifecycle lock. Do not write
+      // over a replacement run or upload its messages with old credentials.
+      let next;
+      superseded=true;
+      try { next=await readRollout(cfg,current,{lease:state,prefix:error.prefix}); }
+      finally {
+        superseded=JSON.stringify(await json(file,null))!==JSON.stringify(state);
+      }
+      if(superseded)throw Error('LIFECYCLE_BINDING_CHANGED');
+      if(cfg.configFile){
+        const latest=await load(cfg.configFile), settings=await json(join(cfg.stateDir,'settings.json'),null);
+        if(latest.baseUrl!==cfg.baseUrl || latest.stateDir!==cfg.stateDir || latest.codexHome!==cfg.codexHome ||
+            latest.token!==cfg.token || settings?.config?.sync_enabled!==true || settings.instance_id!==cfg.instanceId ||
+            settings.device_id!==cfg.deviceId)throw Error('LIFECYCLE_BINDING_CHANGED');
+      }
+      cfg.hookDeadline?.throwIfAborted();
+      return next;
+    }
     try {
       // Leave idle leases to expire; a changed rollout must reacquire the same run.
       if(checkChanges && await receiptMatches(cfg,current,state.remoteId,{lease:state,request}))return;
@@ -171,7 +207,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
         state.status='closed';state.context=null;delete state.lastError;await atomic(file,JSON.stringify(state));return state;
       }
       if(state.status==='closing' && !current.transcript_path)throw Error('FINAL_SYNC_NOT_CONFIRMED');
-      const snapshot=current.transcript_path ? await readRollout(cfg,current,{lease:state}) : undefined;
+      let snapshot=current.transcript_path ? await readRollout(cfg,current,{lease:state}).catch(retryGrowth) : undefined;
       // Poll and Stop may be first to see a compaction. Only a successful
       // prompt delivery acknowledges it in the context receipt.
       if(snapshot?.compaction)state.compaction=snapshot.compaction;
@@ -191,7 +227,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       }
       const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
-      if((state.status==='closing' && state.remoteId && result.session_id!==state.remoteId) ||
+      if((state.remoteId && result.session_id!==state.remoteId) ||
           (state.reopenId && result.session_id!==state.reopenId))throw Error('REMOTE_TRANSCRIPT_MISMATCH');
       delete state.reopenId;
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
@@ -199,7 +235,19 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       await atomic(file,JSON.stringify(state));
       if(launchTicket)await track(cfg,current);
       if(current.transcript_path) {
-        const receipt=await syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot);
+        const sync=()=>syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot,{lifecycle:true});
+        let receipt;
+        try { receipt=await sync(); }
+        catch(error) {
+          if(state.status==='closing' && error instanceof RolloutGrew)throw Error('FINAL_SYNC_NOT_CONFIRMED');
+          snapshot=undefined; // Allow the previous message array to be collected during the rescan.
+          snapshot=await retryGrowth(error);
+          const next=await metadata(cfg,current,snapshot);
+          if(next.parent!==parent || next.marker?.source!==marker?.source || next.marker?.parent!==marker?.parent ||
+              next.marker?.revision!==marker?.revision)throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
+          if(snapshot.compaction)state.compaction=snapshot.compaction;
+          receipt=await sync();
+        }
         if(!receipt || (state.status==='closing' && (receipt.run_id!==state.runId || receipt.session_id!==state.remoteId)))throw Error('FINAL_SYNC_NOT_CONFIRMED');
       }
       if(state.status==='closing') {
@@ -211,6 +259,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       await atomic(file,JSON.stringify(state));
       return state;
     }catch(error){
+      if(superseded)throw error;
       if(error.code==='TASK_TITLE_REQUIRED')return {...state,needsTitle:true};
       // A prompt that failed before manifest loading still invalidates the
       // prior snapshot. Background polling alone cannot dismiss this guard.
@@ -220,11 +269,14 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       // A fenced run never starts a new run in the background. A deliberate
       // SessionStart/UserPromptSubmit is required after conflict resolution.
       if(['SESSION_RUN_ENDED','SESSION_LOCKED'].includes(error.code))state.status='blocked';
-      state.lastError=['SESSION_RUN_ENDED','SESSION_LOCKED','SESSION_OUTSIDE_CONNECTION_SCOPE',
+      const grew=error instanceof RolloutGrew && state.status==='active';
+      state.lastError=grew?'SOURCE_CHANGED':['SESSION_RUN_ENDED','SESSION_LOCKED','SESSION_OUTSIDE_CONNECTION_SCOPE',
         'SESSION_READ_ONLY','INSTANCE_CREDENTIAL_REJECTED','SYNC_DISABLED','REMOTE_TRANSCRIPT_MISMATCH',
         'MESSAGE_ID_CONTENT_CONFLICT'].includes(error.code)?error.code:'SYNC_FAILED';
       await atomic(file,JSON.stringify(state));
-      await diagnostic(cfg,'SYNC_FAILED',id);throw error;
+      await diagnostic(cfg,grew?'SOURCE_CHANGED':'SYNC_FAILED',id);
+      if(grew && poll)return;
+      throw error;
     }
   });
 }

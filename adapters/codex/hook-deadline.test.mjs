@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { failedHook, hookNetwork } from './hooks/instance-hook.mjs';
 import { hookContext, refreshContext } from './lib/context.mjs';
 import { json } from './lib/instance.mjs';
-import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
+import { busyRevision, lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 
 const timeout = () => new DOMException('private timeout details', 'TimeoutError');
 
@@ -68,6 +68,44 @@ async function fixture(t) {
   return { cfg, id, hook, request, state, receipt: () => json(join(cfg.stateDir, 'receipts', id + '.json')),
     local: () => json(lifecycleFile(cfg, id)) };
 }
+
+test('a timed prompt can acquire a watcher lock held beyond the short wait without replaying start', async t => {
+  const f = await fixture(t);
+  const lock = join(f.cfg.stateDir, 'lifecycle', f.id + '.lock');
+  await writeFile(lock, String(process.pid), { flag: 'wx' });
+  const calls = [];
+  const { request, deadline } = hookNetwork(f.hook, (url, options) => {
+    calls.push(new URL(url).pathname);
+    return f.request(url, options);
+  });
+  f.cfg.hookDeadline = deadline;
+  const release = new Promise((resolve, reject) => setTimeout(() => rm(lock).then(resolve, reject), 800));
+  const [state] = await Promise.all([runLifecycle(f.cfg, f.hook, request), release]);
+  assert.equal(state.runId, f.state.runId);
+  assert.equal(calls.filter(p => p.endsWith('/lifecycle')).length, 1);
+  assert.equal(await busyRevision(f.cfg, f.id, f.state.runId), undefined);
+  assert.equal((await refreshContext(f.cfg, f.id, request, {session:state})).revision, 'rev');
+});
+
+test('a deadline while waiting for a watcher blocks stale access and leaves its lock alone', async t => {
+  const f = await fixture(t);
+  const lock = join(f.cfg.stateDir, 'lifecycle', f.id + '.lock');
+  const before = await f.local();
+  await writeFile(lock, String(process.pid), { flag: 'wx' });
+  const clock = new AbortController();
+  f.cfg.hookDeadline = clock.signal;
+  const pending = runLifecycle(f.cfg, f.hook, () => assert.fail('no network after deadline'));
+  const timer = setTimeout(() => clock.abort(timeout()), 75);
+  try { assert.equal(await pending, undefined); } finally { clearTimeout(timer); }
+  assert.ok(await busyRevision(f.cfg, f.id, f.state.runId));
+  assert.deepEqual(await f.local(), before);
+  assert.equal(await json(lock), process.pid);
+  await rm(lock);
+  const stale = await refreshContext(f.cfg, f.id, () => assert.fail('no late refresh'));
+  assert.equal(stale.reason, 'busy');
+  delete f.cfg.hookDeadline;
+  assert.equal((await refreshContext(f.cfg, f.id, f.request)).revision, 'rev');
+});
 
 function checkGuard(output) {
   assert.match(output.systemMessage, /retry/);
