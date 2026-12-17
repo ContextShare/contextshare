@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, readlink, rm, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyConfig } from './lib/config.mjs';
 import { parseTranscript, syncTranscript, track } from './lib/transcript.mjs';
-import { diagnostic, observations, VERSION } from './lib/instance.mjs';
+import { diagnostic, locked, observations, VERSION } from './lib/instance.mjs';
 import { cycle } from './lib/poll.mjs';
 const id = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
 const config = {schema_version:1,model:'fixture-model',reasoning_effort:'high',sync_enabled:true,poll_seconds:30};
@@ -18,6 +18,19 @@ async function fixture() {
   await writeFile(hook.transcript_path,transcript());
   return {cfg,hook};
 }
+test('a vanished lock returns contention while operation ENOENT still propagates',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'pcp-lock-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'session.lock'), missing=join(dir,'missing');
+  // A dangling link deterministically yields EEXIST on exclusive creation
+  // followed by ENOENT on inspection, without racing a timer.
+  await symlink(missing,file);
+  assert.equal(await locked(file,()=>assert.fail('contended operation ran')),undefined);
+  assert.equal(await readlink(file),missing);
+  await unlink(file);
+  await assert.rejects(locked(file,()=>readFile(missing)),{code:'ENOENT',path:missing});
+  assert.equal(await locked(file,()=>42),42);
+});
 test('an installed candidate newer than the published version never suggests a downgrade',async()=>{
   for (const [version,update_available] of [['0.4.11',false],[VERSION,false],['9.9.9',true]]) {
     const {cfg}=await fixture();

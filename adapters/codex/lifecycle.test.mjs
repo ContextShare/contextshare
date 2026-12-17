@@ -7,6 +7,7 @@ import { runLifecycle,lifecycleFile,withLifecycleLock } from './lib/lifecycle.mj
 import { refreshContext,hookContext,readBoundContext } from './lib/context.mjs';
 import { failedHook } from './hooks/instance-hook.mjs';
 import { parseTranscript } from './lib/transcript.mjs';
+import { configureStats } from './lib/stats-sync.mjs';
 import { diagnose } from './lib/doctor.mjs';
 import { atomic, json, locked, observations } from './lib/instance.mjs';
 const id='01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
@@ -264,6 +265,59 @@ test('a credential rotation during a retried proof prevents publication and leav
   assert.deepEqual(await f.local(),expected);
   assert.deepEqual(await f.receipt(),before);
   assert.deepEqual(await json(cfg.configFile),rotated);
+});
+
+test('a replacement during the retry heartbeat stops the next batch and proof',async()=>{
+  const f=await activeRollout();
+  const {cfg,hook,calls,request}=f, before=await f.receipt();
+  const replacement={...await f.local(),runId:'01a26797-4086-7f02-919f-aa29fb245141',context:null};
+  let proofs=0;
+  const race=async(url,opts)=>{
+    const reply=await request(url,opts);
+    const {body}=calls.at(-1);
+    if(body.expected_ids && ++proofs===1)await f.append('Keep this local after replacement');
+    if(body.action==='heartbeat' && proofs===1)await atomic(lifecycleFile(cfg,id),JSON.stringify(replacement));
+    return reply;
+  };
+  await assert.rejects(runLifecycle(cfg,hook,race),/LIFECYCLE_BINDING_CHANGED/);
+  assert.equal(calls.at(-1).body.action,'heartbeat');
+  assert.equal(proofs,1);
+  assert.ok(!JSON.stringify(calls).includes('Keep this local after replacement'));
+  assert.deepEqual(await f.local(),replacement);
+  assert.deepEqual(await f.receipt(),before);
+});
+
+test('a late Stats downgrade cannot overwrite a replacement receipt during a retry',async()=>{
+  for(const code of ['STATS_UNVERIFIED','STATS_DISABLED','INVALID_SESSION_STATS']){
+    const f=await activeRollout();
+    const {cfg,hook,calls,request}=f;
+    await atomic(join(cfg.stateDir,'settings.json'),JSON.stringify({
+      config:{sync_enabled:true},instance_id:cfg.instanceId,device_id:cfg.deviceId,
+      session_id:null,client_type:'plugin',purpose:'upload',revision:1,
+    }));
+    await configureStats(cfg,'on');
+    const replacement={...await f.local(),runId:'01a26797-4086-7f02-919f-aa29fb245141',context:null};
+    const receipt={...await f.receipt(),run_id:replacement.runId};
+    let proofs=0;
+    const race=async(url,opts)=>{
+      const reply=await request(url,opts);
+      if(calls.at(-1).body.expected_ids){
+        if(++proofs===1)await f.append('Retry with Stats');
+        return Response.json({...await reply.json(),stats_version:1,stats_timing_version:1});
+      }
+      if(url.endsWith('/session-stats')){
+        await atomic(lifecycleFile(cfg,id),JSON.stringify(replacement));
+        await atomic(join(cfg.stateDir,'receipts',id+'.json'),JSON.stringify(receipt));
+        return Response.json({code},{status:code==='INVALID_SESSION_STATS'?400:409});
+      }
+      return reply;
+    };
+    await assert.rejects(runLifecycle(cfg,hook,race),/LIFECYCLE_BINDING_CHANGED/);
+    assert.equal(proofs,2);
+    assert.ok(calls.at(-1).url.endsWith('/session-stats'));
+    assert.deepEqual(await f.local(),replacement);
+    assert.deepEqual(await f.receipt(),receipt);
+  }
 });
 
 test('failed startup and prompt hooks retain writer and resume guidance without leaking error details', () => {

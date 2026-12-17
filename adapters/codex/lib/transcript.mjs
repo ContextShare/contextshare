@@ -217,13 +217,24 @@ async function verifySnapshot(cfg, base, lease, snapshot, request, scope, timeou
     ...(scope && checked.stats_version === 1 && checked.stats_timing_version === 1 && { stats_timing_version: 1 }) };
 }
 
-async function reportStats(cfg, id, lease, receipt, collect, request, deadline) {
+// Optional Stats replies may arrive after the writer or its local proof has
+// changed. Never persist a capability downgrade over a replacement receipt.
+async function checkReceipt(cfg, id, receipt, checkBinding) {
+  await checkBinding?.();
+  if (JSON.stringify(await json(receiptPath(cfg, id), null)) !== JSON.stringify(receipt)) {
+    throw Error('STATS_RECEIPT_CHANGED');
+  }
+}
+
+async function reportStats(cfg, id, lease, receipt, collect, request, deadline, checkBinding) {
+  const current = () => checkReceipt(cfg, id, receipt, checkBinding);
   try {
-    await uploadSessionStats(cfg, id, lease, receipt, collect, request, deadline);
+    await uploadSessionStats(cfg, id, lease, receipt, collect, request, deadline, current);
   } catch (error) {
     // A server rollback can invalidate a cached timing capability. Reuse the
     // verified base report on the next retry, without resending any messages.
     if (receipt.stats_timing_version === 1 && error?.code === 'INVALID_SESSION_STATS') {
+      try { await current(); } catch { return; }
       delete receipt.stats_timing_version;
       await atomic(receiptPath(cfg, id), JSON.stringify(receipt)).catch(() => {});
       return;
@@ -231,6 +242,7 @@ async function reportStats(cfg, id, lease, receipt, collect, request, deadline) 
     // A preference can change after verification. Forget just the capability.
     // A missing run receipt needs another proof on the next active hook.
     if (!['STATS_DISABLED', 'STATS_UNVERIFIED'].includes(error?.code)) return;
+    try { await current(); } catch { return; }
     delete receipt.stats_version;
     delete receipt.stats_timing_version;
     if (error.code === 'STATS_UNVERIFIED') delete receipt.stats_revision;
@@ -245,7 +257,7 @@ async function collectStats(cfg, hook, proof) {
   if (data.fingerprint === proof.fingerprint) return data;
 }
 
-async function retryStats(cfg, hook, lease, receipt, request) {
+async function retryStats(cfg, hook, lease, receipt, request, checkBinding) {
   const id = hook.session_id;
   const deadline = Date.now() + statsBudgetMs;
   const scope = await statsScope(cfg, id, lease);
@@ -259,11 +271,12 @@ async function retryStats(cfg, hook, lease, receipt, request) {
     const base = { native_id: id, run_id: lease.runId, fingerprint: receipt.fingerprint };
     const next = await verifySnapshot(cfg, base, lease, rollout, request, scope, timeout);
     if (!await matchesSource(cfg, hook, next)) return receipt;
+    await checkReceipt(cfg, id, receipt, checkBinding);
     await atomic(receiptPath(cfg, id), JSON.stringify(next));
     receipt = next;
   }
   await reportStats(cfg, id, lease, receipt,
-    () => rollout ?? collectStats(cfg, hook, receipt), request, deadline);
+    () => rollout ?? collectStats(cfg, hook, receipt), request, deadline, checkBinding);
   return receipt;
 }
 
@@ -312,13 +325,23 @@ async function transfer(cfg, base, lease, snapshot, request, scope, from) {
 export async function syncTranscript(cfg, hook, request = fetch, lease, prepared, { lifecycle = false, checkBinding } = {}) {
   const id = hook.session_id;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '')) throw Error('INVALID_SESSION_ID');
+  // A heartbeat, proof or previous batch can outlive the writer. Validate
+  // the retry immediately before each request, including optional Stats.
+  if (checkBinding) {
+    const send = request;
+    request = async (...args) => {
+      await checkBinding();
+      hookSignal(cfg)?.throwIfAborted();
+      return send(...args);
+    };
+  }
   return locked(join(cfg.stateDir, `${id}.lock`), async () => {
     try {
       const receiptFile = receiptPath(cfg, id);
       const old = await json(receiptFile, null);
       const reusable = recentProof(cfg, lease, old);
       if (!prepared && reusable && (!lease || old.run_id === lease.runId) && await matchesSource(cfg, hook, old)) {
-        return retryStats(cfg, hook, lease, old, request).catch(() => old);
+        return retryStats(cfg, hook, lease, old, request, checkBinding).catch(() => old);
       }
       const snapshot = prepared ?? await readRollout(cfg, hook, { lease });
       if (snapshot.id !== id || snapshot.file !== await source(cfg, hook)) throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
@@ -326,7 +349,7 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
       const recent = reusable && old.fingerprint === fingerprint;
       if (recent && (!lease || old.run_id === lease.runId)) {
         if (prepared && !await matchesSource(cfg, hook, old, snapshot)) throw Error('SOURCE_CHANGED');
-        return retryStats(cfg, hook, lease, old, request).catch(() => old);
+        return retryStats(cfg, hook, lease, old, request, checkBinding).catch(() => old);
       }
       if (!messages.length && !lease) return;
       const scope = await statsScope(cfg, id, lease).catch(() => undefined);
@@ -344,7 +367,6 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
         result = await transfer(cfg, base, lease, snapshot, request, scope, prefix);
       } catch (error) {
         if (!prefix || error.code !== 'REMOTE_TRANSCRIPT_MISMATCH') throw error;
-        await checkBinding?.();
         result = await transfer(cfg, base, lease, snapshot, request, scope, 0);
       }
       const { receipt, statsLease } = result;
@@ -375,7 +397,7 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
       if (scope) {
         await reportStats(cfg, id, statsLease, receipt,
           () => snapshot.statsRevision === scope.revision ? snapshot : collectStats(cfg, hook, receipt),
-          request, Date.now() + statsBudgetMs);
+          request, Date.now() + statsBudgetMs, checkBinding);
       }
       return receipt;
     } catch (e) {

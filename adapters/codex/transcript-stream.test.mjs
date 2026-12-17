@@ -308,6 +308,27 @@ test('a deadline after remote verification preserves the last receipt until the 
   assert.equal(await receiptMatches(cfg, hook, lease.remoteId), true);
 });
 
+test('Stats preserves a newer receipt even when the local run is unchanged', async t => {
+  const { cfg, hook, file, receipt, lease, request, calls } = await fixture(t);
+  await configureStats(cfg, 'on');
+  await writeFile(file, lines([meta, message('user', 'First')]));
+  let newer;
+  const race = async (url, options) => {
+    const reply = await request(url, options);
+    if (url.endsWith('/session-stats')) {
+      const current = await read(receipt);
+      newer = { ...current, verified_at: current.verified_at + 1 };
+      await atomic(receipt, JSON.stringify(newer));
+      return Response.json({ code: 'STATS_UNVERIFIED' }, { status: 409 });
+    }
+    return reply;
+  };
+  const result = await syncTranscript(cfg, hook, race, lease);
+  assert.equal(calls.at(-1).route, 'session-stats');
+  assert.equal(result.turns, 1);
+  assert.deepEqual(await read(receipt), newer);
+});
+
 test('growth during a scan can only retry the original bytes in the same file',async t=>{
   const {cfg,hook,file,calls,receipt}=await fixture(t);
   const full=lines([meta,message('user','Café 𠀀'),message('assistant','Final bytes')]);

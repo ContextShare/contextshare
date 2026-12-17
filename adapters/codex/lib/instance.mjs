@@ -57,7 +57,12 @@ export async function locked(file, operation) {
     const pid = Number(await readFile(file, 'utf8').catch(() => ''));
     // Empty lock may be a writer between create and write. Never steal it immediately.
     if (!pid) {
-      if (Date.now() - (await stat(file)).mtimeMs < 60000) return;
+      // The owner can release between EEXIST and inspection. Let the caller's
+      // normal contention retry acquire the next lock.
+      let info;
+      try { info = await stat(file); }
+      catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      if (Date.now() - info.mtimeMs < 60000) return;
     } else {
       try { process.kill(pid, 0); return; } catch (error) { if (error.code !== 'ESRCH') return; }
     }

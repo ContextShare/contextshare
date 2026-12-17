@@ -177,6 +177,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     let retried=false, superseded=false, persisted;
     async function checkBinding() {
       if(!retried)return;
+      if(superseded)throw Error('LIFECYCLE_BINDING_CHANGED');
       superseded=true;
       if(cfg.configFile){
         const latest=await load(cfg.configFile), settings=await json(join(cfg.stateDir,'settings.json'),null);

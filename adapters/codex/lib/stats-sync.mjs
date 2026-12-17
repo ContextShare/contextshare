@@ -64,7 +64,7 @@ export const statsBudgetMs = 12_000;
 
 // The transcript was independently verified. A stats retry must never replay a
 // transcript batch, extend a writer lease, or change the transcript's status.
-export async function uploadSessionStats(cfg, id, lease, receipt, collect, request, deadline = Date.now() + statsBudgetMs) {
+export async function uploadSessionStats(cfg, id, lease, receipt, collect, request, deadline = Date.now() + statsBudgetMs, checkReceipt) {
   if (!lease || receipt.run_id !== lease.runId || receipt.stats_version !== 1 || !receipt.turns || receipt.session_id !== lease.remoteId ||
       receipt.baseUrl !== cfg.baseUrl || receipt.instance_id !== cfg.instanceId) return;
   const scope = await statsScope(cfg, id, lease);
@@ -108,6 +108,7 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
     }
   } finally {
     const saved = hashes.filter(hash => accepted.has(hash));
+    await checkReceipt?.();
     await atomic(file, JSON.stringify({ fingerprint: receipt.fingerprint, complete: saved.length === hashes.length,
       ...(timing && {stats_timing_version: 1}), accepted: saved }));
   }
