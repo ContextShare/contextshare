@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, json, locked, diagnostic, load } from './instance.mjs';
 import { failureReason, loseContext } from './context-state.mjs';
-import { RolloutGrew } from './rollout-reader.mjs';
+import { hookSignal, RolloutGrew } from './rollout-reader.mjs';
 import { readRollout, receiptMatches, syncTranscript, track, visibleText } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
@@ -65,7 +65,7 @@ const briefWait = [0, 50, 150, 300];
 const promptWait = [...briefWait, ...Array(18).fill(250)];
 export async function withLifecycleLock(cfg, id, wait, operation) {
   const lock = join(cfg.stateDir, 'lifecycle', id + '.lock');
-  const signal = wait && cfg.hookDeadline instanceof AbortSignal ? cfg.hookDeadline : undefined;
+  const signal = wait ? hookSignal(cfg) : undefined;
   let runId;
   for (const ms of !wait ? [0] : signal ? promptWait : briefWait) {
     if (ms) {
@@ -171,32 +171,41 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     // A failed or interrupted browser handoff must never retry as a normal
     // create. Older companion watchers already skip blocked runs.
     if(launchTicket)state.status='blocked';
-    if(!checkChanges)await atomic(file,JSON.stringify(state));
-    if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
-    if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
-    // One shared retry for the initial scan or the post-upload proof. Never
-    // repeat lifecycle start, redemption of a ticket or a final release.
-    let retried=false, superseded=false;
-    async function retryGrowth(error) {
-      if(!(error instanceof RolloutGrew) || retried || !starting || poll || recover || launchTicket ||
-          !['starting','active'].includes(state.status) || cfg.hookDeadline?.aborted)throw error;
-      retried=true;
-      // An enrollment change can race the local lifecycle lock. Do not write
-      // over a replacement run or upload its messages with old credentials.
-      let next;
+    // A retry can outlive this enrollment or writer. Compare with the last
+    // state we actually wrote, since the new scan may discover compaction or
+    // update the in-memory lease before the next write.
+    let retried=false, superseded=false, persisted;
+    async function checkBinding() {
+      if(!retried)return;
       superseded=true;
-      try { next=await readRollout(cfg,current,{lease:state,prefix:error.prefix}); }
-      finally {
-        superseded=JSON.stringify(await json(file,null))!==JSON.stringify(state);
-      }
-      if(superseded)throw Error('LIFECYCLE_BINDING_CHANGED');
       if(cfg.configFile){
         const latest=await load(cfg.configFile), settings=await json(join(cfg.stateDir,'settings.json'),null);
         if(latest.baseUrl!==cfg.baseUrl || latest.stateDir!==cfg.stateDir || latest.codexHome!==cfg.codexHome ||
             latest.token!==cfg.token || settings?.config?.sync_enabled!==true || settings.instance_id!==cfg.instanceId ||
             settings.device_id!==cfg.deviceId)throw Error('LIFECYCLE_BINDING_CHANGED');
       }
-      cfg.hookDeadline?.throwIfAborted();
+      if(JSON.stringify(await json(file,null))!==persisted)throw Error('LIFECYCLE_BINDING_CHANGED');
+      superseded=false;
+    }
+    async function save() {
+      if(retried)await checkBinding();
+      const next=JSON.stringify(state);
+      await atomic(file,next);
+      persisted=next;
+    }
+    if(!checkChanges)await save();
+    if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
+    if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
+    // One shared retry for the initial scan or the post-upload proof. Never
+    // repeat lifecycle start, redemption of a ticket or a final release.
+    async function retryGrowth(error) {
+      if(!(error instanceof RolloutGrew) || retried || !starting || poll || recover || launchTicket ||
+          !['starting','active'].includes(state.status) || hookSignal(cfg)?.aborted)throw error;
+      retried=true;
+      await checkBinding();
+      const next=await readRollout(cfg,current,{lease:state,prefix:error.prefix});
+      await checkBinding();
+      hookSignal(cfg)?.throwIfAborted();
       return next;
     }
     try {
@@ -204,7 +213,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       if(checkChanges && await receiptMatches(cfg,current,state.remoteId,{lease:state,request}))return;
       if(state.status==='releasing') {
         await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'end'},request);
-        state.status='closed';state.context=null;delete state.lastError;await atomic(file,JSON.stringify(state));return state;
+        state.status='closed';state.context=null;delete state.lastError;await save();return state;
       }
       if(state.status==='closing' && !current.transcript_path)throw Error('FINAL_SYNC_NOT_CONFIRMED');
       let snapshot=current.transcript_path ? await readRollout(cfg,current,{lease:state}).catch(retryGrowth) : undefined;
@@ -218,7 +227,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
           ((state.remoteId || state.reopenId) && state.resume?.source!==submitted.source)))throw Error('FRESH_SESSION_REQUIRED');
       if(marker && !state.remoteId && !state.reopenId && !state.resume){
         state.resume=marker;
-        await atomic(file,JSON.stringify(state));
+        await save();
       }
       // Do not publish an empty thread to older servers that accept placeholders.
       if (!meta.title && !state.remoteId && !state.resume) {
@@ -226,6 +235,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
         if (receipt?.instance_id!==cfg.instanceId || receipt?.baseUrl!==cfg.baseUrl) return {...state,needsTitle:true};
       }
       const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
+      if(retried)await checkBinding();
       const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
       if((state.remoteId && result.session_id!==state.remoteId) ||
           (state.reopenId && result.session_id!==state.reopenId)) {
@@ -236,10 +246,10 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       delete state.reopenId;
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
-      await atomic(file,JSON.stringify(state));
+      await save();
       if(launchTicket)await track(cfg,current);
       if(current.transcript_path) {
-        const sync=()=>syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot,{lifecycle:true});
+        const sync=()=>syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot,{lifecycle:true,checkBinding:retried?checkBinding:undefined});
         let receipt;
         try { receipt=await sync(); }
         catch(error) {
@@ -250,20 +260,22 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
           if(next.parent!==parent || next.marker?.source!==marker?.source || next.marker?.parent!==marker?.parent ||
               next.marker?.revision!==marker?.revision)throw Error('TRANSCRIPT_IDENTITY_MISMATCH');
           if(snapshot.compaction)state.compaction=snapshot.compaction;
+          await checkBinding();
           receipt=await sync();
         }
         if(!receipt || (state.status==='closing' && (receipt.run_id!==state.runId || receipt.session_id!==state.remoteId)))throw Error('FINAL_SYNC_NOT_CONFIRMED');
       }
       if(state.status==='closing') {
-        state.status='releasing';state.context=null;await atomic(file,JSON.stringify(state));
+        state.status='releasing';state.context=null;await save();
         await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'end'},request);
         state.status='closed';state.context=null;
       }
       delete state.lastError;
-      await atomic(file,JSON.stringify(state));
+      await save();
       return state;
     }catch(error){
       if(superseded)throw error;
+      if(retried)await checkBinding();
       if(error.code==='TASK_TITLE_REQUIRED')return {...state,needsTitle:true};
       // A prompt that failed before manifest loading still invalidates the
       // prior snapshot. Background polling alone cannot dismiss this guard.
@@ -277,7 +289,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       state.lastError=grew?'SOURCE_CHANGED':['SESSION_RUN_ENDED','SESSION_LOCKED','SESSION_OUTSIDE_CONNECTION_SCOPE',
         'SESSION_READ_ONLY','INSTANCE_CREDENTIAL_REJECTED','SYNC_DISABLED','REMOTE_TRANSCRIPT_MISMATCH',
         'MESSAGE_ID_CONTENT_CONFLICT'].includes(error.code)?error.code:'SYNC_FAILED';
-      await atomic(file,JSON.stringify(state));
+      await save();
       await diagnostic(cfg,grew?'SOURCE_CHANGED':'SYNC_FAILED',id);
       if(grew && poll)return;
       throw error;

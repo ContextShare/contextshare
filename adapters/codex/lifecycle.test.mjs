@@ -154,7 +154,8 @@ test('repeated appends and an expired budget withhold context until a later succ
       await f.append('Another append');
       if(expired)clock.abort();
     });
-    await assert.rejects(runLifecycle(cfg,hook,race),/SOURCE_CHANGED/);
+    await assert.rejects(runLifecycle(cfg,hook,race),expired?{name:'AbortError'}:/SOURCE_CHANGED/);
+    if(expired)assert.ok(calls.at(-1).body.expected_ids);
     assert.equal(calls.filter(c=>c.body.action==='start').length,1);
     assert.equal(calls.filter(c=>c.body.expected_ids).length,expired?1:2);
     assert.deepEqual(await f.receipt(),before);
@@ -209,6 +210,60 @@ test('an append cannot carry a prompt retry into a replacement run',async()=>{
   await assert.rejects(runLifecycle(cfg,hook,race),/LIFECYCLE_BINDING_CHANGED/);
   assert.deepEqual(await f.local(),replacement);
   assert.equal(calls.filter(c=>c.body.expected_ids).length,1);
+});
+
+test('replacement during a retried proof preserves the new writer, grant and receipt on success or failure',async()=>{
+  for(const failed of [false,true]){
+    const f=await activeRollout();
+    const {cfg,hook,calls,request}=f;
+    const replacement={...await f.local(),runId:'01a26797-4086-7f02-919f-aa29fb245141',
+      context:{access_token:'replacement-only'},lastError:'NEW_WRITER'};
+    const receipt={...await f.receipt(),run_id:replacement.runId};
+    let proofs=0;
+    const race=async(url,opts)=>{
+      const reply=await request(url,opts);
+      if(!calls.at(-1).body.expected_ids)return reply;
+      if(++proofs===1){
+        await appendFile(hook.transcript_path,JSON.stringify({type:'compacted',timestamp:'2026-12-08T13:15:00Z'})+'\n');
+        await f.append('Retry this append');
+      }else{
+        await atomic(lifecycleFile(cfg,id),JSON.stringify(replacement));
+        await atomic(join(cfg.stateDir,'receipts',id+'.json'),JSON.stringify(receipt));
+        if(failed)return Response.json({code:'SESSION_LOCKED'},{status:409});
+      }
+      return reply;
+    };
+    await assert.rejects(runLifecycle(cfg,hook,race),/LIFECYCLE_BINDING_CHANGED/);
+    assert.equal(proofs,2);
+    assert.equal(calls.filter(c=>c.body.action==='start').length,1);
+    assert.ok(calls.at(-1).body.expected_ids);
+    assert.deepEqual(await f.local(),replacement);
+    assert.deepEqual(await f.receipt(),receipt);
+    assert.ok(!JSON.stringify(calls).includes('replacement-only'));
+  }
+});
+
+test('a credential rotation during a retried proof prevents publication and leaves enrollment intact',async()=>{
+  const f=await activeRollout();
+  const {cfg,hook,calls}=f, before=await f.receipt();
+  cfg.configFile=join(cfg.stateDir,'instance.json');
+  await atomic(cfg.configFile,JSON.stringify(cfg));
+  await atomic(join(cfg.stateDir,'settings.json'),JSON.stringify({
+    config:{sync_enabled:true},instance_id:cfg.instanceId,device_id:cfg.deviceId,
+  }));
+  const rotated={...cfg,token:'pcpi_'+'c'.repeat(64)};
+  let expected, proofs=0;
+  const race=f.duringProof(async()=>{
+    if(++proofs===1)return f.append('One more change');
+    expected=await f.local();
+    await atomic(cfg.configFile,JSON.stringify(rotated));
+  });
+  await assert.rejects(runLifecycle(cfg,hook,race),/LIFECYCLE_BINDING_CHANGED/);
+  assert.equal(proofs,2);
+  assert.ok(calls.at(-1).body.expected_ids);
+  assert.deepEqual(await f.local(),expected);
+  assert.deepEqual(await f.receipt(),before);
+  assert.deepEqual(await json(cfg.configFile),rotated);
 });
 
 test('failed startup and prompt hooks retain writer and resume guidance without leaking error details', () => {

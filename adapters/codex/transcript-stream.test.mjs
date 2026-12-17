@@ -262,6 +262,52 @@ test('a changed source during verification is queued again without confirming or
   await assert.rejects(read(receipt), { code: 'ENOENT' });
 });
 
+test('a hook deadline stops initial, prefix and replay scans at the current record', async t => {
+  const { cfg, hook, file, calls } = await fixture(t);
+  await writeFile(file, lines([meta]));
+  const path = await realpath(file);
+  const prefix = { ...await scan(path), file: path };
+  await appendFile(file, '\n' + lines([message('user', 'Next'), message('assistant', 'Last')]));
+  const verify = { ...await scan(path), file: path };
+  for (const options of [{}, { prefix }, { verify }]) {
+    const clock = new AbortController();
+    const reason = new DOMException('Hook deadline', 'TimeoutError');
+    const seen = [];
+    await assert.rejects(scan(path, (_, index) => {
+      seen.push(index);
+      clock.abort(reason);
+    }, options.verify?.bytes, { ...options, signal: clock.signal }), error => error === reason);
+    assert.deepEqual(seen, [0]);
+    await assert.rejects(readRollout({ ...cfg, hookDeadline: clock.signal }, hook, { prefix }), error => error === reason);
+  }
+  assert.equal((await readRollout(cfg, hook, { prefix })).fingerprint, verify.fingerprint);
+  assert.equal(calls.length, 0);
+});
+
+test('a deadline after remote verification preserves the last receipt until the watcher completes', async t => {
+  const { cfg, hook, file, receipt, calls, lease, request, sync } = await fixture(t);
+  await configureStats(cfg, 'on');
+  await writeFile(file, lines([meta, message('user', 'First')]));
+  const before = await sync();
+  await appendFile(file, '\n' + lines([message('assistant', 'Next')]));
+  const clock = new AbortController();
+  cfg.hookDeadline = clock.signal;
+  const reason = new DOMException('Hook deadline', 'TimeoutError');
+  calls.length = 0;
+  const expire = async (url, options) => {
+    const reply = await request(url, options);
+    if (calls.at(-1).body.expected_ids) clock.abort(reason);
+    return reply;
+  };
+  await assert.rejects(syncTranscript(cfg, hook, expire, lease, undefined, { lifecycle: true }), error => error === reason);
+  assert.deepEqual(calls.map(c => c.route), ['lifecycle', 'sync', 'sync']);
+  assert.deepEqual(await read(receipt), before);
+  await assert.rejects(receiptMatches(cfg, hook, lease.remoteId), error => error === reason);
+  delete cfg.hookDeadline;
+  assert.equal((await sync()).turns, 2);
+  assert.equal(await receiptMatches(cfg, hook, lease.remoteId), true);
+});
+
 test('growth during a scan can only retry the original bytes in the same file',async t=>{
   const {cfg,hook,file,calls,receipt}=await fixture(t);
   const full=lines([meta,message('user','Café 𠀀'),message('assistant','Final bytes')]);

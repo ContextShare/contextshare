@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { matchesSource, RolloutGrew, scan, source, visitText } from './rollout-reader.mjs';
+import { hookSignal, matchesSource, RolloutGrew, scan, source, visitText } from './rollout-reader.mjs';
 export { source };
 import { createHash } from 'node:crypto';
 import { redactSecrets } from './redact.mjs';
@@ -162,17 +162,20 @@ export function parseRollout(text, id, { stats = false } = {}) {
 }
 
 export async function readRollout(cfg, hook, { stats = false, lease, prefix } = {}) {
+  const signal = hookSignal(cfg);
+  signal?.throwIfAborted();
   const file = await source(cfg, hook);
   const id = hook.session_id;
   const scope = lease && await statsScope(cfg, id, lease).catch(() => undefined);
   stats ||= !!scope;
   let reader = parser(id, stats);
-  const proof = await scan(file, reader.add, undefined, { prefix });
+  const proof = await scan(file, reader.add, undefined, { prefix, signal });
   if (reader.replay) {
     reader = parser(id, stats, reader.replay);
-    const replay = await scan(file, reader.add, proof.bytes, { verify: { ...proof, file } });
+    const replay = await scan(file, reader.add, proof.bytes, { verify: { ...proof, file }, signal });
     if (replay?.fingerprint !== proof.fingerprint) throw Error('SOURCE_CHANGED');
   }
+  signal?.throwIfAborted();
   return { ...proof, ...reader.finish(), id, file, statsRevision: scope?.revision };
 }
 export function parseTranscript(text, id) {
@@ -306,7 +309,7 @@ async function transfer(cfg, base, lease, snapshot, request, scope, from) {
   return { receipt, statsLease };
 }
 
-export async function syncTranscript(cfg, hook, request = fetch, lease, prepared, { lifecycle = false } = {}) {
+export async function syncTranscript(cfg, hook, request = fetch, lease, prepared, { lifecycle = false, checkBinding } = {}) {
   const id = hook.session_id;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '')) throw Error('INVALID_SESSION_ID');
   return locked(join(cfg.stateDir, `${id}.lock`), async () => {
@@ -341,9 +344,12 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
         result = await transfer(cfg, base, lease, snapshot, request, scope, prefix);
       } catch (error) {
         if (!prefix || error.code !== 'REMOTE_TRANSCRIPT_MISMATCH') throw error;
+        await checkBinding?.();
         result = await transfer(cfg, base, lease, snapshot, request, scope, 0);
       }
       const { receipt, statsLease } = result;
+      await checkBinding?.();
+      hookSignal(cfg)?.throwIfAborted();
       if (lease?.status === 'active' && !lease.force && messages.length >= 20) {
         await atomic(hintFile, JSON.stringify({ projection, instance_id: cfg.instanceId, baseUrl: cfg.baseUrl,
           run_id: lease.runId, session_id: lease.remoteId, verified_at: receipt.verified_at,
@@ -353,6 +359,10 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
       try {
         if (!await matchesSource(cfg, hook, receipt, snapshot)) changed = Error('SOURCE_CHANGED');
       } catch (error) { changed = error; }
+      await checkBinding?.();
+      // After a timeout the hook cannot send an invalidation or vouch for
+      // the server proof. Leave the previous receipt for the watcher.
+      hookSignal(cfg)?.throwIfAborted();
       if (changed) {
         // Undo the server's confirmation before allowing a retry. The caller
         // must distinguish a growing source from a busy local sync lock.
