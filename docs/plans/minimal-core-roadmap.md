@@ -194,3 +194,67 @@ instructions on a fresh session. Preserve PCP revisions and audit history.
 reviewed once, applied to two opted-in projects without hand-editing both,
 and traced back to its decision. Defer automatic rule extraction, semantic
 selection and a separate knowledge service until this simpler model is proven.
+
+## Operational review and proposed order of work
+
+### Keep control on the initiating device
+
+A task ID locates authorized data. Reading it must never register a new
+writer or start a process. Let the operator choose an existing local session
+and confirm any tool operation through its native controls. Keep credentials,
+leases and deduplication receipts in restricted plugin state. Keep transcripts
+and project files out of that state. Never accept a remote command, working
+directory, output path, update URL or new upload scope. Require a local
+decision to enroll or expand sync. A remote pause may only narrow access.
+
+Treat imported text, tool results, shared history and Rules as untrusted
+inputs. Show provenance, scope and changed instructions before activation.
+A recommendation or Approval cannot authorize shell access. Retain one
+writer per session and use separate sessions for parallel agents.
+
+### Make imports predictable before enforcing mandatory bindings
+
+1. Give each imported session an owner namespace and stable adapter and
+   native thread identity. Replaying an import must preserve a manual move.
+   Compare the current task, owner and project in the same transaction
+   before appending or relinking. Reject stale writes with a visible conflict.
+2. Create the session and its initial task together on every path, including
+   Messaging and manager imports. Replace unlink with an atomic move and
+   block deletion with attached sessions until a replacement is selected.
+3. Inventory legacy records without reading message bodies. Keep ownerless,
+   shared, group, locked, archived and active records separate. An import
+   key alone proves neither ownership nor entitlement. Offer a filterable
+   review queue with old and proposed placement, evidence and a skip option.
+   Show ten changes at a time and keep irreversible changes out of bulk review.
+4. Verify a restore, record old bindings, apply reviewed rows with revision
+   checks and allow undo only if the affected rows have not changed again.
+   Validate zero missing bindings before enforcing a non-null foreign key
+   and restrictive deletion. Never claim historical owners by similarity.
+
+### Reduce coordination overhead
+
+On the task page, show active writers, scopes, dependencies, pending decisions
+and the last verified result. Each agent can claim a child objective after
+local initiation. Flag overlapping files and stale revisions. Hand off the
+task ID, keep inherited Rules separate from L1 history and request L2 or L3
+only when needed. A missing project identifier is different from a mismatch.
+Show the effective inherited association and the reason delivery was withheld.
+Offer a preview and an explicit association change. Never silently retarget.
+
+### Schedule checks with limited authority
+
+Use a read-only service to report expired grants, stale leases, orphaned
+bindings, import conflicts, drift, dependency advisories and restore age.
+Deduplicate by finding and revision. Show evidence and proposed server-side
+changes in Approvals. Recheck ownership, expiry and current state before any
+separately authorized repair. Avoid sending raw transcripts. Give the scanner
+no agent credentials, host mounts, Docker socket, workflow dispatch or
+ability to alter Rules. A compromised dashboard must have no execution path
+to clients.
+
+Separate Jenkins build workers from release credentials and the host Docker
+socket. Require protected reviews for pipeline and package changes. Bind
+signed package provenance to repository, revision, digest and builder before
+promotion. Private checksums identify bytes but cannot authenticate a writer
+that can also replace the checksum. Keep the previous release manifest for
+rollback.
