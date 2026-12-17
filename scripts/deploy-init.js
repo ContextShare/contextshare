@@ -496,6 +496,8 @@ function schemaStatements(version) {
     'ALTER TABLE tasks ALTER COLUMN priority DROP NOT NULL',
     'ALTER TABLE tasks ALTER COLUMN priority SET DEFAULT NULL',
     'ALTER TABLE tasks ADD COLUMN IF NOT EXISTS owner_user_id text REFERENCES users(id) ON DELETE SET NULL',
+    'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS external_key text',
+    'CREATE UNIQUE INDEX IF NOT EXISTS sessions_external_key_idx ON sessions(external_key) WHERE external_key IS NOT NULL',
     'ALTER TABLE topics ADD COLUMN IF NOT EXISTS external_key text',
     'CREATE UNIQUE INDEX IF NOT EXISTS topics_external_key_idx ON topics(external_key) WHERE external_key IS NOT NULL',
     'ALTER TABLE topics ADD COLUMN IF NOT EXISTS owner_user_id text REFERENCES users(id) ON DELETE SET NULL',

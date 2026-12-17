@@ -56,24 +56,26 @@ async function messaging() {
   const ingress = await credential('ingress', ['astrbot:']);
   const signingKey = createHmac('sha256', PCP_INSTANCE_SECRET)
     .update('pcp-astrbot-ingress-signing:v1:ingress').digest();
-  const turn = {
-    stamp: {v: 1, platform: 'qq', platform_id: 'ci', chat: 'private', sender_id: '200001',
-      message_id: 'ci-1', ts: Math.floor(Date.now()/1000), nonce: random()},
-    message: {text: 'Standalone chat probe'},
-  };
-  const headers = {authorization, 'x-pcp-ingress-authorization': ingress,
-    'x-pcp-signature': 'v1=' + createHmac('sha256', signingKey).update(JSON.stringify(turn)).digest('hex')};
-  const route = 'service/broker/turns';
-  const prepared = await request(route, 200, turn, headers);
-  assert.equal(prepared.agent, 'relay');
-  assert.equal((await request(route, 401, turn, headers)).code, 'REPLAYED_STAMP');
-  const reply = 'Synthetic reply received';
-  const completed = await request(route + '/complete', 200,
-    {turn_id: prepared.turn_id, status: 'ok', reply}, {authorization});
-  assert.equal(completed.recorded, true);
-  const rows = await sql`SELECT m.role,m.content FROM messages m JOIN turn_grants g
-    ON g.home_session_id=m.session_id WHERE g.id=${prepared.turn_id} AND g.revoked_at IS NOT NULL ORDER BY m.ordinal`;
-  assert.deepEqual([...rows], [{role: 'user', content: turn.message.text}, {role: 'assistant', content: reply}]);
+  for (const sender of ['200001','200002']) {
+    const turn = {
+      stamp: {v: 1, platform: 'qq', platform_id: 'ci', chat: 'private', sender_id: sender,
+        message_id: 'ci-' + sender, ts: Math.floor(Date.now()/1000), nonce: random()},
+      message: {text: 'Standalone chat probe'},
+    };
+    const headers = {authorization, 'x-pcp-ingress-authorization': ingress,
+      'x-pcp-signature': 'v1=' + createHmac('sha256', signingKey).update(JSON.stringify(turn)).digest('hex')};
+    const route = 'service/broker/turns';
+    const prepared = await request(route, 200, turn, headers);
+    assert.equal(prepared.agent, 'relay');
+    assert.equal((await request(route, 401, turn, headers)).code, 'REPLAYED_STAMP');
+    const reply = 'Synthetic reply received';
+    const completed = await request(route + '/complete', 200,
+      {turn_id: prepared.turn_id, status: 'ok', reply}, {authorization});
+    assert.equal(completed.recorded, true);
+    const rows = await sql`SELECT m.role,m.content FROM messages m JOIN turn_grants g
+      ON g.home_session_id=m.session_id WHERE g.id=${prepared.turn_id} AND g.revoked_at IS NOT NULL ORDER BY m.ordinal`;
+    assert.deepEqual([...rows], [{role: 'user', content: turn.message.text}, {role: 'assistant', content: reply}]);
+  }
 }
 
 async function checkDisabled() {
