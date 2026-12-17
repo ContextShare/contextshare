@@ -53,7 +53,8 @@ export async function latestContext(tx: Tx, actor: UiActor, cookieHash: string, 
   }};
 }
 
-export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActor, lock = false) {
+export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActor, lock = false,
+  page?: {limit: number; offset: number}) {
   const visibility = actor ? visibleSessionsFilter(actor) : undefined;
   return tx.execute<Row>(sql`
     SELECT q.*, clock_timestamp() AS now, q.expires_at <= clock_timestamp() AS expired,
@@ -72,6 +73,8 @@ export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActo
     LEFT JOIN session_writer_runs r ON r.session_id=q.session_id AND r.run_id=q.run_id
       AND r.owner_key='plugin:' || q.instance_id
     WHERE q.owner_id=${owner} AND (${predicate}) AND (${visibility ?? sql`true`})
+    ${page ? sql`ORDER BY coalesce((q.decision->>'at')::timestamptz,q.updated_at) DESC, q.id
+      LIMIT ${page.limit} OFFSET ${page.offset}` : sql``}
     ${lock ? sql`FOR UPDATE OF q FOR SHARE OF u` : sql``}`);
 }
 

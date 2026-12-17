@@ -5,32 +5,21 @@ import { useLights, PresenceLight } from '@/components/presence';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Check, Loader2, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, Trash2 } from 'lucide-react';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { progressLabel } from '@/lib/task-types';
-import type { TaskDetail, TaskVersion } from '@/lib/task-types';
+import type { TaskDetail } from '@/lib/task-types';
 import { SessionsTable } from './sessions-table';
 import { CopyTaskId } from '../copy-task-id';
 import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
 import { TaskDescription } from './task-description';
+import { TaskComponents } from './task-components';
 import { TaskHistoryAccess } from '@/components/approvals/task-history-access';
 import { fromDateInputValue, toDateInputValue } from './format';
-
-function versionValue(value: unknown): string {
-  if (value === null || value === undefined) return 'empty';
-  if (typeof value === 'boolean') return value ? 'yes' : 'no';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
-}
-
-function versionFieldLabel(field: string): string {
-  return field.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
 
 /**
  * The full Asana-style task detail (editable properties, sessions, resources).
@@ -214,20 +203,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
     }
   }
 
-  async function revertVersion(version: TaskVersion) {
-    if (!window.confirm(`Revert the task to the state before this change from ${new Date(version.created_at).toLocaleString()}? This creates a new history entry.`)) return;
-    setBusy(true);
-    await mutate(
-      `/api/v1/tasks/${encodeURIComponent(id)}/versions/${encodeURIComponent(version.id)}/revert`,
-      'POST',
-      { confirm: true },
-      'Unable to revert task version',
-      'task detail view / revert version',
-      'Task reverted. The revert was added to version history.',
-    );
-    setBusy(false);
-  }
-
   async function deleteTask() {
     if (!detail) return;
     if (!window.confirm(`Delete task "${detail.task.title}"? This cannot be undone.`)) return;
@@ -358,6 +333,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
             <div className="mt-3">
               <LinkSessionPanel onLink={linkSession} busy={busy} />
             </div>
+            {task.id === id && <TaskComponents key={'components-'+task.id} taskId={task.id} />}
             {task.id === id && <TaskHistoryAccess key={task.id} taskId={task.id} />}
           </section>
 
@@ -365,44 +341,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
             <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Resources ({detail.resources.length})</h2>
             <ResourcesPanel resources={detail.resources} onAdd={addResource} onRemove={removeResource} busy={busy} />
           </section>
-
-          {detail.versions && <section>
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Version history</h2>
-              <span className="text-xs text-slate-500 dark:text-slate-400">{detail.versions.length} changes</span>
-            </div>
-            <div className="divide-y divide-slate-200 rounded-md border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-              {detail.versions.length === 0 && <p className="px-3 py-4 text-sm text-slate-500">No task changes recorded yet.</p>}
-              {detail.versions.map((version) => (
-                <article key={version.id} className="space-y-2 px-3 py-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium text-slate-800 dark:text-slate-100">{version.action.replace('task.', '').replaceAll('_', ' ')}</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">{new Date(version.created_at).toLocaleString()} · {version.actor}</p>
-                    </div>
-                    {version.before_snapshot && version.action !== 'task.created' && (
-                      <button
-                        type="button"
-                        onClick={() => revertVersion(version)}
-                        disabled={busy}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
-                        <RotateCcw size={12} /> Revert change
-                      </button>
-                    )}
-                  </div>
-                  {Object.keys(version.changed_fields).length > 0 && (
-                    <div className="space-y-1 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">
-                      {Object.entries(version.changed_fields).map(([field, change]) => (
-                        <p key={field}><span className="font-medium">{versionFieldLabel(field)}</span> · {versionValue(change.before)} → {versionValue(change.after)}</p>
-                      ))}
-                    </div>
-                  )}
-                  {version.reverted_version_id && <p className="text-xs text-amber-700 dark:text-amber-300">Reverted version {version.reverted_version_id}</p>}
-                </article>
-              ))}
-            </div>
-          </section>}
 
           <footer className="flex justify-end border-t border-slate-200 pt-4 dark:border-slate-800">
             <button

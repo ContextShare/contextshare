@@ -225,7 +225,7 @@ function asString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail | null> {
+export async function taskDetail(actor: UiActor, id: string, includeVersions = false): Promise<TaskDetail | null> {
   const [row] = await db.select().from(tasks).where(and(eq(tasks.id, id),visibleTasksFilter(actor))).limit(1);
   if (!row) return null;
 
@@ -309,7 +309,7 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
   }
 
   // Access through one linked session does not grant access to historical snapshots.
-  const versionRows = !actor.isAdmin && row.ownerUserId !== actor.userId ? [] : await db.select().from(taskVersions)
+  const versionRows = !includeVersions || (!actor.isAdmin && row.ownerUserId !== actor.userId) ? [] : await db.select().from(taskVersions)
     .where(and(eq(taskVersions.taskId, id), actor.isAdmin ? undefined : sql`(
       ${taskVersions.changedFieldsJson}->'session_id' IS NULL OR
       ${taskVersions.changedFieldsJson} #>> '{session_id,after}' IN (
@@ -339,7 +339,7 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     created_at: r.createdAt.toISOString(),
   }));
 
-  return { task, categories, projects: projectResult.list, sessions: sessionsOut, resources, versions };
+  return { task, categories, projects: projectResult.list, sessions: sessionsOut, resources, ...(includeVersions ? {versions} : {}) };
 }
 
 async function projectNameFor(projectId: string): Promise<string | null> {

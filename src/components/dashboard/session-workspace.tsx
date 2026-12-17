@@ -16,6 +16,7 @@ import { SessionTranscript } from './session-transcript';
 import { ContextUsageWindow } from '../stats/context-usage';
 import { useSessionReview } from './use-session-review';
 import { ImportExportPanel } from './import-export-panel';
+import { TaskDescriptionHistory } from '@/components/tasks/detail/task-description-history';
 import { EventLog, Session, Topic } from './types';
 import { SessionOutcomeReview } from '@/components/session-health/review';
 
@@ -108,6 +109,9 @@ export function SessionWorkspace({
   useEffect(() => { if (disabled && statsOpen) onStatsChange(false); }, [disabled, statsOpen, onStatsChange]);
   const historyRequest = useRef<AbortController | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [historyPage,setHistoryPage] = useState(1);
+  const [historyMore,setHistoryMore] = useState(false);
+  const [historyError,setHistoryError] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -120,6 +124,7 @@ export function SessionWorkspace({
   useEffect(() => {
     setPasteOpen(false);
     setSettingsOpen(false);
+    setHistoryOpen(false);
     const link = selectedSession ? loadLink(selectedSession.id) : null;
     setAccessLink(link);
     return () => historyRequest.current?.abort();
@@ -168,21 +173,28 @@ export function SessionWorkspace({
 
   const siblings = selectedSession?.task_id ? sessions.filter((s) => s.task_id === selectedSession.task_id) : [];
 
-  async function openHistory(sessionId: string) {
+  async function openHistory(sessionId: string, page = 1) {
     historyRequest.current?.abort();
     const controller = new AbortController();
     historyRequest.current = controller;
     const timer = window.setTimeout(() => controller.abort(), 15000);
+    setHistoryPage(page);
+    setHistoryMore(false);
+    setHistoryError(false);
     setHistorySessionId(sessionId);
     setHistoryEvents(null);
     try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/events`, {
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/events?page=${page}`, {
         headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
       });
       const data = await res.json().catch(() => ({}));
-      if (historyRequest.current === controller) setHistoryEvents(res.ok && Array.isArray(data.events) ? data.events : []);
+      if (!res.ok || !Array.isArray(data.events)) throw Error();
+      if (historyRequest.current === controller) {
+        setHistoryMore(data.hasMore === true);
+        setHistoryEvents(data.events);
+      }
     } catch {
-      if (historyRequest.current === controller) setHistoryEvents([]);
+      if (historyRequest.current === controller) setHistoryError(true);
     } finally {
       window.clearTimeout(timer);
     }
@@ -222,10 +234,10 @@ export function SessionWorkspace({
                 <button
                   className="shrink-0 text-sm text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-300"
                   onClick={() => { void openHistory(selectedSession.id); setHistoryOpen(true); }}
-                  title="Session history"
+                  title="Session history" aria-label="Session history"
                   type="button"
                 >
-                  {relativeTime(selectedSession.last_message_at, now)}
+                  History · {relativeTime(selectedSession.last_message_at, now)}
                 </button>
               </div>
 
@@ -314,11 +326,14 @@ export function SessionWorkspace({
 
       {/* History popup: sibling sessions of this task + per-session operations log. */}
       {historyOpen && selectedSession && (
-        <Modal title="Session history" onClose={() => setHistoryOpen(false)} widthClass="max-w-xl">
+        <Modal title="Session history" onClose={() => {historyRequest.current?.abort(); setHistoryOpen(false);}} widthClass="max-w-2xl">
+          {selectedSession.task_id && <div className="px-5 pt-4">
+            <TaskDescriptionHistory key={selectedSession.task_id} taskId={selectedSession.task_id} />
+          </div>}
           <div className="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions</p>
-              <ul className="space-y-1">
+              <ul className="max-h-64 space-y-1 overflow-auto">
                 {siblings.length === 0 && <li className="text-sm text-slate-500 dark:text-slate-400">No related sessions.</li>}
                 {siblings.map((s) => (
                   <li key={s.id}>
@@ -339,7 +354,8 @@ export function SessionWorkspace({
             <div>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Operations</p>
               <div className="max-h-64 space-y-2 overflow-y-auto">
-                {historyEvents === null ? <p className="text-sm text-slate-500 dark:text-slate-400">Select a session to view its operations.</p>
+                {historyError ? <p role="alert">Operations unavailable. <button type="button" className="underline" onClick={()=>void openHistory(historySessionId!,historyPage)}>Retry</button></p>
+                  : historyEvents === null ? <p role="status">Loading operations…</p>
                   : historyEvents.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No operations recorded.</p>
                     : historyEvents.map((e) => (
                       <div key={e.id} className="rounded-md border border-slate-200 bg-white p-2 text-sm shadow-sm dark:border-slate-800 dark:bg-slate-950">
@@ -348,6 +364,11 @@ export function SessionWorkspace({
                       </div>
                     ))}
               </div>
+              {historySessionId && (historyPage>1 || historyMore) && <nav aria-label="Operation pages" className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+                <button type="button" className="p-2 disabled:opacity-40" disabled={historyPage===1} onClick={()=>void openHistory(historySessionId,historyPage-1)}>Previous</button>
+                <span>Page {historyPage}</span>
+                <button type="button" className="p-2 disabled:opacity-40" disabled={!historyMore} onClick={()=>void openHistory(historySessionId,historyPage+1)}>Next</button>
+              </nav>}
             </div>
           </div>
         </Modal>

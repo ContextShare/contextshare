@@ -1,9 +1,41 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateUi, authErrorResponse } from "@/lib/ui-auth";
 import { logError } from "@/lib/logging";
+import { sql } from "drizzle-orm";
+import { db } from "@/lib/db";
+import type { UiActor } from "@/lib/ui-auth";
 import { taskDetail } from "@/lib/task-views";
 
 export const dynamic = "force-dynamic";
+
+// An existing session can expose the task without granting history access.
+// Check current ownership alongside the changes and project description text only.
+async function descriptions(actor: UiActor, id: string, before: string | null) {
+  const headers = { "Cache-Control": "private, no-store" };
+  if (before !== null && !/^tver_[0-9a-f]{32}$/.test(before))
+    return NextResponse.json({error:"Invalid history cursor."}, {status:400, headers});
+  const size = 5;
+  const rows = await db.execute<{id:string|null; actor:string; created_at:string; previous:string|null; saved:string|null}>(sql`
+    SELECT page.* FROM tasks t
+    LEFT JOIN LATERAL (
+      SELECT v.id, v.actor, v.created_at,
+        v.changed_fields_json #>> '{description,before}' AS previous,
+        v.changed_fields_json #>> '{description,after}' AS saved
+      FROM task_versions v
+      WHERE v.task_id=t.id AND v.changed_fields_json ? 'description'
+        AND (v.changed_fields_json #>> '{description,before}') IS DISTINCT FROM
+            (v.changed_fields_json #>> '{description,after}')
+        ${before ? sql`AND (v.created_at, v.id) < (
+          SELECT a.created_at, a.id FROM task_versions a WHERE a.task_id=t.id AND a.id=${before}
+        )` : sql``}
+      ORDER BY v.created_at DESC, v.id DESC LIMIT ${size+1}
+    ) page ON true
+    WHERE t.id=${id} AND ${actor.isAdmin ? sql`true` : sql`t.owner_user_id=${actor.userId}`}
+    ORDER BY page.created_at DESC, page.id DESC`);
+  if (!rows.length) return NextResponse.json({error:"History unavailable."}, {status:404, headers});
+  const changes = rows[0].id ? rows.slice(0, size) : [];
+  return NextResponse.json({changes, next:rows.length>size ? changes[size-1].id : null},{headers});
+}
 
 export async function GET(
   request: NextRequest,
@@ -13,7 +45,9 @@ export async function GET(
   try {
     const auth = await authenticateUi(request);
     if ("error" in auth) return authErrorResponse(auth);
-    const detail = await taskDetail(auth.actor, params.id);
+    const query = request.nextUrl.searchParams;
+    if (query.get("field") === "description") return await descriptions(auth.actor, params.id, query.get("before"));
+    const detail = await taskDetail(auth.actor, params.id, true);
     if (!detail)
       return NextResponse.json(
         {

@@ -182,6 +182,45 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect((await item(poll(p))).decision).toBeNull();
   });
 
+  it('pages a single task by decision time with owner, component and current session checks', async () => {
+    const {GET} = await import('../src/app/api/v1/tasks/[id]/approvals/route');
+    const key = await bind();
+    const history = (page = 1, auth: Auth = owner) => GET(request(
+      'tasks/' + key.task_id + '/approvals?page=' + page, auth), { params: {id: key.task_id} });
+    type Page = {items: {id: string; answer: string | null}[]; page: number; has_more: boolean};
+    expect((await history(0)).status).toBe(400);
+    expect((await history(1, token)).status).toBe(401);
+    expect((await history(1, stranger)).status).toBe(404);
+    expect(await success(history())).toEqual({items: [], page: 1, has_more: false});
+    const first = await open(key), last = await open(key);
+    for (let i = 0; i < 4; i++) await open(key);
+    // A later delivery must not move an older decision ahead of a newer one.
+    const decision = await item(submit(answer(first)));
+    await item(submit(answer(last, 'index')));
+    await item(agent({...first, revision: 1, action: 'consume', decision_id: decision.decision!.id}));
+    const result = await history();
+    expect(result.headers.get('cache-control')).toBe('private, no-store');
+    const one = await success<Page>(Promise.resolve(result));
+    const two = await success<Page>(history(2));
+    expect(one.has_more).toBe(true);
+    expect(one.items).toHaveLength(5);
+    expect(one.items[0]).toMatchObject({id: last.id, answer: 'Full text'});
+    expect(one.items[1]).toMatchObject({id: first.id, answer: 'Limit SQL rows'});
+    expect(JSON.stringify(one)).not.toContain(question.context);
+    expect(JSON.stringify(one)).not.toContain(key.native_id);
+    expect(two.has_more).toBe(false);
+    expect(two.items).toHaveLength(1);
+    expect(new Set([...one.items, ...two.items].map(row => row.id)).size).toBe(6);
+    await db`UPDATE users SET is_admin=true WHERE id='other'`;
+    try { expect((await history(1, stranger)).status).toBe(404); }
+    finally { await db`UPDATE users SET is_admin=false WHERE id='other'`; }
+    await db`UPDATE sessions SET archived=true WHERE id=${key.session_id}`;
+    expect(await success(history())).toEqual({items: [], page: 1, has_more: false});
+    vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
+    try { expect((await history()).status).toBe(503); }
+    finally { vi.stubEnv('PCP_APPROVAL_ENABLED', 'true'); }
+  });
+
   it('returns just the last recorded ordinal for the bound session on each open, even after a decision', async () => {
     const p = await open(await bind()), other = await open(await bind());
     const header = {id: p.id, title: question.title, session_id: p.session_id};
@@ -715,6 +754,9 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     try {
       expect(await success(inbox(secondTab))).toMatchObject({items: [], component: {enabled: false, fallback: 'local'}});
       expect((await latest(pending.id, owner)).status).toBe(503);
+      const history = await import('../src/app/api/v1/tasks/[id]/approvals/route');
+      expect((await history.GET(request('tasks/' + pending.task_id + '/approvals', owner),
+        {params: {id: pending.task_id}})).status).toBe(503);
       expect((await submit(answer(pending), secondTab)).status).toBe(503);
       expect((await submit({action: 'preview', items: [ref(pending)]})).status).toBe(503);
       expect((await agent(body(candidate))).status).toBe(503);

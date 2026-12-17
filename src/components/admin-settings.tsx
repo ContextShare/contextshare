@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { applyPreferences } from './site-preferences';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { DEFAULT_COLORS, isSiteColor, siteColorStyle } from '@/lib/site-colors';
 import { defaults, intervals, intervalKeys, type IntervalKey, type SiteSettings } from '@/lib/site-preferences';
@@ -15,7 +15,6 @@ const input = 'rounded-lg border border-slate-200 bg-slate-50 p-2 text-right tex
 const save = 'rounded-xl bg-primary-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 dark:bg-primary-300 dark:text-slate-950';
 
 export function AdminSettings({page}:{page:string}) {
-  const router = useRouter();
   const [data,setData] = useState<Deployment>();
   const [draft,setDraft] = useState<SiteSettings>(defaults);
   const [busy,setBusy] = useState(false);
@@ -49,7 +48,7 @@ export function AdminSettings({page}:{page:string}) {
       if (!r.ok) { setError(body.error || 'Could not save. Check administrator access.'); return; }
       setDraft(body.settings);
       setMessage(colors?'Site colors saved.':'Refresh settings saved.');
-      router.refresh();
+      applyPreferences(body.settings);
     } catch { setError('The save could not be confirmed. Reload to check your settings.'); }
     finally { setBusy(false); }
   }

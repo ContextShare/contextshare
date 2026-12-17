@@ -253,6 +253,39 @@ async function verify(browser,sql) {
   assert.equal(heads,0);
   await phone.context().close();
   await concurrentEdits(browser,sql);
+  phase = 'lazy task description history and paging';
+  for (let i=1;i<=7;i++) await sql`UPDATE tasks SET description=${'Revision '+i} WHERE id=${id}`;
+  const historyPage = await open(browser,true);
+  const history = panel(historyPage).locator('details').first();
+  let requests = 0;
+  historyPage.on('request',r=>{ if (r.url().includes('/versions?field=description')) requests++; });
+  await historyPage.goto(task);
+  await history.waitFor();
+  assert.equal(requests,0);
+  await history.getByText('Task description history',{exact:true}).tap();
+  await history.getByText('Page 1',{exact:true}).waitFor();
+  assert.equal(await history.locator('details').count(),5);
+  assert.equal(await history.locator('details[open]').count(),0);
+  await history.locator('details').first().locator('summary').tap();
+  await history.getByText('Revision 7',{exact:true}).waitFor();
+  await button(history,'Next').tap();
+  await history.getByText('Page 2',{exact:true}).waitFor();
+  await button(history,'Previous').tap();
+  await history.getByText('Page 1',{exact:true}).waitFor();
+  phase = 'lazy component widgets';
+  const widgets = role(historyPage,'region','Task components');
+  await widgets.waitFor();
+  for (const [label,expected] of [
+    ['Approval history','No approvals for this task.'],
+    ['Search index','No linked sessions are visible for this task.'],
+    ['Inherited rules','No rules project is linked to this task or its parents.'],
+  ]) {
+    const control = widgets.locator('summary').filter({hasText:label});
+    await control.tap();
+    await widgets.getByText(expected,{exact:true}).waitFor();
+    await control.tap();
+  }
+  await historyPage.context().close();
   assert.deepEqual(errorNames,[]);
 }
 

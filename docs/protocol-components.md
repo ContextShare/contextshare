@@ -283,3 +283,18 @@ cutoff is 30 (20–300), live refresh 5 (2–10), approvals 8 (5–120), bell
 refreshSeconds, approvalsSeconds, bellSeconds and connectionsSeconds.
 Browser writes require CSRF protection. A stale revision returns 409.
 Successful changes and their audit event commit together.
+
+## Task widgets and history
+
+Task detail loads widgets on expansion and only for enabled components.
+
+* `GET /api/v1/tasks/:id/approvals?page=1` returns the owner's visible
+  requests and decisions in pages of five.
+* `GET /api/v1/search/task-index?task_id=…&page=1` reports visible session
+  coverage. Missing OpenSearch data is unavailable, not a zero count.
+* Rules reuse the task-bound rules library with unknown changed paths.
+  Conditional matches require a file selection in the full preview.
+* `GET /api/v1/tasks/:id/versions?field=description` returns five actual
+  description edits. Pass the next cursor as `before` for older changes.
+* `GET /api/v1/sessions/:id/events?page=1` returns ten operation summaries,
+  newest first, with a hasMore flag. Omitting page preserves the full log.

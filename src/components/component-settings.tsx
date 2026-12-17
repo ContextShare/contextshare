@@ -3,6 +3,7 @@
 import type { ComponentId } from '@/lib/component-contract';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
+import { SettingHelp } from './setting-row';
 import { components } from './component-navigation';
 import { SearchIndexStatus } from './search-status';
 import { StorageSettings } from './artifacts/storage';
@@ -49,14 +50,14 @@ export function ComponentSettingsPanel({ selected }: { selected?: ComponentId })
           {settings.components.filter(item => !selected || item.id === selected).map(({ id, available, enabled }) => {
             const [label, description] = labels[id];
             const control = 'component-' + id;
-            return <li key={id} className="flex items-start gap-3 py-4 text-sm">
+            return <li key={id} className="relative flex items-start gap-3 py-4 text-sm">
               <input type="checkbox" id={control} aria-describedby={control + '-detail ' + control + '-state'}
                 checked={enabled} disabled={!settings.editable || !available} aria-disabled={saving ? true : undefined}
                 onChange={event => setComponentEnabled(id, event.currentTarget.checked)}
-                className="h-5 w-5 shrink-0 accent-sky-600 focus-visible:outline-offset-2 disabled:cursor-not-allowed" />
+                className="order-last mt-1 h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 p-0.5 before:block before:size-5 before:rounded-full before:bg-white before:shadow before:transition-transform checked:bg-primary-600 checked:before:translate-x-5 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-slate-600 dark:checked:bg-primary-500" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-                  <label className="font-semibold" htmlFor={control}>{label}</label>
+                  <span><label className="font-semibold" htmlFor={control}>{label}</label><SettingHelp label={label} help={description}/></span>
                   <span id={control + '-state'} aria-live="polite" className="text-xs text-slate-600 dark:text-slate-300">
                     {!available ? 'Disabled by server' : saving === id ? 'Saving…' : enabled ? 'Enabled' : 'Disabled'}
                   </span>

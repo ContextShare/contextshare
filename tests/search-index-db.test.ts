@@ -258,4 +258,56 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     expect(status).toMatchObject({state: 'unavailable', indexed: null, visible: {sessions: 2, messages: 1}});
     expect(JSON.stringify(status)).not.toContain('private index address');
   });
+
+  async function taskIndex(status: number, query = 'task_id=linked-task') {
+    const {GET} = await import('../src/app/api/v1/search/task-index/route');
+    const response = await GET(new NextRequest('https://pcp.test/api/v1/search/task-index?' + query,
+      {headers: {cookie: '__Host-pcp_session=' + user.sessionValue}}));
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.status).toBe(status);
+    return response.json();
+  }
+
+  const document = () => Response.json({timed_out: false, _shards: {failed: 0},
+    hits: {total: {value: 1, relation: 'eq'}}, aggregations: {sessions: {sum_other_doc_count: 0,
+      buckets: [{key: 'linked', doc_count: 1, messages: {value: 7}, passages: {doc_count: 3},
+        ready: {doc_count: 1}, title: 'stale index text'}]}}});
+
+  it('reports exact task index coverage and never sends hidden or unrelated IDs', async () => {
+    const requests: unknown[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)));
+      return document();
+    });
+    await taskIndex(400, 'task_id=linked-task&page=-2');
+    await taskIndex(404, 'task_id=missing');
+    await raw`UPDATE users SET component_preferences='{"contextsearch":false}' WHERE id='owner'`;
+    try { await taskIndex(503); }
+    finally { await raw`UPDATE users SET component_preferences='{}' WHERE id='owner'`; }
+    expect(requests).toEqual([]);
+    const [before] = await raw`SELECT task_id FROM sessions WHERE id='hidden'`;
+    await raw`UPDATE sessions SET task_id='linked-task' WHERE id='hidden'`;
+    try {
+      const data = await taskIndex(200);
+      expect(data).toMatchObject({total: 1, state: 'available'});
+      expect(data.rows).toEqual([{id: 'linked', title: 'Linked session', messages: 0,
+        indexed: {messages: 7, passages: 3, ready: true}}]);
+      expect(requests).toEqual([expect.objectContaining({size: 0, _source: false,
+        query: {bool: {filter: [{terms: {sid: ['linked']}}, {ids: {values: ['linked']}}]}}})]);
+      expect((await taskIndex(200, 'task_id=linked-task&page=2')).rows).toEqual([]);
+      expect(requests).toHaveLength(1);
+    } finally { await raw`UPDATE sessions SET task_id=${before.task_id} WHERE id='hidden'`; }
+  });
+
+  it('falls back to core counts during outages and withholds results after a grant moves', async () => {
+    vi.stubGlobal('fetch', async () => new Response('private index', {status: 503}));
+    expect(await taskIndex(200)).toMatchObject({state: 'unavailable', total: 1,
+      rows: [{id: 'linked', messages: 0, indexed: null}]});
+    vi.stubGlobal('fetch', async () => {
+      await moveLink(true);
+      return document();
+    });
+    try { expect(await taskIndex(404)).not.toHaveProperty('rows'); }
+    finally { await moveLink(false); }
+  });
 });

@@ -40,6 +40,38 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
       method:'PATCH', headers:headers(user), body:JSON.stringify(body),
     }), {params:{id}});
 
+  it('loads private description edits on demand with stable cursors and no unrelated snapshots', async () => {
+    const endpoint = 'https://pcp.test/api/v1/tasks/desc/versions?field=description';
+    const params = {id:'desc'};
+    const page = (user=owner, query='') =>
+      history.GET(new NextRequest(endpoint+query,{headers:headers(user)}),{params});
+    await raw`INSERT INTO tasks(id,title,owner_user_id,description) VALUES ('desc','Private title','owner','Start')`;
+    await raw`UPDATE tasks SET title='Secret',description='Start' WHERE id='desc'`;
+    expect(await (await page()).json()).toEqual({changes:[],next:null});
+    for (let i=1; i<=7; i++) await raw`UPDATE tasks SET description=${'revision '+i} WHERE id='desc'`;
+    await raw`UPDATE tasks SET priority=1 WHERE id='desc'`;
+    const ordinary = await task.GET(new NextRequest('https://pcp.test/api/v1/tasks/desc',{headers:headers(owner)}),{params});
+    expect(ordinary.status).toBe(200);
+    expect(await ordinary.json()).not.toHaveProperty('versions');
+    const response = await page();
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    const first = await response.json();
+    expect(first.changes).toHaveLength(5);
+    expect(first.changes[0]).toMatchObject({previous:'revision 6',saved:'revision 7'});
+    expect(JSON.stringify(first)).not.toContain('Secret');
+    expect(first.next).toBe(first.changes[4].id);
+    await raw`UPDATE tasks SET description=NULL WHERE id='desc'`;
+    const second = await (await page(owner,'&before='+first.next)).json();
+    expect(second.changes).toHaveLength(2);
+    expect(second.changes[1]).toMatchObject({previous:'Start',saved:'revision 1'});
+    expect(second.next).toBeNull();
+    expect((await (await page()).json()).changes[0]).toMatchObject({previous:'revision 7',saved:null});
+    expect((await page(owner,'&before=bad')).status).toBe(400);
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('desc-linked','Work','member','desc')`;
+    expect((await page(member)).status).toBe(404);
+    expect((await page(member,'&before='+first.next)).status).toBe(404);
+  });
+
   it('serializes concurrent description edits and records only the winning change', async () => {
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('race','Checklist','owner')`;
     const results = await Promise.all([

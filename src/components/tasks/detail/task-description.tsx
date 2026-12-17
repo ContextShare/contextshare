@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, Circle } from 'lucide-react';
+import { TaskDescriptionHistory } from './task-description-history';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { useComponentSettings } from '@/lib/use-component-settings';
 
@@ -114,6 +115,17 @@ export function TaskDescription({id,stored,onSave}: Props) {
     finally { setSaving(false); }
   }
 
+  async function restore(text:string) {
+    if (draft || saving || !window.confirm('Restore just this description? The current text stays in history.')) return;
+    setSaving(true);
+    try {
+      const result = await onSave(text,stored);
+      if (result && result !== true && result.current !== text) {
+        setDraft({text, original:stored, conflict:{ current:result.current, attempted:text }});
+      }
+    } finally { setSaving(false); }
+  }
+
   return <section aria-label="Task description" className="min-w-0 space-y-1.5 sm:col-span-3">
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
       <label htmlFor={field} className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Description</label>
@@ -168,5 +180,7 @@ export function TaskDescription({id,stored,onSave}: Props) {
         Discard draft and use saved description
       </button>
     </div>}
+    <TaskDescriptionHistory taskId={id} stored={stored} disabled={saving || !!draft}
+      onRestore={restore} key={stored} />
   </section>;
 }

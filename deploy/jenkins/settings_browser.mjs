@@ -217,6 +217,7 @@ try {
   await fits(compact);
   await btn(panel(compact),'Reset to defaults').tap();
   await saveSite(compact,'Save colors');
+  assert.equal(new URL(compact.url()).hash,"#site-colors");
   await compact.reload();
   await primary(compact).waitFor();
   assert.deepEqual(await palette(compact),original);
