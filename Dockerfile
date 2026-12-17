@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:20-bookworm-slim
+ARG NODE_IMAGE=node:22-bookworm-slim
 FROM ${NODE_IMAGE} AS base
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -12,14 +12,15 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM base AS builder
-ARG APP_VERSION=0.4.40
+ARG APP_VERSION=0.4.41
 ENV PCP_VERSION=$APP_VERSION
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+ARG PCP_COMPONENT_MODE=bundled
+RUN node scripts/component-build.mjs "$PCP_COMPONENT_MODE" && npm run build
 
 FROM base AS runner
-ARG APP_VERSION=0.4.40
+ARG APP_VERSION=0.4.41
 ARG GIT_COMMIT=""
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -40,6 +41,7 @@ COPY src/lib/rules/guard.mjs ./src/lib/rules/
 # Fail the image build if a startup migration is absent from the runtime stage.
 RUN node -e "const fs = require('node:fs'); for (const file of fs.readFileSync('scripts/deploy-init.js', 'utf8').match(/drizzle\/[\w.-]+\.sql/g) || []) fs.accessSync(file)"
 COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=builder /app/components.json ./components.json
 COPY --from=builder /app/.next ./.next
 COPY deploy/jenkins/verify_runtime.js ./deploy/jenkins/verify_runtime.js
 # The loopback PCP broker (docker-compose.yml service "broker"), no dependencies.

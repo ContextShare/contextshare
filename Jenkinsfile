@@ -7,7 +7,10 @@ pipeline {
     timeout(time: 60, unit: 'MINUTES')
     buildDiscarder(logRotator(numToKeepStr: '20'))
   }
-  triggers { githubPush() }
+  triggers {
+    githubPush()
+    upstream(upstreamProjects: 'contextapproval,contextartifacts,contextrules,contextsearch,contextstats', threshold: hudson.model.Result.SUCCESS)
+  }
   environment {
     DEPLOY_ENV_SOURCE = '/var/lib/jenkins/secrets/pcp-deploy.env'
     DEPLOY_ENV = '.env.deploy'
@@ -27,9 +30,22 @@ pipeline {
           def revision = checkout scm
           env.GIT_COMMIT = revision.GIT_COMMIT
           echo "SCM revision ${env.GIT_COMMIT}, GitHub push causes: ${currentBuild.getBuildCauses('com.cloudbees.jenkins.GitHubPushCause').size()}"
+          def upstream = currentBuild.getBuildCauses('hudson.model.Cause$UpstreamCause')
+          env.INTEGRATION_ONLY = (upstream.size() > 0 && sh(script: 'test -f "/var/lib/jenkins/pcp-verified/$GIT_COMMIT"', returnStatus: true) == 0) ? 'true' : 'false'
+          echo "Upstream builds: ${upstream.size()}, integration only: ${env.INTEGRATION_ONLY}"
           // The tip commit can request full CI without touching the running stack.
           env.TEST_ONLY = sh(script: 'git show -s --format="%(trailers:key=PCP-Test-Only,valueonly)" HEAD', returnStdout: true).trim().equalsIgnoreCase('true') ? 'true' : 'false'
         }
+      }
+    }
+    stage('Core standalone without optional packages') {
+      when { expression { env.INTEGRATION_ONLY != 'true' } }
+      steps { sh 'bash deploy/jenkins/standalone_build.sh' }
+    }
+    stage('Resolve verified component publications') {
+      steps {
+        sh 'python3 deploy/jenkins/components.py stage'
+        archiveArtifacts artifacts: '.pcp-components/components.json', fingerprint: true
       }
     }
     stage('Prepare private environment') {
@@ -40,18 +56,21 @@ pipeline {
       steps { sh 'bash deploy/jenkins/build_test.sh "$WORKSPACE/$DEPLOY_ENV"' }
     }
     stage('Documentation checks') {
+      when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
         sh '''timeout 8m docker run --rm --cpus=2 --memory=1g -v "$PWD/docs:/source:ro" -v "$PWD/VERSION:/tmp/VERSION:ro" python:3.12-slim \
           sh -ec 'cp -R /source /tmp/docs && cd /tmp/docs && pip install -q --disable-pip-version-check -r requirements.txt && sphinx-build -q -W --keep-going -b html . /tmp/html' '''
       }
     }
     stage('Database tests') {
+      when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
         sh 'timeout 15m bash deploy/jenkins/db_test.sh'
         sh 'python3 deploy/jenkins/verify_reports.py'
       }
     }
     stage('Protocol, plugin tests and package verification') {
+      when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
         sh 'timeout 10m bash deploy/jenkins/adapters_test.sh'
         sh 'timeout 5m bash deploy/jenkins/test_package.sh'
@@ -62,6 +81,7 @@ pipeline {
       steps { sh 'timeout 15m bash deploy/jenkins/approval_test.sh' }
     }
     stage('Deploy guard tests') {
+      when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
         sh 'timeout 2m python3 deploy/jenkins/test_release_head.py'
         sh 'timeout 5m bash deploy/jenkins/test_check_storage.sh'
@@ -70,6 +90,7 @@ pipeline {
     stage('Database backup') {
       when { expression { env.TEST_ONLY == 'false' } }
       steps {
+        sh 'timeout 1m python3 deploy/jenkins/components.py verify'
         sh 'timeout 1m bash deploy/jenkins/check_release_head.sh'
         sh 'timeout 10m bash deploy/jenkins/backup_database.sh "$BACKUP_DIR"'
       }
@@ -77,6 +98,7 @@ pipeline {
     stage('Deploy full stack') {
       when { expression { env.TEST_ONLY == 'false' } }
       steps {
+        sh 'timeout 1m python3 deploy/jenkins/components.py verify'
         sh 'timeout 1m bash deploy/jenkins/check_release_head.sh'
         sh 'bash deploy/jenkins/deploy.sh "$WORKSPACE/$DEPLOY_ENV"'
       }
@@ -102,7 +124,12 @@ pipeline {
       junit testResults: 'reports/*.xml', allowEmptyResults: true
     }
     success {
-      archiveArtifacts artifacts: 'reports/codex/pcp-codex-v*.tar.gz,reports/codex/SHA256SUMS', fingerprint: true
+      script {
+        if (env.INTEGRATION_ONLY != 'true') {
+          archiveArtifacts artifacts: 'reports/codex/pcp-codex-v*.tar.gz,reports/codex/SHA256SUMS', fingerprint: true
+          sh 'mkdir -p /var/lib/jenkins/pcp-verified && touch "/var/lib/jenkins/pcp-verified/$GIT_COMMIT"'
+        }
+      }
       script {
         echo(env.TEST_ONLY == 'true' ? 'CI verified; backup, deployment and plugin sync skipped.' : 'Deployment verified: remote source tests and deployment checks passed.')
       }

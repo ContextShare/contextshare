@@ -1,3 +1,4 @@
+import { fuseSessionRanks } from './contextsearch.mjs';
 import { embed, os, vectorQuery } from '../../search/client';
 import type { SearchMode } from './search-options';
 
@@ -21,9 +22,7 @@ export function lexicalSessionQuery(query: string, allowed?: string[], phrases: 
 
 /** Rank fusion keeps BM25 and cosine scores on independent scales. */
 export function mergeRanks(lists: Hit[][]): string[] {
-  const scores = new Map<string, number>();
-  for (const list of lists) list.forEach(({ _id }, n) => scores.set(_id, (scores.get(_id) ?? 0) + 1 / (61 + n)));
-  return [...scores].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  return fuseSessionRanks(lists[0].map(hit => hit._id), lists[1].map(hit => hit._id));
 }
 
 async function completeSearch(body: unknown): Promise<SearchResponse> {

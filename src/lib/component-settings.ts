@@ -1,3 +1,4 @@
+import { standalone } from './component-mode';
 import { sql } from 'drizzle-orm';
 import { db } from './db';
 import type { LifecycleTx } from './session-writer-lock';
@@ -12,7 +13,7 @@ const switches: Record<ComponentId, string> = {
 };
 
 export function componentAvailable(id: ComponentId): boolean {
-  return componentIds.includes(id) && process.env[switches[id]] !== 'false';
+  return !standalone && componentIds.includes(id) && process.env[switches[id]] !== 'false';
 }
 
 function preference(values: unknown, id: ComponentId): boolean {

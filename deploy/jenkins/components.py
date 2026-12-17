@@ -1,0 +1,92 @@
+"""Resolve private Jenkins publications against the five trusted main branches."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from pathlib import Path
+import io
+import json
+import re
+import subprocess
+import sys
+import tarfile
+
+registry = Path('/var/lib/jenkins/pcp-packages')
+stage = Path('.pcp-components')
+contracts = {
+    'contextapproval': ('decision.preview.v1', ['index.mjs']),
+    'contextartifacts': ('artifact.voice.pcm.v1', ['index.mjs']),
+    'contextsearch': ('search.fusion.v1', ['index.mjs']),
+    'contextrules': ('rules.preview.v1', ['index.mjs', 'inputs.mjs', 'selection.mjs']),
+    'contextstats': ('stats.forest.v1', ['activity.d.mts', 'activity.mjs', 'branches.d.mts',
+                                        'branches.mjs', 'forest.mjs', 'timeline.d.mts', 'timeline.mjs']),
+}
+
+
+def require(valid, cause):
+    if not valid:
+        raise ValueError('Component integration blocked by ' + cause)
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def resolve(name):
+    contract, files = contracts[name]
+    repo = 'ContextShare/' + name
+    url = 'https://github.com/' + repo + '.git'
+    ref = subprocess.check_output(['git', 'ls-remote', '--exit-code', '--refs', url,
+                                   'refs/heads/main'], text=True, timeout=30).strip()
+    require(re.fullmatch(r'[0-9a-f]{40}\trefs/heads/main', ref), name + ' branch')
+    commit = ref[:40]
+    folder = registry / name / commit
+    archive = name + '-' + commit + '.tgz'
+    source = (folder / 'source.json').read_bytes()
+    require(json.loads(source) == dict(repository=repo, commit=commit), name + ' source')
+    require((folder / archive).stat().st_size < 2_000_000, name + ' size')
+    data = (folder / archive).read_bytes()
+    checks = [digest(data) + '  ' + archive, digest(source) + '  source.json']
+    require((folder / 'SHA256SUMS').read_text().splitlines() == checks, name + ' checksum')
+    contents = {}
+    # No tar paths are extracted. Only the reviewed module names enter the build.
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as package:
+        for entry in package:
+            require(entry.isfile() and entry.size <= 1_000_000 and len(contents) < 50 and
+                    entry.name not in contents and re.fullmatch(r'package/(src/)?[\w.-]+', entry.name),
+                    name + ' archive member')
+            contents[entry.name] = package.extractfile(entry).read()
+    meta = json.loads(contents['package/component.json'])
+    npm = json.loads(contents['package/package.json'])
+    require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
+            and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
+            and meta['core'] == '>=0.4.34 <0.5.0'
+            and re.fullmatch(r'0\.4\.\d+', Path('VERSION').read_text().strip())
+            and int(Path('VERSION').read_text().split('.')[-1]) >= 34, name + ' contract')
+    modules = {file: contents['package/src/' + file] for file in files}
+    record = dict(repository=url[:-4], version=meta['version'], commit=commit, contract=contract,
+                  archive=digest(data), directory='src', sha256={k: digest(v) for k, v in modules.items()})
+    print('Verified', name, commit, record['archive'], flush=True)
+    return name, record, modules
+
+
+def main(mode):
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        releases = list(pool.map(resolve, contracts))
+    lock = {name: record for name, record, _ in releases}
+    manifest = stage / 'components.json'
+    if mode == 'verify':
+        require(json.loads(manifest.read_text()) == lock, 'newer publication or changed manifest')
+        for name, _, files in releases:
+            for file, data in files.items():
+                require((stage / name / file).read_bytes() == data, name + ' staged bytes')
+        return
+    require(mode == 'stage', 'invalid mode')
+    stage.mkdir()
+    for name, _, files in releases:
+        (stage / name).mkdir()
+        for file, data in files.items():
+            (stage / name / file).write_bytes(data)
+    manifest.write_text(json.dumps(lock, sort_keys=True, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1])
