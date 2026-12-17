@@ -49,7 +49,10 @@ async function messaging() {
       VALUES(${kind},${kind},${kind},${digest},${salt},${token.slice(0, 16)},${sql.json(prefixes)})`;
     return 'Bearer ' + token;
   }
+  await credential('channel', ['telegram:']);
   const authorization = await credential('broker', []);
+  await sql`UPDATE service_credentials SET delegate_credential_id='channel' WHERE id='broker'`;
+  await sql`INSERT INTO identities(principal,user_id,link_method) VALUES('astrbot:qq:200001','standalone','claim')`;
   const ingress = await credential('ingress', ['astrbot:']);
   const signingKey = createHmac('sha256', PCP_INSTANCE_SECRET)
     .update('pcp-astrbot-ingress-signing:v1:ingress').digest();

@@ -104,6 +104,9 @@ describe('PCP broker process', () => {
       { ...PREPARED, session_key: `agent:main:pcp:${PREPARED.turn_id}` },
       { ...PREPARED, model: 'openclaw/main' },
       { ...PREPARED, agent: 'Relay Owner' },
+      { ...PREPARED, agent: 'main', model: 'openclaw/main', session_key: `agent:main:pcp:${PREPARED.turn_id}` },
+      { ...PREPARED, agent: 'astrbot-exec', model: 'openclaw/astrbot-exec', session_key: `agent:astrbot-exec:pcp:${PREPARED.turn_id}` },
+      { ...PREPARED, turn_id: 'main', session_key: 'agent:relay-owner:pcp:main' },
     ]) {
       const h = await start(harness({ prepare: () => json(200, bad) }));
       expect((await turn()).status).toBe(503);

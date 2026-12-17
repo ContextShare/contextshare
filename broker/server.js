@@ -132,8 +132,11 @@ function createBroker(cfg = loadConfig(), deps = {}) {
       return send(res, status, { error: 'turn refused', code: String(prepared.json?.code || 'REFUSED').slice(0, 40) });
     }
     const t = prepared.json;
-    // OpenClaw runs the agent named in the key; refuse anything inconsistent.
-    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(String(t.agent)) || t.session_key !== `agent:${t.agent}:pcp:${t.turn_id}` || t.model !== `openclaw/${t.agent}`) {
+    // Pin chat agents locally. A compromised PCP can forge matching fields
+    // and must never steer the gateway to a coding agent or native session.
+    if (!['relay','relay-owner'].includes(t.agent) || typeof t.turn_id !== 'string'
+        || !/^grt_[a-f0-9]{48}$/.test(t.turn_id)
+        || t.session_key !== `agent:${t.agent}:pcp:${t.turn_id}` || t.model !== `openclaw/${t.agent}`) {
       log('WARN', 'AstrBot turn refused: PCP broker / prepare — inconsistent agent, model or session key from PCP; no reply.');
       return send(res, 503, { error: 'turn refused', code: 'INCONSISTENT_TURN' });
     }

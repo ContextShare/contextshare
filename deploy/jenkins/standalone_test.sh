@@ -48,7 +48,8 @@ docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   "$STANDALONE_IMAGE" sleep 360 >/dev/null
 [[ -z $(docker port "$APP") ]]
 docker exec -e PCP_ADMIN_TOKEN "$APP" node scripts/deploy-init.js --startup >/dev/null
-docker exec -d "$APP" npm run start -- -H 127.0.0.1 -p 3000
+docker exec -d "$APP" sh -c 'npm run start -- -H 127.0.0.1 -p 3000 >/tmp/app.log 2>&1'
+trap 'docker exec "$APP" grep -E "Unable to|Error:|refused" /tmp/app.log | tail -10 || true' ERR
 docker run --rm --name "$PW" --network "container:$APP" --shm-size=512m --memory=2g --cpus=2 \
   -e DATABASE_URL -e GIT_COMMIT -e PCP_INSTANCE_SECRET \
   --mount "type=bind,src=$PWD/deploy/jenkins/standalone_browser.mjs,dst=/checks/run.mjs,readonly" \
