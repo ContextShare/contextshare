@@ -60,6 +60,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
   }
 
   beforeAll(async () => {
+    vi.stubEnv('PCP_SEARCH_URL','http://search.test');
     delete process.env.PCP_BREAK_GLASS_ADMIN_LOGIN;
     const admin = postgres(BASE_DB, { max: 1, onnotice: () => undefined });
     const name = new URL(PROJECT_DB).pathname.slice(1).replace(/"/g, '');
@@ -471,7 +472,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       expect(status).toBe(200);
       expect(body.projects).toEqual([{ id: 'prj_search', title: 'Example', snippet: 'name:cipher-tag' }]);
       expect(body.tasks).toEqual([]);
-      expect(body.counts).toEqual({projects:1,tasks:0,sessions:1,all:2});
+      expect(body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:1,tasks:0,sessions:1,all:2});
       expect(body.results).toHaveLength(1);
       expect(body.results[0]).toMatchObject({ id: 'ses_search', snippet: expect.stringMatching(/CIPHER transcript$/) });
       expect(body.results[0].snippet.length).toBeLessThanOrEqual(240);
@@ -480,7 +481,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       expect((await search('tasks')).body.tasks).toEqual([]);
       const admin = (await search('tasks', adminBrowser)).body;
       expect(admin.tasks).toEqual([{ id: 'tsk_search', title: 'Cipher launch' }]);
-      expect(admin.counts).toEqual({projects:2,tasks:1,sessions:2,all:5});
+      expect(admin.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:2,tasks:1,sessions:2,all:5});
       expect(admin.results).toBeUndefined();
       expect((await search('projects', adminBrowser, '%')).body.projects).toEqual([]);
       upstream.mockClear();
@@ -491,12 +492,13 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       await raw`insert into compactions(id,session_id,summary) values ('cmp_search','ses_search','Cipher summary')`;
       expect((await search('sessions')).body.results[0].snippet).toBe('Cipher summary');
       upstream.mockRejectedValue(new Error('offline'));
-      expect((await search('all')).body).toMatchObject({ projects: [{ id: 'prj_search' }], sessionError: expect.any(String) });
+      expect((await search('all')).body).toMatchObject({ projects: [{ id: 'prj_search' }], results: [{id: 'ses_search', snippet: 'Cipher summary'}] });
       for (const scope of ['all', 'projects', 'sessions']) {
         const offline = await search(scope);
-        expect(offline.status).toBe(scope === 'sessions' ? 503 : 200);
-        expect(offline.body.counts).toEqual({projects:1,tasks:0,sessions:null,all:null});
-        expect(offline.body.results).toBeUndefined();
+        expect(offline.status).toBe(200);
+        expect(offline.body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:1,tasks:0,sessions:1,all:2});
+        if (scope === 'projects') expect(offline.body.results).toBeUndefined();
+        else expect(offline.body.results[0].snippet).toBe('Cipher summary');
       }
     } finally { upstream.mockRestore(); }
   });
@@ -518,9 +520,9 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       for (const scope of ['all', 'projects', 'tasks', 'sessions', undefined]) {
         const { status, body } = await call('search', 'POST', {browser:adminBrowser, body:scope ? {q,scope,mode:'keyword'} : {q}});
         expect(status).toBe(200);
-        expect(body.counts).toEqual({projects:23,tasks:27,sessions:38,all:88});
+        expect(body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:23,tasks:27,sessions:38,all:88});
         for (const [category, key] of [['projects','projects'],['tasks','tasks'],['sessions','results']]) {
-          if (scope === 'all' || (scope ?? 'sessions') === category) expect(body[key]).toHaveLength(20);
+          if (scope === 'all' || !scope || scope === category) expect(body[key]).toHaveLength(20);
           else expect(body[key]).toBeUndefined();
         }
       }
@@ -535,7 +537,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       for (const scope of ['tasks', 'projects']) {
         const {status,body} = await call('search', 'POST', {browser:adminBrowser,body:{q:'no-such-record',scope,mode:'keyword'}});
         expect(status).toBe(scope === 'projects' ? 503 : 200);
-        expect(body.counts).toEqual({projects:null,tasks:0,sessions:0,all:null});
+        expect(body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:null,tasks:0,sessions:0,all:null});
         expect(body.categoryErrors).toEqual({projects:expect.any(String)});
       }
     } finally { failure.mockRestore(); upstream.mockRestore(); }

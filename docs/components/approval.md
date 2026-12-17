@@ -93,8 +93,11 @@ and a client without remote support. Local decisions remain available on outage.
 [Start a wait in Codex](../approval-adapter.md) from the existing thread.
 Sign in with Casdoor and open **Components → Approvals** on desktop or phone. Use `/approvals?id=<UUID>`
 for a direct link. **Inbox** groups current questions and delivery status.
-**History** includes acknowledgments, local decisions, cancellations and
-expired requests. A locally required action closes the remote choice.
+Saving an answer immediately selects the next open question. The header
+history icon opens decisions ordered by the time the owner answered.
+Other closed requests use their last update. Search the full history through
+the shared search field and select Approvals. A delivery acknowledgment
+does not reorder the decision. A locally required action closes the remote choice.
 
 Choose **Latest message** on a question, in a batch review or in History
 to see the newest recorded message from that session in another tab. The

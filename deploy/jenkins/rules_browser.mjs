@@ -505,6 +505,11 @@ async function verify(browser, sql) {
 
   phase = 'desktop selection and keyboard navigation';
   const page = await open(browser, false);
+  await page.goto(host + '/rules?project_id=' + project + '&rule_id=' + mirror);
+  const preview = role(page, 'article', 'Rule preview');
+  await preview.getByText(mirrorText, {exact:true}).waitFor();
+  assert.equal(await preview.locator('input,textarea,button').count(),0);
+  await button(page, 'Open project library').click();
   await help(page, button(page, 'About Rules views'), ['Project library', 'Task prompts']);
   const active = await projectRules(page);
   await button(page, 'Task prompts').press('Enter');

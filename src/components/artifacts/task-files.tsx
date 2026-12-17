@@ -8,9 +8,9 @@ import { FolderContents, TaskFolders } from './task-browser';
 import { changed, TaskEditor, type Draft } from './task-editor';
 
 const endpoint = '/api/v1/artifacts/tasks';
-type Location = {task?: string; q: string; page: number; attachmentPage: number};
+type Location = {task?: string; file?: string; q: string; page: number; attachmentPage: number};
 type Data = AssetTaskListing | AssetFolder;
-type Load = {location: Location; data?: Data; error?: string};
+type Load = {location: Location; data?: Data; preview?: AssetDocument; error?: string};
 const unavailable = 'This task or file is unavailable. Check your access and try again.';
 
 class RequestError extends Error {
@@ -39,8 +39,13 @@ async function request<T>(url: string, signal: AbortSignal, identity: string, bo
 }
 
 function initial(): Location {
-  const task = new URLSearchParams(window.location.search).get('task_id');
-  return {q:'',page:1,attachmentPage:1,task:task || undefined};
+  const params = new URLSearchParams(window.location.search);
+  const task = params.get('task_id');
+  const file = params.has('file_id') ? params.get('file_id')!.toLowerCase() : undefined;
+  if (params.getAll('task_id').length > 1 || params.getAll('file_id').length > 1) {
+    return {q:'', page:1, attachmentPage:1, file:''};
+  }
+  return {q:'',page:1,attachmentPage:1,task:task || undefined,file};
 }
 
 function taskUrl(id: string) {
@@ -96,14 +101,23 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
     let live = true;
     const timeout = window.setTimeout(() => controller.abort(),30000);
     async function loadPage() {
-      if (!path) throw new RequestError('',true);
+      const file = location.file;
+      if (!path || (file !== undefined && (!location.task || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(file)))) {
+        throw new RequestError('',true);
+      }
       const query = location.task ? 'attachment_page='+location.attachmentPage
         : new URLSearchParams({q:location.q,page:String(location.page)}).toString();
       const result = await request<Data>(path+'?'+query,controller.signal,identity.current);
       if (!result.storage || (location.task
         ? !('task' in result) || result.task.id !== location.task || !Array.isArray(result.files)
         : !('tasks' in result) || !Array.isArray(result.tasks))) throw new RequestError('',true);
-      if (live) setLoad({location,data:result});
+      let preview: AssetDocument | undefined;
+      if (file) {
+        if (!('task' in result) || !result.files.some(f => f.id === file)) throw new RequestError('', true);
+        preview = await request<AssetDocument>(path+'/'+file, controller.signal, identity.current);
+        if (preview.file?.id !== file || typeof preview.content !== 'string') throw new RequestError('', true);
+      }
+      if (live) setLoad({location,data:result,preview});
     }
     void loadPage().catch(reason => {
       if (!live) return;
@@ -126,7 +140,7 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
     setConflict(false);
     setDraft(undefined);
     setLocation(next);
-    const query = next.task ? '?task_id='+encodeURIComponent(next.task) : '';
+    const query = next.task ? '?task_id='+encodeURIComponent(next.task) + (next.file ? '&file_id='+encodeURIComponent(next.file) : '') : '';
     window.history.replaceState(window.history.state,'','/artifacts'+query);
     content.current?.focus({preventScroll:true});
     content.current?.scrollIntoView({block:'nearest'});
@@ -200,7 +214,7 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
     </header>
     {location.task && <div className="flex flex-wrap items-center gap-3">
       <button type="button" disabled={saving} className={button} onClick={() => {
-        if (discard()) navigate({...location,task:undefined,attachmentPage:1});
+        if (discard()) navigate({...location,task:undefined,file:undefined,attachmentPage:1});
       }}><ArrowLeft size={15} aria-hidden />All tasks</button>
       {folder && <h2 className="min-w-0 break-words text-lg font-semibold [overflow-wrap:anywhere]">{folder.task.title}</h2>}
     </div>}
@@ -216,7 +230,14 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
           </p>}
           {!draft && error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
           {saving && !draft && <p role="status">Opening file…</p>}
-          {folder ? draft ?
+          {current.preview ? <article aria-label="Task file preview" className={panel+' space-y-3 p-4 [overflow-wrap:anywhere]'}>
+            <button type="button" className={button} onClick={() => navigate({...location,file:undefined})}>
+              <ArrowLeft size={15} aria-hidden />Open task folder
+            </button>
+            <h3 className="font-semibold">{current.preview.file.name}</h3>
+            <p className={'text-sm ' + subtle}>Version {current.preview.file.version} · Read only</p>
+            <pre className="whitespace-pre-wrap text-sm leading-6">{current.preview.content}</pre>
+          </article> : folder ? draft ?
             <TaskEditor draft={draft} folder={folder} saving={saving} error={error} conflict={!!stale || conflict}
               edit={next => {setDraft(next); setError(undefined); if (!next.saved) setConflict(false);}}
               close={() => {if (discard()) navigate({...location});}}

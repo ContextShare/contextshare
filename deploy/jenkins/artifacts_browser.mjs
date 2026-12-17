@@ -109,6 +109,15 @@ async function taskFiles(page, phone) {
   await request(taskPath+'/'+file.id,PCP_OTHER_SESSION,404);
   await verifyDownload(page,role(view,'link','Download '+name),createHash('sha256').update(text).digest('hex'));
 
+  stage = 'private task file preview from a search result';
+  await page.goto(host+'/artifacts?task_id='+task+'&file_id='+file.id);
+  const preview = role(view,'article','Task file preview');
+  await preview.waitFor();
+  assert.equal(await preview.locator('pre').textContent(),text);
+  assert.equal(await editor.count(),0);
+  assert.equal(writes,1);
+  await click(preview,'Open task folder');
+  await role(view,'button','Open file '+name).waitFor();
   stage = 'reopen and versioned edit';
   await page.reload();
   await click(view,'Open file '+name);

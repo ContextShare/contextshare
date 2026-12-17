@@ -8,7 +8,8 @@ import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { RuleLibrary } from './library';
 import { Help } from './help';
 import { TaskRules } from './tasks';
-import { Access } from './use-rules';
+import { Access, libraryPath, useRules } from './use-rules';
+import type { RuleHistory } from '@/lib/rules/library-contract';
 import { button, muted, panel, primary } from './styles';
 
 function message(code: string) {
@@ -19,6 +20,24 @@ function message(code: string) {
   if (code === 'IDENTITY') return 'Your sign-in changed. Reload to check access again.';
   if (code === 'TOO_MANY_RULES') return 'Too many rules are in scope to assemble a complete prompt.';
   return 'Your access to these rules or tasks has changed. Reload to check what is available.';
+}
+
+function RulePreview({project, rule, task}: {project: string; rule: string; task: string | null}) {
+  const query = new URLSearchParams({project_id: project, rule_id: rule});
+  if (task) query.set('task_id', task);
+  const {state} = useRules<RuleHistory>(libraryPath + '?' + query);
+  if (state.status === 'loading') return <p role="status">Opening rule…</p>;
+  const revision = state.status === 'ready' ? state.data.revisions[0] : null;
+  if (!revision || revision.id !== rule || revision.taskId !== task || revision.state === 'retired') {
+    return <p role="alert">This rule is unavailable.</p>;
+  }
+  return <article aria-label="Rule preview" className={panel + ' space-y-3 p-4 [overflow-wrap:anywhere]'}>
+    <h2 className="text-lg font-semibold">{revision.title}</h2>
+    <p className={muted}>Revision {revision.revision} · {revision.state} · Read only</p>
+    {revision.source && <p className={muted}>{revision.source.repository} · {revision.source.path}</p>}
+    {!!revision.paths.length && <p className={muted}>{revision.paths.join(' · ')}</p>}
+    <pre className="whitespace-pre-wrap text-sm leading-6">{revision.text}</pre>
+  </article>;
 }
 
 function Workspace() {
@@ -71,6 +90,19 @@ function Workspace() {
     <button type="button" className={button} onClick={() => setFailure(null)}>Reload rules</button>
   </div>;
   if (!access) return <p role="status" className={muted}>Checking access…</p>;
+  if (params.has('rule_id')) {
+    const project = params.get('project_id');
+    const rule = params.get('rule_id');
+    const key = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}$/;
+    const unique = ['project_id', 'rule_id', 'task_id'].every(name => params.getAll(name).length <= 1);
+    return <Access.Provider value={access}>
+      <button className={button + ' mb-4'} onClick={() => router.push('/rules')}>Open project library</button>
+      {unique && project && key.test(project) && (task === null || key.test(task)) &&
+        rule && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(rule)
+        ? <RulePreview project={project} rule={rule.toLowerCase()} task={task} />
+        : <p role="alert">This rule is unavailable.</p>}
+    </Access.Provider>;
+  }
   return <Access.Provider value={access}>
     <div role="group" aria-label="Rules view" className="mb-4 flex flex-wrap items-center gap-2">
       <button type="button" className={tree ? button : primary} aria-pressed={!tree} onClick={() => setTree(false)}

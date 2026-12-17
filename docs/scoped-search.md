@@ -10,20 +10,20 @@ literally and skips form values, hidden content and the navigation bar.
 The scan stops at 2,000 matches or 2,228,224 UTF-16 code units. A limited scan
 is marked in the count. Older browsers can show just the current selection.
 
-When Search is enabled, the same term also goes to PCP for a separate
-**OpenSearch sessions** list after a short pause. Selecting a result opens
-its session. **Search all** opens the full workspace. With Search disabled,
-find stays on the device. Enabling Search does not send a term typed while
-it was off. Index failures leave local matches usable. In the **Task files**
-view of Artifacts, find operates locally even with Search enabled.
+After a short pause, the same term goes to PCP for **PCP results**.
+**Search all** opens the full workspace. In the Task files editor, find
+stays on the device. Search queries sent to PCP can include sensitive text.
+
+Core searches visible projects, tasks, session text and Messaging. Enabled
+components contribute Approvals, Rules, Artifacts and Stats according to
+their own permissions. The optional Search component adds session ranking
+and semantic matching. With it off, or the index unavailable, core uses
+PostgreSQL for keyword matching. Files match by name. Opening a result
+checks access again.
 
 ## Search dashboard
 
-Open **Components → Search** to see index coverage and run a query. This
-page uses the full query box in place of the usual header field. **Refresh**
-checks the index again. **Responding** means a scoped index query returned
-complete counts. It does not test model inference or cluster-wide health.
-
+Open **Settings → Search** for index coverage and health.
 - Indexed sessions compares current visible session IDs with index documents.
 - Indexed messages counts stored message ordinals against recorded messages.
   Edits and deletions can take time to reconcile, so counts may differ.
@@ -74,8 +74,8 @@ controls. PCP sends no credentials and does not provision this service.
 
 All four endpoints use browser authentication and private, non-cacheable
 responses. POST requests require the normal CSRF proof for cookie sessions.
-Account and server Search switches apply to all four endpoints. Requests
-made while disabled return HTTP 503 with `SEARCH_DISABLED`.
+The optional Search switches gate the index and its status endpoint.
+Status returns HTTP 503 with `SEARCH_DISABLED` when the engine is off.
 
 `GET /api/v1/search/status` accepts no parameters. It returns `state`
 (`available`, `unconfigured` or `unavailable`), `checked_at`, `limited`,
@@ -88,12 +88,12 @@ or `operations`. The latter includes `health`, `active_shards`,
 Each unavailable field is `null`. A measured zero remains `0`.
 
 `POST /api/v1/search/quick` accepts only a `q` string of 1–500 characters.
-It returns `limited` and up to five `{id, title}` results. These are plain
-keyword matches. PostgreSQL rechecks access and supplies current titles.
+It returns `limited`, `enhanced`, up to five session titles and up to three
+results per other category with a category and destination link. PostgreSQL rechecks access and supplies current titles.
 
 `POST /api/v1/search` accepts `q` (1–500 characters), optional `scope`
-(`all`, `projects`, `tasks`, `sessions`), and `mode` (`keyword`, `hybrid`).
-An existing request with only `q` still searches sessions in hybrid mode.
+(`all`, `projects`, `tasks`, `sessions`, `approvals`, `rules`, `stats`, `artifacts`, `messaging`), and `mode` (`keyword`, `hybrid`).
+A request with only `q` searches all available categories.
 `/search` starts in all scopes, keywords only. Use web UI authentication and
 CSRF headers as for other UI POST routes.
 

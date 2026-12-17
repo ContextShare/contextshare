@@ -35,10 +35,8 @@ The Stats forest puts unfinished branches above their roots, completed
 branches below and shared context on dotted or dashed lines. Choose a
 task to inspect its links and open its inherited prompt in Rules.
 
-**Find on page** highlights rendered text. With Search enabled, the same
-box also lists visible OpenSearch sessions. **Search all** opens the index
-dashboard and full workspace for project tags, task names and session
-content. Try `project:pcp task:"Fix login" device:laptop timeout`. When editing private
+**Find on page** highlights rendered text. The same field lists accessible PCP resources. **Search all** opens
+the shared catalog. The optional Search component adds session ranking. Try `project:pcp task:"Fix login" device:laptop timeout`. When editing private
 notes in Artifacts, find searches only the open page.
 See [search deployment](deployment-docker-compose.md).
 
