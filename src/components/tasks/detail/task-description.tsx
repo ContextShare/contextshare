@@ -116,7 +116,7 @@ export function TaskDescription({id,stored,onSave}: Props) {
   }
 
   async function restore(text:string) {
-    if (draft || saving || !window.confirm('Restore just this description? The current text stays in history.')) return;
+    if (draft || saving || !window.confirm('Restore just this description? This creates a new history entry. The current text stays in history.')) return;
     setSaving(true);
     try {
       const result = await onSave(text,stored);
