@@ -270,3 +270,16 @@ and current revision. Refresh after a 409. Each approval adds a single
 directed L2 shortcut. Revoking removes that shortcut. Shared project
 discovery and known-ID lookup are independently available. No decision
 grants a write, changes parentage or exposes another owner's records.
+
+## Site administration
+
+Site administrators can read `GET /api/v1/admin/settings` for shared preferences,
+the current revision and a read-only summary of deployment policy. No deployment
+secrets are returned. To change one group, send `PUT /api/v1/admin/settings`
+with that revision and either both six-digit hex colors (primary, secondary)
+or the complete set of integer intervals in seconds. The default inactivity
+cutoff is 30 (20–300), live refresh 5 (2–10), approvals 8 (5–120), bell
+60 (15–600) and connections 15 (5–120). Field names are cutoffSeconds,
+refreshSeconds, approvalsSeconds, bellSeconds and connectionsSeconds.
+Browser writes require CSRF protection. A stale revision returns 409.
+Successful changes and their audit event commit together.

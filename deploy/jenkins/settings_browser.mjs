@@ -184,6 +184,10 @@ try {
 
   phase = 'administrator refresh settings';
   await link(admin,'Live sessions & refresh').click();
+  await btn(panel(admin),'About Inactivity cutoff').focus();
+  await panel(admin).getByRole('tooltip').filter({hasText:'working heartbeat'}).waitFor();
+  await admin.keyboard.press('Escape');
+  await panel(admin).getByRole('tooltip').waitFor({state:'hidden'});
   await cutoff(admin).fill('45');
   await interval(admin).fill('3');
   const saved = await saveSite(admin,'Save intervals');
@@ -218,6 +222,12 @@ try {
   assert.deepEqual(await palette(compact),original);
   await compact.context().close();
 
+  phase = 'administrator access';
+  await link(admin,'Access').click();
+  for (const name of ['Global tokens','Linked identities','Service credentials']) {
+    await role(panel(admin),'heading',name).waitFor();
+  }
+  await fits(admin);
   phase = 'administrator deployment policy';
   await link(admin,'Deployment').click();
   await role(panel(admin),'heading','Deployment').waitFor();
@@ -227,6 +237,10 @@ try {
   await admin.goto(host+'/settings#artifacts');
   await verifyStorage(admin,true);
   await sql`UPDATE users SET is_admin=false WHERE id=${uid}`;
+  const revoked = await fetch(siteEndpoint,{method:'PUT',redirect:'error',headers:{
+    cookie:'__Host-pcp_session='+session,'X-PCP-CSRF':csrf,'Content-Type':'application/json'},
+    body:JSON.stringify({revision:reset.revision+1,primary:custom[0],secondary:custom[1]})});
+  assert.equal(revoked.status,403);
   const again = admin.waitForResponse(r=>r.url()===api+'artifacts/storage'&&r.ok());
   await btn(admin,'Refresh storage').click();
   const body = await (await again).json();
