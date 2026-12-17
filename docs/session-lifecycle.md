@@ -1,6 +1,10 @@
 # Session lifecycle and shared task context
 
-Updated for server **0.4.40** and the bound Codex plugin **0.4.20**.
+Updated for server **0.4.40** and the bound Codex plugin **0.4.21**.
+
+[Codex 0.4.21](releases/codex-0.4.21.md) handles a transcript changing during
+an upload and lets a prompt wait briefly for the watcher. A busy session
+still needs a current writer lease and validated history.
 This page is the operational contract; [task context](task-context.md) describes
 its authorization model and the remaining design work.
 
