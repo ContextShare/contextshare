@@ -228,7 +228,11 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
       if((state.remoteId && result.session_id!==state.remoteId) ||
-          (state.reopenId && result.session_id!==state.reopenId))throw Error('REMOTE_TRANSCRIPT_MISMATCH');
+          (state.reopenId && result.session_id!==state.reopenId)) {
+        // A lifecycle rebind is terminal for this attempt. Report the precise
+        // failure without entering transcript prefix repair.
+        throw Object.assign(Error('REMOTE_TRANSCRIPT_MISMATCH'), {code:'REMOTE_TRANSCRIPT_MISMATCH'});
+      }
       delete state.reopenId;
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
