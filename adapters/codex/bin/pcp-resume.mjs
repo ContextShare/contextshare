@@ -2,7 +2,7 @@
 // Generated from adapters/core/resume.mjs by build-plugins.mjs.
 
 // resume.mjs
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -72,13 +72,13 @@ function nativeCommand(key, deviceId) {
   throw Error("Unsupported provider or native session ID");
 }
 async function main() {
-  const { values: v } = parseArgs({ options: { key: { type: "string" }, native: { type: "boolean" }, output: { type: "string" }, config: { type: "string" }, help: { type: "boolean" } } });
+  const { values: v } = parseArgs({ options: { key: { type: "string" }, native: { type: "boolean" }, config: { type: "string" }, help: { type: "boolean" } } });
   if (v.help) {
-    console.log("pcp-resume --key ORIGIN:PROVIDER:ID [--native | --output NEW_FILE] [--config FILE]");
+    console.log("pcp-resume --key ORIGIN:PROVIDER:ID [--native] [--config FILE]");
     return;
   }
-  if (!v.key || v.native && v.output)
-    throw Error("Specify --key and select either native resume or transcript handoff; see --help");
+  if (!v.key)
+    throw Error("Specify --key. See --help for usage.");
   const file = v.config || join(homedir(), ".config/pcp/codex.json");
   const config = JSON.parse(await readFile(file, "utf8"));
   config.scopedToken = (await readFile(config.tokenFile || join(homedir(), ".config/pcp-operator/session-import.token"), "utf8")).trim();
@@ -96,10 +96,7 @@ async function main() {
     return;
   }
   const { transcript } = await resumeRemote(config, v.key);
-  if (v.output)
-    await writeFile(v.output, transcript, { mode: 384, flag: "wx" });
-  else
-    process.stdout.write(transcript);
+  process.stdout.write(transcript.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ""));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   main().catch((e) => {

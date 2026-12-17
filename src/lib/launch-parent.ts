@@ -43,19 +43,17 @@ export async function launchParent(tx:LifecycleTx, instance:Connection, hints:La
 export async function reopenBranch(tx:LifecycleTx, instance:Connection, parent:string, boundary:string) {
   const owner=instance.ownerUserId;
   await tx.execute(sql`SELECT set_config('pcp.actor',${`plugin:${instance.id}`},true)`);
-  // Reopen the branch only when launching into archived work. Do not reset
-  // completed siblings on every new task in an active project.
+  // Only reopen the requested path, stopping at the same owner and nearest
+  // policy boundary. Completed siblings and descendants must stay archived.
   const reopened = await tx.execute<{id:string}>(sql`
-    WITH RECURSIVE branch AS (
-      SELECT id,parent_id,completed FROM tasks WHERE id=${boundary} AND owner_user_id=${owner}
-      UNION SELECT t.id,t.parent_id,t.completed FROM tasks t JOIN branch b ON t.parent_id=b.id
-        WHERE t.owner_user_id=${owner} AND NOT EXISTS (SELECT FROM task_context_policies x WHERE x.task_id=t.id)
-    ), path AS (
-      SELECT * FROM branch WHERE id=${parent}
-      UNION SELECT t.* FROM branch t JOIN path p ON t.id=p.parent_id
+    WITH RECURSIVE path AS (
+      SELECT id,parent_id FROM tasks WHERE id=${parent} AND owner_user_id=${owner}
+      UNION SELECT t.id,t.parent_id FROM tasks t JOIN path p ON t.id=p.parent_id
+        WHERE t.owner_user_id=${owner} AND p.id<>${boundary}
+          AND NOT EXISTS (SELECT FROM task_context_policies x WHERE x.task_id=p.id)
     ) UPDATE tasks SET completed=false,completed_at=NULL,updated_at=now()
-      WHERE completed AND owner_user_id=${owner} AND id IN (SELECT id FROM branch)
-        AND EXISTS(SELECT FROM path WHERE completed) RETURNING id`);
+      WHERE completed AND owner_user_id=${owner} AND id IN (SELECT id FROM path)
+        AND EXISTS(SELECT FROM path WHERE id=${boundary}) RETURNING id`);
   if (reopened.length) await tx.insert(events).values({id:createId('evt'),actor:`plugin:${instance.id}`,
     action:'context.reopened',detailsJson:{parent,task_ids:reopened.map(r=>r.id)}});
 }

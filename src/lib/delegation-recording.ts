@@ -15,7 +15,7 @@ export async function recordingSession(tx: LifecycleTx, instance: Connection, bo
     return await resolveLifecycleSession(tx,instance,body,create,ending);
   } catch (error) {
     if (!(error instanceof LifecycleError) || error.code!=='SESSION_OUTSIDE_CONNECTION_SCOPE' ||
-      !accountDevice(instance) || !body.native_id || body.session_id || body.resume_from || body.launch_ticket) throw error;
+      !accountDevice(instance) || !body.native_id || body.session_id || body.resume_from) throw error;
     const agent=body.adapter ?? 'codex';
     const {session}=await resolveBinding(tx,instance,agent,body.native_id,false);
     if (!session?.archived || session.sessionClass==='group' || session.mode==='locked') throw error;

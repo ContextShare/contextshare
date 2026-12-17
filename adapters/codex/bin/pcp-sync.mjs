@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Standalone client: browser pairing and explicit transcript batches, no editor plugin required.
 import { parseArgs } from 'node:util';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { deviceLogin } from '../lib/device-login.mjs';
-import { load, call, locked, VERSION, CAPABILITIES, atomic } from '../lib/instance.mjs';
+import { load, call, locked, VERSION, CAPABILITIES, atomic, printTranscript } from '../lib/instance.mjs';
 import { checkInWithRotation } from '../lib/rotation.mjs';
-const {values:v,positionals} = parseArgs({allowPositionals:true,options:{base:{type:'string'},config:{type:'string'},file:{type:'string'},title:{type:'string'},'native-id':{type:'string'},session:{type:'string'},output:{type:'string'},'no-browser':{type:'boolean'}}});
+const {values:v,positionals} = parseArgs({allowPositionals:true,options:{base:{type:'string'},config:{type:'string'},file:{type:'string'},title:{type:'string'},'native-id':{type:'string'},session:{type:'string'},'no-browser':{type:'boolean'}}});
 const file=v.config || join(homedir(),'.config/pcp/helper.json');
 const command=positionals[0];
 async function main() {
@@ -21,11 +21,10 @@ async function main() {
     const report={protocol:1,plugin_version:VERSION,agent_version:'standalone-helper',platform:process.platform,capabilities:CAPABILITIES,applied_revision:0,config_state:'pending',effective_model:null,diagnostics:[]};
     const checked=await checkInWithRotation(cfg,report);
     if(command==='resume') {
-      if(!v.session || !v.output)throw Error('SESSION_AND_NEW_OUTPUT_REQUIRED');
+      if(!v.session)throw Error('SESSION_REQUIRED');
       const result=await call(cfg,'handoff',{session_id:v.session});
       if(!result.verified || result.session_id!==v.session)throw Error('RESUME_NOT_VERIFIED');
-      await writeFile(v.output,result.transcript,{mode:0o600,flag:'wx'});
-      console.info('Selected transcript saved. Native agent state remains on its source machine.');return;
+      printTranscript(result.transcript);return;
     }
     if(command!=='upload' || !v.file || (!v['native-id']&&!checked.session_id))throw Error('USE_LOGIN_UPLOAD_OR_RESUME');
     const text=await readFile(v.file,'utf8'),messages=JSON.parse(text);

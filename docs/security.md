@@ -310,3 +310,11 @@ operators. Never log verification codes, passwords or device keys.
 Only personal administrators can request host mappings and capacity through
 Artifacts settings. File listings omit host paths and filesystem capacity
 for all roles. The storage endpoint accepts no caller-supplied paths.
+
+## Local initiation
+
+PCP supplies data to a locally initiated session. A copied task ID is a
+reference, never an execution grant. The server refuses local launch tickets
+and broker execution. The updated Codex adapter has no web listener and
+prints transcript helper results to standard output. Retire running legacy
+helpers independently. Approvals do not expand local tool privileges.

@@ -45,31 +45,15 @@ Web UI authorization:
   token from the `__Host-pcp_csrf` cookie in the `X-PCP-CSRF` header, or get
   `403 CSRF_REJECTED`.
 
-## Open a recorded Codex thread
+## Local startup
 
-`GET /tasks/:id` includes `can_copy_resume` and nullable `codex_thread_id` per visible session.
-The loopback `GET /detect` adds `device_id` to `agent` and `instance_id` for [desktop routing](readme.md#reopen-an-existing-codex-thread).
-Opening a link issues no ticket or transcript grant.
+The browser offers a plain task ID for handoff. It never contacts a local
+launcher. Session rows link to the PCP recording.
 
-## Start a local session
-
-Board and task responses include `can_launch` for open tasks owned by the
-signed-in user without a direct, unarchived agent. A child task does not
-occupy its parent's slot. A disconnected agent is still assigned.
-
-1. `POST /tasks/:id/launch` with `{"instance_id":"pin_..."}` requires a human
-   browser session and CSRF header. Returns a single-use `ticket` valid for
-   60 seconds on that owner's paired, sync-enabled upload device. Only its
-   SHA-256 digest is stored. Never put this value in URLs or logs.
-2. The browser sends only the ticket to the loopback launcher. The companion
-   uses its own paired credential with `POST /plugin/task-launch` and
-   `{"ticket":"..."}` for the selected `task_id`, `title` and optional
-   `project_key`. This cannot read transcripts or issue context grants.
-3. `POST /plugin/lifecycle` with action `start`, a fresh Codex `native_id`,
-   `run_id` and `launch_ticket` rechecks assignment and consumes the ticket
-   in the writer transaction. Parent, project, resume and session overrides
-   are rejected. A conflict returns `409`; unauthorized or expired requests
-   return `403`. The next sync uses the normal bound session, never the ticket.
+Legacy clients receive HTTP 410 for both `POST /tasks/:id/launch` and
+`POST /plugin/task-launch`. The strict `POST /plugin/lifecycle` schema rejects
+`launch_ticket` with HTTP 400, even for an unexpired ticket. A locally started
+plugin may still register a session and report its lifecycle.
 
 ## Error Shape
 
@@ -924,12 +908,10 @@ The response contains `events`, `limit`, `page`, `query`, and `has_more`.
 When `q` is set, entries include `details_text` so the UI can highlight the
 matches in the same representation the server searched.
 
-## Execution and image attachments (0.4.0)
+## Chat and image attachments
 
-- `POST /api/v1/service/execution`: channel service credential plus
-  `{session_key, tool_name}`. Requires the exact delegated broker agent key,
-  an active grant and current operator policy. Returns `allowed`, `agent`,
-  `expires_at`; failure denies execution. Never accepts ingress credentials.
+- `POST /api/v1/service/execution` always returns HTTP 403 with
+  `allowed: false`. A legacy grant cannot authorize tools.
 - `GET /api/v1/sessions/:id/attachments`: Casdoor UI authentication and
   session authorization; returns message IDs and attachment metadata.
 - `GET /api/v1/attachments/:id/content`: the same authorization on every read;
@@ -946,7 +928,7 @@ or malformed images are rejected. The server stores only sanitized derivatives.
   `{session_key, attachment_id}`; returns sanitized image data only within the
   grant readable set. The `pcp_attachment` tool uses this route.
 
-Voice media entries use `kind: "audio"` with mono 16 kHz 16-bit PCM WAV. Image entries omit kind or use `image`. `/service/execution` also authorizes `pcp_execute` and returns a server-derived workspace key to the trusted runner.
+Voice media entries use `kind: "audio"` with mono 16 kHz 16-bit PCM WAV. Image entries omit kind or use `image`.
 
 ## Outbound media and delivery evidence (0.4.2)
 

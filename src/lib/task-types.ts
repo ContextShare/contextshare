@@ -39,7 +39,6 @@ export interface TaskItem {
   subtask_count: number;
   /** Sessions linked directly to this task (not its subtasks). */
   session_count: number;
-  can_launch?: boolean;
   /** Sum of turns across this task and all its subtasks' sessions. */
   current_turns: number;
   /** current_turns / expected_turns, or null when expected_turns is unset. */
@@ -69,12 +68,9 @@ export interface TaskSession {
   id: string;
   title: string;
   context_title: string | null;
-  external_key: string | null;
   health: 'healthy' | 'stale' | 'drift';
   run_count: number;
   hosted_machine: string | null;
-  codex_thread_id: string | null;
-  can_copy_resume: boolean;
   agent_name: string | null;
   last_updated: string | null;
   project_id: string | null;
@@ -85,16 +81,6 @@ export interface TaskSession {
   sync_confirmed_at: string | null;
   sync_attempted_at: string | null;
   sync_last_error: string | null;
-}
-
-export function sessionActions(session: Pick<TaskSession, 'codex_thread_id' | 'hosted_machine' | 'can_copy_resume'>, device: string | null) {
-  const matches = !!device && device === session.hosted_machine;
-  const thread = session.codex_thread_id;
-  const href = thread && (matches || !device) ? `codex://threads/${thread}` : null;
-  // Browsers can block loopback detection. For historical imports without
-  // a prompt, the desktop link is still usable unless another host is known.
-  const primary = href && (matches || !session.can_copy_resume) ? 'open' : session.can_copy_resume ? 'copy' : 'view';
-  return { href, primary };
 }
 
 export interface TaskResource {

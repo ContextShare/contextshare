@@ -6,14 +6,14 @@ import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { VERSION, CAPABILITIES, load, atomic, origin, defaultConfig, json, call, diagnostic } from '../lib/instance.mjs';
+import { VERSION, CAPABILITIES, load, atomic, origin, defaultConfig, json, call, diagnostic, printTranscript } from '../lib/instance.mjs';
 import { cycle, watch } from '../lib/poll.mjs';
 import { track } from '../lib/transcript.mjs';
 import { configureRecovery } from '../lib/discovery.mjs';
 import { configureStats } from '../lib/stats-sync.mjs';
 
 export async function main(args = process.argv.slice(2)) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { config: {type:'string'}, output:{type:'string'}, key:{type:'string'}, base:{type:'string'}, 'no-browser':{type:'boolean'} } });
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { config: {type:'string'}, key:{type:'string'}, base:{type:'string'}, 'no-browser':{type:'boolean'} } });
   const command = positionals[0], file = values.config || defaultConfig;
   if (command === 'bind' || command === 'login') {
     let base = values.base || process.env.PCP_URL;
@@ -79,17 +79,15 @@ export async function main(args = process.argv.slice(2)) {
     await cycle(cfg);return;
   }
   if (command === 'handoff') {
-    if (!values.key || !values.output) throw Error('HANDOFF_NEEDS_KEY_AND_NEW_OUTPUT_FILE');
+    if (!values.key) throw Error('HANDOFF_NEEDS_KEY');
     try {
       const result = await call(cfg,'handoff',{source_key:values.key});
       if (!result.verified || !result.transcript || result.source_key !== values.key) throw Error('HANDOFF_UNVERIFIED');
-      const { writeFile } = await import('node:fs/promises');
-      await writeFile(values.output, result.transcript, {mode:0o600,flag:'wx'});
-      console.info('Verified recorded context saved. Start a new local session with this file; native state remains on the source.');return;
+      printTranscript(result.transcript);return;
     } catch (e) { await diagnostic(cfg,'HANDOFF_UNVERIFIED'); throw e; }
   }
   if (command === 'status') { const settings = await json(join(cfg.stateDir,'settings.json'),null); console.info(JSON.stringify({version:VERSION,revision:settings?.revision,diagnostics:await json(join(cfg.stateDir,'diagnostics.json'),[])}));return; }
-  throw Error('Use bind, enroll, once, watch, hook, status, stats on|off|status, doctor THREAD_ID, recover-workspace on|off, or handoff --key SOURCE --output NEW_FILE');
+  throw Error('Use bind, enroll, once, watch, hook, status, stats on|off|status, doctor THREAD_ID, recover-workspace on|off, or handoff --key SOURCE');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(()=>{
   console.error('PCP synchronization incomplete: Codex plugin / local check-in - configuration, authentication, or transcript verification failed; inspect instance diagnostics.');process.exitCode=1;

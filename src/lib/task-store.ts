@@ -103,6 +103,10 @@ export interface CreateTaskInput {
 }
 
 export async function createTask(input: CreateTaskInput, actor: string, now = new Date()) {
+  return createTaskRecord(input, actor, now);
+}
+
+async function createTaskRecord(input: CreateTaskInput, actor: string, now: Date, sessionId?: string) {
   if (input.projectIds?.length) await assertProjectIds([...new Set(input.projectIds)]);
   return db.transaction(async (tx) => {
     await setTaskActor(tx, actor);
@@ -119,6 +123,15 @@ export async function createTask(input: CreateTaskInput, actor: string, now = ne
     }
 
     await lockTitleAllocation(tx);
+    let ownerUserId = input.ownerUserId;
+    if (sessionId) {
+      // Use the stored session identity. An unowned import must remain unowned.
+      const [session] = await tx.select({ owner: sessions.ownerUserId, task: sessions.taskId })
+        .from(sessions).where(eq(sessions.id, sessionId)).for('update');
+      if (!session) throw new TaskError('session not found', 404);
+      if (session.task) throw new TaskError('session already has a task', 409);
+      ownerUserId = session.owner ?? undefined;
+    }
     const existing = await tx.select({ title: tasks.title }).from(tasks);
     const title = generateUniqueTitle(input.title, existing.map((t) => t.title), DEFAULT_TASK_TITLE, 200);
     const position = await nextSiblingPosition(tx, topicId, parentId);
@@ -129,7 +142,7 @@ export async function createTask(input: CreateTaskInput, actor: string, now = ne
       .values({
         id,
         parentId,
-        ownerUserId: input.ownerUserId,
+        ownerUserId,
         topicId,
         title,
         description: input.description || null,
@@ -148,6 +161,13 @@ export async function createTask(input: CreateTaskInput, actor: string, now = ne
     }
 
     await audit(tx, 'task.created', actor, { task_id: id, title, topic_id: topicId, parent_id: parentId }, now);
+    if (sessionId) {
+      await tx.update(sessions).set({ taskId: id, updatedAt: now }).where(eq(sessions.id, sessionId));
+      await tx.insert(events).values({
+        id: createId('evt'), sessionId, action: 'task.session_linked', actor,
+        detailsJson: { task_id: id, session_id: sessionId, auto: true }, createdAt: now,
+      });
+    }
     return row;
   });
 }
@@ -310,16 +330,9 @@ export async function unlinkTaskSession(taskId: string, sessionId: string, actor
   });
 }
 
-/**
- * Enforce the "no session without a task" invariant: create a task named after
- * the session and link it. Idempotent in spirit — callers only invoke it for a
- * session they just created without an explicit task.
- */
+// Create and link a task for a newly inserted session in a single transaction.
 export async function ensureTaskForSession(sessionId: string, title: string, topicId: string | null, externalKey: string | null, actor: string, now = new Date()) {
-  const task = await createTask({ title, topicId, externalKey }, actor, now);
-  await db.update(sessions).set({ taskId: task.id, updatedAt: now }).where(eq(sessions.id, sessionId));
-  await db.insert(events).values({ id: createId('evt'), sessionId, action: 'task.session_linked', actor, detailsJson: { task_id: task.id, session_id: sessionId, auto: true }, createdAt: now });
-  return task;
+  return createTaskRecord({ title, topicId, externalKey }, actor, now, sessionId);
 }
 
 /**

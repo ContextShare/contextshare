@@ -182,7 +182,7 @@ test("HTTP backstop refuses every tool except pcp_* and works without PCP creden
 
 test("pcp_* tools use the service credential and ctx.sessionKey only", async () => {
   const { pcp, tools } = setup({ linked: true });
-  assert.deepEqual(tools[0].opts, { optional: true, names: ["pcp_context", "pcp_search", "pcp_attachment", "pcp_execute"] });
+  assert.deepEqual(tools[0].opts, { optional: true, names: ["pcp_context", "pcp_search", "pcp_attachment"] });
   const list = tools[0].factory({ agentId: "main", sessionKey: "agent:main:direct:owner", messageChannel: "telegram", requesterSenderId: "100000001" });
   const search = list.find((t) => t.name === "pcp_search");
   assert.equal(search.parameters.additionalProperties, false);
@@ -341,7 +341,7 @@ test("broker turns: an ended or foreign grant gives a clear tool error, never a 
   assert.deepEqual(pcp.calls.map((c) => c.pathname), ["/api/v1/service/recall"]);
 });
 
-test("HTTP backstop also covers broker turns: execution requires server authorization", async () => {
+test("HTTP backstop also covers broker turns without consulting the server", async () => {
   const { hook } = setup();
   const before = hook("before_tool_call");
   for (const key of [BROKER_KEY, `agent:relay-owner:${BROKER_KEY}`]) {
@@ -442,20 +442,18 @@ test("owner-bound WeChat leaves Telegram claims, groups and the HTTP backstop un
   assert.equal(before({ toolName: "exec", params: {} }, { sessionKey: "agent:main:openai:1", toolName: "exec" }).block, true);
 });
 
-test("execution backstop checks every tool against PCP and rejects outages or mismatched agents", async () => {
-  let allowed = true, calls = 0;
-  const hooks = new Map();
-  createPlugin({ pluginConfig: { baseUrl: "http://127.0.0.1:3000" }, config: {}, logger: { warn() {} },
-    on: (name, fn) => hooks.set(name, fn), registerTool() {}, registerService() {} }, {
-    token: "test", queue: { due: () => [] }, fetch: async () => { calls++; return { ok: true, json: async () => ({ allowed, agent: "astrbot-exec" }) }; },
-  });
-  const ctx = { sessionKey: `agent:astrbot-exec:pcp:grt_${"a".repeat(48)}` };
-  assert.equal(await hooks.get("before_tool_call")({ toolName: "exec" }, ctx), undefined);
-  allowed = false;
-  assert.equal((await hooks.get("before_tool_call")({ toolName: "exec" }, ctx)).block, true);
-  allowed = true;
-  assert.equal((await hooks.get("before_tool_call")({ toolName: "exec" }, { sessionKey: ctx.sessionKey.replace("astrbot-exec", "main") })).block, true);
-  assert.equal(calls, 3);
+test("legacy configuration and a permissive server cannot authorize remote tools", async () => {
+  const { hook, pcp } = setup({ pluginConfig: {
+    httpSessionKeyPatterns: [], httpToolAllowlist: ["exec", "pcp_execute", "pcp_search", "sessions_spawn"],
+  } });
+  const before = hook("before_tool_call");
+  for (const sessionKey of [BROKER_KEY, `agent:astrbot-exec:${BROKER_KEY}`, "agent:relay:openai:1"]) {
+    for (const toolName of ["exec", "pcp_execute", "sessions_spawn", "write", "apply_patch"]) {
+      assert.equal(before({toolName}, {sessionKey}).block, true);
+    }
+    assert.equal(before({toolName:"pcp_search"}, {sessionKey}), undefined);
+  }
+  assert.equal(pcp.calls.length, 0);
 });
 
 test("inline user images are preserved for durable sync, including image-only messages", () => {

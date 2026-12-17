@@ -27,9 +27,10 @@ The helper can pair and synchronize without an editor plugin:
 ```sh
 node adapters/codex/bin/pcp-sync.mjs login --base https://pcp.example.com
 node adapters/codex/bin/pcp-sync.mjs upload --file transcript.json --native-id NATIVE_UUID
-node adapters/codex/bin/pcp-sync.mjs resume --session SESSION_ID --output context-snapshot.md
+node adapters/codex/bin/pcp-sync.mjs resume --session SESSION_ID
 ```
 
+Current helpers print the transcript to standard output. Use a private terminal.
 Uploads are verified by stable message IDs and a source fingerprint. Resume
 requires an owner-approved session grant or a one-session resume credential and returns a recorded
 snapshot; it never moves native provider state or unsynced local turns.

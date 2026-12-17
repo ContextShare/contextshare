@@ -243,20 +243,11 @@ remain restricted to their own conversation. Existing OpenClaw transcripts can
 be replayed through the [PCP plugin backfill tool](adapters/openclaw/README.md#historical-backfill)
 with stable turn IDs and the same redaction and retry path as live sync.
 
-## AstrBot execution and image history (0.4.0)
+## AstrBot chat and media
 
-Verified owner DMs and explicitly selected groups can use OpenClaw execution
-through PCP grants. Manage access in the agent dashboard `/adapters`. Groups
-start empty. Image/GIF turns reach the model and appear in authorized PCP history.
-See [release details](docs/versions/v0.4.0.md) for storage, limits and deployment.
-
-### Voice and isolated group actions (0.4.2)
-
-AstrBot transcribes voice through the local Whisper container and PCP stores
-the normalized voice attachment alongside its transcript. `/adapters` creates
-restricted agents for explicitly allowed groups; `pcp_execute` runs commands
-in a networkless, non-root container with a per-chat workspace. Group access
-starts empty. See `docs/versions/v0.4.2.md` for limits and deployment.
+The broker supports chat, scoped context retrieval and media history.
+Execution grants are retired for every account and group. Update all
+gateways to the read-only plugin and stop any legacy execution runners.
 
 ## Outbound multimedia (0.4.2)
 

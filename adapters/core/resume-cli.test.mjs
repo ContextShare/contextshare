@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ test('installed helper resumes the selected native ID, and hands off the same re
     const token=req.headers.authorization;
     if (req.method==='GET'&&req.url===lookup&&token==='Bearer manager') return res.end(JSON.stringify({found:true,session_id:'ses_x',external_key:key,visible_message_count:1}));
     if (req.method==='POST'&&req.url==='/api/v1/manager/sessions/ses_x/tokens'&&token==='Bearer manager') return res.end(JSON.stringify({session_id:'ses_x',purpose:'resume',token_id:'resume_fixture',access_token:'temporary',expires_at:new Date(Date.now()+3600000).toISOString()}));
-    if (req.url==='/r/ses_x/transcript'&&token==='Bearer temporary'){res.setHeader('content-type','text/markdown');return res.end(transcript)}
+    if (req.url==='/r/ses_x/transcript'&&token==='Bearer temporary'){res.setHeader('content-type','text/markdown');return res.end(transcript+'\x1b\x07\x9b')}
     res.writeHead(403).end();
   });
   try {
@@ -33,8 +33,9 @@ test('installed helper resumes the selected native ID, and hands off the same re
     assert.equal((await exec(cli,[...args,'--native'],opts)).stdout,`resume\n${id}\n`);
     await writeFile(config,JSON.stringify({...settings,deviceId:'destination'}));
     await assert.rejects(exec(cli,[...args,'--native'],opts),/origin device/);
-    const out=join(dir,'context.md'); await exec(cli,[...args,'--output',out],opts);
-    assert.equal(await readFile(out,'utf8'),transcript); assert.equal((await stat(out)).mode & 0o777,0o600);
-    await assert.rejects(exec(cli,[...args,'--output',out],opts),/EEXIST/);
+    assert.equal((await exec(cli,args,opts)).stdout,transcript);
+    const out=join(dir,'context.md');
+    await assert.rejects(exec(cli,[...args,'--output',out],opts),/Unknown option/);
+    await assert.rejects(readFile(out),{code:'ENOENT'});
   } finally { server.closeAllConnections();await new Promise(r=>server.close(r)); await rm(dir,{recursive:true,force:true}); }
 });

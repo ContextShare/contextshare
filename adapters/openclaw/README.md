@@ -12,7 +12,7 @@ channels: Telegram and OpenClaw-WeChat). No runtime dependencies; Node 18.19+.
 | `agent_end` | Uploads the last turn (user message plus assistant text; tool calls are not copied) to `POST /api/v1/service/sync`, external key `oc:<sessionId>:<user-message-timestamp>`. The injected `<pcp_context>` block is stripped first. |
 | `before_compaction` / `after_compaction` | Flushes the queue before history is rewritten, then uploads the new compaction summary (`oc-compaction:<sessionId>:<entry-id>`, role `system`). |
 | `after_tool_call` | Audits each `pcp_*` call into the home session (`oc-audit:…`, role `tool`): tool, query, result count, duration. |
-| `before_tool_call` | HTTP API backstop: for session keys matching `httpSessionKeyPatterns` (default `^agent:[^:]+:openai(?:[-:]|$)` and `(?:^|:)pcp:grt_`, i.e. `/v1/chat/completions` runs and PCP broker turns), every tool except `httpToolAllowlist` (default `pcp_context`, `pcp_search`) is refused. Active even if PCP is unconfigured. |
+| `before_tool_call` | Broker and HTTP runs can only request `pcp_context`, `pcp_search` and `pcp_attachment`. Configuration can restrict this list and extend the protected session patterns. The limit also holds offline. |
 | `ownerBoundChannels` | Owner-bound channels (default none): no claim links; a DM there is the owner only if its principal is exactly a pinned `ownerPrincipals` entry. Any other DM principal on that channel is restricted to its own home session (no cross-session context, tool results filtered to the home session, even if PCP reports it linked) and a warning is logged. See below. |
 | `message_sending` | Claim link: on the first reply of a new (no earlier messages), unlinked, direct session on a channel in `claimChannels` (default `telegram`), appends one single-use `…/claim?code=…` link returned by PCP. The code is never put in the prompt or transcript. Skipped for groups, unattributed sessions, linked principals, and channels whose plugin does not run `message_sending` (the bundled OpenClaw-WeChat build stubs that hook out). |
 
@@ -171,10 +171,10 @@ PCP v0.3.2 gives verified admin DMs read access to all active sessions; other
 users and groups retain their existing restrictions. Admin status is resolved
 by PCP from the linked identity, never from a display name or tool argument.
 
-## Execution and media update
+## Read-only tools and media
 
-PCP 0.4.0 authorizes execution per tool through a live broker grant and the
-private dashboard-managed adapter policy. Unlisted groups remain restricted.
+Update every gateway and disable any old execution runner. The adapter checks
+the read-only tool list locally before handling a broker request.
 Image/GIF turns are bounded, signed, normalized without metadata and retained
 in authorized PCP history. Native images use the durable sync queue; AstrBot
 collects only platform image segments. No source URLs or credentials enter

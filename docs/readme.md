@@ -11,38 +11,12 @@ Approval uses the existing PostgreSQL database and account sign-in.
 See [decision endpoints](protocol-connections.md#approval-decisions)
 and [rollback](migrations.md).
 
-## Start Codex from the sprint board
+## Hand off a task
 
-On a Linux desktop with a paired PCP Codex plugin, sync enabled, Node 18.19+
-and `x-terminal-emulator`, run the companion from this checkout:
-
-```sh
-node adapters/codex/bin/pcp-launcher.mjs "$PWD"
-```
-
-Pass additional trusted Git checkout directories as arguments. The launcher
-matches the primary project to a local Git origin. Unmatched tasks open in a
-private task directory. Keep the command running in your desktop session.
-The Codex CLI must support app-server thread creation and item injection.
-Windows requires `codex.exe` and Windows Terminal (`wt.exe`); experimental.
-
-Open **Projects**, allow local network access if prompted and select the play
-icon on an unassigned task, or **Start local Codex** in its details. This opens
-a new interactive thread attached to the task. It sends no model prompt.
-If the terminal fails, reopen the named thread in Codex. The helper accepts
-requests only from the configured PCP origin on `127.0.0.1:17643`. Stop it
-to disable detection. No inbound LAN port or browser-stored plugin token is needed.
-
-## Reopen an existing Codex thread
-
-The launcher also identifies the local device to the Board. In task details,
-click a matching session row to open its original chat in Codex Desktop.
-Allow the browser to open Codex if prompted. If device detection is
-unavailable, use **Open in Codex** on the machine shown in the row.
-Rows with a desktop link and no cross-device prompt also open Codex
-directly. **View session** always opens the PCP recording.
-A desktop link needs the original local thread and a registered `codex://`
-handler. It sends no prompt and cannot grant access to a PCP recording.
+Use **Copy task ID** on a board row, in task details or under **Session
+connection**. Open your agent locally and give it that identifier. Each writer
+has its own session. Session rows open the recording in PCP.
+See [local startup](session-launch.md) for upgrade steps.
 
 ## Overview
 
@@ -72,10 +46,8 @@ Global sync tokens need **Manage projects** for project/task registration.
 Version 0.4.4 fixes the token form permission being discarded by API validation;
 create a replacement token after upgrading.
 
-To [resume on another device](session-lifecycle.md#resume-on-another-device),
-copy a resume prompt into a fresh connected chat. PCP uses the same task,
-an independent destination session and read-only source context.
-For agent handoffs use the task ID and keep separate writers.
+To [resume a specific recording](session-lifecycle.md#resume-on-another-device),
+start the receiving chat locally. Use a task ID for ordinary handoffs.
 
 The [session lifecycle](session-lifecycle.md) implements generated session/task
 names, exclusive writer leases, verified sync and shutdown, and automatic parent
@@ -238,20 +210,11 @@ remain restricted to their own conversation. Existing OpenClaw transcripts can
 be replayed through the [PCP plugin backfill tool](https://github.com/ContextShare/contextshare/blob/main/adapters/openclaw/README.md#historical-backfill)
 with stable turn IDs and the same redaction and retry path as live sync.
 
-## AstrBot execution and image history (0.4.0)
+## AstrBot chat and media
 
-Verified owner DMs and explicitly selected groups can use OpenClaw execution
-through PCP grants. Manage access in the agent dashboard `/adapters`. Groups
-start empty. Image/GIF turns reach the model and appear in authorized PCP history.
-See [release details](versions/v0.4.0.md) for storage, limits and deployment.
-
-### Voice and isolated group actions (0.4.1)
-
-AstrBot transcribes voice through the local Whisper container and PCP stores
-the normalized voice attachment alongside its transcript. `/adapters` creates
-restricted agents for explicitly allowed groups; `pcp_execute` runs commands
-in a networkless, non-root container with a per-chat workspace. Group access
-starts empty. See `versions/v0.4.1.md` for limits and deployment.
+The broker supports chat, scoped context retrieval and media history.
+Execution grants are retired for every account and group. Update all
+gateways to the read-only plugin and stop any legacy execution runners.
 
 ## Outbound multimedia (0.4.2)
 

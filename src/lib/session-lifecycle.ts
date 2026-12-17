@@ -10,8 +10,7 @@ import { launchParent, type LaunchHints } from './launch-parent';
 import { resolveBinding } from './session-binding';
 import { resumeParent, recordContinuation } from './session-continuation';
 import { recordSpawn } from './session-spawns';
-import { launchTarget } from './task-launch';
-export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string; launch_ticket?:string};
+export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string};
 
 const placeholder = (title: string) => /^(?:Codex session|New Session|Codex #[\da-f]{8})(?: \d+)?$/i.test(title);
 const generated = (row: {title: string; generatedTitle: string | null}) =>
@@ -30,7 +29,6 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   const binding = await resolveBinding(tx,instance,provider,body.native_id,create);
   const key = binding.key;
   let session = binding.session;
-  if (body.launch_ticket && (session || !key)) throw new LifecycleError('FRESH_SESSION_REQUIRED');
   if (body.resume_from && session) {
     // Prior releases created child tasks. Keep those links retryable in place.
     const [same] = await tx.execute<{parent_id:string}>(sql`SELECT c.parent_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
@@ -44,16 +42,14 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   }
   if (!session && key && create) {
     const source = body.resume_from ? await resumeParent(tx,instance,body.resume_from,body.expected_parent) : undefined;
-    const launch = body.launch_ticket ? await launchTarget(tx,instance,body.launch_ticket,true) : undefined;
-    const requested = launch?.task.title ?? agentTaskTitle(body.title, body.summary) ?? (source && `Continue ${source.title.slice(0,90)}`);
+    const requested = agentTaskTitle(body.title, body.summary) ?? (source && `Continue ${source.title.slice(0,90)}`);
     if (!requested) throw new LifecycleError('TASK_TITLE_REQUIRED', 422);
-    const existingTask = launch?.task ?? source;
-    const taskId = existingTask?.id ?? createId('tsk'), id = createId('ses');
+    const taskId = source?.id ?? createId('tsk'), id = createId('ses');
     const title = await uniqueSessionTitle(tx, requested, { pairedTaskId: taskId });
     const common = {title, generatedTitle:title, externalKey:key, ownerUserId:instance.ownerUserId};
-    const parentId=existingTask ? existingTask.parentId : await launchParent(tx,instance,body);
-    if (!existingTask) await tx.insert(tasks).values({id:taskId,parentId,...common});
-    [session] = await tx.insert(sessions).values({id,taskId,...common,topicId:existingTask?.topicId,projectId:launch?.project?.id,
+    const parentId=source ? source.parentId : await launchParent(tx,instance,body);
+    if (!source) await tx.insert(tasks).values({id:taskId,parentId,...common});
+    [session] = await tx.insert(sessions).values({id,taskId,...common,topicId:source?.topicId,
       contextTitle:title,sessionClass:'trusted',agentName:provider,deviceId:instance.deviceId}).returning();
     await tx.insert(connectionSessions).values({instanceId:instance.id,sessionId:id,purpose:'upload',localKey:key});
     if (source && body.resume_from) await recordContinuation(tx,instance,id,body.resume_from,source.id);

@@ -345,18 +345,20 @@ test('bounded contention retry never replays a lifecycle operation that returned
   assert.equal(value,undefined);
   assert.equal(count,1);
 });
-test('failed board launch cannot become a background task and only confirmed threads are tracked',async()=>{
+test('retired tickets cannot register or track a session, even on retry',async()=>{
   const {cfg,hook,calls,request,transcript}=await fixture();await transcript();
-  const launchTicket='d'.repeat(64);
   hook.task_title='Check the sprint board';
-  await assert.rejects(runLifecycle(cfg,hook,async()=>{throw Error('offline');},{launchTicket}));
-  assert.equal(await runLifecycle(cfg,hook,request,{poll:true}),undefined);
+  for (const field of ['launchTicket','launch_ticket']) {
+    const ticket = { [field]: 'd'.repeat(64) };
+    await assert.rejects(runLifecycle(cfg,hook,request,ticket),/REMOTE_LAUNCH_DISABLED/);
+    await assert.rejects(runLifecycle(cfg,{...hook,...ticket},request),/REMOTE_LAUNCH_DISABLED/);
+  }
   assert.equal(calls.length,0);
-  assert.ok(!(await readFile(lifecycleFile(cfg,id),'utf8')).includes(launchTicket));
-  const state=await runLifecycle(cfg,hook,request,{launchTicket});
+  await assert.rejects(readFile(lifecycleFile(cfg,id)),{code:'ENOENT'});
+  await assert.rejects(readFile(join(cfg.stateDir,'sessions',id+'.json')),{code:'ENOENT'});
+  const state=await runLifecycle(cfg,hook,request);
   assert.equal(state.taskId,'task_home');
-  assert.equal(calls[0].body.launch_ticket,launchTicket);
-  assert.equal(JSON.parse(await readFile(join(cfg.stateDir,'sessions',`${id}.json`))).session_id,id);
+  assert.ok(!Object.hasOwn(calls[0].body,'launch_ticket'));
 });
 test('forked subagents do not upload or resume from copied parent history',async()=>{
   const {cfg,hook,calls,request,transcript}=await fixture();await transcript();

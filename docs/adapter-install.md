@@ -1,7 +1,7 @@
 # Install PCP adapters and resume work
 
 For enrolled Codex devices use [child-task resume](session-lifecycle.md#resume-on-another-device).
-The SSH and manager recipes below are legacy alternatives for native access or export.
+The legacy helper also supports local native continuation and transcript reads.
 
 Choose the provider under `adapters/` in the PCP checkout. Preserve the existing provider plugin ID, device ID and token file when upgrading. Start a fresh provider process after installing updated hooks.
 
@@ -14,6 +14,6 @@ Choose the provider under `adapters/` in the PCP checkout. Preserve the existing
 
 For terminal access, run `sh adapters/core/install.sh` on the provider instance. Its default prefix is `~/.local`. Configure the helper with a private JSON file containing `baseUrl`, `deviceId` and `tokenFile`. Pass `--config FILE` or use the existing `~/.config/pcp/codex.json`.
 
-From another machine, SSH with a terminal to the origin host, enter the original project directory, then run `~/.local/bin/pcp-resume --native --key 'DEVICE:codex:UUID'`. This resumes the original provider thread and requires `read_all` on its PCP external key. Use `claude` or `opencode` in the key for those providers. Native resume uses the host's existing SSH and provider account authorization. Installation alone does not give PCP permission to launch commands on a machine.
+On the original host, enter the project directory and run `~/.local/bin/pcp-resume --native --key 'DEVICE:codex:UUID'`. This resumes the original provider thread and requires `read_all` on its PCP external key. Use `claude` or `opencode` in the key for those providers. Native resume requires a local command and the host's existing provider authorization. Installation alone does not give PCP permission to launch commands on a machine.
 
-For a handoff, use the installed plugin command/skill or run `~/.local/bin/pcp-resume --key 'DEVICE:codex:UUID' --output prior-context.md` on the destination. That host needs a manager credential with `read_all` and `mint_tokens` covering the selected session. Only recorded turns travel. A new provider conversation keeps its own identity; use the origin host for exact continuation. An empty recording requires syncing first or resuming natively.
+For a handoff, use the installed plugin command/skill or run `~/.local/bin/pcp-resume --key 'DEVICE:codex:UUID'` on the destination in a private terminal. The helper prints the transcript to standard output. That host needs a manager credential with `read_all` and `mint_tokens` covering the selected session. Only recorded turns travel. A new provider conversation keeps its own identity; use the origin host for exact continuation. An empty recording requires syncing first or resuming natively.

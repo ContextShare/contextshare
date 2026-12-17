@@ -175,21 +175,20 @@ still reads only its own group, even when the sender is an administrator.
 No caller-supplied name or admin claim changes this policy; writes remain
 limited to the turn's home session.
 
-## Execution and media (0.4.0)
+## Read-only chat and media
 
-The policy file `PCP_EXECUTION_POLICY_FILE` can select `astrbot-exec` for verified
-admin DMs and a distinct sandboxed agent for each allowed group. The dashboard
-`/adapters` edits group/sender lists; the initial list is empty. Non-PCP tools
-require `/service/execution` authorization on every call. The gateway token
-alone, an agent name, or text claiming ownership cannot grant execution.
-Group access never expands PCP history beyond the group's session.
+PCP only selects `relay` or `relay-owner`. The service ignores any legacy
+execution policy and rejects every execution request. Update the OpenClaw
+plugin, restrict both agents to context, search and attachment reads, and stop
+old execution runners. Each deployment must enforce these restrictions locally
+even if the PCP server is compromised. Group access stays within the group.
 
 Signed `message.media` carries bounded image bytes. PCP strips metadata and
 persists sanitized content before returning vision parts for OpenClaw. The
 broker still verifies policy upstream and holds the gateway credential; there
 is no direct AstrBot gateway access. See `versions/v0.4.0.md`.
 
-In 0.4.1 selected groups use a minimal agent and grant-checked `pcp_execute`, which delegates only to the isolated container runner. The dashboard creates the corresponding group agent. Voice WAV bytes are stored while AstrBot STT text is supplied to OpenClaw.
+PCP stores voice WAV bytes alongside the transcript supplied by AstrBot.
 
 ## Outbound multimedia (0.4.2)
 

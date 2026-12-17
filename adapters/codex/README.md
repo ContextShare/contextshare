@@ -25,7 +25,7 @@ disappears, the server expires the lease after 65 seconds. The dashboard
 does not use message age to infer liveness. Without a matching OpenCode session-manager
 push receipt, a registered session is not verified in sync and stays red.
 
-The `pcp-resume` skill loads recorded history from an explicitly selected source key. For exact native continuation over SSH see [the adapter guide](../../docs/adapter-install.md).
+The `pcp-resume` skill loads recorded history from an explicitly selected source key. For exact native continuation on the source host see [the adapter guide](../../docs/adapter-install.md).
 
 ## Remote sync settings and verified transcript sync (0.4.4)
 
@@ -64,7 +64,9 @@ release. The startup and prompt hooks deliver L1 for the current task.
 Changes to published Rules and task history refresh separately. A compacted
 thread can receive both again on its next prompt.
 
-For a handoff, share the task ID alone. Use the command and current thread
+Start a conversation locally. The plugin has no inbound launcher. Stop any
+older launcher process separately when upgrading. For a handoff, share the
+task ID alone. Use the command and current thread
 ID from the hook. Run `node bin/pcp-context.mjs --help` for cursor examples
 and options. Help works without a connection.
 
@@ -76,6 +78,11 @@ and options. Help works without a connection.
 | Your task or conditional Rules | `--level L1` with optional `--path FILE` |
 | Parent, siblings or approved shortcuts | `--level L2` |
 | Same root or shared projects | `--level L3` |
+
+For an explicit transcript read, use `node bin/pcp-instance.mjs handoff --key SOURCE`
+or `node bin/pcp-sync.mjs resume --session SESSION_ID`. Both write verified
+text to standard output. Use a private terminal and keep transcripts out of
+shared logs. Plugin state still holds credentials, leases and sync receipts.
 
 For later pages, repeat the same command with `--cursor=NEXT_CURSOR` when
 the server supplies a cursor. Otherwise use `--offset NEXT_OFFSET`. A long

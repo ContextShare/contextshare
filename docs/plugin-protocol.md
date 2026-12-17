@@ -147,7 +147,8 @@ new connection and disconnect the unused connection in Settings.
 
 Use `node adapters/codex/bin/pcp-sync.mjs login --base https://pcp.example.com`,
 then `upload --file transcript.json --native-id UUID` or
-`resume --session SESSION_ID --output new-context.md`. The input is a prepared
+`resume --session SESSION_ID`. Resume prints the transcript to standard output.
+Use a private terminal and keep transcripts out of shared logs. The upload input is a prepared
 array of `{external_id, role, content}` messages; redact it before upload. The
 helper does not read native editor archives. It saves a receipt only after the
 server confirms all IDs/content and the source file remains unchanged. Rerunning

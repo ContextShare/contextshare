@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '0.4.21';
+export const VERSION = '0.4.22';
 export const CAPABILITIES = ['settings.pull.v1', 'session.merge.v1', 'sync.receipt.v1', 'diagnostics.codes.v1'];
 export const defaultConfig = process.env.PCP_INSTANCE_CONFIG || join(homedir(), '.config/pcp/instance.json');
 export async function atomic(file, value) {
@@ -89,4 +89,11 @@ export async function observations(cfg) {
   const recent = await json(join(cfg.stateDir, 'diagnostics.json'), []);
   return { sync_pending: active.filter(x => x.session_id).length,
     diagnostics: [...recent.slice(-Math.max(0, 50 - active.length)), ...active].slice(-50) };
+}
+
+// Treat the transcript as untrusted text even when its source was verified.
+// Retain line breaks and tabs without interpreting terminal control sequences.
+export function printTranscript(transcript) {
+  if (typeof transcript !== 'string' || !transcript) throw Error('HANDOFF_UNVERIFIED');
+  process.stdout.write(transcript.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''));
 }

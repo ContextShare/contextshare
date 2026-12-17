@@ -48,7 +48,7 @@ const DEFAULTS = {
   ownerPrincipals: [],
 };
 const CLAIM_TTL_MS = 15 * 60 * 1000;
-const TOOL_NAMES = ["pcp_context", "pcp_search", "pcp_attachment", "pcp_execute"];
+const TOOL_NAMES = ["pcp_context", "pcp_search", "pcp_attachment"];
 
 function withTimeout(promise, ms) {
   let timer;
@@ -70,20 +70,15 @@ export function createPlugin(api, deps = {}) {
   const cfg = { ...DEFAULTS, ...(api.pluginConfig || {}) };
   const logger = api.logger || console;
   const now = deps.now || Date.now;
-  const httpPatterns = compilePatterns(cfg.httpSessionKeyPatterns);
-  const httpAllow = new Set([...cfg.httpToolAllowlist, "pcp_attachment"]);
+  const httpPatterns = compilePatterns([...new Set([...DEFAULT_HTTP_SESSION_PATTERNS, ...cfg.httpSessionKeyPatterns])]);
+  const httpAllow = new Set(cfg.httpToolAllowlist.filter(tool => TOOL_NAMES.includes(tool)));
   const identityLinks = api.config?.session?.identityLinks || {};
   const stats = { synced: 0, redactions: 0, contextInjected: 0, contextSkipped: 0, blocked: 0, claims: 0 };
 
-  let authorizeExecution = null;
-
   // ---- HTTP tool backstop: registered first and independent of PCP health.
   api.on("before_tool_call", (event, ctx) => {
-    if (!isHttpSessionKey(ctx?.sessionKey, httpPatterns)) return undefined;
+    if (!isBrokerSessionKey(ctx?.sessionKey) && !isHttpSessionKey(ctx?.sessionKey, httpPatterns)) return undefined;
     if (httpAllow.has(event?.toolName)) return undefined;
-    if (isBrokerSessionKey(ctx?.sessionKey) && authorizeExecution) {
-      return authorizeExecution(event, ctx);
-    }
     stats.blocked += 1;
     logger.warn(`Tool refused: openclaw-pcp/http backstop — ${String(event?.toolName).slice(0, 64)} is not allowed for HTTP API runs.`);
     return { block: true, blockReason: `Tool "${event?.toolName}" is not available to HTTP API runs (openclaw-pcp backstop). Only ${[...httpAllow].join(", ") || "no tools"} may be used.` };
@@ -98,15 +93,6 @@ export function createPlugin(api, deps = {}) {
     return { stats, flush: async () => undefined, enabled: false };
   }
   const client = createPcpClient({ baseUrl: cfg.baseUrl, token, fetchImpl: deps.fetch });
-
-  authorizeExecution = async (event, ctx) => {
-    try {
-      const verdict = await client.execution({ session_key: ctx.sessionKey, tool_name: event.toolName }, cfg.toolTimeoutMs);
-      if (verdict?.allowed === true && ctx.sessionKey.startsWith(`agent:${verdict.agent}:pcp:`)) return undefined;
-    } catch { /* Missing/expired grant or unavailable PCP always denies execution. */ }
-    stats.blocked += 1;
-    return { block: true, blockReason: "Execution refused: openclaw-pcp/tool authorization — no live PCP grant permits this tool." };
-  };
 
   const workMonitor = new WorkMonitor({ file: path.join(cfg.stateDir, "delegated-work.json"), streamRoot: path.join(cfg.stateDir, "..", "agents", "opencode", "sessions"), send: body => client.work(body, cfg.syncTimeoutMs), logger });
   // ---- Owner-bound channels: pinned principals only, checked once at start.
@@ -316,17 +302,6 @@ export function createPlugin(api, deps = {}) {
     const format = (rows, titles) => rows.map((m) => `[${titles.get(m.session_id) || m.session_id}] #${m.ordinal} ${m.role}: ${String(m.content).slice(0, 500)}${(m.attachments || []).map(a => ` [image ${a.id}]`).join("")}`).join("\n");
     let recalledImages = 0;
     return [
-      {
-        name: "pcp_execute", label: "Isolated execution",
-        description: "Run a shell command in this chat's isolated container workspace. No network, host files or credentials. Maximum 30 seconds, 256 MiB memory. Files in /workspace persist for this chat.",
-        parameters: { type: "object", additionalProperties: false, required: ["command"], properties: { command: { type: "string", minLength: 1, maxLength: 8000 } } },
-        async execute(_id, params) {
-          return run(async () => {
-            const result = await client.execute({ session_key: sessionKey, command: params.command }, 50000);
-            return { content: [{ type: "text", text: JSON.stringify(result) }], details: { exitCode: result.exit_code } };
-          });
-        },
-      },
       {
         name: "pcp_attachment", label: "PCP image",
         description: "Read a sanitized image ID from PCP context/search within this conversation's authorized sessions. At most four image reads per tool instance.",

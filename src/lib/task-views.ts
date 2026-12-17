@@ -6,15 +6,11 @@ import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm'
 import { db } from './db';
 import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { boardIdFor, ensureBoard } from './task-store';
-import { assignedAgent } from './task-launch';
-import { codexNativeSessionId } from './session-launch';
 import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
 
 interface TaskMeta {
-  owner?: string;
-  assigned: Set<string>;
   taskIds: Set<string>;
   topics: Map<string, string>;
   projects: Map<string, { id: string; display_name: string }>;
@@ -51,17 +47,15 @@ async function taskProjectLinks(): Promise<{ projectIds: Map<string, string[]>; 
 }
 
 async function sessionCounts(actor: UiActor) {
-  const assigned = new Set<string>();
   const sessionCount = new Map<string, number>();
   const turns = new Map<string, number>();
   const lastActivity = new Map<string, Date | null>();
   const rows = await db
-    .select({ taskId: sessions.taskId, n: count(sessions.id), agent: sql<boolean>`bool_or(${assignedAgent})` })
+    .select({ taskId: sessions.taskId, n: count(sessions.id) })
     .from(sessions)
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of rows) sessionCount.set(row.taskId!, Number(row.n));
-  for (const row of rows) if (row.agent) assigned.add(row.taskId!);
 
   const turnRows = await db
     .select({ taskId: sessions.taskId, n: count(messages.id) })
@@ -79,7 +73,7 @@ async function sessionCounts(actor: UiActor) {
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of actRows) lastActivity.set(row.taskId!, row.last ? new Date(row.last) : null);
-  return { sessionCount, turns, lastActivity, assigned };
+  return { sessionCount, turns, lastActivity };
 }
 
 /** Roll each task's own turns up through its subtree. */
@@ -156,7 +150,6 @@ async function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): Pr
     project_ids: projectIds,
     subtask_count: meta.subtaskCount.get(row.id) ?? 0,
     session_count: meta.sessionCount.get(row.id) ?? 0,
-    can_launch: !!meta.owner && row.ownerUserId === meta.owner && !row.completed && !meta.assigned.has(row.id),
     current_turns: currentTurns,
     progress: expected ? currentTurns / expected : null,
   };
@@ -174,7 +167,6 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
 
   const meta: TaskMeta = {
     taskIds: new Set(taskRows.map(t => t.id)),
-    owner: actor.kind === 'user' ? actor.userId : undefined, assigned: counts.assigned,
     topics: await topicTitles(actor),
     projects: projectResult.refs,
     projectIds: links.projectIds,
@@ -247,7 +239,6 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
   const allTasks = await db.select().from(tasks).where(visibleTasksFilter(actor));
   const meta: TaskMeta = {
     taskIds: new Set(allTasks.map(t => t.id)),
-    owner: actor.kind === 'user' ? actor.userId : undefined, assigned: counts.assigned,
     topics: await topicTitles(actor),
     projects: projectResult.refs,
     projectIds: links.projectIds,
@@ -270,10 +261,6 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
       id: sessions.id,
       title: sessions.title,
       context_title: sessions.contextTitle,
-      external_key: sessions.externalKey,
-      owner: sessions.ownerUserId,
-      archived: sessions.archived,
-      sessionClass: sessions.sessionClass,
       last_message_at: sessions.lastMessageAt,
       project_id: sessions.projectId,
       agent_name: sessions.agentName,
@@ -301,20 +288,13 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     ]);
     const hostedMachine = s.device_id ?? asString(latest.metadata.device_id) ?? asString(latest.source.device_id) ?? asString(latest.metadata.merged_from_device) ?? asString(latest.metadata.machine);
     const agentName = s.agent_name ?? asString(latest.metadata.agent_name) ?? asString(latest.source.agent_name) ?? latest.provider;
-    const active = !s.archived && s.sessionClass !== 'group';
-    const owned = actor.kind === 'user' && s.owner === actor.userId;
-    const native = codexNativeSessionId(actor, { external_key: s.external_key, owner_user_id: s.owner,
-      class: s.sessionClass, archived: s.archived, agent_name: agentName, device_id: hostedMachine });
     sessionsOut.push({
       id: s.id,
       title: s.title,
       context_title: s.context_title,
-      external_key: s.external_key,
       health: healthFor({ projectId: s.project_id, lastMessageAt: s.last_message_at }, taskProjectIds),
       run_count: Number(run[0]?.n ?? 0),
       hosted_machine: hostedMachine,
-      codex_thread_id: native,
-      can_copy_resume: active && owned && row.ownerUserId === actor.userId,
       agent_name: agentName,
       last_updated: s.last_message_at ? s.last_message_at.toISOString() : null,
       project_id: s.project_id,

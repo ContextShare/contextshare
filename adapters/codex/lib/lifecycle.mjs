@@ -116,13 +116,17 @@ export async function metadata(cfg,hook,snapshot) {
 
 /** Persist the run before network I/O: retries keep their identity. A new actual
  * session after a completed end gets a new run; Stop and compaction keep it. */
-export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWriter=writerIsLive,git,recover,launchTicket}={}) {
+export async function runLifecycle(cfg,hook,request=fetch,options={}) {
+  // Do not let an obsolete companion silently turn a ticket into a new task.
+  if ([options,hook].some(value=>'launchTicket' in value || 'launch_ticket' in value))
+    throw Error('REMOTE_LAUNCH_DISABLED');
+  const {poll=false,confirmWriter=writerIsLive,git,recover}=options;
   const id=hook.session_id;if(!validId(id))throw Error('INVALID_SESSION_ID');
   const starting=['SessionStart','UserPromptSubmit'].includes(hook.hook_event_name);
   const ending=hook.hook_event_name==='SessionEnd';
   const requested=ending && await requestEnd(cfg,hook);
   if(ending && !requested)return;
-  return withLifecycleLock(cfg,id,starting && !poll && !recover && !launchTicket,async()=>{
+  return withLifecycleLock(cfg,id,starting && !poll && !recover,async()=>{
     const file=lifecycleFile(cfg,id);
     let state=await json(file,null);
     const pending=endFile(cfg,id,state);
@@ -168,9 +172,6 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       state.recovered=true;
       await track(cfg,hook);
     }
-    // A failed or interrupted browser handoff must never retry as a normal
-    // create. Older companion watchers already skip blocked runs.
-    if(launchTicket)state.status='blocked';
     // A retry can outlive this enrollment or writer. Compare with the last
     // state we actually wrote, since the new scan may discover compaction or
     // update the in-memory lease before the next write.
@@ -198,9 +199,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
     if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
     if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
     // One shared retry for the initial scan or the post-upload proof. Never
-    // repeat lifecycle start, redemption of a ticket or a final release.
+    // repeat lifecycle start or a final release.
     async function retryGrowth(error) {
-      if(!(error instanceof RolloutGrew) || retried || !starting || poll || recover || launchTicket ||
+      if(!(error instanceof RolloutGrew) || retried || !starting || poll || recover ||
           !['starting','active'].includes(state.status) || hookSignal(cfg)?.aborted)throw error;
       retried=true;
       await checkBinding();
@@ -235,9 +236,9 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
         const receipt=await json(join(cfg.stateDir,'receipts',`${id}.json`),null);
         if (receipt?.instance_id!==cfg.instanceId || receipt?.baseUrl!==cfg.baseUrl) return {...state,needsTitle:true};
       }
-      const launch=launchTicket?{launch_ticket:launchTicket}:state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
+      const scope=state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       if(retried)await checkBinding();
-      const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...launch,...meta},request);
+      const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...scope,...meta},request);
       if((state.remoteId && result.session_id!==state.remoteId) ||
           (state.reopenId && result.session_id!==state.reopenId)) {
         // A lifecycle rebind is terminal for this attempt. Report the precise
@@ -248,7 +249,6 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
       await save();
-      if(launchTicket)await track(cfg,current);
       if(current.transcript_path) {
         const sync=()=>syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot,{lifecycle:true,checkBinding:retried?checkBinding:undefined});
         let receipt;
@@ -280,7 +280,7 @@ export async function runLifecycle(cfg,hook,request=fetch,{poll=false,confirmWri
       if(error.code==='TASK_TITLE_REQUIRED')return {...state,needsTitle:true};
       // A prompt that failed before manifest loading still invalidates the
       // prior snapshot. Background polling alone cannot dismiss this guard.
-      if(starting && !poll && !recover && !launchTicket && state.status==='active') {
+      if(starting && !poll && !recover && state.status==='active') {
         error.contextLoss=loseContext(state,failureReason(error),true);
       }
       // A fenced run never starts a new run in the background. A deliberate

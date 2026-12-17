@@ -174,3 +174,26 @@ TLS on 465 or STARTTLS on 587 as needed. Verify the account email in
 **Settings → Notifications**. An upgrade preserves all existing choices.
 Run the provided start script to check for a newer PCP version. Preflight
 and build invocations of deploy-init do not send upgrade events.
+
+## Jenkins delivery on the Linux worker
+
+Each of the five component jobs verifies its npm package offline, archives it
+and publishes by full Git revision under the private worker directory
+`/var/lib/jenkins/pcp-packages`. Keep the directory on the same mounted host
+path for every worker with the local-docker label. The core Jenkinsfile
+subscribes to successful component builds. A failed publication cannot promote
+a newer branch. Rebuild the missing component job to recover its package.
+
+A core change first builds Docker with `--build-arg PCP_COMPONENT_MODE=standalone`.
+This variant can run with PostgreSQL alone. The optional packages, vendored
+Rules preview and Stats algorithms are absent. Disabled routes still exist
+and refuse access. Messaging remains in core. The default developer build
+retains the bundled fallbacks. Jenkins assembles the full product in published
+mode and records each selected package digest in `/app/components.json`.
+
+For an already verified core SHA, component triggers run type checks, contract
+integration, isolated restore and browser workflows. The full application,
+database, standalone, adapter, documentation and release guard suites run
+when core changes. Every deployment rechecks all six upstream heads before
+backup and again before rollout. A tip with the PCP-Test-Only trailer always
+suppresses production changes, including downstream builds.

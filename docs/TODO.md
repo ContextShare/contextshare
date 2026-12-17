@@ -31,7 +31,7 @@ The Asana-like task list on `/projects` is implemented (migrations 017–019):
 
 - **Categories** are folders/topics; a **project** stays a pure repo tag (many-to-many, one primary). Tasks nest as subtasks, link sessions, and bind resources (docs/remotes/local paths).
 - **Board** `/projects`: editable board name, add task/category, List / group-by-category / group-by-project, sort (category/project/name/priority/progress/updated/created), 30-per-page pagination (list view only), collapsible categories with an Archived (completed) section, per-row status/title/project/due/last-updated inline edits, project tag-input (comma-separated autocomplete + create-with-repo/device/dir), and drag-and-drop reorder/move/subtask.
-- **Task detail** `/tasks/:id`: editable properties + progress, project picker, sessions table (health/hosted machine/agent/resume code/temp link), bound resources.
+- **Task detail** `/tasks/:id`: editable properties + progress, project picker, sessions table (health/hosted machine/agent/task ID/temp link), bound resources.
 - **Invariants**: every session has exactly one task (auto-created and linked on session creation); a session move carries its task and sibling sessions (`POST /sessions/:id/move`, with a confirm modal for multi-session tasks).
 - **Temporary access links** (`/l/<code>`): 1h idle / 24h absolute expiry, refreshed on agent read/upload; the instruction page teaches direct-push vs fallback export.
 

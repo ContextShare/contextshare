@@ -12,15 +12,11 @@ its authorization model and the remaining design work.
 
 1. Connect the destination to the **same PCP account** and enable sync. For
    Codex, install [0.4.14](releases/codex-0.4.14.md) or newer and restart it.
-2. Open the source session's key icon (**Resume or connect**). Check **Parent
-   task**, sync status and last resume platform. Choose **Copy resume prompt**.
-   In task details, use the copy icon for the same prompt. A matching
-   local session row [opens Codex Desktop](readme.md#reopen-an-existing-codex-thread).
-   An unowned legacy import can be opened locally by an administrator,
-   but it has no cross-device prompt.
-3. Paste it alone as the first message of a **new chat**. The marker carries
-   the session ID, expected task and revision, with no credential. A minimal
-   `PCP-RESUME ses_...` also works but has no prior revision to compare.
+2. For routine handoffs select **Copy task ID** in the board, task details
+   or **Session connection**. Open a local agent and give it the identifier.
+3. If you explicitly need to continue one recording, verify the session ID
+   and send `PCP-RESUME ses_...` as the first message of a fresh local chat.
+   This short form has no prior revision to compare.
 
 A new destination session gets its own writer lease on the source task.
 An unpaired import gets a task on first use. Retrying the same launch
@@ -35,8 +31,7 @@ a fresh connected chat with access to a specific earlier conversation.
 The hook fetches the task brief, summary and up to five recent recorded turns
 (700 characters each), with a read-only history reader for more. It refreshes
 at startup and on user prompts, warns on a changed revision or unconfirmed sync,
-and cannot see turns still offline. Reopen the source dialog to see the last
-successful continuation and platform. Separate snapshot export still requires
+and cannot see turns still offline. Separate snapshot export still requires
 a verified receipt. Writing into the original session remains an explicit,
 time-limited compatibility option for matching native histories.
 
