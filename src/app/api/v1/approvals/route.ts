@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { z } from 'zod';
 import { sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { authenticateUi } from '@/lib/ui-auth';
@@ -18,9 +19,11 @@ async function handle(request: NextRequest, write: boolean) {
     if ('error' in auth) return reply({code:auth.code,error:auth.error},auth.status);
     if (auth.actor.kind !== 'user') throw new ApprovalError('OWNER_SIGN_IN_REQUIRED',403);
     if (!write) {
+      const selected = z.string().uuid().optional().safeParse(request.nextUrl.searchParams.get('id') ?? undefined);
+      if (!selected.success) throw new ApprovalError('INVALID_ID', 400);
       return reply(await db.transaction(async tx => {
         const component = await ownerApproval(auth.userId, tx);
-        const items = component.enabled ? await inbox(tx, auth.actor) : [];
+        const items = component.enabled ? await inbox(tx, auth.actor, selected.data) : [];
         return {items, component};
       }));
     }

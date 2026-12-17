@@ -94,7 +94,7 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
   const personal = user?.method === 'oidc';
   const settings = useComponentSettings();
   const hasComponents = settings?.components.some(item => item.available);
-  const searchEnabled = settings?.components.some(item => item.id === 'contextsearch' && item.enabled) ?? false;
+  const searchAccess = settings?.components.filter(item => item.enabled).map(item => item.id).join(',');
 
   useEffect(() => {
     let active = true;
@@ -141,8 +141,8 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
         {user && hasComponents && <NavDisclosure key={pathname} components active={componentIsActive(pathname, personal)}>
           <ComponentNavigation pathname={pathname} personal={personal} />
         </NavDisclosure>}
-        {user && (pathname !== '/search' || !searchEnabled) &&
-          <PageFind key={pathname + ':' + user.user_id + ':' + localFindOnly} indexed={searchEnabled && !localFindOnly} />}
+        {user && pathname !== '/search' &&
+          <PageFind key={[pathname, user.user_id, localFindOnly, searchAccess].join(':')} localOnly={localFindOnly} />}
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2 lg:gap-1 xl:gap-2">
           {user && <CoreLinks pathname={pathname} />}
           <div className={user ? 'hidden sm:block' : ''}><ThemeToggle /></div>

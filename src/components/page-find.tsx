@@ -6,14 +6,14 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { markMatches, pageMatches, revealMatch } from '@/lib/page-find';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import type { SearchHit } from '@/lib/search-options';
+import { scopeLabels, type SearchHit } from '@/lib/search-options';
 import { searchUrl } from './session-search';
 
-type Results = {results: Pick<SearchHit, 'id' | 'title'>[]; limited: boolean};
+type Results = {results: SearchHit[]; limited: boolean; enhanced: boolean};
 const control = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800';
 const muted = 'text-xs text-slate-600 dark:text-slate-400';
 
-function IndexedMatches({query, close}: {query: string; close: () => void}) {
+function CatalogMatches({query, close}: {query: string; close: () => void}) {
   const [data, setData] = useState<Results | 'offline' | 'disabled' | null>(null);
   useEffect(() => {
     let active = true;
@@ -48,34 +48,35 @@ function IndexedMatches({query, close}: {query: string; close: () => void}) {
     };
   }, [query]);
   if (data === 'disabled') return null;
-  return <section aria-label="OpenSearch sessions" className="border-t p-2 dark:border-slate-700">
+  return <section aria-label="PCP results" className="border-t p-2 dark:border-slate-700">
     <div className="flex items-center justify-between gap-2 px-1 py-1">
-      <h3 className="text-xs font-semibold">OpenSearch sessions</h3>
+      <h3 className="text-xs font-semibold">PCP results{data && data !== 'offline' && data.enhanced &&
+        <span className="ml-2 font-normal text-slate-500 dark:text-slate-400">OpenSearch</span>}</h3>
       <Link prefetch={false} href={searchUrl(query, 'all', 'keyword')} onClick={close}
         className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-300">Search all</Link>
     </div>
     {!data || data === 'offline' || !data.results.length
-      ? <p role="status" className={`px-1 pb-1 ${muted}`}>{!data ? 'Looking up sessions…'
-        : data === 'offline' ? 'Index unavailable. Page find still works.' : 'No matching sessions.'}</p>
-      : <ul>{data.results.map(hit => <li key={hit.id}>
-        <Link prefetch={false} href={'/dashboard?session=' + encodeURIComponent(hit.id)} onClick={close}
-          className="block truncate rounded-md px-1 py-2.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
-          {hit.title || 'Untitled session'}
+      ? <p role="status" className={`px-1 pb-1 ${muted}`}>{!data ? 'Searching PCP…'
+        : data === 'offline' ? 'Search unavailable. Page find still works.' : 'No matching resources.'}</p>
+      : <ul>{data.results.map(hit => <li key={(hit.category ?? 'sessions') + ':' + hit.id}>
+        <Link prefetch={false} href={hit.href ?? '/dashboard?session=' + encodeURIComponent(hit.id)} onClick={close}
+          className="flex items-center gap-2 rounded-md px-1 py-2.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
+          <span className="min-w-0 flex-1 truncate">{hit.title || 'Untitled'}</span>
+          <span className={muted}>{scopeLabels[hit.category ?? 'sessions']}</span>
         </Link>
       </li>)}</ul>}
-    {data && data !== 'offline' && data.limited && <p className={muted}>Among your 5,000 newest visible sessions.</p>}
+    {data && data !== 'offline' && data.limited && <p className={muted}>Showing a sample. Search all for more results.</p>}
   </section>;
 }
 
 const blank = {ranges: [] as Range[], limited: false};
 
-export function PageFind({indexed}: {indexed: boolean}) {
+export function PageFind({localOnly}: {localOnly: boolean}) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [value, setValue] = useState('');
-  const [lookup, setLookup] = useState('');
   const [found, setFound] = useState(blank);
   const [current, setCurrent] = useState(0);
   const query = value.trim();
@@ -84,7 +85,6 @@ export function PageFind({indexed}: {indexed: boolean}) {
 
   function close() {
     setValue('');
-    setLookup('');
     setCurrent(0);
     setFound(blank);
   }
@@ -99,8 +99,6 @@ export function PageFind({indexed}: {indexed: boolean}) {
     revealMatch(found.ranges[next], panel.current);
   }
 
-  // A term entered with Search off must stay local after re-enabling it.
-  useEffect(() => { if (!indexed) setLookup(''); }, [indexed]);
   useEffect(() => {
     if (!open) return;
     function outside(event: Event) { if (!root.current?.contains(event.target as Node)) close(); }
@@ -156,12 +154,11 @@ export function PageFind({indexed}: {indexed: boolean}) {
       <Search className="pointer-events-none absolute left-2 text-slate-500 dark:text-slate-400" size={15} aria-hidden />
       <input ref={input} type="text" role="combobox" aria-haspopup="dialog" aria-expanded={open}
         aria-label="Find on page" aria-controls={open ? id : undefined} aria-describedby={id + '-instructions'}
-        placeholder="Find on page" autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="next"
+        placeholder={localOnly ? 'Find on page' : 'Find on page or search PCP'} autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="next"
         maxLength={500} value={value}
         onChange={event => {
           const next = event.target.value;
           setValue(next);
-          setLookup(indexed ? next.trim() : '');
           if (next.trim() !== query) { setCurrent(0); setFound(blank); }
         }}
         onKeyDown={event => {
@@ -192,7 +189,7 @@ export function PageFind({indexed}: {indexed: boolean}) {
             onClick={dismiss}><X size={16} aria-hidden /></button>
         </div>
       </div>
-      {indexed && lookup && <IndexedMatches key={lookup} query={lookup} close={close} />}
+      {!localOnly && <CatalogMatches key={query} query={query} close={close} />}
     </div>}
   </div>;
 }

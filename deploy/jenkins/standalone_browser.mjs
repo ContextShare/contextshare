@@ -95,7 +95,10 @@ async function checkDisabled() {
   assert.deepEqual(await request('stats', 200), {disabled: true});
   assert.equal((await request('artifacts', 403)).code, 'ARTIFACTS_DISABLED');
   assert.equal((await request('rules/tasks', 409)).code, 'COMPONENT_DISABLED');
-  assert.equal((await request('search', 503, {q: 'probe'})).code, 'SEARCH_DISABLED');
+  assert.equal((await request('search/status', 503)).code, 'SEARCH_DISABLED');
+  const core = await request('search', 200, {q: 'probe'});
+  assert.equal(core.enhanced, false);
+  assert.equal(core.counts.approvals, undefined);
 }
 
 async function dashboard(browser, width, id, title) {
@@ -109,7 +112,7 @@ async function dashboard(browser, width, id, title) {
   page.setDefaultTimeout(12000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
-  page.on('request', req => { if (req.url().startsWith(api + 'search')) errors.push('Index request'); });
+  page.on('request', req => { if (req.url().startsWith(api + 'search/status')) errors.push('Index request'); });
   const loaded = page.waitForResponse(r => r.url() === api + 'components' && r.ok());
   await page.goto(base + '/dashboard?session=' + id);
   await loaded;
@@ -121,6 +124,7 @@ async function dashboard(browser, width, id, title) {
   if (width < 768) await page.keyboard.press('Escape');
   await nav.getByRole('combobox', {name: 'Find on page'}).fill(title);
   await nav.getByRole('status', {name: 'Page matches'}).filter({hasText: /1 of \d+/}).waitFor();
+  await nav.getByRole('region', {name: 'PCP results'}).locator('a[href*="session=' + id + '"]').first().waitFor();
   assert.deepEqual(errors, []);
   await context.close();
 }

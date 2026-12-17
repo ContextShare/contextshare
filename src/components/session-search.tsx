@@ -23,9 +23,8 @@ type SearchProps = {
 
 export function SessionSearch(props: SearchProps) {
   const enabled = useComponentEnabled('contextsearch');
-  if (enabled) return <ActiveSearch {...props} />;
+  if (enabled || !props.onQueryChange) return <ActiveSearch {...props} />;
   // The dashboard can still filter the already loaded titles locally.
-  if (!props.onQueryChange) return null;
   return <input type="search" value={props.query ?? ''} maxLength={500}
     aria-label={props.label} placeholder={props.label} autoComplete="off"
     onChange={event => props.onQueryChange?.(event.target.value)}
@@ -141,7 +140,7 @@ function ActiveSearch({ query = '', scope = 'all', mode = 'keyword', label = 'Se
       className={`w-full rounded-md border border-slate-300 bg-white py-2 dark:border-slate-700 dark:bg-slate-900 ${
         compact ? 'h-10 pl-1.5 pr-7 text-xs min-[375px]:pl-3 min-[375px]:pr-9 min-[375px]:text-sm' : 'pl-3 pr-9 text-sm'
       }`} />
-    <span id={`${listId}-help`} className="sr-only">Use the arrow keys or Tab and Shift+Tab to browse suggestions. Enter searches; Escape closes suggestions.</span>
+    <span id={`${listId}-help`} className="sr-only">Use the arrow keys or Tab and Shift+Tab to browse suggestions. Enter searches. Escape closes suggestions.</span>
     <button type="submit" aria-label="Submit search" className={`absolute inset-y-0 right-0 ${compact ? 'px-1.5 min-[375px]:px-3' : 'px-3'}`}><Search size={16} /></button>
     {open && <ul ref={listRef} id={listId} role="listbox" aria-label="Search suggestions"
       className={`absolute right-0 top-full z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-md border border-slate-300 bg-white py-1 text-sm shadow-lg dark:border-slate-700 dark:bg-slate-900 ${compact ? 'min-w-[min(15rem,60vw)]' : ''}`}>

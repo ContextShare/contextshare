@@ -13,15 +13,25 @@ export const labels: Record<ApprovalItem['state'], string> = {
 };
 
 export function sectionFor({ state }: ApprovalItem): Section {
-  return ['expired', 'cancelled', 'consumed', 'local'].includes(state) ? 'history' : 'inbox';
+  return ['answered', 'claimed', 'expired', 'cancelled', 'consumed', 'local'].includes(state) ? 'history' : 'inbox';
 }
 
 export function unsupportedWait(item: ApprovalItem) {
   return item.state === 'local' && !item.history.some(entry => entry.action === 'local');
 }
 
-export function filterQuestions(items: ApprovalItem[], section: Section, filter: Filter, query: string) {
-  const term = query.trim().toLowerCase();
+// Delivery can finish long after the owner made the decision.
+export function historyTime(item: ApprovalItem) {
+  return item.decision?.at ?? item.updated_at;
+}
+
+// Continue in the current order, wrapping once and skipping agent waits.
+export function nextQuestion(visible: ApprovalItem[], previous: ApprovalItem) {
+  const open = visible.filter(row => row.state === 'open');
+  return open.find(row => compareItems(row, previous) > 0) ?? open[0];
+}
+
+export function filterQuestions(items: ApprovalItem[], section: Section, filter: Filter) {
   return items.filter(item => {
     if (sectionFor(item) !== section) return false;
     const { question } = item;
@@ -29,11 +39,10 @@ export function filterQuestions(items: ApprovalItem[], section: Section, filter:
     if (filter === 'urgent' && question.urgency !== 'urgent') return false;
     if (filter === 'restricted' && question.impact === 'normal') return false;
     if (filter === 'unscored' && item.uncertainty != null) return false;
-    return !term || [question.title, question.where, item.id, item.agent, item.device_id,
-      item.session_id, item.task_id, item.project_id].some(value => value?.toLowerCase().includes(term));
+    return true;
   }).sort((a, b) => {
-    if (section === 'history') return Number(a.uncertainty == null) - Number(b.uncertainty == null)
-      || Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.id.localeCompare(b.id);
+    if (section === 'history') return Date.parse(historyTime(b)) - Date.parse(historyTime(a))
+      || a.id.localeCompare(b.id);
     return compareItems(a, b);
   });
 }

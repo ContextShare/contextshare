@@ -119,7 +119,7 @@ async function checkIndexOperations() {
     await sql`DELETE FROM users WHERE id=${uid} AND oidc_sub=${uid} AND oidc_issuer='https://id.test'`;
   }
 }
-async function checkFind(page, available, mobile = false) {
+async function checkFind(page, enhanced, mobile = false) {
   const settings = page.waitForResponse(r => r.url() === api('components') && r.ok());
   await page.goto(host + '/dashboard?session=' + sid);
   await settings;
@@ -131,15 +131,13 @@ async function checkFind(page, available, mobile = false) {
   await page.waitForFunction(() => CSS.highlights.get('pcp-find')?.size === 2);
   const active = () => page.evaluate(() => Array.from(CSS.highlights.get('pcp-current') ?? [])[0]?.toString());
   assert.equal(await active(), word);
-  const results = role(nav(page), 'region', 'OpenSearch sessions');
-  if (available) {
-    await role(results, 'link', title).waitFor();
-    assert.equal(await role(results, 'link', title).getAttribute('href'), '/dashboard?session=' + sid);
-    assert.equal(await role(results, 'link', 'Search all').getAttribute('href'), '/search?q=' + word);
-    assert.ok(!(await results.innerText()).includes('Private'));
-  } else {
-    assert.equal(await results.count(), 0);
-  }
+  const results = role(nav(page), 'region', 'PCP results');
+  const match = results.locator('a[href="/dashboard?session=' + sid + '"]');
+  await match.waitFor();
+  assert.ok((await match.innerText()).includes(title));
+  assert.equal(await role(results, 'link', 'Search all').getAttribute('href'), '/search?q=' + word);
+  assert.equal(await results.getByText('OpenSearch', {exact: true}).count(), enhanced ? 1 : 0);
+  assert.ok(!(await results.innerText()).includes('Private'));
   const dialog = role(nav(page), 'dialog', 'Find results');
   assert.equal(await dialog.evaluate(el => {
     const rect = el.getBoundingClientRect();
@@ -180,7 +178,8 @@ try {
   await apiRead('search/quick', 403, {q: word}, owner, 'wrong-csrf');
   await apiRead('search/quick', 400, {q: word, session_id: foreign});
   assert.equal((await apiRead('search/status', 200)).state, 'unavailable');
-  await apiRead('search/quick', 503, {q: word});
+  const fallback = await apiRead('search/quick', 200, {q: word});
+  assert.ok(fallback.results.some(hit => hit.id === sid && hit.title === title));
   browser = await chromium.launch({headless: true, args: ['--no-sandbox']});
   const page = await newPage();
   await page.goto(host + '/settings#search');
@@ -193,7 +192,7 @@ try {
   await offline.getByText(phrase, {exact: true}).first().waitFor();
   await input(offline).fill(word);
   await matchCount(offline).filter({hasText: '1 of 2'}).waitFor();
-  await nav(offline).getByText('Index unavailable. Page find still works.', {exact: true}).waitFor();
+  await role(nav(offline), 'region', 'PCP results').locator('a[href="/dashboard?session=' + sid + '"]').waitFor();
   await offline.context().close();
   await page.bringToFront();
 
@@ -217,7 +216,9 @@ try {
   assert.deepEqual((await apiRead('search/status', 200, undefined, process.env.PCP_OTHER_SESSION)).indexed,
     {sessions: 1, messages: 1, ready: 0});
   assert.deepEqual(Object.keys(coverage).sort(), ['checked_at','indexed','limited','state','visible']);
-  assert.deepEqual((await apiRead('search/quick', 200, {q: word})).results, [{id: sid, title}]);
+  const indexed = await apiRead('search/quick', 200, {q: word});
+  assert.ok(indexed.results.some(hit => hit.id === sid && hit.title === title));
+  assert.ok(!JSON.stringify(indexed).includes('Private'));
   const full = await apiRead('search', 200, {q: word, scope: 'sessions', mode: 'keyword'});
   assert.equal(full.counts.sessions, 1);
   assert.deepEqual(full.results.map(row => row.id), [sid]);
@@ -252,6 +253,35 @@ try {
   await phone.context().close();
   await page.bringToFront();
 
+  // Reuse this job's real consumed request to prove that an approval
+  // can be found, scoped and opened without a second field on the board.
+  const [approval] = await sql`SELECT id, question->>'title' AS title FROM approval_questions
+    WHERE state='consumed' AND owner_id='reviewer' ORDER BY updated_at DESC LIMIT 1`;
+  assert.ok(approval);
+  async function checkApproval(enhanced) {
+    stage = 'shared approval search (' + (enhanced ? 'enhanced' : 'core') + ')';
+    const href = '/approvals?id=' + approval.id;
+    await input(page).fill(approval.id);
+    const quick = role(nav(page), 'region', 'PCP results');
+    const hit = quick.locator('a[href="' + href + '"]');
+    await hit.waitFor();
+    assert.ok((await hit.innerText()).includes(approval.title));
+    await role(quick, 'link', 'Search all').click();
+    await page.waitForURL(host + '/search?q=' + approval.id);
+    await role(page, 'combobox', 'Search PCP').waitFor();
+    const category = role(page, 'region', 'Approvals');
+    await category.locator('a[href="' + href + '"]').waitFor();
+    assert.equal(await nav(page).getByRole('combobox').count(), 0);
+    assert.equal(await role(page, 'navigation', 'Session matching').count(), enhanced ? 1 : 0);
+    await role(page, 'navigation', 'Search scope').locator('a[href*="scope=approvals"]').click();
+    await page.waitForURL(url => url.searchParams.get('scope') === 'approvals');
+    await category.locator('a[href="' + href + '"]').click();
+    await page.waitForURL(host + href);
+    await role(page, 'heading', approval.title).waitFor();
+    assert.equal(await page.getByRole('searchbox').count(), 0);
+    assert.equal(await nav(page).getByRole('combobox').count(), 1);
+  }
+  await checkApproval(true);
   stage = 'disable and restore';
   await page.goto(host + '/settings#components');
   const components = role(page, 'region', 'Components');
@@ -261,22 +291,18 @@ try {
   assert.equal((await save).status(), 200);
   disabled = true;
   await components.getByRole('checkbox', {name: 'Search', exact: true, checked: false}).waitFor();
-  for (const path of ['search/status', 'search', 'search/suggestions', 'search/quick']) {
-    const blocked = await apiRead(path, 503, path.endsWith('status') ? undefined : {q: word});
-    assert.equal(blocked.code, 'SEARCH_DISABLED');
-  }
-  let reads = 0;
-  page.on('request', req => { if (req.url().startsWith(api('search'))) reads++; });
+  const blocked = await apiRead('search/status', 503);
+  assert.equal(blocked.code, 'SEARCH_DISABLED');
+  const core = await apiRead('search', 200, {q: word, scope: 'sessions', mode: 'keyword'});
+  assert.equal(core.counts.sessions, full.counts.sessions);
+  assert.deepEqual(core.results.map(item => item.id), full.results.map(item => item.id));
+  assert.ok(!JSON.stringify(core).includes('Private'));
+  await apiRead('search/suggestions', 200, {q: word});
   await checkFind(page, false);
-  await page.goto(host + '/search');
-  await page.getByText('Search is off.', {exact: false}).waitFor();
+  await checkApproval(false);
   assert.equal(await report.count(), 0);
-  await role(page, 'link', 'Search settings').click();
-  await role(page, 'heading', 'Search settings').waitFor();
-  assert.equal(await report.count(), 0);
-  assert.equal(reads, 0);
   assert.deepEqual(errors, []);
-  console.log('Verified scoped OpenSearch coverage, administrator metrics, page find, mobile controls, access checks and disabled fallback.');
+  console.log('Verified shared approval search, core and OpenSearch coverage, administrator metrics, mobile page find and access checks.');
 } catch {
   throw new Error('Search verification failed during ' + stage + '.');
 } finally {

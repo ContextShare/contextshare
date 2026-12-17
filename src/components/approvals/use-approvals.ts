@@ -26,7 +26,10 @@ const guidance = new Map([
   ['OWNER_SIGN_IN_REQUIRED', 'Sign in as the owner of the questions to review them.'],
 ]);
 
-export function useApprovals() {
+export function useApprovals(initialId: string) {
+  // Search links can point outside the recent history window.
+  const inboxUrl = '/api/v1/approvals' + (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(initialId)
+    ? '?id=' + encodeURIComponent(initialId) : '');
   const [inbox, setInbox] = useState<Inbox | null>(null);
   const [error, setError] = useState('');
   const [readError, setReadError] = useState('');
@@ -58,7 +61,7 @@ export function useApprovals() {
     } else if (manual) setRefreshing(true);
     try {
       if (csrf.current !== csrfCookie()) { window.location.reload(); return null; }
-      const response = await fetch('/api/v1/approvals', {
+      const response = await fetch(action ? '/api/v1/approvals' : inboxUrl, {
         cache: 'no-store', signal: controller.signal, redirect: 'error',
         method: action ? 'POST' : 'GET',
         headers: { ...uiAuthHeaders(), ...(action && { 'Content-Type': 'application/json' }) },
@@ -101,7 +104,7 @@ export function useApprovals() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [inboxUrl]);
 
   const refresh = useCallback(async (manual = false, revalidate = false) => {
     const board = await request<Inbox>(undefined, manual, revalidate);

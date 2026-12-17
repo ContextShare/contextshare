@@ -287,7 +287,7 @@ try {
   await write('revision.json',{id,revision:1,question:revised,response:'Only the visible title is searched.'});
   const second = waiter('revise','--file',stateDir+'/revision.json');
   await attempt('revised question',() => find(id,'open',2));
-  const refreshed = page.waitForResponse(r => r.request().method() === 'GET' && r.url() === api('approvals'));
+  const refreshed = page.waitForResponse(r => r.request().method() === 'GET' && r.url() === api('approvals?id='+id));
   releaseAnswer();
   const stale = await staleResponse;
   assert.equal((await stale.json()).code,'STALE_REVISION');
@@ -321,12 +321,17 @@ try {
   assert.equal(replay.code,2);
   assert.equal(JSON.parse(replay.output).event,'reconcile');
   await page.getByRole('button',{name:'Refresh approvals'}).click();
+  await page.getByText('No open questions.',{exact:true}).waitFor();
+  await phone.getByText('No open questions.',{exact:true}).waitFor();
+  await click('Approval history');
   await page.getByText('Decision · Full text',{exact:true}).waitFor();
+  await click('Back to inbox');
+  await page.getByText('No open questions.',{exact:true}).waitFor();
   console.log('Independent phone and desktop sessions passed clarification, stale rejection, revised choice, claim, acknowledgment and replay.');
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
   await appendFixture(messages.slice(3));
   await phone.goto(baseUrl+'/approvals');
-  await phone.getByRole('button',{name:'History 1',exact:true}).tap();
+  await phone.getByRole('button',{name:'Approval history',exact:true}).tap();
   const historyLink = await contextLink(phoneRow(revised.title),id);
   const historyView = await openContext(phone,historyLink);
   await verifyContext(historyView,revised.title,messages[3]);
@@ -345,7 +350,7 @@ try {
   const another = await create('Batch ranking','normal',undefined,'index',scored(0.5,0.5));
   const sensitive = await create('Batch access','security');
   const missing = await create('Batch manual choice','normal',undefined,null);
-  const outside = await create('Outside the search');
+  const outside = await create('Individual selection','normal',undefined,'sql',scored(0.75,0.25));
   await page.goto(baseUrl+'/approvals');
   await page.getByText('3 of 5 eligible',{exact:true}).waitFor();
   const queue = page.locator('aside[aria-label="Questions"] li');
@@ -354,11 +359,33 @@ try {
   await queue.first().getByText('Uncertainty 1.00',{exact:true}).waitFor();
   await page.getByRole('heading',{name:'Batch ranking',exact:true}).waitFor();
   assert.equal(await page.getByText('Model confidence 50%',{exact:true}).count(),2);
-  const search = page.getByRole('searchbox',{name:'Filter questions',exact:true});
-  await search.fill('manual choice');
+  assert.equal(await page.locator('main input[type="search"]').count(),0);
+  const filter = page.getByRole('combobox',{name:'Question type'});
+  await filter.selectOption('restricted');
   await page.getByText('0 of 1 eligible',{exact:true}).waitFor();
   assert.ok(await button(approveAll).isDisabled());
-  await search.fill('Batch');
+  await filter.selectOption('all');
+  await page.getByText('3 of 5 eligible',{exact:true}).waitFor();
+
+  // Without an agent polling, a saved answer remains 'answered'. The phone
+  // should already be on the next open question and stay there on refresh.
+  await phone.goto(baseUrl+'/approvals?id='+outside);
+  await phone.getByRole('radio',{name:'Bounded SQL'}).check();
+  await submit('Submit choice',phone);
+  await phone.getByRole('heading',{name:'Batch queue scope',exact:true}).waitFor();
+  await phone.waitForURL(url => url.pathname === '/approvals' && url.searchParams.get('id') === normal);
+  assert.equal(await phone.getByRole('radio',{checked:true}).count(),0);
+  const single = await find(outside,'answered',1);
+  assert.equal(single.decision.choice_id,'sql');
+  await phone.getByRole('button',{name:'Refresh approvals'}).tap();
+  await phone.getByRole('button',{name:'Approval history'}).tap();
+  const latest = phone.locator('aside[aria-label="Questions"] li').first();
+  await latest.getByText('Individual selection',{exact:true}).waitFor();
+  assert.equal(await latest.locator('time').getAttribute('datetime'),single.decision.at);
+  await phone.goto(baseUrl+'/approvals?id='+outside);
+  await phone.getByText('Decision · Bounded SQL',{exact:true}).waitFor();
+  console.log('Verified immediate advance before agent pickup, newest decision first and direct history links.');
+  await click('Refresh approvals');
   await page.getByText('2 of 4 eligible',{exact:true}).waitFor();
   const review = await submit(approveAll);
   const reviewText = await review.text();
@@ -370,10 +397,10 @@ try {
   await dialog.getByText('2 eligible · 2 excluded',{exact:true}).waitFor();
   await dialog.locator('ol li').first().getByText('Model confidence 50%',{exact:true}).waitFor();
   await dialog.locator('ol li').last().getByText('Model confidence 95%',{exact:true}).waitFor();
-  await dialog.getByText(/Matching “Batch”/).waitFor();
+  await dialog.getByText(/All questions · 4 in this review/).waitFor();
   await dialog.getByText(/Individual review required/).waitFor();
   await dialog.getByText(/No recommendation/).waitFor();
-  assert.equal(await dialog.getByText('Outside the search').count(),0);
+  assert.equal(await dialog.getByText('Individual selection').count(),0);
   await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
   await contextLink(dialog.locator('li').filter({hasText:sensitive}),sensitive);
   noTranscript(await dialog.textContent());
@@ -389,7 +416,7 @@ try {
   assert.equal((await find(normal,'answered',1)).decision.choice_id,'sql');
   assert.equal((await find(another,'answered',1)).decision.choice_id,'index');
   assert.ok(await find(missing,'open',1));
-  assert.ok(await find(outside,'open',1));
+  assert.ok(await find(outside,'answered',1));
   assert.ok(await find(sensitive,'open',1));
   assert.ok(await find(late,'open',1));
   await phone.goto(baseUrl+'/approvals?id='+sensitive);
@@ -408,7 +435,6 @@ try {
   // second signed-in client. Do not mock the archive or decision response.
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
   await page.goto(baseUrl+'/approvals');
-  await search.fill('Batch queue');
   await page.getByText('1 of 2 eligible',{exact:true}).waitFor();
   await submit(approveAll);
   await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();

@@ -427,21 +427,21 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
     return;
   }
   // Neither fixture owns the questions seeded for the separate Approval run.
-  const inbox = button(page, 'Inbox 0');
-  const history = button(page, 'History 0');
+  const inbox = button(page, 'Back to inbox');
+  const history = button(page, 'Approval history');
   const approveAll = button(page, 'Approve all recommended');
   await approveAll.waitFor();
-  await inbox.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await history.waitFor();
   await page.getByText('0 of 0 eligible', { exact: true }).waitFor();
   check('inbox excludes other owners’ questions', await approveAll.isDisabled());
   check('signed-in Approval board fits the viewport', await fits(page));
   await shot('approvals');
   await history.click();
-  await history.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await inbox.waitFor();
   await approveAll.waitFor({ state: 'hidden' });
   await inbox.click();
   await approveAll.waitFor();
-  check('Approval history and inbox switch', await inbox.getAttribute('aria-pressed') === 'true');
+  check('Approval history and inbox switch', await history.isVisible());
 }
 
 async function credentials(run) {

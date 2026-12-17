@@ -136,8 +136,8 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
           <Status state={state} />
           <span>Revision {revision}</span>
           {question.urgency === 'urgent' && <strong className="text-rose-700 dark:text-rose-300">Urgent</strong>}
-          <time className="inline-flex items-center gap-1 sm:ml-auto" dateTime={item.expires_at}>
-            <Clock3 size={14} /> {state === 'expired' ? 'Expired' : 'Expiry'} {formatTime(item.expires_at)}
+          <time className="inline-flex items-center gap-1 sm:ml-auto" dateTime={decision?.at ?? item.expires_at}>
+            <Clock3 size={14} /> {decision ? 'Decided' : state === 'expired' ? 'Expired' : 'Expiry'} {formatTime(decision?.at ?? item.expires_at)}
           </time>
         </div>
         <h2 id="question-title" dir="auto" className="text-xl font-semibold leading-tight tracking-tight sm:text-2xl">

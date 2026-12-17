@@ -1,7 +1,7 @@
-import { and, asc, count, desc, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, ilike, or, asc, count, desc, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db';
 import { compactions, messages, projectAliases, projects, sessions, tasks } from './schema';
-import { aliasMatch, catalogText, projectTagMatch, taskNameMatch, type SearchFilters } from './search-filters';
+import { literalLike, aliasMatch, catalogText, projectTagMatch, taskNameMatch, type SearchFilters } from './search-filters';
 import type { SearchQuery } from './search-query';
 import { searchSessions } from './session-search';
 import { keywordPattern, type SearchMode } from './search-options';
@@ -46,7 +46,7 @@ export async function searchTaskNames(query: SearchQuery, filters: SearchFilters
 
 /** Only OpenSearch IDs cross the index boundary. Read a bounded excerpt from a
  * currently visible, live record so deleted or edited messages cannot leak. */
-export async function searchSessionContent(query: SearchQuery, filters: SearchFilters, mode: SearchMode, includeHits = true) {
+export async function searchSessionContent(query: SearchQuery, filters: SearchFilters, mode: SearchMode, includeHits = true, enhanced = true) {
   const visible = filters.sessions;
   const q = query.text;
   const fields = { id: sessions.id, title: sessions.title, device: sessions.deviceId };
@@ -61,7 +61,11 @@ export async function searchSessionContent(query: SearchQuery, filters: SearchFi
   }
   // Even admins should not count deleted rows awaiting index reconciliation.
   const allowed = (await db.select({ id: sessions.id }).from(sessions).where(visible)).map(row => row.id);
-  const { ids, semantic, total } = await searchSessions(query.keywords, allowed, mode, includeHits, query.phrases);
+  const indexed = enhanced ? await searchSessions(query.keywords, allowed, mode, includeHits, query.phrases)
+    .catch(() => null) : null;
+  // Recheck even on failure. A grant may have moved during the engine request.
+  if (!indexed) await checkSessionScope(filters, allowed);
+  const { ids, semantic, total } = indexed ?? await coreSessionHits(query, filters, includeHits);
   if (!includeHits || !ids.length) {
     await checkSessionScope(filters, allowed);
     return includeHits ? {results: [], semantic, total} : {total};
@@ -82,4 +86,26 @@ export async function searchSessionContent(query: SearchQuery, filters: SearchFi
   await checkSessionScope(filters, allowed);
   const byId = new Map(rows.map(row => [row.id, row]));
   return { results: top.flatMap(id => byId.get(id) ?? []), semantic, total };
+}
+
+/** The core searches the same live text families as the optional session index. */
+export function sessionText(term: string | import('drizzle-orm').SQL) {
+  const pattern = literalLike(term);
+  return or(ilike(sessions.title, pattern), ilike(sessions.contextTitle, pattern),
+    ilike(sessions.contextSummary, pattern),
+    sql`exists (select 1 from ${messages} where ${eq(messages.sessionId, sessions.id)}
+      and ${messages.content} ilike ${pattern})`,
+    sql`exists (select 1 from ${compactions} where ${eq(compactions.sessionId, sessions.id)}
+      and ${compactions.summary} ilike ${pattern})`)!;
+}
+
+export async function coreSessionHits(query: SearchQuery, filters: SearchFilters, includeHits = true) {
+  const where = and(filters.sessions, catalogText(query, sessionText));
+  if (!includeHits) {
+    const [row] = await db.select({total: count()}).from(sessions).where(where);
+    return {ids: [] as string[], semantic: false, total: row.total};
+  }
+  const rows = await db.select({id: sessions.id, title: sessions.title, total: windowCount}).from(sessions)
+    .where(where).orderBy(desc(sessions.updatedAt), asc(sessions.id)).limit(limit);
+  return {ids: rows.map(r => r.id), total: rows[0]?.total ?? 0, semantic: false};
 }

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
 import { RecommendationAction, ReviewRecommendations, ReviewResults } from '../src/components/approvals/review';
 import type { ApprovalItem } from '../src/lib/approval/contract';
-import { checkReview, completeReview, filterQuestions, planReview, reviewVisible, type Review } from '../src/components/approvals/inbox';
+import { checkReview, completeReview, filterQuestions, nextQuestion, planReview, reviewVisible, type Review } from '../src/components/approvals/inbox';
 
 const created = '2030-01-01T00:00:00Z';
 const later = '2030-01-01T01:00:00Z';
@@ -34,37 +34,45 @@ describe('Approval inbox', () => {
   it('orders uncertainty first, then age and ID, with unscored after a scored zero', () => {
     const questions = [item('z', { uncertainty: null }), item('x', { uncertainty: 0 }),
       item('b'), item('a'), item('latest', { created_at: later })];
-    const sorted = filterQuestions(questions, 'inbox', 'all', '');
+    const sorted = filterQuestions(questions, 'inbox', 'all');
     expect(sorted.map(q => q.id)).toEqual(['a', 'b', 'latest', 'x', 'z']);
     expect(questions[0].id).toBe('z');
-    expect(filterQuestions(questions, 'inbox', 'unscored', '')).toEqual([questions[0]]);
+    expect(filterQuestions(questions, 'inbox', 'unscored')).toEqual([questions[0]]);
   });
 
-  it('keeps unanswered and unacknowledged questions active, and recent closed decisions in history', () => {
+  it('moves a saved choice to history before agent pickup and acknowledgment', () => {
     const rows = [item('open'), item('pending', { state: 'clarification' }), item('paused', { state: 'offline' }),
       item('saved', { state: 'answered' }), item('claimed', { state: 'claimed' }), item('done', { state: 'consumed' }),
       item('local', { state: 'local', updated_at: later }), item('expired', { state: 'expired' }), item('cancel', { state: 'cancelled' })];
-    expect(filterQuestions(rows, 'inbox', 'all', '').map(q => q.id)).toEqual(['claimed', 'open', 'paused', 'pending', 'saved']);
-    expect(filterQuestions(rows, 'inbox', 'open', '')).toEqual([rows[0]]);
-    expect(filterQuestions(rows, 'history', 'all', '').map(q => q.id)).toEqual(['local', 'cancel', 'done', 'expired']);
+    expect(filterQuestions(rows, 'inbox', 'all').map(q => q.id)).toEqual(['open', 'paused', 'pending']);
+    expect(filterQuestions(rows, 'inbox', 'open')).toEqual([rows[0]]);
+    expect(filterQuestions(rows, 'history', 'all').map(q => q.id)).toEqual(['local', 'cancel', 'claimed', 'done', 'expired', 'saved']);
   });
 
-  it('keeps legacy questions at the end of history even when updated recently', () => {
-    const rows = [item('legacy', { state: 'expired', uncertainty: null, updated_at: later }),
-      item('certain', { state: 'consumed', uncertainty: 0 })];
-    expect(filterQuestions(rows, 'history', 'all', '').map(q => q.id)).toEqual(['certain', 'legacy']);
+  it('sorts by decision time even for legacy items and late acknowledgments', () => {
+    const decision = {id: 'decision', choice_id: 'index', reason: '', at: later};
+    const rows = [item('legacy', { state: 'answered', uncertainty: null, decision }),
+      item('ack', { state: 'consumed', updated_at: '2030-01-02T00:00:00Z', decision: {...decision, at: created} }),
+      item('cancelled', {state: 'cancelled', updated_at: '2030-01-01T00:30:00Z'})];
+    expect(filterQuestions(rows, 'history', 'all').map(q => q.id)).toEqual(['legacy', 'cancelled', 'ack']);
   });
 
-  it('intersects search, device, task, impact and urgency with the review scope', () => {
+  it('advances within the visible queue and wraps past agent waits', () => {
+    const rows = [item('a'), item('c', {state: 'clarification'}), item('d', {state: 'offline'}), item('e')];
+    expect(nextQuestion(rows, item('b'))?.id).toBe('e');
+    expect(nextQuestion(rows, item('f'))?.id).toBe('a');
+    expect(nextQuestion(rows.slice(1,3), item('b'))).toBeUndefined();
+    expect(nextQuestion([], item('b'))).toBeUndefined();
+  });
+
+  it('keeps urgency and impact filters scoped to the inbox', () => {
     const restricted = item('restricted');
     restricted.question.impact = 'security';
-    const urgent = item('urgent', { device_id: 'workstation', task_id: 'tsk_other' });
+    const urgent = item('urgent');
     urgent.question.urgency = 'urgent';
     const rows = [restricted, urgent];
-    expect(filterQuestions(rows, 'inbox', 'urgent', '  WORKStaTION ')).toEqual([urgent]);
-    expect(filterQuestions(rows, 'inbox', 'restricted', 'search')).toEqual([restricted]);
-    expect(filterQuestions(rows, 'inbox', 'restricted', 'tsk_other')).toEqual([]);
-    expect(filterQuestions(rows, 'inbox', 'all', 'tsk_other')).toEqual([urgent]);
+    expect(filterQuestions(rows, 'inbox', 'urgent')).toEqual([urgent]);
+    expect(filterQuestions(rows, 'inbox', 'restricted')).toEqual([restricted]);
   });
 });
 
@@ -85,15 +93,15 @@ describe('Approval recommendation preview', () => {
       item('f', { question: { ...question, impact: 'destructive' } }),
       item('g', { state: 'clarification' }), item('h', { state: 'answered' }),
       item('i', { state: 'claimed' }), item('j', { state: 'offline' }),
-      item('k', { state: 'expired' }), item('l', { device_id: 'elsewhere' }),
+      item('k', { state: 'expired' }),
     ];
-    const filtered = filterQuestions(all, 'inbox', 'all', 'laptop');
+    const filtered = filterQuestions(all, 'inbox', 'all');
     const plan = planReview(filtered);
     expect(plan.candidates.map(row => row.id)).toEqual(['b', 'a']);
     expect(plan.requested).toEqual(filtered);
-    expect(plan.excluded).toHaveLength(8);
-    expect(planReview(filterQuestions(all, 'inbox', 'urgent', '')).candidates).toEqual([all[1]]);
-    expect(planReview(filterQuestions(all, 'inbox', 'restricted', '')).requested).toEqual([]);
+    expect(plan.excluded).toHaveLength(6);
+    expect(planReview(filterQuestions(all, 'inbox', 'urgent')).candidates).toEqual([all[1]]);
+    expect(planReview(filterQuestions(all, 'inbox', 'restricted')).requested).toEqual([]);
   });
 
   it('preserves every exclusion above 100 matches and never slices a larger eligible batch', () => {
@@ -151,13 +159,13 @@ describe('Approval review form', () => {
 
   it('shows a scoped preview action even for one choice and explains why unavailable actions are disabled', () => {
     const action = (items: ApprovalItem[]) => renderToStaticMarkup(React.createElement(RecommendationAction, {
-      plan: planReview(items), scope: 'Urgent · Matching “laptop”', busy: false, open: vi.fn(),
+      plan: planReview(items), scope: 'Urgent', busy: false, open: vi.fn(),
     }));
     const single = action([item('one')]);
     expect(single).toContain('Approve all recommended');
     expect(single).toContain('aria-haspopup="dialog"');
     expect(single).toContain('1 of 1 eligible');
-    expect(single).toContain('Urgent · Matching “laptop”');
+    expect(single).toContain('Urgent');
     expect(single).not.toContain('disabled=""');
     const unavailable = action([item('offline', { state: 'offline' }),
       item('missing', { question: { ...item('missing').question, recommended_id: null } })]);
@@ -239,6 +247,7 @@ describe('Approval review form', () => {
       decision: { id: 'answer', choice_id: 'index', at: later, reason: 'Ranking matters' } }));
     expect(html).toContain('Decision · Index');
     expect(html).toContain('Ranking matters');
+    expect(html).toContain('Decided');
     expect(html).not.toMatch(/type="radio"|Submit choice|Ask for clarification|Decide locally/);
   });
 

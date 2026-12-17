@@ -115,12 +115,13 @@ export function inboxPredicate(owner: string) {
     UNION ALL
     (SELECT id FROM approval_questions WHERE owner_id=${owner} AND
       (state IN ('local','cancelled','consumed') OR expires_at <= clock_timestamp())
-      ORDER BY updated_at DESC, id LIMIT 100)
+      ORDER BY coalesce((decision->>'at')::timestamptz,updated_at) DESC, id LIMIT 100)
   )`;
 }
 
-export async function inbox(tx: Tx, actor: UiActor) {
-  const results = await rows(tx, actor.userId, inboxPredicate(actor.userId), actor);
+export async function inbox(tx: Tx, actor: UiActor, selected?: string) {
+  const queue = inboxPredicate(actor.userId);
+  const results = await rows(tx, actor.userId, selected ? sql`(${queue}) OR q.id=${selected}` : queue, actor);
   return results.map(item).sort(compareItems);
 }
 

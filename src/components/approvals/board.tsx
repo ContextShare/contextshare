@@ -1,9 +1,9 @@
 'use client';
 
-import { useRef, useState } from 'react';
-import { ArrowLeft, CheckCircle2, ChevronRight, Inbox, ListChecks, RefreshCw, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, CheckCircle2, ChevronRight, History, Inbox, ListChecks, RefreshCw, X } from 'lucide-react';
 import type { ApprovalItem } from '@/lib/approval/contract';
-import { filterQuestions, filters, formatTime, planReview, sectionFor, unsupportedWait, type Filter, type Section } from './inbox';
+import { filterQuestions, filters, formatTime, historyTime, nextQuestion, planReview, sectionFor, unsupportedWait, type Filter, type Section } from './inbox';
 import { useApprovals } from './use-approvals';
 import { input, LatestMessageLink, link, quiet, secondary, Status, Uncertainty } from './controls';
 import { QuestionDetail } from './question';
@@ -14,9 +14,11 @@ function Queue({ items, current, section, choose }: {
   items: ApprovalItem[]; current: string; section: Section; choose: (id: string) => void;
 }) {
   return <ol className="divide-y divide-slate-200 dark:divide-slate-800">
-    {items.map(({ id, question, uncertainty, state, device_id, updated_at, agent }, i) => {
+    {items.map((item, i) => {
+      const { id, question, uncertainty, state, device_id, agent } = item;
+      const time = historyTime(item);
       const selected = current === id;
-      const unscored = uncertainty == null && (i === 0 || items[i - 1].uncertainty != null);
+      const unscored = section === 'inbox' && uncertainty == null && (i === 0 || items[i - 1].uncertainty != null);
       return <li key={id} className={selected ? 'lg:bg-sky-50 lg:shadow-[inset_3px_0_0_#0284c7] lg:dark:bg-sky-950/50' : ''}>
         {unscored && <h3 className={`bg-slate-50 px-4 py-2 text-xs font-semibold dark:bg-slate-950 ${quiet}`}>Unmeasured</h3>}
         <button type="button" aria-current={selected ? 'true' : undefined} aria-describedby={`origin-${id}`}
@@ -25,7 +27,7 @@ function Queue({ items, current, section, choose }: {
           <span className="flex flex-wrap items-center justify-between gap-2">
             <Status state={state} />
             {section === 'inbox' ? <Uncertainty value={uncertainty} />
-              : <time className={`text-xs ${quiet}`} dateTime={updated_at}>{formatTime(updated_at)}</time>}
+              : <time className={`text-xs ${quiet}`} dateTime={time}>{formatTime(time)}</time>}
           </span>
           <span className="mt-2 flex items-center justify-between gap-2">
             <span dir="auto" className="line-clamp-3 font-semibold [overflow-wrap:anywhere]">{question.title}</span>
@@ -47,10 +49,9 @@ function Queue({ items, current, section, choose }: {
 }
 
 export function ApprovalBoard({ initialId }: { initialId: string }) {
-  const board = useApprovals();
+  const board = useApprovals(initialId);
   const [id, setId] = useState(initialId);
-  const [tab, setTab] = useState<Section>('inbox');
-  const [query, setQuery] = useState('');
+  const [view, setView] = useState<Section | null>(initialId ? null : 'inbox');
   const [filter, setFilter] = useState<Filter>('all');
   const [accessRefresh, setAccessRefresh] = useState(0);
   const detail = useRef<HTMLElement>(null);
@@ -59,22 +60,22 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
   const items = board.inbox?.items ?? [];
   const local = items.filter(item => unsupportedWait(item) && Date.parse(item.expires_at) > Date.now());
   const pinned = items.find(item => item.id === id);
-  const section = pinned ? sectionFor(pinned) : tab;
+  const section = view ?? (pinned ? sectionFor(pinned) : 'inbox');
   const active = section === 'inbox';
   const count = items.filter(item => sectionFor(item) === 'inbox').length;
-  const visible = filterQuestions(items, section, active ? filter : 'all', query);
+  const visible = filterQuestions(items, section, active ? filter : 'all');
   const plan = active && board.inbox ? planReview(visible) : null;
-  const selected = id ? pinned : visible[0];
-  const scope = [filters[filter], query.trim() && `Matching “${query.trim()}”`].filter(Boolean).join(' · ');
+  const completed = active && pinned && sectionFor(pinned) === 'history' ? pinned : undefined;
+  const successor = completed ? nextQuestion(visible, completed) : undefined;
+  const selected = completed ? successor : id ? pinned : visible[0];
+  const scope = filters[filter];
 
-  function select(next: string) {
-    if (next === id) return;
+  const select = useCallback((next: string) => {
     setId(next);
-    setTab(section);
     window.history.replaceState(null, '', next ? `/approvals?id=${encodeURIComponent(next)}` : '/approvals');
-  }
+  }, []);
 
-  function navigate(next: string) {
+  const navigate = useCallback((next: string) => {
     select(next);
     window.requestAnimationFrame(() => {
       const panel = next ? detail.current : queue.current;
@@ -84,12 +85,18 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
       const target = !window.matchMedia('(min-width: 1024px)').matches && action.current ? action.current : panel;
       target?.scrollIntoView({ block: 'start' });
     });
-  }
+  }, [select]);
+
+  // A deep link chooses its section once. Keep the inbox open when the
+  // selected question is answered, including from another device.
+  useEffect(() => {
+    if (view === null && pinned) setView(sectionFor(pinned));
+    if (completed) navigate(successor?.id ?? '');
+  }, [view, pinned, completed, successor, navigate]);
 
   function changeSection(next: Section) {
     select('');
-    setTab(next);
-    setQuery('');
+    setView(next);
     setFilter('all');
   }
 
@@ -97,11 +104,18 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Approvals</h1>
-        <button type="button" className={secondary} aria-label="Refresh approvals" title="Refresh approvals"
-          disabled={board.busy || board.refreshing} onClick={() => { setAccessRefresh(n => n + 1); void board.refresh(true); }}>
-          <RefreshCw size={16} className={board.refreshing ? 'animate-spin' : ''} />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button type="button" className={secondary}
+            aria-label={active ? 'Approval history' : 'Back to inbox'} title={active ? 'Approval history' : 'Back to inbox'}
+            onClick={() => changeSection(active ? 'history' : 'inbox')}>
+            {active ? <History size={18} aria-hidden /> : <Inbox size={18} aria-hidden />}
+          </button>
+          <button type="button" className={secondary} aria-label="Refresh approvals" title="Refresh approvals"
+            disabled={board.busy || board.refreshing} onClick={() => { setAccessRefresh(n => n + 1); void board.refresh(true); }}>
+            <RefreshCw size={16} className={board.refreshing ? 'animate-spin' : ''} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        </div>
       </header>
       <TaskHistoryAccess refreshKey={accessRefresh} />
       {plan && <div ref={action} className="scroll-mt-20">
@@ -120,19 +134,10 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
       {board.inbox && <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(19rem,32%)_minmax(0,1fr)] lg:gap-5">
         <aside ref={queue} tabIndex={-1} aria-label="Questions" className={`min-w-0 scroll-mt-24 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:sticky lg:top-24 lg:flex lg:max-h-[calc(100dvh-7rem)] lg:flex-col ${id ? 'hidden' : ''}`}>
           <div className="space-y-3 border-b border-slate-200 p-4 dark:border-slate-800">
-            <div className="flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
-              {(['inbox','history'] as const).map(key => <button key={key} type="button" aria-pressed={section === key}
-                className={`flex-1 rounded-md px-2 py-2 text-sm font-semibold ${section === key
-                  ? 'bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-slate-50' : quiet}`}
-                onClick={() => changeSection(key)}>
-                {key === 'inbox' ? 'Inbox' : 'History'} <span className="ml-1 text-xs tabular-nums">{key === 'inbox' ? count : items.length - count}</span>
-              </button>)}
-            </div>
-            <div className="relative">
-              <Search className={`pointer-events-none absolute left-3 top-3 ${quiet}`} size={16} />
-              <input type="search" aria-label="Filter questions" value={query} maxLength={200} placeholder="Question, task or device"
-                className={`${input} pl-9`} onChange={e => { select(''); setQuery(e.target.value); }} />
-            </div>
+            <h2 className="flex items-center justify-between text-sm font-semibold">
+              {active ? 'Inbox' : 'History'}
+              <span className={`text-xs tabular-nums ${quiet}`}>{active ? count : items.length - count}</span>
+            </h2>
             {active && <select className={input} aria-label="Question type" value={filter}
               onChange={e => { select(''); setFilter(e.target.value as Filter); }}>
               {Object.entries(filters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -141,10 +146,10 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
               {active ? <details>
                 <summary className="w-fit cursor-pointer hover:underline">Least certain first</summary>
                 <p className="mt-2 leading-5">Uncertainty uses normalized entropy across the model confidence estimates. It ranges from 0 for a single clear choice to 1 for equally likely options. Older questions without usable estimates appear last.</p>
-              </details> : 'Newest first · unmeasured last'}
+              </details> : 'Most recent decision first'}
             </div>
             {active && !!local.length && <button type="button" className="flex w-full items-center justify-between rounded-md bg-amber-50 p-2 text-left text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"
-              onClick={() => { setQuery(''); setFilter('all'); navigate(local[0].id); }}>
+              onClick={() => { setView('history'); setFilter('all'); navigate(local[0].id); }}>
               <span>Local action required ({local.length}) · History</span>
               <ChevronRight size={16} className="shrink-0" />
             </button>}
@@ -153,7 +158,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
             <Queue items={visible} current={selected?.id ?? ''} section={section} choose={navigate} />
             {!visible.length && <div className={`p-6 text-center text-sm ${quiet}`}>
               <Inbox className="mx-auto mb-2" size={22} />
-              {query || active && filter !== 'all' ? <>No matching questions.
+              {active && filter !== 'all' ? <>No matching questions.
                 <button className={`mx-auto mt-2 block ${link}`} onClick={() => changeSection(section)}>Clear filters</button></>
                 : active ? 'No open questions.' : 'No recent decisions.'}
             </div>}
@@ -163,12 +168,12 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
           {id && <button onClick={() => navigate('')} className={`inline-flex items-center gap-1 px-4 pt-4 text-sm ${link} lg:hidden`}>
             <ArrowLeft size={16} /> Back to questions
           </button>}
-          {selected ? <div onFocusCapture={() => { if (!id) select(selected.id); }}>
+          {selected ? <div onFocusCapture={() => { if (!id && !completed) select(selected.id); }}>
             <QuestionDetail key={`${selected.id}:${selected.revision}:${selected.state}`} item={selected}
               busy={board.busy} respond={board.respond} />
           </div> : <div className={`flex min-h-64 flex-col items-center justify-center gap-3 px-5 text-center text-sm ${quiet}`}>
             <ListChecks size={30} />
-            {id ? <>
+            {id && !completed ? <>
               <p role="alert">This question is unavailable. It may be outside your visible Approval history.</p>
               <button type="button" className={link} onClick={() => changeSection('inbox')}>Show inbox</button>
             </> : <p>{active ? 'Questions from your waiting agents will appear here.' : 'Review past decisions and agent acknowledgments here.'}</p>}

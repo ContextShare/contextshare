@@ -2,7 +2,7 @@ import { and, asc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm';
 import { os } from '../../search/client';
 import { db } from './db';
 import { compactions, messages, projectAliases, projects, sessions, tasks } from './schema';
-import { checkSessionScope } from './search-catalog';
+import { checkSessionScope, sessionText } from './search-catalog';
 import { catalogText, literalLike, projectTagMatch, searchFilters, taskNameMatch, type SearchFilters } from './search-filters';
 import { parseSearch, pendingFilter, type SearchQuery } from './search-query';
 import type { SearchScope } from './search-options';
@@ -56,15 +56,17 @@ async function candidateWords(prefix: string, scope: SearchScope, filters: Searc
 
 /** Count the submitted queries, not occurrences in sampled text. A term in a
  * hundred messages in one session still contributes just one search result. */
-async function suggestionCounts(queries: string[], scope: SearchScope, filters: SearchFilters, allowed: string[], query: SearchQuery) {
+async function suggestionCounts(queries: string[], scope: SearchScope, filters: SearchFilters, allowed: string[], query: SearchQuery, enhanced: boolean) {
   const projectCount = scope === 'projects' || scope === 'all' ? sql`(select count(*) from ${projects}
     where ${and(filters.projects, catalogText(query, projectTagMatch, sql`s.q`))})` : sql`0`;
   const taskCount = (scope === 'tasks' || scope === 'all') ? sql`(select count(*) from ${tasks}
     where ${and(filters.tasks, catalogText(query, taskNameMatch, sql`s.q`))})` : sql`0`;
+  const sessionCount = !enhanced && allowed.length ? sql`(select count(*) from ${sessions}
+    where ${and(filters.sessions, catalogText(query, sessionText, sql`s.q`))})` : sql`0`;
   const [rows, sessionCounts] = await Promise.all([
-    db.execute<{ q: string; n: number }>(sql`select s.q, (${projectCount} + ${taskCount})::int as n
+    db.execute<{ q: string; n: number }>(sql`select s.q, (${projectCount} + ${taskCount} + ${sessionCount})::int as n
       from (values ${sql.join(queries.map(q => sql`(${q}::text)`), sql`,`)}) as s(q)`),
-    allowed.length ? os('/_search', 'POST', { size: 0, track_total_hits: false, query: { terms: { sid: allowed } },
+    enhanced && allowed.length ? os('/_search', 'POST', { size: 0, track_total_hits: false, query: { terms: { sid: allowed } },
       aggs: { matches: { filters: { filters: queries.map(q => lexicalSessionQuery(q, undefined, query.phrases)) } } } }).then(r => {
         if (r.timed_out || r._shards?.failed) throw Error('Incomplete suggestion counts');
         return r.aggregations.matches.buckets.map((b: { doc_count: number }) => b.doc_count) as number[];
@@ -91,7 +93,7 @@ async function filterValues(pending: NonNullable<ReturnType<typeof pendingFilter
   });
 }
 
-export async function searchSuggestions(q: string, scope: SearchScope, actor: UiActor) {
+export async function searchSuggestions(q: string, scope: SearchScope, actor: UiActor, enhanced = true) {
   const pending = pendingFilter(q);
   let query;
   try { query = parseSearch(pending?.stem ?? q); }
@@ -107,13 +109,15 @@ export async function searchSuggestions(q: string, scope: SearchScope, actor: Ui
   const allowed = scope === 'sessions' || scope === 'all' ? (await db.select({ id: sessions.id }).from(sessions)
     .where(filters.sessions)).map(s => s.id) : [];
   const initial = new Set(allowed);
-  const ids = (await prefixSessions(parts.prefix, allowed)).filter(id => initial.has(id));
+  const ids = enhanced ? (await prefixSessions(parts.prefix, allowed)).filter(id => initial.has(id))
+    : allowed.length ? (await db.select({id: sessions.id}).from(sessions)
+      .where(and(filters.sessions, sessionText(parts.prefix))).limit(8)).map(row => row.id) : [];
   const words = await candidateWords(parts.prefix, scope, filters, ids);
   const site = siteWords.filter(word => word.startsWith(parts.prefix));
   const queries = [...new Set([...site, ...words])].map(w => parts.stem + w).filter(text => text.length <= 500);
   if (!queries.length) return [];
   const keywords = queries.map(text => parseSearch(text).keywords);
-  const counts = await suggestionCounts(keywords, scope, filters, allowed, query);
+  const counts = await suggestionCounts(keywords, scope, filters, allowed, query, enhanced);
   await checkSessionScope(filters, allowed);
   const hits = counts.map(({ count }, i) => ({ text: queries[i], count }));
   // Prefer PCP vocabulary when it matches; otherwise order by the number of results.

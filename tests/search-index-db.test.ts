@@ -104,7 +104,7 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     });
     expect(await call('status', 200)).toEqual({state: 'available', checked_at: expect.any(String), limited: false,
       visible: {sessions: 2, messages: 1}, indexed: {sessions: 1, messages: 1, ready: 1}});
-    expect(await call('quick', 200)).toEqual({limited: false,
+    expect(await call('quick', 200)).toEqual({limited: false, enhanced: true,
       results: [{id: 'mine', title: 'Live title'}, {id: 'linked', title: 'Linked session'}]});
     await raw`UPDATE users SET groups_json='[]' WHERE id='owner'`;
     try { await call('status', 403); }
@@ -154,7 +154,15 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
       if (server) vi.stubEnv('PCP_SEARCH_ENABLED', 'false');
       else await raw`UPDATE users SET component_preferences='{"contextsearch":false}' WHERE id='owner'`;
       try {
-        for (const route of Object.keys(handlers)) expect(await call(route, 503)).toMatchObject({code: 'SEARCH_DISABLED'});
+        expect(await call('status', 503)).toMatchObject({code: 'SEARCH_DISABLED'});
+        expect(await call('quick', 200, user, {q: 'Private source'})).toMatchObject({
+          enhanced: false, results: [{id:'mine',title:'Live title'}],
+        });
+        expect(await call('search', 200, user, {q:'Linked'})).toMatchObject({
+          enhanced: false, counts: {projects: 1, tasks: 1, sessions: 1},
+        });
+        expect((await call('search', 200, user, {q:'Other message'})).counts.sessions).toBe(0);
+        await call('suggestions', 200, user, {q:'lin'});
       } finally {
         vi.stubEnv('PCP_SEARCH_ENABLED', 'true');
         await raw`UPDATE users SET component_preferences='{}' WHERE id='owner'`;
@@ -183,7 +191,7 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     for (const scope of ['all', 'projects', 'sessions']) {
       try {
         const result = await call('search', scope === 'sessions' ? 503 : 200, user, {q: 'linked', scope, mode: 'keyword'});
-        expect(result.counts).toEqual({projects: 0, tasks: 0, sessions: null, all: null});
+        expect(result.counts).toMatchObject({projects: 0, tasks: 0, sessions: null, all: null});
         expect(result.categoryErrors).toEqual({sessions: expect.any(String)});
         expect(result).not.toHaveProperty('results');
         expect(JSON.stringify(result)).not.toMatch(/Linked|linked-project|linked-task/);
@@ -196,8 +204,8 @@ describe.skipIf(!enabled)('Search index boundaries (isolated PostgreSQL)', () =>
     const query = {q: 'linked', scope: 'all', mode: 'keyword'};
     vi.stubGlobal('fetch', async () => { throw new Error('private engine'); });
     const ok = await call('search', 200, user, query);
-    expect(ok).toMatchObject({counts: {projects: 1, tasks: 1, sessions: null, all: null},
-      projects: [{title: 'Linked project'}], tasks: [{title: 'Linked task'}], sessionError: expect.any(String)});
+    expect(ok).toMatchObject({counts: {projects: 1, tasks: 1, sessions: 1},
+      projects: [{title: 'Linked project'}], tasks: [{title: 'Linked task'}], results: [{id: 'linked'}]});
     expect(JSON.stringify(ok)).not.toContain('private engine');
     vi.stubGlobal('fetch', async () => {
       await moveLink(true);
