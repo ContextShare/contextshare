@@ -62,7 +62,9 @@ sensitive information the scanner cannot identify.
 }
 ```
 
-Give two to twelve distinct options. Omit confidence when unknown. Omit
+Give two to twelve distinct options. Every create and revision requires a model estimate of suitability for each
+option. Supply finite numbers in [0, 1] totaling one within 0.001. If the model
+cannot estimate, stop locally. Never insert synthetic defaults. Omit
 `recommended_id` when no default makes sense. Use `destructive` or
 `security` for impact when individual review is required. Set urgency to
 `urgent` only if time matters.

@@ -346,8 +346,8 @@ async function approvalDelivery(page, sql) {
     why: 'Verify the bell link.', context: 'Synthetic detail stays on the board.',
     impact: 'normal', urgency: 'normal', recommended_id: 'small',
     options: [
-      { id: 'small', label: 'Small', advantage: 'Fast', drawback: 'Partial' },
-      { id: 'full', label: 'Full', advantage: 'Complete', drawback: 'Slower' },
+      { id: 'small', label: 'Small', confidence: 0.7, advantage: 'Fast', drawback: 'Partial' },
+      { id: 'full', label: 'Full', confidence: 0.3, advantage: 'Complete', drawback: 'Slower' },
     ],
   };
   async function plugin(endpoint, payload) {

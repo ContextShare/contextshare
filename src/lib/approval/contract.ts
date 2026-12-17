@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { uncertainty } from '../contextapproval.mjs';
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
 const choiceId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
@@ -6,7 +7,7 @@ const choice = z.object({
   id: choiceId, label: text(180), advantage: text(600), drawback: text(600),
   confidence: z.number().finite().nullable().optional(),
 }).strict();
-export const questionSchema = z.object({
+const storedQuestion = z.object({
   title: text(200), where: text(500), why: text(2000), how: text(2000), context: text(2000),
   evidence: z.array(text(300)).max(10).optional(),
   impact: z.enum(['normal', 'destructive', 'security']), urgency: z.enum(['normal', 'urgent']),
@@ -16,7 +17,11 @@ export const questionSchema = z.object({
   return ids.size === q.options.length && (!q.recommended_id || ids.has(q.recommended_id));
 });
 
-export type Question = z.infer<typeof questionSchema>;
+// Keep pre-enforcement history readable. Only new submissions require scores.
+export type Question = z.infer<typeof storedQuestion>;
+export const questionSchema = storedQuestion.refine(q => uncertainty(q.options) !== null, {
+  path: ['options'], message: 'Provide model confidence for every option, totaling one.',
+});
 export type Decision = { id: string; choice_id: string; reason: string; at: string };
 export type HistoryEntry = {
   revision: number; at: string; actor: string; action: string; text: string | null; question?: Question;

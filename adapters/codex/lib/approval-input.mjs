@@ -35,7 +35,7 @@ function text(value, limit) {
 
 // Reconstruct only approved fields in a stable order. The journal stores a
 // digest so reordered JSON keys from PostgreSQL do not change the fingerprint.
-export function question(q) {
+function canonicalQuestion(q) {
   exact(q, ['title', 'where', 'why', 'how', 'context', 'impact', 'urgency', 'options', 'recommended_id', 'evidence']);
   requireValue(['normal', 'destructive', 'security'].includes(q.impact) &&
     ['normal', 'urgent'].includes(q.urgency), 'INVALID_IMPACT_OR_URGENCY');
@@ -55,6 +55,23 @@ export function question(q) {
   return { title: text(q.title, 200), where: text(q.where, 500), why: text(q.why, 2000),
     how: text(q.how, 2000), context: text(q.context, 2000), impact: q.impact, urgency: q.urgency,
     evidence: (q.evidence ?? []).map(ref => text(ref, 300)), options, recommended_id: q.recommended_id ?? null };
+}
+
+// Older journals include nulls for unscored options. Accept that representation
+// only when checking the original fingerprint of a reply.
+export const replyQuestionHash = q => hash(canonicalQuestion(q));
+
+export function question(q) {
+  const parsed = canonicalQuestion(q);
+  let total = 0;
+  for (const { confidence } of parsed.options) {
+    requireValue(confidence !== null, 'MODEL_CONFIDENCE_REQUIRED');
+    requireValue(confidence >= 0 && confidence <= 1, 'INVALID_CONFIDENCE');
+    total += confidence;
+  }
+  // Keep rounding tolerance identical to the Approval component's entropy score.
+  requireValue(Math.abs(total - 1) <= 0.0010000001, 'CONFIDENCE_SUM_MUST_BE_ONE');
+  return parsed;
 }
 
 async function readInput(path) {

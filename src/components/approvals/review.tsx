@@ -3,7 +3,7 @@ import { ListChecks } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import type { ApprovalItem } from '@/lib/approval/contract';
 import { formatTime, previewLimit, type BatchResult, type Review, type ReviewPlan } from './inbox';
-import { LatestMessageLink, primary, quiet, secondary } from './controls';
+import { LatestMessageLink, ModelConfidence, primary, quiet, secondary, Uncertainty } from './controls';
 
 export type Preview = {
   rows: ApprovalItem[];
@@ -88,9 +88,15 @@ export function ReviewRecommendations({ preview, busy, close, confirm }: Props) 
             const row = rows.find(item => item.id === id)!;
             const choice = row.question.options.find(option => option.id === choice_id)!;
             return <li key={id} className="space-y-1.5 py-3">
-              <p className="font-semibold">{row.question.title}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold">{row.question.title}</p>
+                <Uncertainty value={row.uncertainty} />
+              </div>
               <p className={`text-xs ${quiet}`}>{row.question.where} · {row.agent} · {row.device_id}</p>
-              <p className="font-medium text-sky-800 dark:text-sky-300">{choice.label}</p>
+              <p className="flex flex-wrap items-center gap-2 font-medium text-sky-800 dark:text-sky-300">
+                <span>{choice.label}</span>
+                <ModelConfidence value={choice.confidence} />
+              </p>
               <p className={quiet}>Advantage · {choice.advantage}</p>
               <p className={quiet}>Drawback · {choice.drawback}</p>
               <div className={`flex flex-wrap items-center gap-x-3 text-xs ${quiet}`}>

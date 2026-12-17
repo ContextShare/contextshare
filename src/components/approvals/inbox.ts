@@ -3,7 +3,7 @@ import { compareItems, type ApprovalItem, type HumanRequest, type Recommendation
 export type Section = 'inbox' | 'history';
 export const filters = {
   all: 'All questions', open: 'Needs a decision', urgent: 'Urgent', restricted: 'Individual review',
-  unscored: 'Unscored',
+  unscored: 'Unmeasured',
 };
 export type Filter = keyof typeof filters;
 export const labels: Record<ApprovalItem['state'], string> = {
@@ -32,7 +32,8 @@ export function filterQuestions(items: ApprovalItem[], section: Section, filter:
     return !term || [question.title, question.where, item.id, item.agent, item.device_id,
       item.session_id, item.task_id, item.project_id].some(value => value?.toLowerCase().includes(term));
   }).sort((a, b) => {
-    if (section === 'history') return Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.id.localeCompare(b.id);
+    if (section === 'history') return Number(a.uncertainty == null) - Number(b.uncertainty == null)
+      || Date.parse(b.updated_at) - Date.parse(a.updated_at) || a.id.localeCompare(b.id);
     return compareItems(a, b);
   });
 }

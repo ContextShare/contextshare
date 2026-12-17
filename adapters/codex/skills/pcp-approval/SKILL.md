@@ -34,8 +34,8 @@ and `question`. Adapt this example for the **question** field.
   "impact": "normal",
   "urgency": "normal",
   "options": [
-    {"id":"csv","label":"CSV","advantage":"Opens in a spreadsheet","drawback":"Flattens groups"},
-    {"id":"json","label":"JSON","advantage":"Keeps groups","drawback":"Needs a viewer"}
+    {"id":"csv","label":"CSV","advantage":"Opens in a spreadsheet","drawback":"Flattens groups","confidence":0.7},
+    {"id":"json","label":"JSON","advantage":"Keeps groups","drawback":"Needs a viewer","confidence":0.3}
   ],
   "recommended_id": "csv"
 }
@@ -43,8 +43,13 @@ and `question`. Adapt this example for the **question** field.
 
 Use 2–12 distinct options. Set `impact` to `security` or `destructive` when
 individual review is required. Use `urgent` only when time matters. Omit
-`recommended_id` if there is no sensible default. Include option `confidence`
-only when you can estimate suitability across all choices, summing to one.
+`recommended_id` if there is no sensible default. For every submission and
+revision, supply your own `confidence` estimate for **each** option. Estimate
+how likely each option is to best meet the user's goal. Use finite JSON numbers
+from 0 to 1 that sum to 1 (rounding tolerance 0.001). The board uses normalized
+entropy to show the least certain questions first. Never fill in placeholder
+weights. If you lack evidence to estimate, gather more context or ask locally.
+Missing or invalid estimates stop the command before it contacts PCP.
 Omit secrets, private transcripts and credentials.
 
 Run `node "<resolved CLI path>" wait --file "<private path>/ask.json"`.

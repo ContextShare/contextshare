@@ -16,9 +16,9 @@ function Queue({ items, current, section, choose }: {
   return <ol className="divide-y divide-slate-200 dark:divide-slate-800">
     {items.map(({ id, question, uncertainty, state, device_id, updated_at, agent }, i) => {
       const selected = current === id;
-      const unscored = section === 'inbox' && uncertainty == null && (i === 0 || items[i - 1].uncertainty != null);
+      const unscored = uncertainty == null && (i === 0 || items[i - 1].uncertainty != null);
       return <li key={id} className={selected ? 'lg:bg-sky-50 lg:shadow-[inset_3px_0_0_#0284c7] lg:dark:bg-sky-950/50' : ''}>
-        {unscored && <h3 className={`bg-slate-50 px-4 py-2 text-xs font-semibold dark:bg-slate-950 ${quiet}`}>Unscored</h3>}
+        {unscored && <h3 className={`bg-slate-50 px-4 py-2 text-xs font-semibold dark:bg-slate-950 ${quiet}`}>Unmeasured</h3>}
         <button type="button" aria-current={selected ? 'true' : undefined} aria-describedby={`origin-${id}`}
           className="block w-full px-4 pb-1 pt-3.5 text-left text-sm focus-visible:outline-offset-[-3px] hover:bg-slate-50 dark:hover:bg-slate-800"
           onClick={() => choose(id)}>
@@ -139,9 +139,9 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
             </select>}
             <div className={`text-xs ${quiet}`}>
               {active ? <details>
-                <summary className="w-fit cursor-pointer hover:underline">Highest uncertainty first</summary>
-                <p className="mt-2 leading-5">Normalized entropy ranges from 0 to 1. Higher scores mean the agent sees a closer call. Incomplete or inconsistent estimates are unscored.</p>
-              </details> : 'Recent decisions and closed questions · newest first'}
+                <summary className="w-fit cursor-pointer hover:underline">Least certain first</summary>
+                <p className="mt-2 leading-5">Uncertainty uses normalized entropy across the model confidence estimates. It ranges from 0 for a single clear choice to 1 for equally likely options. Older questions without usable estimates appear last.</p>
+              </details> : 'Newest first · unmeasured last'}
             </div>
             {active && !!local.length && <button type="button" className="flex w-full items-center justify-between rounded-md bg-amber-50 p-2 text-left text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200"
               onClick={() => { setQuery(''); setFilter('all'); navigate(local[0].id); }}>

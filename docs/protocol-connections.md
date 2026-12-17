@@ -387,5 +387,7 @@ lease. It never creates sessions here. Returns `{item}`.
 A question has `title`, `where`, `why`, `how`, `context`, optional `evidence`,
 `impact` (normal, security or destructive), `urgency` (normal or urgent),
 2–12 `options` and optional `recommended_id`. Each option has an ID, label,
-advantage, drawback and optional numeric confidence. Invalid probability
-distributions remain unscored. See [the design](components/approval.md).
+advantage, drawback and mandatory model confidence. The plugin checks
+before contacting PCP and the API independently rejects invalid creates and revisions
+with HTTP 400. Use finite numbers in [0, 1] totaling one within 0.001.
+Legacy questions without valid estimates remain readable and rank last. See [the design](components/approval.md).

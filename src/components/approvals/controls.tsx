@@ -26,13 +26,20 @@ export function Status({ state }: Pick<ApprovalItem, 'state'>) {
   return <span className={`rounded px-2 py-1 text-xs font-medium ${color}`}>{labels[state]}</span>;
 }
 
+export function ModelConfidence({ value }: { value: number | null | undefined }) {
+  const valid = typeof value === 'number' && value >= 0 && value <= 1;
+  return <span className={`ml-auto text-xs leading-5 tabular-nums ${quiet}`}>
+    {valid ? `Model confidence ${Number((value * 100).toFixed(1))}%` : 'Model confidence unmeasured'}
+  </span>;
+}
+
 export function Uncertainty({ value }: { value: number | null }) {
   return <span className={`inline-flex items-center gap-2 text-xs tabular-nums ${quiet}`}>
-    {value == null ? 'Unscored' : <>
+    {value == null ? 'Unmeasured' : <>
       <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700" aria-hidden>
         <span className="block h-full rounded-full bg-sky-600 dark:bg-sky-400" style={{ width: `${value * 100}%` }} />
       </span>
-      <span><span className="sr-only">Uncertainty </span>{value.toFixed(2)}</span>
+      <span>Uncertainty {value.toFixed(2)}</span>
     </>}
   </span>;
 }

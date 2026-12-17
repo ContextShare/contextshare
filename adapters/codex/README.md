@@ -126,6 +126,15 @@ Keep secrets out of file names and use a shorter selection if a URL exceeds
 the server limit. A ready manifest includes applicable rules in the last
 brief. If blocked, check the issues in the manifest and the Rules preview.
 
+## Approval confidence
+
+The [Approval skill](skills/pcp-approval/SKILL.md) requires a model estimate
+for every option on both new and revised questions. Each `confidence` must
+be a finite JSON number between 0 and 1 inclusive. The values must total 1
+within 0.001. The plugin rejects incomplete or invalid estimates before any
+network request. PCP ranks questions by normalized entropy, least certain
+first. Existing unscored requests can still be resumed or cancelled by ID.
+
 ## Optional session stats
 
 Session stats start disabled on each device enrollment. After binding an upload

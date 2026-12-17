@@ -338,13 +338,30 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect(await item(poll(p))).toEqual(pending);
   });
 
+  it('rejects invalid model estimates before persisting a create or revision', async () => {
+    const p = {...await bind(), id: randomUUID()};
+    const create = body(p);
+    const invalid = [[undefined, 1], [null, 1], [0, 0], [0.75, 0.1], [-0.2, 1.2], ['0.5', 0.5]];
+    const bad = invalid.map(pair => ({...question, options: question.options.map((o,i) => ({...o, confidence: pair[i]}))}));
+    for (const q of bad) expect((await agent({...create, question: q})).status).toBe(400);
+    expect((await items()).some(row => row.id === p.id)).toBe(false);
+    await item(agent(create));
+    const pending = await item(submit({...ref(p), action: 'clarify', text: 'Clarify the recommendation'}));
+    for (const q of bad) {
+      expect((await agent({...p, action: 'revise', revision: 1, response: 'New estimates', question: q})).status).toBe(400);
+    }
+    expect(await item(poll(p))).toEqual(pending);
+  });
+
   it('deduplicates concurrent creates, rejects changed retries and ranks incomplete estimates last', async () => {
     const key = await bind(), p = {...key, id: randomUUID()};
     const create = body(p);
     const responses = await Promise.all([item(agent(create)), item(agent(create))]);
     expect(responses[0]).toEqual(responses[1]);
     expect((await agent({...create, question: {...question, title: 'Different question'}})).status).toBe(409);
-    const unknown = await open(key, {options: question.options.map(o => ({...o, confidence: null}))});
+    const unknown = await open(key);
+    // Simulate a pre-enforcement row without allowing a new unscored write.
+    await db`UPDATE approval_questions SET question = question #- '{options,0,confidence}' WHERE id = ${unknown.id}`;
     const split = await open(key, {options: question.options.map(o => ({...o, confidence: 0.5}))});
     const rows = (await items()).filter(q => q.session_id === key.session_id);
     expect(rows.map(q => q.id)).toEqual([split.id, p.id, unknown.id]);

@@ -37,10 +37,11 @@ waiting for agent, answered, consumed and expired states distinctly.
 
 ## Inbox and entropy
 
-Sort the least determined questions first. Ask for an
+Sort the least certain questions first. Require a model-provided
 estimated probability of suitability per mutually exclusive option, not just
 the recommended option. Validate finite values in [0, 1] summing to one
-within rounding tolerance. For `n >= 2` use normalized Shannon entropy:
+within 0.001. Reject missing or invalid distributions before upload
+and again at the API for every create and revision. For `n >= 2` use normalized Shannon entropy:
 
 ```text
 uncertainty = -sum(p * log2(p) for p > 0) / log2(n)
@@ -48,8 +49,8 @@ uncertainty = -sum(p * log2(p) for p > 0) / log2(n)
 
 For two choices, 50/50 scores 1.00, 55/45 about 0.99 and 95/5 about 0.29.
 Normalization makes equally divided questions comparable across option counts.
-Break ties by oldest request, then stable ID. Show missing or invalid estimates
-in a visible **Unscored** group; do not invent confidence. The agent's estimate
+Break ties by oldest request, then stable ID. Show legacy missing or invalid estimates
+last as **Unmeasured**. Never invent confidence. The agent's estimate
 is not a measured probability of success. Show impact and urgency separately.
 
 **Approve all recommended** previews each eligible question and the

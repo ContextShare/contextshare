@@ -15,7 +15,11 @@ export async function POST(request: NextRequest) {
     if (!instance) throw new ApprovalError('INSTANCE_CREDENTIAL_REJECTED',401);
     if (!approvalComponent().enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED',503);
     const body = pluginSchema.safeParse(await readBody(request));
-    if (!body.success) throw new ApprovalError('INVALID_QUESTION',400);
+    if (!body.success) {
+      if (body.error.issues.some(issue => issue.path.join('.') === 'question.options' && issue.code === 'custom'))
+        throw new ApprovalError('INVALID_CONFIDENCE', 400, 'Provide model confidence for every option, totaling one.');
+      throw new ApprovalError('INVALID_QUESTION',400);
+    }
     return reply({item: await db.transaction(async tx => {
       const {enabled} = await ownerApproval(instance.ownerUserId, tx);
       return waiter(tx, instance, body.data, enabled);

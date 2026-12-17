@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { waitForApproval } from './lib/approval.mjs';
-import { question as parseQuestion } from './lib/approval-input.mjs';
+import { hash, question as parseQuestion } from './lib/approval-input.mjs';
 
 test('the bundled PCP decision skill provides a question accepted by the waiter', () => {
   const skill = readFileSync(new URL('./skills/pcp-approval/SKILL.md', import.meta.url), 'utf8');
@@ -45,8 +45,8 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
   const ask = { id, expires_at: new Date(now + 120000).toISOString(), question: {
     title: 'Which implementation?', where: 'Results panel', why: 'Ordering determines pagination.',
     how: 'Compare query plans.', context: 'Keyword search.', impact: 'normal', urgency: 'normal',
-    options: [{ id: 'pg', label: 'Postgres', advantage: 'Built in', drawback: 'Less ranking' },
-      { id: 'idx', label: 'Index', advantage: 'Fast', drawback: 'Cost' }], recommended_id: 'pg',
+    options: [{ id: 'pg', label: 'Postgres', advantage: 'Built in', drawback: 'Less ranking', confidence: 0.7 },
+      { id: 'idx', label: 'Index', advantage: 'Fast', drawback: 'Cost', confidence: 0.3 }], recommended_id: 'pg',
   } };
   const path = join(root, 'ask.json');
   const revisePath = join(root, 'revise.json');
@@ -524,6 +524,52 @@ test('only the existing local request can resume and concurrent waiters cannot c
   }
   assert.equal((await pending).event, 'decision');
   assert.equal(f.actions().filter(a => a === 'ack').length, 1);
+});
+
+test('create and revise reject missing or invalid model estimates before even a heartbeat', async t => {
+  const f = await fixture(t);
+  for (const [weights, code] of [
+    [[], 'MODEL_CONFIDENCE_REQUIRED'], [[1], 'MODEL_CONFIDENCE_REQUIRED'],
+    [[null, 1], 'MODEL_CONFIDENCE_REQUIRED'], [['0.5', 0.5], 'INVALID_CONFIDENCE'],
+    [[false, 1], 'INVALID_CONFIDENCE'], [[-0.1, 1.1], 'INVALID_CONFIDENCE'],
+    [[1.0001, 0], 'INVALID_CONFIDENCE'], [[0, 0], 'CONFIDENCE_SUM_MUST_BE_ONE'],
+    [[0.5, 0.498], 'CONFIDENCE_SUM_MUST_BE_ONE'], [[0.5, 0.502], 'CONFIDENCE_SUM_MUST_BE_ONE'],
+  ]) {
+    for (const [path, input, args] of [[f.path, f.ask, f.wait], [f.revisePath, f.revise, f.update]]) {
+      const options = input.question.options.map((o, i) => ({ ...o, confidence: weights[i] }));
+      await save(path, { ...input, question: { ...input.question, options } });
+      await assert.rejects(f.run(args), { code });
+    }
+  }
+  assert.deepEqual(f.actions(), []);
+  await assert.rejects(read(f.receipt), { code: 'ENOENT' });
+});
+
+test('estimates retain their supplied precision and tolerate rounding only', async t => {
+  const { question } = (await fixture(t)).ask;
+  const parse = weights => parseQuestion({ ...question,
+    options: question.options.map((o, i) => ({ ...o, confidence: weights[i] })) });
+  for (const weights of [[1, 0], [0.5, 0.499], [0.5, 0.501]]) {
+    assert.deepEqual(parse(weights).options.map(o => o.confidence), weights);
+  }
+  for (const value of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => parse([value, 0]), { code: 'INVALID_CONFIDENCE' });
+  }
+});
+
+test('legacy unscored journals still verify replies on resume and cancellation', async t => {
+  for (const cancel of [false, true]) {
+    const f = await fixture(t);
+    await f.run(f.wait, body => body.action === 'poll' ?
+      response({ item: { ...f.item, state: 'offline' } }) : undefined);
+    // Simulate a journal from the previous client, which serialized missing weights as null.
+    for (const option of f.item.question.options) option.confidence = null;
+    await save(f.receipt, { ...await read(f.receipt), question_hash: hash(f.item.question) });
+    f.calls.length = 0;
+    const reply = await f.run(cancel ? ['cancel', '--id', f.id, '--revision', '1'] : f.retry);
+    assert.equal(reply.event, cancel ? 'cancelled' : 'decision');
+    assert.ok(f.calls.every(({ body }) => !('question' in body)));
+  }
 });
 
 test('reject secrets, input fields outside the question, and arbitrary lifecycle IDs before connecting', async t => {

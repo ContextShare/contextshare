@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Check, Clock3, FileText, MessageCircleQuestion, MessageSquare, Monitor, TriangleAlert } from 'lucide-react';
 import type { ApprovalItem, Question } from '@/lib/approval/contract';
 import { formatTime, unsupportedWait, type ResponseAction } from './inbox';
-import { input, LatestMessageLink, link, primary, quiet, secondary, Status, Uncertainty } from './controls';
+import { input, LatestMessageLink, link, ModelConfidence, primary, quiet, secondary, Status, Uncertainty } from './controls';
 
 type QuestionProps = {
   item: ApprovalItem;
@@ -73,8 +73,6 @@ function Brief({ question }: { question: Question }) {
 }
 
 function Option({ option, recommended }: { option: Question['options'][number]; recommended: boolean }) {
-  const estimate = option.confidence;
-  const valid = estimate != null && estimate >= 0 && estimate <= 1;
   return (
     <span className="block min-w-0 flex-1 text-sm">
       <span className="flex flex-wrap items-start gap-x-2 gap-y-1">
@@ -82,9 +80,7 @@ function Option({ option, recommended }: { option: Question['options'][number]; 
         {recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
           Recommended
         </span>}
-        <span className={`ml-auto text-xs leading-5 tabular-nums ${quiet}`}>
-          {valid ? `Agent estimate ${Number((estimate * 100).toFixed(1))}%` : 'No valid estimate'}
-        </span>
+        <ModelConfidence value={option.confidence} />
       </span>
       <span className={`mt-2 grid gap-x-5 gap-y-1.5 sm:grid-cols-2 ${quiet}`}>
         <span><span className="mr-1.5 font-medium text-emerald-800 dark:text-emerald-300">Advantage</span>
@@ -167,9 +163,7 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
         <legend className="mb-1 w-full">
           <span className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold">{choose ? 'Choose one option' : 'Options'}</span>
-            <span className={`inline-flex items-center gap-2 text-xs ${quiet}`}>
-              Uncertainty <Uncertainty value={item.uncertainty} />
-            </span>
+            <Uncertainty value={item.uncertainty} />
           </span>
         </legend>
         {question.options.map(option => {

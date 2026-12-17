@@ -233,6 +233,7 @@ try {
   const phoneDialog = phone.getByRole('dialog',{name:'Review recommendations',exact:true});
   await phoneDialog.getByText('1 eligible · 0 excluded',{exact:true}).waitFor();
   await phoneDialog.getByRole('button',{name:'Confirm 1 recommendation',exact:true}).waitFor();
+  await phoneDialog.getByText('Model confidence 55%',{exact:true}).waitFor();
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal((await find(id,'open',1)).decision,null);
   await phoneDialog.getByRole('button',{name:'Cancel',exact:true}).tap();
@@ -333,18 +334,26 @@ try {
   await phone.bringToFront();
   assert.ok(await find(id,'consumed',2));
   console.log('Verified the consumed question opens fresh session context from phone history.');
-  const create = async (title,impact='normal',capabilities=['decision.wait.v1'],recommended_id='sql') => (await plugin('approvals',{
+  const create = async (title,impact='normal',capabilities=['decision.wait.v1'],recommended_id='sql',
+    options=question.options) => (await plugin('approvals',{
     native_id,run_id,session_id,task_id,action:'create',id:randomUUID(),expires_at,
-    capabilities,question:{...question,title,impact,recommended_id},
+    capabilities,question:{...question,title,impact,recommended_id,options},
   })).item.id;
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
-  const normal = await create('Batch queue scope');
-  const another = await create('Batch ranking','normal',undefined,'index');
+  const scored = (sql,index) => [{...question.options[0],confidence:sql},{...question.options[1],confidence:index}];
+  const normal = await create('Batch queue scope','normal',undefined,'sql',scored(0.95,0.05));
+  const another = await create('Batch ranking','normal',undefined,'index',scored(0.5,0.5));
   const sensitive = await create('Batch access','security');
   const missing = await create('Batch manual choice','normal',undefined,null);
   const outside = await create('Outside the search');
   await page.goto(baseUrl+'/approvals');
   await page.getByText('3 of 5 eligible',{exact:true}).waitFor();
+  const queue = page.locator('aside[aria-label="Questions"] li');
+  assert.match(await queue.first().innerText(),/Batch ranking/);
+  assert.match(await queue.last().innerText(),/Batch queue scope/);
+  await queue.first().getByText('Uncertainty 1.00',{exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Batch ranking',exact:true}).waitFor();
+  assert.equal(await page.getByText('Model confidence 50%',{exact:true}).count(),2);
   const search = page.getByRole('searchbox',{name:'Filter questions',exact:true});
   await search.fill('manual choice');
   await page.getByText('0 of 1 eligible',{exact:true}).waitFor();
@@ -355,10 +364,12 @@ try {
   const reviewText = await review.text();
   noTranscript(reviewText);
   const offered = JSON.parse(reviewText);
-  assert.deepEqual(new Set(offered.eligible.map(item => item.id)),new Set([normal,another]));
+  assert.deepEqual(offered.eligible.map(item => item.id),[another,normal]);
   assert.deepEqual(new Set(offered.skipped.map(item => item.id)),new Set([sensitive,missing]));
   const dialog = page.getByRole('dialog');
   await dialog.getByText('2 eligible · 2 excluded',{exact:true}).waitFor();
+  await dialog.locator('ol li').first().getByText('Model confidence 50%',{exact:true}).waitFor();
+  await dialog.locator('ol li').last().getByText('Model confidence 95%',{exact:true}).waitFor();
   await dialog.getByText(/Matching “Batch”/).waitFor();
   await dialog.getByText(/Individual review required/).waitFor();
   await dialog.getByText(/No recommendation/).waitFor();

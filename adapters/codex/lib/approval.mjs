@@ -5,7 +5,7 @@ import { atomic, call, defaultConfig, json, load, locked, origin } from './insta
 import { lifecycleFile } from './lifecycle.mjs';
 import { writerIsLive } from './local-activity.mjs';
 import { windowsWaitReporter } from './windows-presence.mjs';
-import { ApprovalError, command, hash, maxBytes, question, redactApproval, requireValue, uuid } from './approval-input.mjs';
+import { ApprovalError, command, hash, maxBytes, replyQuestionHash, redactApproval, requireValue, uuid } from './approval-input.mjs';
 
 const retryable = status => !status || status === 429 || status >= 500;
 const briefOutage = error => [502, 503, 504].includes(error.status) || (!error.status &&
@@ -118,7 +118,7 @@ function verify(item, record, bound) {
     Date.parse(item.expires_at) === Date.parse(record.expires_at) &&
     (item.project_id === null || typeof item.project_id === 'string') &&
     (record.project_id === undefined || item.project_id === record.project_id), 'STALE_OR_MISBOUND_REPLY');
-  requireValue(hash(question(item.question)) === record.question_hash, 'QUESTION_CHANGED');
+  requireValue(replyQuestionHash(item.question) === record.question_hash, 'QUESTION_CHANGED');
 }
 
 function decisionHash(item) {

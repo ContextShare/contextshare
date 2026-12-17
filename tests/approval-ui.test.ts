@@ -49,6 +49,12 @@ describe('Approval inbox', () => {
     expect(filterQuestions(rows, 'history', 'all', '').map(q => q.id)).toEqual(['local', 'cancel', 'done', 'expired']);
   });
 
+  it('keeps legacy questions at the end of history even when updated recently', () => {
+    const rows = [item('legacy', { state: 'expired', uncertainty: null, updated_at: later }),
+      item('certain', { state: 'consumed', uncertainty: 0 })];
+    expect(filterQuestions(rows, 'history', 'all', '').map(q => q.id)).toEqual(['certain', 'legacy']);
+  });
+
   it('intersects search, device, task, impact and urgency with the review scope', () => {
     const restricted = item('restricted');
     restricted.question.impact = 'security';
@@ -175,6 +181,8 @@ describe('Approval review form', () => {
     expect(html).toMatch(/<p [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>1 eligible · 1 excluded/i);
     expect(html).not.toMatch(/<button [^>]*data-autofocus/);
     expect(html).toContain('Confirm 1 recommendation');
+    expect(html).toContain('Model confidence 50%');
+    expect(html).toContain('Uncertainty 1.00');
     const result = renderToStaticMarkup(React.createElement(ReviewResults, {
       rows, result: { accepted: ['first-id'], skipped }, close: vi.fn(),
     }));
@@ -206,7 +214,7 @@ describe('Approval review form', () => {
     expect(html.match(/type="radio"/g)).toHaveLength(2);
     expect(html).not.toContain('checked=');
     expect(html).toMatch(/<button [^>]*disabled=""[^>]*>[^]*?Submit choice/);
-    for (const text of ['Agent estimate 50%', 'Recommended', 'Limited recall', 'Ranked results',
+    for (const text of ['Model confidence 50%', 'Recommended', 'Limited recall', 'Ranked results',
       'Ask for clarification', 'Decide locally', 'href="/tasks/task"', 'href="/dashboard?session=session"']) {
       expect(html).toContain(text);
     }
@@ -214,12 +222,16 @@ describe('Approval review form', () => {
 
   it('renders untrusted evidence as text and respects adapter capabilities', () => {
     const q = item('a', { can_clarify: false, uncertainty: null });
+    delete q.question.options[0].confidence;
+    q.question.options[1].confidence = null;
     q.question.evidence = ['<script>unsafe()</script>'];
     const html = render(q);
     expect(html).toContain('&lt;script&gt;');
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('Ask for clarification');
-    expect(html).toContain('Unscored');
+    expect(html).toContain('Unmeasured');
+    expect(html.match(/Model confidence unmeasured/g)).toHaveLength(2);
+    expect(html).not.toMatch(/Model confidence [0-9]/);
   });
 
   it('renders a prior decision without an enabled action or an editable answer', () => {
