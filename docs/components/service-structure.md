@@ -198,7 +198,7 @@ Do not require an event bus for synchronous reads.
 - Use [Jenkins Pipeline from SCM](../deployment-jenkins.md) per deployable
   repository with its own webhook, tests, build identity and restricted
   credentials. Check push cause and exact SHA. Package-only components publish
-  artifacts; consumers pin versions. Never deploy all services on a library push.
+  artifacts by revision. The core job validates the integrated app and gates deployment.
 - Test a fresh core-only install, a restored full install, the supported previous
   component version and a disconnected component. Compare IDs, counts, hashes,
   permissions and delivery receipts. Preserve existing deployments by default.

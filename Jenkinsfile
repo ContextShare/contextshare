@@ -69,11 +69,13 @@ pipeline {
         sh 'python3 deploy/jenkins/verify_reports.py'
       }
     }
-    stage('Protocol, plugin tests and package verification') {
+    stage('Build verified browser client fixture') {
+      steps { sh 'timeout 5m bash deploy/jenkins/test_package.sh' }
+    }
+    stage('Protocol, plugin tests and installation') {
       when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
         sh 'timeout 10m bash deploy/jenkins/adapters_test.sh'
-        sh 'timeout 5m bash deploy/jenkins/test_package.sh'
         sh 'timeout 5m bash deploy/jenkins/test_codex_install.sh'
       }
     }

@@ -14,11 +14,14 @@ Jenkinsfile, checks its exports and tests in an isolated Node container and
 archives a package, source revision and SHA-256 manifest. Component jobs do
 not deploy the application or require production credentials.
 
-To integrate a version of Stats or Rules, copy only the files listed in
-`src/lib/stats/source.json` or `src/lib/rules/source.json` from the reviewed
-Git commit. Record its version, revision and file hashes in the same change.
-The main pipeline verifies those hashes and exercises the integrated app
-before a release. Messaging stays in `contextshare`.
+Successful package publication triggers the application job. Jenkins reads
+the current five GitHub heads, verifies each publication and records the
+selected revisions and SHA-256 digests. On a previously verified core revision
+the downstream job runs contract tests, rebuilds the CLI fixture and runs
+restore and browser integration. Before rollout both the core and all five
+package heads must still match. A test-only tip prevents deployment. See
+[the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
+Messaging stays in core.
 
 The Compose switches `PCP_APPROVAL_ENABLED`, `PCP_ARTIFACTS_ENABLED`,
 `PCP_RULES_ENABLED`, `PCP_SEARCH_ENABLED` and `PCP_STATS_ENABLED` default
@@ -64,7 +67,7 @@ For a test-only commit, verify the deployment stages were skipped and the
 running SHA did not change. Keep the job name, Compose project, image prefix,
 private environment and volume identities stable across repository transfers.
 Each [component repository](components/index.md) gets its own build when it
-ships code. A component push must never implicitly deploy core.
+ships code. Only the core job can deploy the integrated image after the release gates pass.
 
 Keep runtime settings in the existing private, mode-0600 agent env file.
 Changing the SCM remote does not require replacing this file or migrating the
