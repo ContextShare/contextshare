@@ -44,9 +44,13 @@ export function ResourcesPanel({ resources, onAdd, onRemove, busy }: {
           {resources.map((r) => (
             <li key={r.id} className="flex items-center gap-3 px-3 py-2">
               <div className="min-w-0 flex-1">
-                <a href={r.url} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 truncate text-sm font-medium text-sky-700 hover:underline dark:text-sky-300" title={r.url}>
-                  <ExternalLink size={13} className="shrink-0" /> {r.title}
-                </a>
+                {r.kind !== 'local' && /^https?:\/\//i.test(r.url) ? (
+                  <a href={r.url} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 truncate text-sm font-medium text-sky-700 hover:underline dark:text-sky-300 dark:hover:text-sky-300" title={r.url}>
+                    <ExternalLink size={13} className="shrink-0" /> {r.title}
+                  </a>
+                ) : (
+                  <span className="block truncate text-sm" title={r.url}>{r.title} · {r.url}</span>
+                )}
                 <div className="mt-0.5 flex gap-1.5">
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{KIND_LABEL[r.kind]}</span>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{SOURCE_LABEL[r.source]}</span>

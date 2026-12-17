@@ -14,7 +14,6 @@ import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { type SignedInUser, csrfCookie, BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
-import { SessionLaunchSettings } from '@/components/session-launch-settings';
 import { SettingsLayout } from '@/components/settings-navigation';
 import { ScopedTokenManager } from '@/components/dashboard/scoped-token-manager';
 
@@ -71,7 +70,6 @@ export default function SettingsPage() {
             if (personal) {
               if (page === 'notifications') return <NotificationSettingsPanel />;
               if (page === 'installed-plugins') return <PluginInstances />;
-              if (page === 'session-launch') return <SessionLaunchSettings />;
               if (page === 'credentials') return <CredentialsSettings allowGlobal={user.is_admin} />;
             }
             return <GeneralSettings />;

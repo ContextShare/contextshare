@@ -4,8 +4,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { ChevronDown, FolderGit2, KeyRound, LayoutGrid, Menu, MessageSquare, X } from 'lucide-react';
-import { refreshComponentSettings, useComponentEnabled } from '@/lib/use-component-settings';
+import { ChevronDown, FolderGit2, LayoutGrid, Menu, MessageSquare, X } from 'lucide-react';
+import { refreshComponentSettings, useComponentSettings } from '@/lib/use-component-settings';
 import { ComponentNavigation, componentIsActive } from './component-navigation';
 import { PageFind } from './page-find';
 import { AccountMenu } from './account-menu';
@@ -21,7 +21,6 @@ const MENU_ITEM = 'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left
 const coreLinks = [
   { href: '/dashboard', label: 'Sessions', icon: MessageSquare },
   { href: '/projects', label: 'Projects', icon: FolderGit2 },
-  { href: '/settings#installed-plugins', label: 'Connections', icon: KeyRound },
 ];
 
 function CoreLinks({ pathname, mobile = false }: { pathname: string; mobile?: boolean }) {
@@ -93,7 +92,9 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
   const router = useRouter();
   const pathname = usePathname() || '/';
   const personal = user?.method === 'oidc';
-  const searchEnabled = useComponentEnabled('contextsearch');
+  const settings = useComponentSettings();
+  const hasComponents = settings?.components.some(item => item.available);
+  const searchEnabled = settings?.components.some(item => item.id === 'contextsearch' && item.enabled) ?? false;
 
   useEffect(() => {
     let active = true;
@@ -137,7 +138,7 @@ export function SiteNav({ localFindOnly = false }: { localFindOnly?: boolean } =
             <span className="block text-xs leading-4 text-slate-500 dark:text-slate-400">v {APP_VERSION}</span>
           </span>
         </Link>
-        {user && <NavDisclosure key={pathname} components active={componentIsActive(pathname, personal)}>
+        {user && hasComponents && <NavDisclosure key={pathname} components active={componentIsActive(pathname, personal)}>
           <ComponentNavigation pathname={pathname} personal={personal} />
         </NavDisclosure>}
         {user && (pathname !== '/search' || !searchEnabled) &&

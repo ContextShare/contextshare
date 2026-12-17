@@ -15,7 +15,6 @@ export interface Session {
   project_id: string | null;
   device_id: string | null;
   agent_name: string | null;
-  codex_thread_id: string | null;
   title: string;
   public?: boolean;
   mode?: 'wild' | 'exact' | 'locked';

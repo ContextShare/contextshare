@@ -9,11 +9,10 @@ import { ArrowLeft, Check, Loader2, RotateCcw, Trash2 } from 'lucide-react';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
-import { resumeDetails } from '@/components/session-resume';
 import { progressLabel } from '@/lib/task-types';
 import type { TaskDetail, TaskVersion } from '@/lib/task-types';
 import { SessionsTable } from './sessions-table';
-import { StartLocalSession, useLaunchRefresh } from '../start-local-session';
+import { CopyTaskId } from '../copy-task-id';
 import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
@@ -63,7 +62,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
     }
   }, [id]);
 
-  const launchNotice=useLaunchRefresh(load,id);
 
   useEffect(() => {
     let cancelled = false;
@@ -199,20 +197,6 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
     setBusy(true);
     await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`, 'DELETE', {}, 'Unable to unlink session', 'task detail view / unlink session', 'Session unlinked.');
     setBusy(false);
-  }
-
-  async function copyResume(session: TaskDetail['sessions'][number]): Promise<string | null> {
-    setBusy(true);
-    try {
-      const data=await resumeDetails(session.id);
-      if(data.parent?.id!==id) throw Error('Parent changed. Refresh the task before resuming.');
-      return data.prompt;
-    } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to copy resume prompt', moduleProcess: 'task detail view / session resume', cause: errorCause(err) }));
-      return null;
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function generateLink(sessionId: string) {
@@ -368,10 +352,9 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
           <section>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions ({detail.sessions.length})</h2>
-              <StartLocalSession task={task} key={task.id} />
-              {launchNotice && <span role="alert" className="text-xs text-amber-700 dark:text-amber-400">{launchNotice}</span>}
+              <CopyTaskId id={task.id} key={task.id} />
             </div>
-            <SessionsTable sessions={detail.sessions} onUnlink={unlinkSession} onGenerateLink={generateLink} onCopyResume={copyResume} busy={busy} />
+            <SessionsTable sessions={detail.sessions} onUnlink={unlinkSession} onGenerateLink={generateLink} busy={busy} />
             <div className="mt-3">
               <LinkSessionPanel onLink={linkSession} busy={busy} />
             </div>

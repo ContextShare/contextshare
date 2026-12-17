@@ -3,7 +3,7 @@
 import { sessionActivityLight } from '@/lib/presence';
 import { relativeTime } from '@/lib/relative-time';
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
-import { SessionResume } from '@/components/session-resume';
+import { CopyTaskId } from '@/components/tasks/copy-task-id';
 import { AgentTree } from './agent-tree';
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,7 +17,6 @@ import { ContextUsageWindow } from '../stats/context-usage';
 import { useSessionReview } from './use-session-review';
 import { ImportExportPanel } from './import-export-panel';
 import { EventLog, Session, Topic } from './types';
-import { SessionLaunchButton } from '@/components/session-launch-button';
 import { SessionOutcomeReview } from '@/components/session-health/review';
 
 function formatCountdown(seconds: number): string {
@@ -252,8 +251,7 @@ export function SessionWorkspace({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <SessionLaunchButton session={selectedSession} />
-                  <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Resume or connect" aria-label="Resume or connect">
+                  <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Session connection" aria-label="Session connection">
                     <KeyRound size={16} />
                   </button>
                   {accessLink && linkSecondsLeft > 0 && (
@@ -359,7 +357,7 @@ export function SessionWorkspace({
       {connectOpen && selectedSession && (
         <Modal title="Connection" onClose={() => setConnectOpen(false)} widthClass="max-w-lg">
           <div className="space-y-4 px-5 py-4">
-            <SessionResume key={selectedSession.id} id={selectedSession.id}/>
+            {selectedSession.task_id && <CopyTaskId key={selectedSession.task_id} id={selectedSession.task_id} />}
             <div>
               <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Recording URL</p>
               <code className="block break-all rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950">{recordingUrl}</code>

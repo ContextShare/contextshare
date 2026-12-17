@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity, Bell, ChevronDown, KeyRound, LayoutGrid, MonitorPlay, Plug,
+  Activity, Bell, ChevronDown, KeyRound, LayoutGrid, Plug,
   Settings2, SlidersHorizontal, type LucideIcon,
 } from 'lucide-react';
 import { components } from './component-navigation';
@@ -18,7 +18,6 @@ function sections(personal: boolean): Group[] {
       ...personal ? [
         {key: 'notifications', label: 'Notifications', icon: Bell},
         {key: 'installed-plugins', label: 'Connections', icon: Plug},
-        {key: 'session-launch', label: 'Session launch', icon: MonitorPlay},
       ] : [],
     ]},
     { label: 'Component Settings', items: [

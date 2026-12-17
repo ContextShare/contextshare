@@ -13,7 +13,6 @@ import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns
 import { splitBranches, isDescendant, siblingKey } from '@/components/tasks/board/forest';
 import type { CreateProjectInput, DropZone, RowContext, ViewMode } from '@/components/tasks/board/types';
 import { TaskDetailDrawer } from '@/components/tasks/detail/task-detail-drawer';
-import { useLaunchRefresh } from '@/components/tasks/start-local-session';
 
 const PAGE_SIZE = 30;
 
@@ -83,7 +82,6 @@ export default function ProjectsPage() {
     };
   }, [load]);
 
-  const launchNotice=useLaunchRefresh(useCallback(()=>{ void load(sort,dir); },[load,sort,dir]));
 
   async function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, consequence: string): Promise<boolean> {
     try {
@@ -294,7 +292,6 @@ export default function ProjectsPage() {
           </p>
         ) : (
           <>
-            {launchNotice && <div className="mb-3 text-sm text-amber-700 dark:text-amber-400" role="alert">{launchNotice}</div>}
             {error && (
               <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>
             )}
