@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ForestTask, StatsForest } from '../src/lib/stats-forest';
 import { card, clampCamera, fit, makeModel, markerSize, pitch, point, projectsOf, scaleAt } from '../src/components/stats/forest/model';
 import { hitTask, sceneFor, wireIndices } from '../src/components/stats/forest/scene';
+import { bindingLabel } from '../src/components/stats/forest/bindings';
 
 function task(id: string, parent_id: string | null = null, completed = false, project?: string): ForestTask {
   return {id, title: id, parent_id, completed, updated_at:'2026-01-01T00:00:00.000Z', session_count: 0, health: 'unmeasured', round_count: null,
@@ -18,6 +19,19 @@ const data: StatsForest = {
 };
 
 describe('Stats task forest interactions', () => {
+  it('distinguishes excluded sessions, empty tasks and descendant work across project filters', () => {
+    const empty = {direct:0,unowned:0,archived:0,group:0,key_elsewhere:false};
+    const root = {...task('parent',null,true,'X'), binding:empty};
+    const imported = {...task('mirror','middle',true,'Y'),binding:{...empty,direct:2,unowned:2}};
+    const model = makeModel({tasks:[root,task('middle','parent'),imported],references:[]},'X');
+    expect(model.nodes).toHaveLength(1);
+    expect(bindingLabel(root,model.recordedBelow.has(root.id))).toBe('Sessions in descendants only');
+    expect(bindingLabel(imported,false)).toBe('Bound outside personal Stats');
+    expect(bindingLabel({...root,binding:{...empty,key_elsewhere:true}},false)).toBe('Matching session elsewhere');
+    expect(bindingLabel(root,false)).toBe('No session found');
+    expect(bindingLabel(task('private'),false)).toBe('No personal sessions');
+    expect(bindingLabel({...task('unmeasured'),session_count:1},false)).toBeNull();
+  });
   it('uses a point per descendant, expanding only the selected one without moving its neighbors', () => {
     const initial = makeModel(data,'');
     const expanded = makeModel(data,'','done');

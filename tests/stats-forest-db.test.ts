@@ -130,6 +130,7 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
       expect(result.tasks).toHaveLength(54);
       expect(result.references).toEqual([]);
       expect(result.tasks).toContainEqual({id:'old-52',title:'Completed task',parent_id:'own',completed:true,
+        ...(admin ? {binding:{direct:0,unowned:0,archived:0,group:0,key_elsewhere:false}} : {}),
         session_count:0,round_count:null,health:'unmeasured',projects:[],updated_at:'2019-01-01T00:00:00.000Z'});
       for (const id of ['own','second']) {
         expect(result.tasks).toContainEqual({id,title:'Current task',parent_id:null,completed:false,
@@ -140,6 +141,11 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     }
     await raw`UPDATE sessions SET archived=true WHERE project_id='active'`;
     expect((await load()).tasks.find(t=>t.id==='own')).toMatchObject({session_count:0,projects:[{id:'tag',name:'Tag'}]});
+    expect((await load()).tasks.find(t=>t.id==='own')?.binding).toEqual({
+      direct:4,unowned:0,archived:2,group:1,key_elsewhere:false,
+    });
+    await raw`UPDATE users SET is_admin=false WHERE id='reader'`;
+    expect((await load()).tasks.some(t=>t.binding)).toBe(false);
   });
 
   it('sums only direct personal rounds and withholds other recordings and their activity even from admins', async () => {
@@ -338,7 +344,10 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
       ('import-root','Imported root',null,null,'Private instructions'),
       ('import-child','Branch',null,'import-root','Do not inherit'),
       ('import-work','Current work','reader','import-child',null)`;
-    await raw`INSERT INTO sessions(id,title,task_id) VALUES ('legacy-source','Private recording','import-child')`;
+    await raw`UPDATE tasks SET external_key='private-key' WHERE id='import-root'`;
+    await raw`INSERT INTO sessions(id,title,task_id,external_key) VALUES
+      ('legacy-source','Private recording','import-child','private-key'),
+      ('legacy-mirror','Mirror','import-child',null)`;
     await recordRounds('legacy-source',3);
     for (const admin of [true,false]) {
       await raw`UPDATE users SET is_admin=${admin} WHERE id='reader'`;
@@ -347,8 +356,10 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
       expect(result.tasks.some(t=>t.id==='import-root')).toBe(admin);
       if (admin) expect(result.tasks.find(t=>t.id==='import-child')).toMatchObject({
         parent_id:'import-root', legacy:true, session_count:0, round_count:null, health:'unmeasured',
+        binding:{direct:2,unowned:2,archived:0,group:0,key_elsewhere:false},
       });
-      expect(JSON.stringify(result)).not.toMatch(/Private instructions|Private recording|Do not inherit|legacy-source/);
+      if (admin) expect(result.tasks.find(t=>t.id==='import-root')?.binding).toMatchObject({direct:0,key_elsewhere:true});
+      expect(JSON.stringify(result)).not.toMatch(/Private instructions|Private recording|Do not inherit|legacy-source|legacy-mirror|private-key/);
       expect(result.references.filter(r=>r.from.startsWith('import-') || r.to.startsWith('import-'))).toEqual([]);
     }
   });
