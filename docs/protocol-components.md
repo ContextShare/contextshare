@@ -130,6 +130,12 @@ marked `legacy: true` unless another account owns a linked session. Their
 presence grants no context access. Tasks owned by a different account
 remain outside this report. Only the owner’s active personal sessions count.
 
+For site admins only, a zero count also returns `binding` with the total
+`direct` bindings and overlapping `unowned`, `archived` and `group` counts.
+`key_elsewhere` is true only when no session is directly bound and an
+exact task source key matches a session bound to another task. This hint
+includes no source key or destination ID. It cannot prove a duplicate.
+
 Each task also includes `round_count` and `health`. PCP counts round
 records with valid message anchors in the task’s own unlocked, visible
 sessions. Missing counts are null. A fresh working report takes priority.

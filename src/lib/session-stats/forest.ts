@@ -114,12 +114,12 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         greatest(sessions.created_at,sessions.last_message_at) AS last_active FROM sessions
       WHERE sessions.owner_user_id=${actor.userId} AND NOT sessions.archived AND sessions.class<>'group'
         AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
-    // Keep unclaimed board items structural. Do not join their private recordings,
-    // publish inferred context references, or assign ownership on read.
+    // An admin can diagnose a zero using binding metadata only. Never widen
+    // eligible, which feeds all measurements, context links and project tags.
     const showImports = actor.isAdmin && owner.admin;
     const rows = await tx.execute<TaskRow>(sql`
       WITH eligible AS (${eligible}), owned AS (
-        SELECT id, parent_id, title, completed, position, updated_at,
+        SELECT id, parent_id, title, completed, position, updated_at, external_key,
           owner_user_id IS NOT NULL AS personal,
           coalesce(description ~ '[^[:space:]]',false) AS described
         FROM tasks WHERE owner_user_id=${actor.userId}
@@ -153,6 +153,17 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
       SELECT t.id, t.title, t.personal, parent.id AS parent_id, t.completed, t.updated_at,
         t.parent_id IS NOT NULL AND parent.personal IS NOT TRUE AS cut,
         coalesce(s.n,0) AS session_count, g.round_count, coalesce(g.health,'unmeasured') AS health,
+        CASE WHEN ${showImports} AND s.n IS NULL THEN (
+          SELECT jsonb_build_object(
+            'direct',count(*),
+            'unowned',count(*) FILTER (WHERE d.owner_user_id IS NULL),
+            'archived',count(*) FILTER (WHERE d.archived),
+            'group',count(*) FILTER (WHERE d.class='group'),
+            'key_elsewhere',count(*)=0 AND EXISTS (
+              SELECT 1 FROM sessions m WHERE m.external_key=t.external_key AND m.task_id IS NOT NULL
+            ))
+          FROM sessions d WHERE d.task_id=t.id
+        ) END AS binding,
         coalesce(n.projects,'[]'::jsonb) AS projects,
         p.task_id IS NOT NULL AS policy, coalesce(a.account,false) AS account, coalesce(a.homes,'[]'::jsonb) AS homes,
         b.publication, b.present IS NULL AND t.described AS description_available
@@ -182,8 +193,9 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         WHERE a.task_id<>b.task_id
       ORDER BY 1,2,3`);
 
-    const tasks: ForestTask[] = rows.map(({id, title, parent_id, completed, session_count, round_count, health, projects, updated_at, personal}) => ({
+    const tasks: ForestTask[] = rows.map(({id, title, parent_id, completed, session_count, round_count, health, projects, updated_at, personal, binding}) => ({
       ...(!personal ? {legacy: true as const} : {}),
+      ...(binding ? {binding} : {}),
       id, title, parent_id, completed, session_count, round_count, health, projects, updated_at: new Date(updated_at).toISOString(),
     }));
     const references = referencesFor(rows.filter(row => row.personal), links);

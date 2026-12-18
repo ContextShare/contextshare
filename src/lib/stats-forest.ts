@@ -9,6 +9,8 @@ export type ForestTask = {
   parent_id: string | null;
   completed: boolean;
   session_count: number;
+  // Only admins can distinguish an empty task from excluded bindings.
+  binding?: {direct: number; unowned: number; archived: number; group: number; key_elsewhere: boolean};
   round_count: number | null;
   health: ForestHealth;
   projects: Array<{id: string; name: string}>;
