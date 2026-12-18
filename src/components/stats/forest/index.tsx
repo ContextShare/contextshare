@@ -16,6 +16,14 @@ export function TaskForest() {
   const { days, refresh } = useContext(ContextUsageWindow);
 
   useEffect(() => {
+    function onFocus() {
+      if (!document.hidden) setRead(n => n+1);
+    }
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  useEffect(() => {
     const auth = uiAuthHeaders();
     const controller = new AbortController();
     let current = true;
@@ -44,14 +52,14 @@ export function TaskForest() {
       if (current) setBusy(false);
     });
     return () => { current=false; controller.abort(); window.clearTimeout(timer); };
-  },[read,router]);
+  },[read,refresh,router]);
 
   return <section aria-labelledby="task-forest" aria-busy={busy} className={panel+' scroll-mt-20 overflow-hidden'}>
     <header className="flex items-start justify-between gap-2 p-4">
       <div className="min-w-0">
         <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
           <span id="task-forest">Task forest</span> {data && <span className={'text-xs font-normal '+quiet}>
-            {count(data.tasks.length)} {data.tasks.length===1 ? 'task' : 'tasks'} · All time
+            {count(data.tasks.length)} {data.tasks.length===1 ? 'task' : 'tasks'} · {count(data.tasks.filter(task => !task.parent_id).length)} roots · All time
           </span>}
         </h2>
         <p className={'mt-1 text-sm leading-5 '+quiet}>

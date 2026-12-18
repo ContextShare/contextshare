@@ -3,6 +3,7 @@
 export type ForestHealth = 'working' | 'turn_complete' | 'interrupted' | 'failed' | 'stale' | 'unmeasured';
 
 export type ForestTask = {
+  legacy?: true;
   id: string;
   title: string;
   parent_id: string | null;

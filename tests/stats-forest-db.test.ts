@@ -117,6 +117,7 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     await raw`INSERT INTO task_projects(task_id,project_id) VALUES
       ('own','tag'),('own','active'),('own','hidden-project'),('own','hidden-old'),('second','tag')`;
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id,class,archived,principal) VALUES
+      ('hidden-import','Private session','foreign','hidden-legacy',null,'trusted',false,null),
       ('hidden-a','Private session','reader','own','active','trusted',false,null),
       ('hidden-b','Private session','reader','second','active','trusted',false,null),
       ('hidden-c','Private session','reader','own','hidden-project','group',false,null),
@@ -329,5 +330,26 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     expect((await load()).references).toEqual([continuation]);
     await raw`UPDATE sessions SET task_id='another' WHERE id='s1'`;
     expect((await load()).references).toEqual([]);
+  });
+
+  it('restores imported parents for admins while keeping context and measurements personal', async () => {
+    const load = await signedIn('reader');
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id,description) VALUES
+      ('import-root','Imported root',null,null,'Private instructions'),
+      ('import-child','Branch',null,'import-root','Do not inherit'),
+      ('import-work','Current work','reader','import-child',null)`;
+    await raw`INSERT INTO sessions(id,title,task_id) VALUES ('legacy-source','Private recording','import-child')`;
+    await recordRounds('legacy-source',3);
+    for (const admin of [true,false]) {
+      await raw`UPDATE users SET is_admin=${admin} WHERE id='reader'`;
+      const result = await load();
+      expect(result.tasks.find(t=>t.id==='import-work')?.parent_id).toBe(admin ? 'import-child' : null);
+      expect(result.tasks.some(t=>t.id==='import-root')).toBe(admin);
+      if (admin) expect(result.tasks.find(t=>t.id==='import-child')).toMatchObject({
+        parent_id:'import-root', legacy:true, session_count:0, round_count:null, health:'unmeasured',
+      });
+      expect(JSON.stringify(result)).not.toMatch(/Private instructions|Private recording|Do not inherit|legacy-source/);
+      expect(result.references.filter(r=>r.from.startsWith('import-') || r.to.startsWith('import-'))).toEqual([]);
+    }
   });
 });

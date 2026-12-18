@@ -125,7 +125,10 @@ as the comparison report and accepts no query parameters. The response
 is `{tasks, references}` or `{disabled: true}`. The task set includes
 completed tasks across all dates. Each task has `id`, `title`, visible
 `parent_id` or null, `completed`, `updated_at`, visible `projects` and a
-direct `session_count`. Only the owner’s active personal sessions count.
+direct `session_count`. The site admin view includes unowned board tasks
+marked `legacy: true` unless another account owns a linked session. Their
+presence grants no context access. Tasks owned by a different account
+remain outside this report. Only the owner’s active personal sessions count.
 
 Each task also includes `round_count` and `health`. PCP counts round
 records with valid message anchors in the task’s own unlocked, visible

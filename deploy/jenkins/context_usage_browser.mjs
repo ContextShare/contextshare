@@ -248,8 +248,11 @@ async function verify(browser,touch) {
 
   phase = device+' selected task context and unmeasured task';
   const forest = region(page,'Task forest');
-  await activate(button(forest,'Task list'));
-  await activate(button(forest,'Inspect Measured task'));
+  async function selectTask(name) {
+    await role(forest,'searchbox','Find a task').fill(name);
+    await activate(button(forest,'Go to '+name));
+  }
+  await selectTask('Measured task');
   const taskPanel = region(forest,'Task context usage');
   await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
   assert.match(await taskPanel.innerText(),/Requests count under this task even if the session later moved/);
@@ -262,7 +265,7 @@ async function verify(browser,touch) {
   assert.equal((await refreshed).status(),200);
   await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
   await timeline(taskPanel).waitFor();
-  await activate(button(forest,'Inspect Unmeasured task'));
+  await selectTask('Unmeasured task');
   await exact(taskPanel,'Unmeasured').waitFor();
   assert.equal(await taskPanel.getByRole('status').count(),0);
 

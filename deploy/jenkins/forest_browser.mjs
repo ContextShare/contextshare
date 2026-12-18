@@ -131,6 +131,7 @@ async function open(browser, phone) {
   await analytics.waitFor();
   await role(page, 'group', 'Session activity window').waitFor();
   const panel = forest(page);
+  for (const label of ['Task list', 'Graph']) assert.equal(await button(panel, label).count(), 0);
   const rect = await panel.boundingBox();
   assert.ok(rect.height > 100 && rect.y + rect.height <= (await analytics.boundingBox()).y + 1);
   assert.equal(await inspect(panel, 'foreign').count(), 0);
@@ -297,14 +298,11 @@ async function checkDetails(page, name, phone = false) {
   await prompt.waitFor();
   await page.waitForFunction(() => document.querySelector('[data-forest-details]')?.contains(document.activeElement));
   await role(card, 'heading', title(name)).waitFor();
-  const inGraph = await graph(page).count();
-  if (inGraph) {
-    const marker = graph(page).locator(node(key(name)));
-    assert.equal(await marker.getAttribute('aria-expanded'),'true');
-    assert.equal(await marker.getAttribute('data-marker'),name==='root' ? 'root' : 'expanded');
-    assert.ok((await marker.textContent()).includes(title(name)));
-    assert.equal(await graph(page).locator('[data-marker="expanded"]').count(),name==='root' ? 0 : 1);
-  }
+  const marker = graph(page).locator(node(key(name)));
+  assert.equal(await marker.getAttribute('aria-expanded'),'true');
+  assert.equal(await marker.getAttribute('data-marker'),name==='root' ? 'root' : 'expanded');
+  assert.ok((await marker.textContent()).includes(title(name)));
+  assert.equal(await graph(page).locator('[data-marker="expanded"]').count(),name==='root' ? 0 : 1);
   if (name === 'leaf') {
     await button(card, 'Inherited brief · rev 2 · from ' + title('root')).waitFor();
     await button(card, 'Inherited description · from ' + title('branch')).waitFor();
@@ -318,7 +316,7 @@ async function checkDetails(page, name, phone = false) {
   else await close.press('Enter');
   await prompt.waitFor({state: 'hidden'});
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-task-id') === id, key(name));
-  if (inGraph && name!=='root') assert.equal(await inspect(graph(page),name).getAttribute('data-marker'),'point');
+  if (name!=='root') assert.equal(await inspect(graph(page),name).getAttribute('data-marker'),'point');
 }
 
 // Only synthetic fixtures use this check. Report indexes and geometry so
@@ -445,14 +443,7 @@ async function checkDense(page) {
   await focus.waitFor();
   const rect = await focus.boundingBox();
   assert.ok(rect.width > 150);
-  await button(forest(page),'Task list').click();
-  assert.equal(await forest(page).locator('[data-task-id]').count(),25);
-  await button(forest(page),'Next tasks').click();
-  const next = forest(page).locator('[data-task-id]').first();
-  const selected = await next.getAttribute('data-task-id');
-  await next.click();
-  await button(forest(page),'Graph').click();
-  await graph(page).locator(node(selected)+'[aria-pressed="true"]').waitFor();
+  assert.equal(await focus.getAttribute('aria-pressed'), 'true');
   await noOverflow(page);
 }
 
@@ -701,12 +692,6 @@ async function verify(browser, sql) {
   assert.ok(await button(panel, 'Go to ' + title('leaf')).evaluate(focused));
   await page.keyboard.press('Enter');
   await checkDetails(page, 'leaf');
-  phase = 'list and graph navigation';
-  await button(panel, 'Task list').click();
-  await graph(page).waitFor({state: 'hidden'});
-  await inspect(panel, 'leaf').click();
-  await checkDetails(page, 'leaf');
-  await button(panel, 'Graph').click();
   await inspect(graph(page), 'branch').waitFor();
   phase = 'follow shared context to source task';
   await button(panel, 'Fit forest').click();
@@ -723,9 +708,9 @@ async function verify(browser, sql) {
   assert.ok((await page.locator('pre[aria-label="Full PCP task prompt"]').textContent()).includes(secret));
   phase = 'crossing columns and reopened descendants avoid obscuring task cards';
   await checkRouting(page);
-  phase = '483-task overview, tree navigation, center marker, list pagination and focus restoration';
+  phase = '483-task overview, tree navigation, center marker and focus restoration';
   await checkDense(page);
-  console.log('Verified root labels, expandable points, previews, clear wires, 483-task overview, root navigation, zoom, list pagination and focus.');
+  console.log('Verified root labels, expandable points, previews, clear wires, 483-task overview, root navigation, zoom and focus.');
   await page.context().close();
 
   phase = '320px forest and project filter';
@@ -734,18 +719,15 @@ async function verify(browser, sql) {
   phase = '320px touch selection';
   await inspect(graph(phone), 'leaf').tap();
   await checkDetails(phone, 'leaf', true);
-  await button(forest(phone), 'Task list').tap();
-  await graph(phone).waitFor({state: 'hidden'});
-  await noOverflow(phone);
-  await inspect(forest(phone), 'root').tap();
+  await button(forest(phone), 'Fit forest').tap();
+  await inspect(graph(phone), 'root').tap();
   await checkDetails(phone, 'root', true);
-  await button(forest(phone), 'Graph').tap();
   await graph(phone).locator(node(leaf) + '[data-completed="true"]').waitFor();
 
-  phase = 'completion refresh and reopened details';
+  phase = 'refresh on focus after task completion changes';
   await sql`UPDATE tasks SET completed=false,completed_at=NULL,updated_at=clock_timestamp() WHERE id=${leaf}`;
   const refreshed = phone.waitForResponse(r => r.url() === endpoint && r.ok());
-  await button(forest(phone), 'Refresh forest').tap();
+  await phone.evaluate(() => window.dispatchEvent(new Event('focus')));
   await refreshed;
   await graph(phone).locator(node(leaf) + '[data-completed="false"]').waitFor();
   await button(forest(phone), 'Fit forest').tap();

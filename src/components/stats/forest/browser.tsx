@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import type { StatsForest } from '@/lib/stats-forest';
-import { field, quiet } from '../display';
-import { Finder, Key, ViewMode } from './controls';
+import { field, link, quiet } from '../display';
+import { Finder, Key } from './controls';
 import { Details } from './details';
 import { Graph } from './graph';
-import { TaskList } from './list';
 import { makeModel, projectsOf } from './model';
 
 export function ForestBrowser({data}: {data: StatsForest}) {
@@ -13,7 +13,6 @@ export function ForestBrowser({data}: {data: StatsForest}) {
   const [selected,setSelected] = useState<string>();
   const [target,setTarget] = useState<{id:string} | null>(null);
   const [context,setContext] = useState(true);
-  const [list,setList] = useState(false);
   const choices = useMemo(() => projectsOf(data.tasks),[data]);
   const filter = choices.some(([id]) => id === project) ? project : '';
   const model = useMemo(() => {
@@ -56,11 +55,7 @@ export function ForestBrowser({data}: {data: StatsForest}) {
         <option value="">All projects</option>
         {choices.map(([id,name]) => <option key={id} value={id}>{name}</option>)}
       </select>
-      <ViewMode list={list} setList={showList => {
-        if (list === showList) return;
-        setTarget(current ? {id:current.task.id} : null);
-        setList(showList);
-      }} />
+      <Link href="/projects" className={link}>Open Projects</Link>
     </div>
     {filter && <p className={quiet+' px-4 pb-2 text-xs'} role="status">
       Showing {model.nodes.length} of {data.tasks.length} tasks, including this project’s parent tasks.
@@ -68,10 +63,8 @@ export function ForestBrowser({data}: {data: StatsForest}) {
     <Key model={model} context={context} toggle={setContext} />
     <div className={'grid min-w-0 items-start border-t border-slate-200 dark:border-slate-700 ' +
         (current ? 'xl:grid-cols-[minmax(0,1fr)_19rem]' : 'grid-cols-1')}>
-      {list
-        ? <TaskList key={filter+':'+(target?.id ?? '')} model={model} selected={current?.task.id} inspect={inspect} />
-        : <Graph key={filter} model={model} selected={current?.task.id} target={target} context={context}
-          inspect={id => id===selected ? close() : inspect(id)} />}
+      <Graph key={filter} model={model} selected={current?.task.id} target={target} context={context}
+        inspect={id => id===selected ? close() : inspect(id)} />
       {current && <Details node={current} model={model} close={close} jump={jump} />}
     </div>
   </div>;

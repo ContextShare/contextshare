@@ -9,6 +9,7 @@ import type { UiActor } from '../ui-auth';
 
 type Personal = Extract<UiActor, {kind: 'user'}>;
 type TaskRow = ForestTask & {
+  personal: boolean;
   cut: boolean;
   publication: number | null;
   description_available: boolean;
@@ -93,14 +94,14 @@ const taskSignals = sql`
   WHERE e.mode<>'locked'
   ORDER BY e.task_id, (p.working IS TRUE) DESC, greatest(e.last_active,p.seen_at) DESC, e.id`;
 
-// Read only the current owner's task graph. Explicit session links describe
+// Admins can also see the legacy board structure. Explicit session links describe
 // associations, not reads. Neither sibling access nor a shared project proves
 // that context was used. No transcript, event payload or link label is read.
 export async function readStatsForest(actor: Personal, cookieHash: string): Promise<StatsForest | {disabled: true}> {
   return db.transaction(async tx => {
     const group = process.env.PCP_OIDC_REQUIRED_GROUP;
-    const [owner] = await tx.execute<{permitted: boolean; enabled: boolean}>(sql`
-      SELECT ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS permitted,
+    const [owner] = await tx.execute<{permitted: boolean; enabled: boolean; admin: boolean}>(sql`
+      SELECT ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS permitted, u.is_admin AS admin,
         u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS enabled
       FROM users u JOIN web_sessions w ON w.user_id=u.id
       WHERE u.id=${actor.userId} AND w.id_hash=${cookieHash} AND w.expires_at>clock_timestamp()`);
@@ -113,11 +114,18 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         greatest(sessions.created_at,sessions.last_message_at) AS last_active FROM sessions
       WHERE sessions.owner_user_id=${actor.userId} AND NOT sessions.archived AND sessions.class<>'group'
         AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
+    // Keep unclaimed board items structural. Do not join their private recordings,
+    // publish inferred context references, or assign ownership on read.
+    const showImports = actor.isAdmin && owner.admin;
     const rows = await tx.execute<TaskRow>(sql`
       WITH eligible AS (${eligible}), owned AS (
         SELECT id, parent_id, title, completed, position, updated_at,
+          owner_user_id IS NOT NULL AS personal,
           coalesce(description ~ '[^[:space:]]',false) AS described
         FROM tasks WHERE owner_user_id=${actor.userId}
+          OR (${showImports} AND owner_user_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.task_id=tasks.id
+                AND other.owner_user_id<>${actor.userId}))
       ), signals AS (${taskSignals}), tags AS (
         SELECT tp.task_id, tp.project_id FROM task_projects tp JOIN owned t ON t.id=tp.task_id
         UNION SELECT task_id, project_id FROM eligible WHERE task_id IS NOT NULL AND project_id IS NOT NULL
@@ -126,6 +134,7 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
           ORDER BY lower(p.display_name), p.id) AS projects
         FROM tags JOIN projects p ON p.id=tags.project_id AND NOT p.archived
         WHERE p.owner_user_id=${actor.userId} OR p.id IN (SELECT project_id FROM eligible)
+          OR (${showImports} AND p.owner_user_id IS NULL AND EXISTS (SELECT 1 FROM owned o WHERE o.id=tags.task_id AND NOT o.personal))
         GROUP BY tags.task_id
       ), permissions AS (
         SELECT p.task_id, bool_or(i.scope_session_id IS NULL AND i.client_type IN ('plugin','helper')) AS account,
@@ -141,8 +150,8 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         WHERE p.owner_user_id=${actor.userId} AND p.enabled
         GROUP BY p.task_id
       )
-      SELECT t.id, t.title, parent.id AS parent_id, t.completed, t.updated_at,
-        t.parent_id IS NOT NULL AND parent.id IS NULL AS cut,
+      SELECT t.id, t.title, t.personal, parent.id AS parent_id, t.completed, t.updated_at,
+        t.parent_id IS NOT NULL AND parent.personal IS NOT TRUE AS cut,
         coalesce(s.n,0) AS session_count, g.round_count, coalesce(g.health,'unmeasured') AS health,
         coalesce(n.projects,'[]'::jsonb) AS projects,
         p.task_id IS NOT NULL AS policy, coalesce(a.account,false) AS account, coalesce(a.homes,'[]'::jsonb) AS homes,
@@ -173,10 +182,11 @@ export async function readStatsForest(actor: Personal, cookieHash: string): Prom
         WHERE a.task_id<>b.task_id
       ORDER BY 1,2,3`);
 
-    const tasks = rows.map(({id, title, parent_id, completed, session_count, round_count, health, projects, updated_at}) => ({
+    const tasks: ForestTask[] = rows.map(({id, title, parent_id, completed, session_count, round_count, health, projects, updated_at, personal}) => ({
+      ...(!personal ? {legacy: true as const} : {}),
       id, title, parent_id, completed, session_count, round_count, health, projects, updated_at: new Date(updated_at).toISOString(),
     }));
-    const references = referencesFor(rows, links);
+    const references = referencesFor(rows.filter(row => row.personal), links);
     // Show explicit grants in the same owner snapshot. A common root alone
     // never produces a pairwise connection or implies a recorded read.
     for (const bridge of await approvedTaskBridgePairs(actor.userId, tx)) {

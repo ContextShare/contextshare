@@ -86,6 +86,10 @@ completed work, above the [session report](#personal-analytics). Its scope
 is independent of the session date selector. **Session analytics** jumps
 directly to the charts and comparison table.
 
+Site admins also see unowned imports from the board unless another account
+owns a linked session. Imported ancestors preserve the shape of the tree.
+Personal measurements and context links remain scoped to the signed-in owner.
+
 Read from the blue baseline of root tasks. Unfinished descendants appear
 above their root and completed descendants appear below in grey. The
 distance from the baseline reflects depth and recorded rounds. Reopening
@@ -144,7 +148,7 @@ read. A similar title or a common repository creates no connection.
   that tree’s root and shows its nearest branches at a readable scale.
   When hundreds of tasks fit at once, the overview uses rectangular
   root markers and circular points. Hover for a preview, select one to
-  zoom in or use the task list to find it by name.
+  zoom in or use **Find a task** to find it by name.
 - A wide forest has a navigator below the graph. Drag along it to move
   between trees or use the previous and next root buttons. The rectangle
   shows the current view. Home and End take you to the outermost roots.
@@ -153,9 +157,8 @@ read. A similar title or a common repository creates no connection.
   inspect the solid hierarchy alone.
 - Focus a task and press arrow keys to move between tasks. Press Enter
   to inspect and Escape to close. Shift and the arrow keys pan. Plus and
-  minus zoom. Zero fits the forest. **Task list** offers the same
-  hierarchy in text with 25 tasks per page.
-- Refresh after editing in Projects. This view cannot reparent, complete,
+  minus zoom. Zero fits the forest. **Open Projects** takes you to the core task list.
+- Returning to Stats refreshes the forest. You can also use **Refresh forest**. This view cannot reparent, complete,
   reopen or publish a task. The normal board works with Stats disabled.
 
 PCP filters references in core and projects the permitted endpoints

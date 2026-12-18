@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, GitFork, ListTree, Search, X } from 'lucide-react';
-import { control, count, field, quiet } from '../display';
+import { ArrowDown, ArrowUp, Search, X } from 'lucide-react';
+import { count, field, quiet } from '../display';
 import { Badge, signals } from './health';
 import type { Model } from './model';
 
@@ -50,15 +50,6 @@ export function Finder({model, jump}: {model: Model; jump: (id: string) => void}
         <span className={'block truncate text-xs '+quiet}>{task.completed ? 'Completed' : 'Unfinished'} · {task.id}</span>
       </button>)}
     </div>}
-  </div>;
-}
-
-export function ViewMode({list, setList}: {list:boolean; setList:(value:boolean) => void}) {
-  return <div role="group" aria-label="Forest view" className="flex max-w-full flex-wrap gap-1">
-    {([['Graph', GitFork, false],['Task list',ListTree,true]] as const).map(([name,Icon,value]) =>
-      <button key={name} type="button" aria-label={name} title={name} aria-pressed={value===list} className={control +
-        ' aria-pressed:border-sky-500 aria-pressed:bg-sky-50 aria-pressed:text-sky-800 dark:aria-pressed:bg-sky-950 dark:aria-pressed:text-sky-200'}
-        onClick={() => setList(value)}><Icon size={15} aria-hidden /><span className="hidden sm:inline">{name}</span></button>)}
   </div>;
 }
 
