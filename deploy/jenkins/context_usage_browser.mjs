@@ -272,10 +272,19 @@ async function verify(browser,touch) {
   phase = device+' dashboard session details preserve the selected context window';
   assert.equal(await role(row('Context reader'),'link','View timeline').getAttribute('href'),'/dashboard?session='+home+'&stats=1');
   const days = touch ? 7 : 90;
-  if (touch) await activate(button(forest,'Inspect Measured task'));
+  if (touch) {
+    phase = device+' return to measured task through the graph finder';
+    await selectTask('Measured task');
+    await timeline(taskPanel).waitFor();
+  }
   await activate(button(ranges,days+' days'));
   await exact(overview,'All sessions · Last '+days+' days').waitFor();
-  if (touch) await timeline(taskPanel).tap(); else await timeline(flagged).press('Enter');
+  phase = device+' follow the updated reporting window to the timeline';
+  if (touch) {
+    await page.waitForFunction(expected => document.querySelector('[data-forest-details] a[href*="stats_task="]')?.getAttribute('href') === expected,
+      '/dashboard?session='+home+'&stats=1&stats_days='+days+'&stats_task='+task);
+    await timeline(taskPanel).tap();
+  } else await timeline(flagged).press('Enter');
   const dashboard = host+'/dashboard?session='+home;
   const full = dashboard+'&stats=1&stats_days='+days;
   await page.waitForURL(full+(touch ? '&stats_task='+task : ''));
