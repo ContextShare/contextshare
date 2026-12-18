@@ -28,6 +28,16 @@ function task(partial: Partial<TaskItem> & { id: string }): TaskItem {
 }
 
 describe('sortTasks', () => {
+  it('orders first activity oldest first with creation and position fallbacks', () => {
+    const list = [
+      task({ id: 'a', position: 2 }),
+      task({ id: 'b', position: 1 }),
+      task({ id: 'import', first_activity_at: '2025-08-12T00:00:00Z' }),
+    ];
+    expect(sortTasks(list, 'started').map(t => t.id)).toEqual(['import','b','a']);
+    expect(sortTasks(list, 'started','desc').map(t => t.id)).toEqual(['a','b','import']);
+  });
+
   it('sorts by name ascending by default', () => {
     const list = [task({ id: 'b' }), task({ id: 'a' }), task({ id: 'c' })];
     expect(sortTasks(list, 'name').map((t) => t.id)).toEqual(['a', 'b', 'c']);

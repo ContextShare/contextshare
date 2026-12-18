@@ -46,7 +46,8 @@ async function taskProjectLinks(): Promise<{ projectIds: Map<string, string[]>; 
   return { projectIds, primaryProject };
 }
 
-async function sessionCounts(actor: UiActor) {
+async function sessionCounts(actor: UiActor, chronological = false) {
+  const firstActivity = new Map<string, Date>();
   const sessionCount = new Map<string, number>();
   const turns = new Map<string, number>();
   const lastActivity = new Map<string, Date | null>();
@@ -58,12 +59,21 @@ async function sessionCounts(actor: UiActor) {
   for (const row of rows) sessionCount.set(row.taskId!, Number(row.n));
 
   const turnRows = await db
-    .select({ taskId: sessions.taskId, n: count(messages.id) })
+    .select({
+      taskId: sessions.taskId,
+      n: count(messages.id),
+      first: chronological
+        ? sql<string>`min(least(${sessions.createdAt}, coalesce(${messages.providerTimestamp}, ${messages.observedAt})))`
+        : sql<null>`null`,
+    })
     .from(sessions)
     .leftJoin(messages, eq(messages.sessionId, sessions.id))
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
-  for (const row of turnRows) turns.set(row.taskId!, Number(row.n));
+  for (const row of turnRows) {
+    turns.set(row.taskId!, Number(row.n));
+    if (row.first) firstActivity.set(row.taskId!, new Date(row.first));
+  }
 
   // A resumed session can heartbeat before its next message is imported.
   const actRows = await db
@@ -73,7 +83,7 @@ async function sessionCounts(actor: UiActor) {
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of actRows) lastActivity.set(row.taskId!, row.last ? new Date(row.last) : null);
-  return { sessionCount, turns, lastActivity };
+  return { sessionCount, turns, lastActivity, firstActivity };
 }
 
 /** Roll each task's own turns up through its subtree. */
@@ -99,8 +109,8 @@ function rollupTurns(taskRows: typeof tasks.$inferSelect[], ownTurns: Map<string
   return memo;
 }
 
-/** Roll each task's own last-activity up through its subtree (max timestamp). */
-function rollupLastActivity(taskRows: typeof tasks.$inferSelect[], own: Map<string, Date | null>): Map<string, Date | null> {
+/** Aggregate only the visible tree. Imported messages may predate the task record. */
+function rollupActivity(taskRows: typeof tasks.$inferSelect[], own: ReadonlyMap<string, Date | null>, first = false): Map<string, Date | null> {
   const byParent = new Map<string, string[]>();
   for (const row of taskRows) {
     if (row.parentId) {
@@ -115,7 +125,7 @@ function rollupLastActivity(taskRows: typeof tasks.$inferSelect[], own: Map<stri
     let best = own.get(id) ?? null;
     for (const child of byParent.get(id) ?? []) {
       const c = visit(child);
-      if (c && (!best || c.getTime() > best.getTime())) best = c;
+      if (c && (!best || (first ? c < best : c > best))) best = c;
     }
     memo.set(id, best);
     return best;
@@ -161,7 +171,7 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
     db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
     projectMeta(actor),
     taskProjectLinks(),
-    sessionCounts(actor),
+    sessionCounts(actor, sort === 'started'),
     db.select().from(tasks).where(visibleTasksFilter(actor)),
   ]);
 
@@ -177,7 +187,7 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
     lastActivity: counts.lastActivity,
   };
   meta.turns = rollupTurns(taskRows, counts.turns, meta.subtaskCount);
-  meta.lastActivity = rollupLastActivity(taskRows, counts.lastActivity);
+  meta.lastActivity = rollupActivity(taskRows, counts.lastActivity);
 
   const categories = topicRows.map((t) => {
     let open = 0;
@@ -191,6 +201,14 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
   });
 
   const items = await Promise.all(taskRows.map((row) => buildTaskItem(row, meta)));
+  if (sort === 'started') {
+    for (const row of taskRows) {
+      const activity = counts.firstActivity.get(row.id);
+      if (!activity || row.createdAt < activity) counts.firstActivity.set(row.id, row.createdAt);
+    }
+    const starts = rollupActivity(taskRows, counts.firstActivity, true);
+    for (const item of items) item.first_activity_at = starts.get(item.id)?.toISOString() ?? item.created_at;
+  }
   return {
     board: { id: board.id, name: board.name },
     categories,
@@ -251,7 +269,7 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
   // Roll turns and last-activity up through the full subtree, so a task's
   // current_turns and last_activity_at include its subtasks' sessions too.
   meta.turns = rollupTurns(allTasks, counts.turns, meta.subtaskCount);
-  meta.lastActivity = rollupLastActivity(allTasks, counts.lastActivity);
+  meta.lastActivity = rollupActivity(allTasks, counts.lastActivity);
   const task = await buildTaskItem(row, meta);
 
   const categories = topicRows.map((t) => ({ id: t.id, title: t.title, open_count: 0, completed_count: 0 }));

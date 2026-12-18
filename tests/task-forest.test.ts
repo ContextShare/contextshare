@@ -50,6 +50,8 @@ describe('projects task forest', () => {
     expect(activeForest.roots.map(t=>t.id)).toEqual(['root']);
     expect(activeForest.children.get('root')?.map(t=>t.id)).toEqual(['open','closed']);
     expect(archivedForest.roots.map(t=>t.id)).toEqual(['archive']);
+    const dates=splitBranches([done('root',null),done('closed','root'),task('open','root','')],true);
+    expect(dates.activeForest.children.get('root')?.map(t=>t.id)).toEqual(['closed','open']);
   });
   it('keeps a recent active parent visible while its children stay available to collapse', () => {
     const forest = buildForest([

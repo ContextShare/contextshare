@@ -1,6 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { TASK_SORT_KEYS } from '@/lib/task-types';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
 import { readJsonResponse } from '@/lib/http';
@@ -38,8 +40,13 @@ export default function ProjectsPage() {
   const [board, setBoard] = useState<BoardView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [sort, setSort] = useState<TaskSortKey>('updated');
-  const [dir, setDir] = useState<SortDir>('desc');
+  const query = useSearchParams();
+  const requested = TASK_SORT_KEYS.find(key => key === query.get('sort'));
+  const sort = requested ?? 'updated';
+  const direction = query.get('dir');
+  const dir:SortDir = requested && (direction === 'asc' || direction === 'desc')
+    ? direction : sort === 'started' ? 'asc' : 'desc';
+  const request = useRef(0);
   const [view, setView] = useState<ViewMode>('list');
   const [page, setPage] = useState(1);
   const [archivedPage, setArchivedPage] = useState(1);
@@ -48,10 +55,12 @@ export default function ProjectsPage() {
   const [selection, setSelection] = useState<Selection>(null);
 
   const load = useCallback(async (sortKey: TaskSortKey, dirValue: SortDir) => {
+    const current = ++request.current;
     setLoading(true);
     try {
       const res = await fetch(`/api/v1/tasks?sort=${encodeURIComponent(sortKey)}&dir=${encodeURIComponent(dirValue)}`, { headers: uiAuthHeaders(), cache: 'no-store' });
       const data = await readJsonResponse(res, { consequence: 'Unable to load tasks', moduleProcess: 'tasks board / list request', fallbackCause: 'tasks endpoint did not return JSON' });
+      if (current !== request.current) return;
       if (!res.ok || data.error) {
         setError(data.error || 'Unable to load tasks: tasks board / list request - request was rejected');
         return;
@@ -59,9 +68,10 @@ export default function ProjectsPage() {
       setBoard(data as BoardView);
       setError('');
     } catch (err) {
+      if (current !== request.current) return;
       setError(diagnosticMessage({ consequence: 'Unable to load tasks', moduleProcess: 'tasks board / list request', cause: errorCause(err) }));
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
   }, []);
 
@@ -71,16 +81,22 @@ export default function ProjectsPage() {
       const u = await fetchSignedInUser();
       if (cancelled) return;
       if (!u) {
-        window.location.replace('/login?next=/projects');
+        window.location.replace('/login?next=' + encodeURIComponent('/projects' + window.location.search));
         return;
       }
       setUser(u);
-      void load('updated', 'desc');
     })();
     return () => {
       cancelled = true;
     };
-  }, [load]);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    setPage(1);
+    setArchivedPage(1);
+    void load(sort, dir);
+  }, [load, user, sort, dir]);
 
 
   async function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, consequence: string): Promise<boolean> {
@@ -234,11 +250,10 @@ export default function ProjectsPage() {
   }
 
   function handleSortChange(sortKey: TaskSortKey, dirValue: SortDir) {
-    setSort(sortKey);
-    setDir(dirValue);
-    setPage(1);
-    setArchivedPage(1);
-    void load(sortKey, dirValue);
+    const url = new URL(window.location.href);
+    url.searchParams.set('sort', sortKey);
+    url.searchParams.set('dir', dirValue);
+    window.history.replaceState(null, '', url);
   }
 
   function handleViewChange(v: ViewMode) {
@@ -252,7 +267,7 @@ export default function ProjectsPage() {
   }
 
   const tasks = board?.tasks ?? [];
-  const {activeTasks,archivedTasks,activeForest,archivedForest}=splitBranches(tasks);
+  const {activeTasks,archivedTasks,activeForest,archivedForest}=splitBranches(tasks, sort === 'started');
   const activePages = Math.max(1, Math.ceil(activeForest.roots.length / PAGE_SIZE));
   const activeSafePage = Math.min(Math.max(1, page), activePages);
   const activePageTasks = activeForest.roots.slice((activeSafePage - 1) * PAGE_SIZE, activeSafePage * PAGE_SIZE);
@@ -317,7 +332,7 @@ export default function ProjectsPage() {
                     <p className="text-sm text-slate-500 dark:text-slate-400">No tasks yet.</p>
                   ) : (
                     <BoardColumns key={board.board.id} storageKey={`pcp_board_columns:${user.user_id}:${board.board.id}`}>
-                      <BoardTable>
+                      <BoardTable chronological={sort === 'started'}>
                         <div className="space-y-1">
                           {view === 'list' ? (
                             activeTasks.length === 0 ? (
@@ -349,7 +364,7 @@ export default function ProjectsPage() {
                           <summary className="cursor-pointer px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
                             Archived ({archivedTasks.length})
                           </summary>
-                          <BoardTable>
+                          <BoardTable chronological={sort === 'started'}>
                             <div className="space-y-1">
                               {view === 'list' ? (
                                 archivedPageTasks.map((t) => <TaskBranch key={t.id} item={t} depth={0} children={archivedForest.children} collapsedMap={collapsed} selectedId={selectedId} ctx={ctx} />)

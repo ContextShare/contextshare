@@ -6,7 +6,7 @@ export interface Forest {
 }
 
 /** Preserve server order within each completion group. Orphans become roots. */
-export function buildForest(tasks: TaskItem[]): Forest {
+export function buildForest(tasks: TaskItem[], chronological = false): Forest {
   const ids = new Set(tasks.map((t) => t.id));
   const children = new Map<string, TaskItem[]>();
   for (const t of tasks) {
@@ -17,7 +17,10 @@ export function buildForest(tasks: TaskItem[]): Forest {
     }
   }
   const roots = tasks.filter((t) => !t.parent_id || !ids.has(t.parent_id));
-  for (const list of children.values()) list.sort((a,b)=>Number(a.completed)-Number(b.completed));
+  // Chronological order keeps a finished prerequisite beside its successors.
+  if (!chronological) {
+    for (const list of children.values()) list.sort((a,b)=>Number(a.completed)-Number(b.completed));
+  }
   return { roots, children };
 }
 
@@ -36,8 +39,8 @@ export function visibleSessionCount(task: TaskItem, children: Forest['children']
 }
 
 /** A branch stays on the active board while any descendant is open. */
-export function splitBranches(tasks:TaskItem[]) {
-  const {roots,children}=buildForest(tasks);
+export function splitBranches(tasks:TaskItem[], chronological = false) {
+  const {roots,children}=buildForest(tasks, chronological);
   const active=new Set<string>();
   const parents=new Map(tasks.map(t=>[t.id,t.parent_id]));
   for(const task of tasks) {

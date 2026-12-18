@@ -12,6 +12,7 @@ const SORT_LABEL: Record<TaskSortKey, string> = {
   priority: 'Priority',
   progress: 'Progress',
   updated: 'Last updated',
+  started: 'First activity',
   created: 'Created',
 };
 
@@ -105,7 +106,10 @@ export function BoardToolbar(props: {
           <select
             className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
             value={props.sort}
-            onChange={(e) => props.onSortChange(e.target.value as TaskSortKey, props.dir)}
+            onChange={e => {
+              const key = e.target.value as TaskSortKey;
+              props.onSortChange(key, key === 'started' ? 'asc' : props.sort === 'started' && key === 'updated' ? 'desc' : props.dir);
+            }}
             aria-label="Sort by"
           >
             {TASK_SORT_KEYS.map((k) => (
@@ -125,6 +129,9 @@ export function BoardToolbar(props: {
           </select>
         </div>
       </div>
+      {props.sort === 'started' && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">
+        Each branch uses its earliest visible activity, including subtasks. Completed subtasks stay in date order.
+      </p>}
     </div>
   );
 }

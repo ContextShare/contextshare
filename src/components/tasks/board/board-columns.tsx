@@ -74,7 +74,7 @@ export function BoardColumns({ storageKey, children }: { storageKey: string; chi
   );
 }
 
-export function BoardTable({ children }: { children: ReactNode }) {
+export function BoardTable({ children, chronological }: { children: ReactNode; chronological?: boolean }) {
   const { widths, resize } = useContext(ColumnLayout)!;
   const drag = useRef<{ x: number; width: number } | null>(null);
 
@@ -84,17 +84,17 @@ export function BoardTable({ children }: { children: ReactNode }) {
         <div className={`${boardGrid} mb-1 select-none border-b border-slate-200 text-xs font-semibold uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400`}>
           {columns.map((column, index) => (
             <div key={column.label} className="relative py-2">
-              {column.label}
+              {chronological && column.label === 'Updated' ? 'Started' : column.label}
               <span
                 role="separator"
-                aria-label={`Resize ${column.label} column`}
+                aria-label={`Resize ${chronological && column.label === 'Updated' ? 'Started' : column.label} column`}
                 aria-orientation="vertical"
                 aria-valuemin={column.min}
                 aria-valuemax={maxWidth}
                 aria-valuenow={widths[index]}
                 aria-valuetext={`${widths[index]} pixels`}
                 tabIndex={0}
-                title={`Resize ${column.label} (${widths[index]} px). Double-click to reset.`}
+                title={`Resize ${chronological && column.label === 'Updated' ? 'Started' : column.label} (${widths[index]} px). Double-click to reset.`}
                 className="absolute inset-y-0 -right-3 flex w-3 touch-none cursor-col-resize items-center justify-center text-slate-300 after:h-4 after:w-px after:bg-current hover:text-sky-500 focus-visible:text-sky-500 active:text-sky-500 dark:text-slate-600 dark:hover:text-sky-400 dark:focus-visible:text-sky-400"
                 onPointerDown={event => {
                   if (!event.isPrimary || event.button !== 0) return;

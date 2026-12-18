@@ -176,4 +176,41 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
     expect(await list(member)).toEqual([]);
     expect(await undo(v.id,true,member)).toBe(404);
   });
+
+  it('sorts tasks by the earliest visible activity, including imported messages in descendants', async () => {
+    const {listBoard} = await import('../src/lib/task-views');
+    const actor = {kind: 'user' as const, userId: 'member', displayName: 'Member', isAdmin: false};
+    const started = async () => (await listBoard(actor, 'started', 'asc')).tasks
+      .filter(row => row.id.startsWith('start-'));
+    await raw`INSERT INTO tasks(id,title,parent_id,owner_user_id,created_at) VALUES
+      ('start-root','Root',NULL,'member','2025-01-08T00:00Z'),
+      ('start-child','Child','start-root','member','2025-01-07T00:00Z'),
+      ('start-leaf','Leaf','start-child','member','2025-01-06T00:00Z'),
+      ('start-peer','Peer',NULL,'member','2025-01-03T00:00Z')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,created_at) VALUES
+      ('start-private','Hidden','owner','start-leaf','2024-01-01T00:00Z'),
+      ('start-visible','Visible','member','start-leaf','2025-01-05T00:00Z')`;
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
+      ('start-hidden-message','start-private',1,'user','Private','2023-01-01T00:00Z')`;
+    const before = await started();
+    expect(before.map(row => row.first_activity_at)).toEqual([
+      '2025-01-03T00:00:00.000Z', ...Array(3).fill('2025-01-05T00:00:00.000Z'),
+    ]);
+    expect(before[0].id).toBe('start-peer');
+
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at,provider_timestamp) VALUES
+      ('start-observed','start-visible',1,'user','Local','2025-01-04T00:00Z',NULL),
+      ('start-later','start-visible',2,'assistant','Later','2024-12-31T00:00Z','2025-01-06T00:00Z')`;
+    expect((await started()).map(row => row.first_activity_at)).toEqual([
+      '2025-01-03T00:00:00.000Z', ...Array(3).fill('2025-01-04T00:00:00.000Z'),
+    ]);
+
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at,provider_timestamp) VALUES
+      ('start-imported','start-visible',3,'user','Imported','2025-01-09T00:00Z','2025-01-01T00:00Z')`;
+    const after = await started();
+    expect(after.slice(0,3).map(row => row.id).sort()).toEqual(['start-child','start-leaf','start-root']);
+    expect(after.map(row => row.first_activity_at)).toEqual([
+      ...Array(3).fill('2025-01-01T00:00:00.000Z'), '2025-01-03T00:00:00.000Z',
+    ]);
+  });
 });

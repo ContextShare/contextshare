@@ -4,10 +4,10 @@
  * Nothing here touches the database.
  */
 
-export type TaskSortKey = 'category' | 'project' | 'name' | 'priority' | 'progress' | 'updated' | 'created';
+export type TaskSortKey = 'category' | 'project' | 'name' | 'priority' | 'progress' | 'updated' | 'created' | 'started';
 export type SortDir = 'asc' | 'desc';
 
-export const TASK_SORT_KEYS: TaskSortKey[] = ['category', 'project', 'name', 'priority', 'progress', 'updated', 'created'];
+export const TASK_SORT_KEYS: TaskSortKey[] = ['category', 'project', 'name', 'priority', 'progress', 'updated', 'created', 'started'];
 
 /** A repo-tag project, as shown in the board's project column and picker. */
 export interface TaskProjectRef {
@@ -33,6 +33,8 @@ export interface TaskItem {
   updated_at: string;
   /** Most recent session activity across this task and its subtasks. */
   last_activity_at: string | null;
+  /** Earliest visible activity in the subtree, included for chronological ordering. */
+  first_activity_at?: string;
   /** Primary repo-tag project, or null. */
   project: { id: string; display_name: string } | null;
   project_ids: string[];
@@ -157,6 +159,9 @@ export function sortTasks(tasks: TaskItem[], sort: TaskSortKey, dir?: SortDir): 
         break;
       case 'updated':
         result = timeKey(a.last_activity_at ?? a.updated_at) - timeKey(b.last_activity_at ?? b.updated_at);
+        break;
+      case 'started':
+        result = timeKey(a.first_activity_at ?? a.created_at) - timeKey(b.first_activity_at ?? b.created_at);
         break;
       case 'created':
         result = timeKey(a.created_at) - timeKey(b.created_at);

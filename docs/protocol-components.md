@@ -298,3 +298,11 @@ Task detail loads widgets on expansion and only for enabled components.
   description edits. Pass the next cursor as `before` for older changes.
 * `GET /api/v1/sessions/:id/events?page=1` returns ten operation summaries,
   newest first, with a hasMore flag. Omitting page preserves the full log.
+
+## Chronological task branches
+
+Open `/projects?sort=started&dir=asc` or select **First activity**.
+The board keeps parents above their children. Each branch starts at the earliest visible task creation,
+session creation or message time in that branch. Imported messages use their provider timestamp when
+available and observation time otherwise. Completed children stay in date order. Fully completed trees
+remain in the archive. The ordinary Projects view still opens with the latest activity first.

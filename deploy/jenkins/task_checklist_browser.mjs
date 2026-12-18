@@ -218,6 +218,15 @@ async function verify(browser,sql) {
   await button(drawer,'Close task detail').click();
   await drawer.waitFor({state:'hidden'});
 
+  phase = 'chronological Projects bookmark';
+  const chronological = page.waitForResponse(r => r.url() === host+'/api/v1/tasks?sort=started&dir=asc');
+  await page.goto(host+'/projects?sort=started&dir=asc');
+  const sorted = await (await chronological).json();
+  assert.ok(sorted.tasks.find(t => t.id === id)?.first_activity_at);
+  await page.locator('select[aria-label="Sort by"]').waitFor();
+  assert.equal(await page.locator('select[aria-label="Sort by"]').inputValue(),'started');
+  assert.equal(await page.locator('select[aria-label="Sort direction"]').inputValue(),'asc');
+
   phase = 'restricted task with no rule access';
   const denied = page.waitForResponse(r => r.request().method()==='HEAD' &&
     r.url()===host+'/api/v1/rules/library?task_id='+closed);

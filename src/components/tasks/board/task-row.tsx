@@ -227,9 +227,9 @@ export function TaskRow(props: TaskRowProps) {
         {sessionCount}
       </span>
 
-      <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400" title="Last updated (session activity)">
+      <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400" title={task.first_activity_at ? 'First activity in this branch' : 'Last updated (session activity)'}>
         <Clock size={12} />
-        <LiveTime value={task.last_activity_at ?? task.updated_at} />
+        <LiveTime value={task.first_activity_at ?? task.last_activity_at ?? task.updated_at} />
       </span>
     </div>
   );
