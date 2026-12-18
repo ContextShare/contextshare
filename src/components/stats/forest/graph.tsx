@@ -144,6 +144,7 @@ export function Graph({model, target, selected, inspect, context}: Props) {
           })}
         </svg>
         {buttons.map(node => <Marker key={node.task.id} node={node} active={node.task.id===selected}
+          nested={model.recordedBelow.has(node.task.id)}
           previewId={node===shown ? id+'-preview' : undefined}
           linked={linked.has(node.task.id)} zoom={k} tab={tabbable===node.task.id} inspect={activate} />)}
       </div>

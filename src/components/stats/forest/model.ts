@@ -66,6 +66,17 @@ function expand(nodes: Node[], active: Node) {
 }
 
 export function makeModel(data: StatsForest, project: string, selected?: string) {
+  // A project filter can hide a recorded descendant of a visible parent.
+  const parents = new Map(data.tasks.map(t => [t.id,t.parent_id]));
+  const recordedBelow = new Set<string>();
+  for (const t of data.tasks) {
+    if (!t.session_count && !t.binding?.direct) continue;
+    let parent = t.parent_id;
+    while (parent && !recordedBelow.has(parent)) {
+      recordedBelow.add(parent);
+      parent = parents.get(parent) ?? null;
+    }
+  }
   const rows = inProject(data.tasks, project);
   const tasks = new Map(rows.map(t => [t.id, t]));
   const layout = layoutBranches(rows, data.references, { compact: true });
@@ -131,7 +142,7 @@ export function makeModel(data: StatsForest, project: string, selected?: string)
   const width = (first ? maxX - minX : card.width) + 44;
   const middle = (maxY+minY)/2;
   const height = maxY-minY + 56;
-  return {nodes, byId, children, links, wires, incident, center, middle, width, height, first, firstRoot, counts: layout.counts, roots: layout.roots,
+  return {nodes, byId, children, recordedBelow, links, wires, incident, center, middle, width, height, first, firstRoot, counts: layout.counts, roots: layout.roots,
     references: layout.references};
 }
 

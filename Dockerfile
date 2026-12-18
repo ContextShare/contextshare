@@ -12,7 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM base AS builder
-ARG APP_VERSION=0.4.46
+ARG APP_VERSION=0.4.47
 ENV PCP_VERSION=$APP_VERSION
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -20,7 +20,7 @@ ARG PCP_COMPONENT_MODE=bundled
 RUN node scripts/component-build.mjs "$PCP_COMPONENT_MODE" && npm run build
 
 FROM base AS runner
-ARG APP_VERSION=0.4.46
+ARG APP_VERSION=0.4.47
 ARG GIT_COMMIT=""
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \

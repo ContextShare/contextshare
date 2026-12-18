@@ -1,10 +1,12 @@
 import { CheckCircle2, GitFork, Minimize2 } from 'lucide-react';
 import { count } from '../display';
+import { bindingLabel } from './bindings';
 import { Badge, describeTask, markerSignal, Measurements } from './health';
 import { card, markerSize, type Camera, type Model, type Node, type Size } from './model';
 
 type MarkerProps = {
   node: Node;
+  nested: boolean;
   active: boolean;
   linked: boolean;
   zoom: number;
@@ -13,7 +15,7 @@ type MarkerProps = {
   inspect: (id: string) => void;
 };
 
-export function Marker({node,active,linked,zoom,tab,previewId,inspect}: MarkerProps) {
+export function Marker({node,nested,active,linked,zoom,tab,previewId,inspect}: MarkerProps) {
   const {id,title,completed} = node.task;
   const root = node.depth === 0;
   const size = markerSize(node,active ? id : undefined);
@@ -28,7 +30,7 @@ export function Marker({node,active,linked,zoom,tab,previewId,inspect}: MarkerPr
   // Give the point a wider tap area up to the space available in its row.
   const target = Math.min(48,Math.max(size.width,44/zoom));
   return <button type="button" aria-label={(active ? 'Collapse ' : 'Inspect ') + title}
-    aria-description={describeTask(node.task,node.depth)}
+    aria-description={[describeTask(node.task,node.depth),bindingLabel(node.task,nested)].filter(Boolean).join(' · ')}
     data-health={node.task.health ?? 'unmeasured'} data-rounds={node.task.round_count ?? 'unmeasured'}
     data-task-id={id} data-completed={completed} data-marker={root ? 'root' : point ? 'point' : 'expanded'}
     aria-pressed={active} aria-expanded={active} aria-describedby={previewId} tabIndex={tab ? 0 : -1}
@@ -54,6 +56,8 @@ export function Marker({node,active,linked,zoom,tab,previewId,inspect}: MarkerPr
       <span className={'pointer-events-none mt-1 w-full font-semibold [overflow-wrap:anywhere] ' +
         (compact ? 'truncate text-lg' : 'line-clamp-2 text-sm leading-[17px]')}>{title}</span>
     </>}
+    {node.task.binding?.direct===0 && <span aria-hidden className={'absolute bg-amber-500 ' +
+      (point ? '-right-1 -top-1 size-2.5 rounded-full ring-1 ring-white' : 'inset-y-0 left-0 w-1.5')} />}
   </button>;
 }
 
@@ -80,6 +84,7 @@ export function Preview({id,node,model,camera,size}: PreviewProps) {
     <p className="line-clamp-2 text-sm font-semibold leading-5 text-slate-950 [overflow-wrap:anywhere] dark:text-white">{task.title}</p>
     <p>{task.completed ? 'Completed' : 'Unfinished'} · {depth ? 'Level '+depth : 'Root task'}</p>
     <Measurements task={task} />
-    <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} · {count(children)} {children===1 ? 'child' : 'children'}</p>
+    <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} in personal Stats · {count(children)} {children===1 ? 'child' : 'children'}</p>
+    {!task.session_count && <p className="font-medium">{bindingLabel(task,model.recordedBelow.has(task.id))}</p>}
   </div>;
 }

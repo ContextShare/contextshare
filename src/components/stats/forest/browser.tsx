@@ -4,6 +4,7 @@ import type { StatsForest } from '@/lib/stats-forest';
 import { field, link, quiet } from '../display';
 import { Finder, Key } from './controls';
 import { Details } from './details';
+import { BindingReview } from './bindings';
 import { Graph } from './graph';
 import { makeModel, projectsOf } from './model';
 
@@ -60,6 +61,7 @@ export function ForestBrowser({data}: {data: StatsForest}) {
     {filter && <p className={quiet+' px-4 pb-2 text-xs'} role="status">
       Showing {model.nodes.length} of {data.tasks.length} tasks, including this project’s parent tasks.
     </p>}
+    <BindingReview key={filter} model={model} jump={jump} />
     <Key model={model} context={context} toggle={setContext} />
     <div className={'grid min-w-0 items-start border-t border-slate-200 dark:border-slate-700 ' +
         (current ? 'xl:grid-cols-[minmax(0,1fr)_19rem]' : 'grid-cols-1')}>

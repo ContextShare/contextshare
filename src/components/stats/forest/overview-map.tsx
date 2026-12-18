@@ -63,7 +63,8 @@ export function OverviewMap({model, nodes, camera, size, context, selected}: Pro
       }
       const radius = Math.max(1.5,point.width*k/2);
       for (const n of nodes) {
-        g.fillStyle = !n.depth && !n.task.completed ? '#075985' : markerSignal(n.task).color;
+        g.fillStyle = n.task.binding?.direct===0 ? '#d97706'
+          : !n.depth && !n.task.completed ? '#075985' : markerSignal(n.task).color;
         if (!n.depth || n.task.id===selected) g.fillRect(x(n)-width/2,y(n)-height/2,width,height);
         else {
           g.beginPath();

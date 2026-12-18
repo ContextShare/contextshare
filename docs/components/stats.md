@@ -90,6 +90,20 @@ Site admins also see unowned imports from the board unless another account
 owns a linked session. Imported ancestors preserve the shape of the tree.
 Personal measurements and context links remain scoped to the signed-in owner.
 
+Select a session review count above the graph to list affected tasks and
+open any of them. Admins see amber marks on tasks without direct sessions,
+including completed tasks. **Sessions in descendants only** considers the
+entire visible tree even when a project filter hides the recording.
+**Matching session elsewhere** indicates an exact source key match. Check
+task history for moves or merges before changing links. **No session found**
+can include planning tasks that never had a recording.
+
+**Bound outside personal Stats** means recordings exist. Inspect the task for
+the direct count and any unowned, archived or group recordings. These counts
+can overlap. Members without admin access see **No personal sessions** and
+no information about excluded recordings. A zero count alone cannot diagnose
+plugin failure. See [session health](../session-health.md) for sync evidence.
+
 Read from the blue baseline of root tasks. Unfinished descendants appear
 above their root and completed descendants appear below in grey. The
 distance from the baseline reflects depth and recorded rounds. Reopening
