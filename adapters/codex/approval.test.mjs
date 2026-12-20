@@ -13,8 +13,8 @@ import { promisify } from 'node:util';
 import { waitForApproval } from './lib/approval.mjs';
 import { hash, question as parseQuestion } from './lib/approval-input.mjs';
 
-test('the bundled PCP decision skill provides a question accepted by the waiter', () => {
-  const skill = readFileSync(new URL('./skills/pcp-approval/SKILL.md', import.meta.url), 'utf8');
+test('the bundled ContextShare decision skill provides a question accepted by the waiter', () => {
+  const skill = readFileSync(new URL('./skills/contextshare-approval/SKILL.md', import.meta.url), 'utf8');
   const example = skill.split('```json')[1].split('```')[0];
   const parsed = parseQuestion(JSON.parse(example));
   assert.ok(parsed.options.some(option => option.id === parsed.recommended_id));

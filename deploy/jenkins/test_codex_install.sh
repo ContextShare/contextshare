@@ -54,7 +54,8 @@ candidate=/tmp/${archive%.tar.gz}
 tar --no-same-owner -xzf /tools/prior.tar.gz
 tar --no-same-owner -xzf "/verified/$archive"
 node -e 'if (require(process.argv[1]).source_sha !== process.env.GIT_COMMIT) process.exit(1)' "$candidate/release.json"
-test -s "$candidate/adapters/codex/skills/pcp-approval/SKILL.md"
+test -s "$candidate/adapters/codex/skills/contextshare-approval/SKILL.md"
+test -s "$candidate/adapters/codex/skills/contextshare-resume/SKILL.md"
 test -s "$candidate/adapters/codex/bin/pcp-approval.mjs"
 
 install_and_check() {
@@ -70,9 +71,14 @@ const {version} = require(root + '/release.json');
 assert.equal(root, '/tmp/pcp-codex-v' + version);
 const markets = require('/tmp/markets.json').marketplaces.filter(m => m.name === name);
 assert.deepEqual(markets.map(m => m.root), [root]);
-const plugins = require('/tmp/plugins.json').installed.filter(p => p.pluginId === 'pcp@' + name);
+const plugins = require('/tmp/plugins.json').installed.filter(p => p.pluginId.endsWith('@' + name));
 assert.equal(plugins.length, 1);
 const [plugin] = plugins;
+assert.equal(plugin.pluginId, (version === '0.4.12' ? 'pcp' : 'contextshare') + '@' + name);
+if (version !== '0.4.12') {
+  const fs = require('node:fs');
+  assert.doesNotMatch(fs.readFileSync(process.env.CODEX_HOME + '/config.toml','utf8'), /\[plugins\."pcp@personal-context-protocol"\]/);
+}
 assert.equal(plugin.installed, true);
 assert.equal(plugin.enabled, true);
 assert.equal(plugin.version, version);
@@ -86,5 +92,6 @@ install_and_check "$candidate"
 export CODEX_HOME=/profiles/fresh
 mkdir "$CODEX_HOME"
 install_and_check "$candidate"
-echo 'Codex CLI verified enabled PCP from the candidate after upgrade and fresh install.'
+install_and_check "$candidate"
+echo 'Codex CLI verified ContextShare after upgrade, fresh install and reinstall.'
 OFFLINE

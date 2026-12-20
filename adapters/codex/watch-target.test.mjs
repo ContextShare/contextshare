@@ -31,9 +31,9 @@ async function marketplace(f, version) {
   const root = join(f.stateDir,'marketplace');
   const name = 'personal-context-protocol';
   await atomic(join(root,'.agents','plugins','marketplace.json'),JSON.stringify({
-    name,plugins:[{name:'pcp',source:{source:'local',path:'./adapters/codex'}}],
+    name,plugins:[{name:'contextshare',source:{source:'local',path:'./adapters/codex'}}],
   }));
-  await atomic(join(root,'adapters','codex','.codex-plugin','plugin.json'),JSON.stringify({name:'pcp',version}));
+  await atomic(join(root,'adapters','codex','.codex-plugin','plugin.json'),JSON.stringify({name:'contextshare',version}));
   return [{name,root}];
 }
 

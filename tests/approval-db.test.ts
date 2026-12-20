@@ -157,6 +157,43 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     return success(components.PATCH(patch));
   }
 
+  it('discovers only the authenticated device and owner capabilities without creating a question', async () => {
+    const { GET } = await import('../src/app/api/v1/plugin/capabilities/route');
+    const read = (auth?: Auth) => GET(request('plugin/capabilities', auth));
+    const before = await db`SELECT count(*) FROM approval_questions`;
+    for (const auth of [undefined, owner, credential()]) {
+      const denied = await read(auth);
+      expect(denied.status).toBe(401);
+      expect(denied.headers.get('cache-control')).toContain('no-store');
+    }
+    const result = await read(token);
+    expect(result.headers.get('cache-control')).toBe('private, no-store');
+    expect(await result.json()).toEqual({
+      instance_id: 'desktop', device_id: 'desktop',
+      approval: { id: 'contextapproval', contract: 'decision.wait.v1', enabled: true },
+      release: expect.objectContaining({ protocol: 1, version: expect.any(String) }),
+    });
+    const flags = async (auth: Auth) => (await success<{approval: {enabled: boolean}}>(read(auth))).approval.enabled;
+    await setApproval(false);
+    try {
+      expect(await flags(token)).toBe(false);
+      expect(await flags(otherDevice)).toBe(false);
+      expect(await flags(foreign)).toBe(true);
+    } finally { await setApproval(true); }
+    vi.stubEnv('PCP_APPROVAL_ENABLED','false');
+    try { expect(await flags(token)).toBe(false); }
+    finally { vi.stubEnv('PCP_APPROVAL_ENABLED','true'); }
+    const limited = credential();
+    await device('limited', limited);
+    await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":false}'::jsonb WHERE id='limited'`;
+    expect(await flags(limited)).toBe(false);
+    await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":true}'::jsonb, client_type='manual' WHERE id='limited'`;
+    expect(await flags(limited)).toBe(false);
+    await db`UPDATE plugin_instances SET revoked = true WHERE id='limited'`;
+    expect((await read(limited)).status).toBe(401);
+    expect(await db`SELECT count(*) FROM approval_questions`).toEqual(before);
+  });
+
   it('requires the right auth surface, CSRF and ordinary account ownership at every action', async () => {
     const p = await open(await bind());
     expect((await approvals.GET(request('approvals'))).status).toBe(401);

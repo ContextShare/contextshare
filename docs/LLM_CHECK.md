@@ -57,6 +57,11 @@ Run this checklist before declaring any modification round complete.
 
 Append what this round actually did below:
 
+- 2026-12-20 UTC - ContextShare for Codex 0.4.25 and core 0.4.48.
+  Tested fresh prompt delivery, migration, update consent, account opt-out
+  and delivery once on disposable PostgreSQL. Build and types passed.
+  Rechecked native modules on Node 22 and POSIX permissions on Linux.
+
 - 2026-12-17 - Stats binding review (v0.4.47). Verified personal scope,
   admin binding counts, source key matches, filtering and descendant logic.
   Typecheck and production build passed. Checked curl and all four review

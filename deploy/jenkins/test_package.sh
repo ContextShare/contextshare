@@ -24,7 +24,9 @@ docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
     test -s adapters/codex/lib/stats-sync.mjs
     test -s adapters/codex/lib/windows-presence.mjs
     test -s adapters/codex/lib/watch-target.mjs
-    test -s adapters/codex/skills/pcp-approval/SKILL.md
+    test -s adapters/codex/skills/contextshare-approval/SKILL.md
+    test -s adapters/codex/hooks/before-input.mjs
+    test -s adapters/codex/lib/capabilities.mjs
     node -e "if (require(\"./release.json\").source_sha !== process.env.GIT_COMMIT) process.exit(1)"
     node install.mjs --verify-only
     cp /tmp/plugins/pcp-codex-v*.tar.gz /tmp/plugins/SHA256SUMS /verified/
