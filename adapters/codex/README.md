@@ -18,7 +18,7 @@ does not forward the prompt to the discovery endpoint. With core 0.4.49
 or later, enabled Approvals and sync, the agent asks through the board by
 default. Even a new chat that still needs a title receives the routing
 instruction. Where Codex supports the input hook, it redirects local
-`request_user_input` calls to the skill. Secrets, sign-in and native
+`request_user_input` calls and their desktop variants to the skill. Secrets, sign-in and native
 permission prompts stay local. After a missed hook use
 `$contextshare-approval` and [check the writer](../../docs/approval-adapter.md).
 
@@ -46,8 +46,13 @@ reuses the external key rather than creating a second task.
 The enrolled watcher reports each working session every five seconds. On Linux
 it checks an open thread writer descriptor. On Windows it follows a validated
 prompt and recent structured turn events or an active PCP approval wait.
+An upgrade starts or reuses the watcher for an enabled device upload
+connection and verifies its local process lock. Confirm remote delivery
+on the session board. Hook review remains a separate step.
 If the desktop misses a prompt hook, the watcher can recover a recent turn
 start on a registered rollout with a matching, current writer and enrollment.
+Fresh, thread-specific work records allow recovery beyond the most recent
+MiB, even while Windows holds the file timestamp at its launch value.
 This does not start a session, renew its writer, or scan unrelated history.
 
 Stop, abort and SessionEnd clear activity. PCP expires a silent reporter

@@ -17,3 +17,10 @@ hooks have been skipped. The skills are now `contextshare-approval` and
 When the connected server recommends an update, the next main prompt
 asks the agent to notify you and seek permission before installation.
 The plugin does not install updates automatically.
+
+The installer checks that the local watcher is running for enrolled
+devices with upload sync enabled. Windows can recover live status from
+recent activity in a registered long turn even when the editor keeps an
+old file timestamp. Unregistered chats still need a working hook or
+explicit registration. For a stale writer, the approval skill can now
+revalidate the same run without uploading a transcript.

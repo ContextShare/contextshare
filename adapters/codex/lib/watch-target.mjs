@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { atomic, json, locked } from './instance.mjs';
+import { atomic, json, load, locked } from './instance.mjs';
 
 async function listMarketplaces(codexHome) {
   const {stdout} = await promisify(execFile)('codex', ['plugin','marketplace','list','--json'],
@@ -54,6 +55,60 @@ async function watchOwner(file) {
 function stillRunning(pid) {
   try { process.kill(pid, 0); return true; }
   catch (error) { return error.code !== 'ESRCH'; }
+}
+
+// An upgrade can finish while Codex is still open or waiting for hook review.
+// Start the ordinary enrolled watcher without running or granting trust to hooks.
+export async function ensureInstalledWatcher(cfg, version, {
+  launch = spawn, alive = stillRunning, sleep = delay, now = () => performance.now(), timeout = 10_000,
+} = {}) {
+  const target = join(cfg.stateDir, 'watch-version.json');
+  const lock = join(cfg.stateDir, 'watch.lock');
+  const deadline = now() + timeout;
+  async function start() {
+    // The preceding handoff may have waited through a device reconfiguration.
+    const current = await load(cfg.configFile);
+    if (current.stateDir !== cfg.stateDir || current.baseUrl !== cfg.baseUrl ||
+        current.codexHome !== cfg.codexHome) return 'superseded';
+    const settings = await json(join(cfg.stateDir, 'settings.json'), null);
+    if (!settings?.instance_id || !settings.device_id || settings.config?.sync_enabled !== true ||
+        settings.purpose !== 'upload' || settings.session_id ||
+        !['plugin','helper'].includes(settings.client_type)) return 'inactive';
+    let child, exited = false, previous;
+    while (now() < deadline) {
+      if (await json(target, null) !== version) return 'superseded';
+      const owner = await watchOwner(lock);
+      if (owner && alive(owner)) {
+        // A concurrent hook may win the actual watcher lock. Accept either
+        // winner only after the same live owner survives another check.
+        if (owner === previous) return 'running';
+        previous = owner;
+      } else {
+        previous = undefined;
+        if (exited) return 'failed';
+        // A null owner is an incomplete or malformed lock. Only the watcher
+        // itself may claim an absent lock or recover one with a stale PID.
+        if (!child && owner !== null) {
+          const cli = fileURLToPath(new URL('../bin/pcp-instance.mjs', import.meta.url));
+          child = launch(process.execPath, [cli, 'watch', '--config', resolve(cfg.configFile)],
+            { detached: true, stdio: 'ignore', windowsHide: true });
+          child.once('error', () => { exited = true; });
+          child.once('exit', () => { exited = true; });
+          child.unref();
+        }
+      }
+      await sleep(200);
+    }
+    return 'pending';
+  }
+  // Keep installers from launching duplicates in the gap between spawn and
+  // lock creation. Do not hold the version-selection lock during startup.
+  while (now() < deadline) {
+    const result = await locked(join(cfg.stateDir, 'watch-start.lock'), start);
+    if (result) return result;
+    await sleep(200);
+  }
+  return 'pending';
 }
 
 // The detached watcher can outlive the editor. Its previous version checks

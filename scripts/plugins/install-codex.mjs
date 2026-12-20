@@ -54,16 +54,26 @@ try {
   const {load}=await import('./adapters/codex/lib/instance.mjs');
   const cfg=await load().catch(e=>{if(e.code==='ENOENT')return null;throw e;});
   if(cfg) {
-    const {selectWatchTarget}=await import('./adapters/codex/lib/watch-target.mjs');
+    const {selectWatchTarget,ensureInstalledWatcher}=await import('./adapters/codex/lib/watch-target.mjs');
     const status=await selectWatchTarget(cfg,manifest.version,{
       marketplaceChanged:!!changing,
-      onWait:()=>console.info('Waiting for the previous PCP watcher to exit. Restart Codex after the installation completes.'),
+      onWait:()=>console.info('Waiting for the previous ContextShare watcher to exit. Restart Codex after the installation completes.'),
     });
     if(status!=='ready') {
       console.error(status==='pending'
-        ? 'The previous PCP watcher has not confirmed shutdown. Wait for it to exit before restarting Codex. No process was stopped.'
+        ? 'The previous ContextShare watcher has not confirmed shutdown. Wait for it to exit before restarting Codex. No process was stopped.'
         : 'Another installation changed the requested watcher version. Check the installed version before restarting Codex.');
       process.exitCode=1;
+    } else {
+      const watcher=await ensureInstalledWatcher(cfg,manifest.version);
+      if(watcher==='running') console.info('Verified the ContextShare watcher is running.');
+      else if(watcher==='inactive') console.info('Skipped watcher startup because no enabled device upload enrollment was found.');
+      else {
+        const reason=watcher==='superseded' ? 'the installation or enrollment changed' :
+          watcher==='failed' ? 'the process exited before startup was confirmed' : 'no stable watcher lock was confirmed within 10 seconds';
+        console.error('Live sync unconfirmed in the ContextShare installer because '+reason+'. Check the device enrollment and restart Codex.');
+        process.exitCode=1;
+      }
     }
   }
   const base = process.env.PCP_URL || process.env.PCP_BASE_URL || (await readFile(join(homedir(),'.config/pcp/codex.json'),'utf8').then(text=>JSON.parse(text).baseUrl).catch(()=>''));

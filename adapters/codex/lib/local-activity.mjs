@@ -47,17 +47,38 @@ async function latestTurnMarker(file) {
   }
 }
 
-// Read just the rollout tail for structured markers; never publish its contents.
-export async function* rolloutTail(file) {
+// Most checks need one block. After a watcher restart a fresh, identified
+// turn can justify walking back to its start. Keep memory bounded even when
+// a single tool result spans several blocks, and never parse a partial row.
+export async function* rolloutTail(file, earlier = () => false) {
   const input = await open(file, 'r');
   try {
-    const size = (await input.stat()).size;
-    const buffer = Buffer.alloc(Math.min(size, 1024 * 1024));
-    const { bytesRead } = await input.read(buffer, 0, buffer.length, size - buffer.length);
-    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n').reverse()) {
-      let event;
-      try { event = JSON.parse(line); } catch { continue; }
-      yield event;
+    const limit = 1024 * 1024, empty = Buffer.alloc(0);
+    let end = (await input.stat()).size, suffix = empty;
+    while (end) {
+      const buffer = Buffer.alloc(Math.min(end, limit));
+      end -= buffer.length;
+      const { bytesRead } = await input.read(buffer, 0, buffer.length, end);
+      if (bytesRead !== buffer.length) return;
+      let right = bytesRead;
+      while (right > 0) {
+        const left = buffer.lastIndexOf(10, right - 1) + 1;
+        const part = buffer.subarray(left, right);
+        // A null suffix skips the rest of one oversized record.
+        const row = !suffix || part.length + suffix.length > limit ? null :
+          suffix.length ? Buffer.concat([part, suffix]) : part;
+        if (!left && end) {
+          suffix = row;
+          break;
+        }
+        suffix = empty;
+        right = left - 1;
+        if (!row?.length) continue;
+        let event;
+        try { event = JSON.parse(row.toString('utf8')); } catch { continue; }
+        if (event) yield event;
+      }
+      if (!earlier()) break;
     }
   } finally {
     await input.close();

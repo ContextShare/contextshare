@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, json } from './instance.mjs';
 import { rolloutTail, turnId } from './local-activity.mjs';
@@ -17,6 +16,21 @@ const started = new Set(['task_started', 'turn_started']);
 const events = new Set(['token_count', 'exec_command_begin', 'exec_command_end', 'patch_apply_begin',
   'patch_apply_end', 'web_search_begin', 'web_search_end', 'mcp_tool_call_begin', 'mcp_tool_call_end']);
 const items = new Set(['function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output', 'web_search_call']);
+const completed = new Set(['CommandExecution', 'FileChange', 'WebSearch', 'McpToolCall', 'Reasoning',
+  'ContextCompaction', 'SubAgentActivity', 'ImageGeneration', 'DynamicToolCall']);
+
+// Desktop records token_count and tool calls without a turn ID. Its structured
+// completion and usage records identify both the thread and turn, including
+// when a subagent's rollout also contains events inherited from its parent.
+function workEvent(record, id) {
+  const p = record?.payload;
+  if (!p || (p.thread_id != null && p.thread_id !== id)) return false;
+  if (record.type === 'response_item') return items.has(p.type);
+  if (record.type === 'event_msg' && events.has(p.type)) return true;
+  if (p.thread_id !== id || !turnId(p.turn_id)) return false;
+  if (record.type === 'token_usage_record') return Number.isSafeInteger(p.usage?.total_tokens) && p.usage.total_tokens > 0;
+  return record.type === 'event_msg' && p.type === 'item_completed' && completed.has(p.item?.type);
+}
 // A still-running pre-0.4.14 watcher treats an ownerless prompt as a closed
 // Linux descriptor. Keep both the prompt and its ack outside its scan.
 export const windowsPresenceDir = cfg => join(cfg.stateDir, 'windows-presence');
@@ -42,16 +56,20 @@ export async function recoverActivity(cfg, id, settings, previous, now, freshnes
   if (hook?.session_id !== id || hook.transcript_path !== state.transcript_path ||
       await source(cfg, hook) !== state.transcript_path) return;
   const path = state.transcript_path;
-  if ((await stat(path)).mtimeMs <= now - freshness) return;
+  // Windows can keep the launch-time mtime until the editor closes its
+  // write handle. Only the timestamps of native rollout events prove work.
   const activeTurns = new Set();
-  for await (const record of rolloutTail(path)) {
-    if (record?.type !== 'event_msg') continue;
+  for await (const record of rolloutTail(path, () => activeTurns.size > 0)) {
     const { type, turn_id: turn } = record.payload ?? {};
+    const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
+    if (turnId(turn) && turn !== previous?.windows?.turn && recent(at, now, freshness) && workEvent(record, id)) {
+      activeTurns.add(turn);
+    }
+    if (record.type !== 'event_msg') continue;
     if (stopped.has(type)) return;
-    const at = Date.parse(record.timestamp);
-    if (turnId(turn) && events.has(type) && recent(at, now, freshness)) activeTurns.add(turn);
     if (!started.has(type)) continue;
-    if (!turnId(turn) || !Number.isSafeInteger(at) || at > now || now - at >= maxQuiet ||
+    if ((record.payload.thread_id != null && record.payload.thread_id !== id) ||
+        !turnId(turn) || !Number.isSafeInteger(at) || at > now || now - at >= maxQuiet ||
         (!recent(at, now, freshness) && !activeTurns.has(turn)) ||
         (previous && (at <= previous.changedAt || previous.windows?.turn === turn))) return;
     const windows = { path, at, turn, baseUrl: cfg.baseUrl, instanceId: settings.instance_id,
@@ -81,10 +99,10 @@ export async function windowsPrompt(cfg, hook, path, at) {
 
 // Only application-level markers can extend a prompt. Neither mtime nor
 // recent message content, editor uptime, or a stale lock file is evidence.
-async function turnStatus(prompt, now, waiting, freshness) {
+async function turnStatus(prompt, id, now, waiting, freshness) {
   let active = recent(prompt.at, now, freshness) || waiting;
   for await (const record of rolloutTail(prompt.path)) {
-    const at = Date.parse(record?.timestamp);
+    const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
     if (!Number.isFinite(at) || at > now) continue;
     if (at < prompt.at) break;
     const { type, turn_id: turn } = record.payload ?? {};
@@ -96,9 +114,7 @@ async function turnStatus(prompt, now, waiting, freshness) {
       break;
     }
     if (prompt.turn && turn != null && prompt.turn !== turn) continue;
-    if ((marker && events.has(type)) || (record.type === 'response_item' && items.has(type))) {
-      active ||= recent(at, now, freshness);
-    }
+    if (workEvent(record, id)) active ||= recent(at, now, freshness);
   }
   if (active) return 'working';
 }
@@ -134,7 +150,7 @@ export async function windowsActivity(cfg, id, settings, activity, hook, prior, 
   const binding = { writer: state.runId, session: state.remoteId };
   if (waiting || Date.parse(state.expiresAt) > now) {
     if (await source(cfg, hook) !== prompt.path) return;
-    const status = activity.activity === 'idle' ? 'idle' : await turnStatus(prompt, now, waiting, freshness);
+    const status = activity.activity === 'idle' ? 'idle' : await turnStatus(prompt, id, now, waiting, freshness);
     if (status) return { ...binding, status };
   }
   // A quiet subagent wait can outlive the writer lease. Never renew it from
