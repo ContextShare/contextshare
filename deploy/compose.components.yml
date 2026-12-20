@@ -60,7 +60,7 @@ services:
         bind: { create_host_path: false }
     restart: unless-stopped
   search-indexer:
-    image: personal-context-protocol:${PCP_VERSION:-0.4.54}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.55}
     command: ["node", "search/indexer.js"]
     networks: [default, search]
     mem_limit: 512m
