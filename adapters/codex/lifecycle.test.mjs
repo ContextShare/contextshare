@@ -29,6 +29,69 @@ async function fixture(){
   }
   return {cfg,hook,calls,request,transcript};
 }
+test('a slow multi-batch upload persists same-writer renewals while it owns the lifecycle lock',async()=>{
+  const {cfg,hook,request,transcript}=await fixture();
+  await transcript();
+  hook.task_title='Batch heartbeat';
+  for(let i=1;i<42;i++)await appendFile(hook.transcript_path,JSON.stringify({
+    type:'response_item',payload:{type:'message',role:'assistant',content:'Step '+i},
+  })+'\n');
+  const expires=[], observed=[];
+  const transfer=async(url,opts)=>{
+    const body=JSON.parse(opts.body);
+    if(body.action==='heartbeat'){
+      const expires_at=new Date(Date.now()+65000+20000*(expires.length+1)).toISOString();
+      expires.push(expires_at);
+      return Response.json({session_id:'ses_home',external_key:'test:codex:'+id,lease:{run_id:body.run_id,expires_at}});
+    }
+    if(body.messages?.length){
+      const writer=await json(lifecycleFile(cfg,id));
+      assert.equal(writer.runId,body.run_id);
+      observed.push(writer.expiresAt);
+    }
+    return request(url,opts);
+  };
+  const state=await runLifecycle(cfg,hook,transfer);
+  assert.equal(expires.length,3);
+  assert.deepEqual(observed,expires);
+  assert.equal(state.expiresAt,expires.at(-1));
+  assert.equal((await json(lifecycleFile(cfg,id))).expiresAt,expires.at(-1));
+});
+
+test('a transfer heartbeat cannot replace a writer or extend an unrelated lease',async()=>{
+  for(const reason of ['session','run','key','stale','replaced','ending']){
+    const {cfg,hook,request,transcript}=await fixture();
+    await transcript();
+    hook.task_title='Bound heartbeat';
+    let original, replacement;
+    const transfer=async(url,opts)=>{
+      const body=JSON.parse(opts.body);
+      if(body.action==='heartbeat'){
+        original=await json(lifecycleFile(cfg,id));
+        if(reason==='replaced'){
+          replacement={...original,runId:'01a26797-4086-7f02-919f-aa29fb245141'};
+          await atomic(lifecycleFile(cfg,id),JSON.stringify(replacement));
+        }
+        if(reason==='ending')await atomic(join(cfg.stateDir,'pending-ends',
+          id+'-'+original.runId+'-'+original.writerRevision+'.json'),JSON.stringify(original));
+        return Response.json({session_id:reason==='session'?'ses_other':'ses_home',
+          external_key:reason==='key'?'elsewhere':'test:codex:'+id,
+          lease:{run_id:reason==='run'?'other':body.run_id,
+            expires_at:new Date(Date.now()+(reason==='stale'?1000:90000)).toISOString()}});
+      }
+      if(body.messages?.length)assert.notEqual(reason,'replaced');
+      return request(url,opts);
+    };
+    if(reason==='replaced'){
+      await assert.rejects(runLifecycle(cfg,hook,transfer),/LIFECYCLE_BINDING_CHANGED/);
+      assert.deepEqual(await json(lifecycleFile(cfg,id)),replacement);
+    }else{
+      const state=await runLifecycle(cfg,hook,transfer);
+      assert.equal(state.expiresAt,original.expiresAt,reason);
+    }
+  }
+});
+
 test('a failed prompt sync drops the grant under the lifecycle lock until a verified refresh', async () => {
   const {cfg,hook,request,transcript}=await fixture();
   await transcript();

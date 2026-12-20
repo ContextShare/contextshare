@@ -41,6 +41,19 @@ test('native shell argv, Windows files and completed items expose no command out
   check({type:'patch_apply_begin', changes:{}}, {name:'apply_patch'});
 });
 
+test('native PowerShell fills missing labels without changing earlier labels or exposing arguments', () => {
+  const native = (cmd, label) => check({type:'CommandExecution', command:['pwsh.exe', '-Command', cmd]},
+    {name:'exec_command', commands:[label]});
+  native("[IO.File]::WriteAllText($file, @'\nls; git push\n'@)", 'file_write');
+  native("[System.IO.File]::AppendAllLines('private', $lines)", 'file_write');
+  native('& "$env:HOME/private.ps1" -password private', 'pwsh');
+  native("'[IO.File]::WriteAllText(secret, secret)'", 'pwsh');
+  native("custom-tool '[IO.File]::WriteAllText(secret, secret)'", 'pwsh');
+  native("custom-tool @'\n[IO.File]::WriteAllText(secret, secret)\n'@", 'pwsh');
+  native("[IO.File]::WriteAllText($file, $data); git status", 'git status');
+  check({type:'CommandExecution', command:['private', 'pwsh', '-Command', 'ls']}, {name:'exec_command'});
+});
+
 test('quoted payloads, comments, here documents and stdin are not input commands', () => {
   shell("echo 'do not run; git push | npm dev' # ; git clone", ['echo']);
   shell('python -c "print(42); npm test" && echo "secret" 2>&1', ['python', 'echo']);
