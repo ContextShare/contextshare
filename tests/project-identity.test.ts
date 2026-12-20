@@ -1,9 +1,70 @@
 import { describe, it, expect } from 'vitest';
 import {
   CANONICAL_KEY_PATTERN, canonicalKeyFor, deviceKindFromId, isEphemeralDirectory, mergeRemotes, nameCanonicalKey,
-  normalizeDirectory, normalizeRemote, remoteCanonicalKey,
+  normalizeDirectory, normalizeRemote, remoteCanonicalKey, activeProjectRemotes, matchProjectDefinition,
+  workspacePath,
 } from '../src/lib/project-identity';
 import { openclawSuggestion, startDevSnippet } from '../src/lib/dev-snippets';
+import { projectDefinitionSchema } from '../src/lib/project-validations';
+
+describe('editable multi-instance projects', () => {
+  const deviceId='win-office';
+  const ws = {deviceId,directory:'D:/work/root',deviceKind:'windows'};
+  const shared='github.com/org/mono';
+  const a = {id:'a',remotes:[shared,'git.local/org/app'],workspaces:[ws]};
+  const b = {id:'b',remotes:[shared],workspaces:[{...ws,directory:'D:/work/root/app'}]};
+  const child = {deviceId,directory:'d:\\WORK\\root\\app\\src'};
+
+  it('uses the most specific compatible root and requires a full path segment', () => {
+    expect(matchProjectDefinition([a,b],child)).toMatchObject({id:'b', matchedBy:'workspace'});
+    expect(matchProjectDefinition([a,b],{...child,remotes:[shared]})).toMatchObject({id:'b',matchedBy:'both'});
+    expect(matchProjectDefinition([a,b],{...child,remotes:['git.local/org/app']})).toMatchObject({id:'a'});
+    expect(matchProjectDefinition([a,b],{deviceId,directory:'D:/work/root/application'})).toMatchObject({id:'a'});
+    expect(matchProjectDefinition([a,b],{...child,deviceId:'win-other'}).id).toBeNull();
+  });
+
+  it('keeps shared remotes, identical roots and conflicting evidence unresolved', () => {
+    expect(matchProjectDefinition([b,a],{remotes:[shared]})).toEqual({id:null,candidates:['a','b'],matchedBy:null});
+    expect(matchProjectDefinition([a,{...b,workspaces:[ws]}],child).id).toBeNull();
+    expect(matchProjectDefinition([a,{...b,workspaces:[],remotes:['git.local/org/new']}],
+      {...child,remotes:['git.local/org/new']})).toMatchObject({id:null,candidates:['a','b']});
+  });
+
+  it('honors edited lists, including intentionally empty lists, when the source is known', () => {
+    const reviewed = {...a,curatedRemotes:true,curatedWorkspaces:true};
+    expect(matchProjectDefinition([reviewed],{...child,remotes:['git.local/org/removed']}).id).toBeNull();
+    expect(matchProjectDefinition([reviewed],{...child,deviceId:'wrong',remotes:[shared]}).id).toBeNull();
+    expect(matchProjectDefinition([{...reviewed,workspaces:[]}],{...child,remotes:[shared]}).id).toBeNull();
+    expect(matchProjectDefinition([reviewed],{remotes:[shared]}).id).toBe('a');
+    const row = {canonicalKey:'git:github.com/org/old', gitRemotesJson:[], syncClockJson:{git_remotes:{device:'web'}}};
+    expect(activeProjectRemotes(row,['git:github.com/org/mirror'])).toEqual([]);
+    const aliases = Array.from({length:25},(_,n)=>'git:github.com/org/alias-'+n);
+    expect(activeProjectRemotes({...row,syncClockJson:{}},aliases)).toHaveLength(26);
+  });
+
+  it('rejects invalid paths, accidental duplicate checkouts and read-only fields', () => {
+    const workspace = {device_id:deviceId,device_label:null,device_kind:'windows',directory:'d:\\work\\root\\',default_branch:null};
+    const body = {revision:'a'.repeat(64),display_name:' Work ',description:'',git_remotes:[shared,'https://github.com/org/mono.git'],
+      workspaces:[workspace]};
+    expect(projectDefinitionSchema.parse(body)).toMatchObject({display_name:'Work',description:null,git_remotes:[shared],
+      workspaces:[{directory:'D:/work/root'}]});
+    expect(projectDefinitionSchema.safeParse({...body,owner_user_id:'other'}).success).toBe(false);
+    for (const change of [{directory:'D:/WORK/root'},{device_kind:'linux'},{id:'insert'},{directory:'/home/project'},
+      {directory:'D:/work/../secrets'},{directory:'D:/tmp/.codex/worktrees/abc/project'}]) {
+      expect(projectDefinitionSchema.safeParse({...body,workspaces:[workspace,{...workspace,...change}]}).success).toBe(false);
+    }
+    expect(workspacePath('/repo/../child')).toBe('');
+    expect(workspacePath('/srv//repo/')).toBe('/srv/repo');
+    expect(workspacePath('//Host/Share/Project','windows')).toBe('//host/share/project');
+  });
+
+  it('keeps shell syntax out of generated commands for imported and newly edited projects', () => {
+    expect(normalizeRemote('github.com/org/bad;echo')).toBe('');
+    expect(startDevSnippet({device_kind:'windows',directory:'D:/work/$(value)',default_branch:'main;other'},shared)[0])
+      .toBe("if (-not (Test-Path 'D:\\work\\$(value)')) { git clone https://github.com/org/mono.git 'D:\\work\\$(value)' }");
+    expect(startDevSnippet({device_kind:'linux',directory:'/srv/app'},'github.com/org/bad;echo')[0]).toBe('cd /srv/app');
+  });
+});
 
 describe('project identity (mirrors the OpenCode session-manager plugin)', () => {
   it('normalizes git remotes to host/owner/repo like remoteKey', () => {

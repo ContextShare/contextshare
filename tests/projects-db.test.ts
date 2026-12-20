@@ -361,6 +361,10 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
     await call('sessionContext', 'PATCH', { browser: adminBrowser, body: { project_id: projectId } }, { id: 'ses_alice' });
     const detail = await call('project', 'GET', { browser: aliceBrowser }, { id: projectId });
     expect(detail.status).toBe(200);
+    expect(detail.body).toMatchObject({project:{editable:false},workspaces:[]});
+    expect(detail.body.revision).toBeUndefined();
+    expect(detail.body.instances).toBeUndefined();
+    expect((await call('project','PUT',{browser:aliceBrowser,body:{}},{id:projectId})).status).toBe(403);
     expect(detail.body.sessions.map((s: { id: string }) => s.id)).toEqual(['ses_alice']);
     expect(detail.body.conflicts).toEqual([]);
     const adminDetail = await call('project', 'GET', { browser: adminBrowser }, { id: projectId });
@@ -664,6 +668,77 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       await raw`update messages set content='redacted' where id='msg_sug'`;
       expect((await suggest('sessions')).body.suggestions).toEqual([]);
     } finally { upstream.mockRestore(); }
+  });
+
+  it('replaces a reviewed owner definition atomically and preserves checkout IDs and existing sessions', async () => {
+    const browser = aliceBrowser;
+    const local = {device_id:'win-app',device_kind:'windows',directory:'D:/work/editor',device_label:'Laptop',default_branch:'main'};
+    const old = 'github.com/org/editor-old';
+    const created = await call('projects','POST',{browser,body:{git_remotes:[old],workspace:local}});
+    expect(created.status).toBe(201);
+    const id = created.body.project.id;
+    await raw`INSERT INTO sessions (id,title,owner_user_id,project_id) VALUES ('ses_edit','editing','usr_alice',${id})`;
+    const read = async () => (await call('project','GET',{browser},{id})).body;
+    const first = await read();
+    expect(first.project.editable).toBe(true);
+    const remote = {device_id:'linux-editor',device_kind:'linux-remote',directory:'/srv/project',device_label:null,default_branch:null};
+    const body = {revision:first.revision,display_name:'Editor',description:'Desktop and server',git_remotes:['github.com/org/editor','git.local/org/editor'],
+      workspaces:[{...local,device_label:'Desktop'},remote,{...remote,directory:'/srv/second-copy'}]};
+    const put = (data:unknown, signedIn=browser)=>call('project','PUT',{browser:signedIn,body:data},{id});
+    expect((await put(body,{...browser,csrf:'bad'})).status).toBe(403);
+    expect((await put({...body,owner_user_id:'usr_admin'})).status).toBe(400);
+    expect((await put({...body,workspaces:[local,local]})).status).toBe(400);
+    expect((await read()).revision).toEqual(first.revision);
+    expect((await put(body)).status).toBe(200);
+    const saved=await read();
+    expect(saved).toMatchObject({curated_remotes:true,curated_workspaces:true,project:{display_name:'Editor',canonical_key:'git:'+old,
+      git_remotes:body.git_remotes,description:body.description},sessions:[{id:'ses_edit'}]});
+    expect(saved.workspaces).toHaveLength(3);
+    expect(saved.workspaces).toContainEqual(expect.objectContaining({id:first.workspaces[0].id,device_label:'Desktop'}));
+    expect((await put({...body,display_name:'stale'},adminBrowser)).status).toBe(409);
+    const resolve = async (query:string)=>(await call('mResolve','GET',{bearer:tokens.reader,query:'?'+query})).body;
+    expect(await resolve('remote='+old)).toEqual({found:false});
+    expect(await resolve('remote=git.local/org/editor&device_id=win-app&directory=D:/wrong')).toEqual({found:false});
+    expect(await resolve('remote=git.local/org/editor&device_id=win-app&directory=D:/work/editor/sub')).toMatchObject({found:true,project:{id}});
+    const manager = (data:unknown)=>call('mProjects','POST',{bearer:tokens.manager,body:data});
+    expect((await manager({canonical_key:'git:'+old,git_remotes:[old]})).status).toBe(409);
+    expect((await manager({git_remotes:[old]})).status).toBe(409);
+    expect((await manager({canonical_key:'git:'+old,aliases:['name:should-rollback'],workspace:{...local,directory:'D:/other'}})).status).toBe(409);
+    const refreshed = await call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id});
+    expect(refreshed.body.workspace).toMatchObject({id:first.workspaces[0].id,device_label:'Desktop'});
+    expect((await read()).revision).toBe(saved.revision);
+    const clear = {...body,revision:saved.revision,git_remotes:[],workspaces:[]};
+    const race = await Promise.all([put(clear,adminBrowser),put(clear,browser)]);
+    expect(race.map(r=>r.status).sort()).toEqual([200,409]);
+    expect(await read()).toMatchObject({project:{git_remotes:[]},workspaces:[],sessions:[{id:'ses_edit'}]});
+    expect((await call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id})).status).toBe(409);
+    expect(await resolve('remote=git.local/org/editor')).toEqual({found:false});
+  });
+
+  it('resolves shared remotes using compatible nested working directories and leaves ties unassigned', async () => {
+    const browser=aliceBrowser;
+    const remote='github.com/org/shared-editor';
+    const workspace = {device_id:'linux-dev',device_kind:'linux',directory:'/srv/work',device_label:null,default_branch:null};
+    const one = await call('projects','POST',{browser,body:{git_remotes:[remote],workspace:{
+      device_id:workspace.device_id,device_kind:workspace.device_kind,directory:workspace.directory,
+    }}});
+    const two = await call('projects','POST',{browser,body:{display_name:'Nested editor'}});
+    expect(one.status).toBe(201);
+    expect(two.status).toBe(201);
+    const id = two.body.project.id;
+    const save = async (directory:string) => {
+      const detail = (await call('project','GET',{browser},{id})).body;
+      const body = {revision:detail.revision,display_name:detail.project.display_name,description:null,git_remotes:[remote],workspaces:[{...workspace,directory}]};
+      expect((await call('project','PUT',{browser,body},{id})).status).toBe(200);
+    };
+    await save('/srv/work/nested');
+    const resolve=async (query:string)=>(await call('mResolve','GET',{bearer:tokens.reader,query:'?remote='+remote+query})).body;
+    expect(await resolve('')).toEqual({found:false});
+    expect((await call('mProjects','POST',{bearer:tokens.manager,body:{canonical_key:'git:'+remote,git_remotes:[remote]}})).status).toBe(409);
+    expect(await resolve('&device_id=linux-dev&directory=/srv/work/nested/app')).toMatchObject({project:{id}});
+    expect(await resolve('&device_id=linux-dev&directory=/srv/work/app')).toMatchObject({project:{id:one.body.project.id}});
+    await save('/srv/work');
+    expect(await resolve('&device_id=linux-dev&directory=/srv/work/app')).toEqual({found:false});
   });
 
 });
