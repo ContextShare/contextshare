@@ -239,7 +239,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
       {!task && !error && <p className="flex items-center gap-2 text-sm text-slate-500"><Loader2 size={16} className="animate-spin" /> Loading task...</p>}
       {task && detail && (
         <>
-          <header data-presence={lights.tasks[task.id]} className="space-y-4">
+          <header data-presence={hideNavigation ? undefined : lights.tasks[task.id]} className="space-y-4">
             <div className="flex flex-wrap items-start gap-3">
               <div className="min-w-0 flex-1">
                 {editingTitle ? (

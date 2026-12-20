@@ -1,4 +1,6 @@
 'use client';
+import { Markdown } from '@cdk/markdown';
+
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
@@ -347,7 +349,9 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                         </div>
                       </div>
                     ) : (
-                      <><p className={`break-words text-sm leading-6 ${isUser ? 'text-white' : 'text-slate-900 dark:text-slate-100'} ${selectMode ? 'line-clamp-5' : 'whitespace-pre-wrap'}`}>{message.content}</p>
+                      <>{message.role==='assistant' && !selectMode
+                        ? <Markdown text={message.content} className="text-sm leading-6 text-slate-900 dark:text-slate-100" />
+                        : <p className={`break-words text-sm leading-6 ${isUser ? 'text-white' : 'text-slate-900 dark:text-slate-100'} ${selectMode ? 'line-clamp-5' : 'whitespace-pre-wrap'}`}>{message.content}</p>}
                       {artifactsEnabled && media[message.id] && <MessageMedia items={media[message.id]} />}</>
                     )}
 

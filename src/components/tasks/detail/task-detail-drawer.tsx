@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { ExternalLink, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useLights } from '@/components/presence';
 import { TaskDetailView } from './task-detail-view';
 
 const DEFAULT_WIDTH = 480;
@@ -12,6 +13,7 @@ const WIDTH_STORAGE_KEY = 'pcp_projects_detail_w';
 
 /** Resizable task detail pane used beside the projects board. */
 export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClose: () => void; onDeleted?: () => void }) {
+  const presence = useLights().tasks[id];
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const widthRef = useRef(DEFAULT_WIDTH);
 
@@ -81,6 +83,7 @@ export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClo
   return (
     <aside
       aria-label="Task detail panel"
+      data-presence={presence}
       className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[min(100vw,720px)] flex-col border-l border-slate-200 bg-slate-50 shadow-2xl lg:sticky lg:top-0 lg:z-10 lg:h-[calc(100vh-57px)] lg:w-[var(--pcp-detail-w)] lg:max-w-none lg:shrink-0 lg:shadow-none dark:border-slate-800 dark:bg-slate-950"
       role="complementary"
       style={{ ['--pcp-detail-w' as string]: `${width}px` } as React.CSSProperties}
@@ -103,7 +106,7 @@ export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClo
       >
         <span className="h-16 w-1 rounded-full bg-slate-300 transition-colors group-hover:bg-sky-500 group-focus:bg-sky-500 dark:bg-slate-700 dark:group-hover:bg-sky-400 dark:group-focus:bg-sky-400" />
       </div>
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
+      <header className={`flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 ${presence ? 'bg-transparent' : 'bg-white dark:bg-slate-900'}`}>
         <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">Task details</span>
         <div className="flex items-center gap-2">
           <Link
