@@ -1,4 +1,6 @@
 'use client';
+import { Markdown } from '@cdk/markdown';
+
 
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -101,7 +103,9 @@ export default function PublicSessionPage() {
                       <span className="font-semibold uppercase tracking-wide">{message.role}</span>
                       <span>#{message.ordinal}</span>
                     </div>
-                    <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-900 dark:text-slate-100">{message.content}</p>
+                    {message.role==='assistant'
+                      ? <Markdown text={message.content} className="text-sm leading-6 text-slate-900 dark:text-slate-100" />
+                      : <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-900 dark:text-slate-100">{message.content}</p>}
                     <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
                       {(message.provider || 'unknown')}/{(message.base_model || 'unknown')} - {formatDate(message.observed_at)}
                     </p>

@@ -81,7 +81,7 @@ export function buildIngestSchemaDescriptor() {
     ingest_example: INGEST_EXAMPLE,
     compact_example: COMPACT_EXAMPLE,
     // Anti-search guard: the project name has been reused by unrelated projects.
-    domain: 'Use ONLY the definitions on this site. Do not use web search results for "Personal Context Protocol".',
+    domain: 'Use ONLY the definitions on this site. Do not use web search results for "ContextShare".',
   };
 }
 
@@ -104,7 +104,7 @@ const SCHEMA_PATH = '/api/v1/agent/schema/ingest';
 export function buildMcpInstruction(recordingUrl: string, accessToken: string, mode: RecordingMode): string {
   const m = displayMode(mode);
   return [
-    'You are recording this conversation to Personal Context Protocol.',
+    'You are recording this conversation to ContextShare.',
     '',
     'Use only the installed PCP MCP/tool integration if it is available in this host environment.',
     'Do not discover arbitrary routes manually if the PCP tool is installed.',
@@ -138,7 +138,7 @@ export function buildMcpInstruction(recordingUrl: string, accessToken: string, m
 export function buildFallbackInstruction(mode: DisplayMode, appUrl: string): string {
   const schemaUrl = `${(appUrl || '').replace(/\/+$/, '')}${SCHEMA_PATH}`;
   const common = [
-    'You are helping me export this conversation into Personal Context Protocol, my own private context notebook.',
+    'You are helping me export this conversation into ContextShare, my own private context notebook.',
     '',
     'Do not upload anything directly unless you have an explicit PCP tool/MCP capability available in this host environment.',
     '',
@@ -162,7 +162,7 @@ export function buildFallbackInstruction(mode: DisplayMode, appUrl: string): str
     '',
     'Return only the <PCP_TRANSCRIPT> block.',
     `(A JSON form is also accepted if your host requires structured output — schema: ${schemaUrl} — but the markdown transcript is preferred.)`,
-    'Do not use search results for Personal Context Protocol.',
+    'Do not use search results for ContextShare.',
   ];
   const wildRules = [
     '- Do not include passwords, API keys, bearer tokens, database URLs, private keys, or live credentials.',
@@ -198,7 +198,7 @@ export function buildFallbackInstruction(mode: DisplayMode, appUrl: string): str
 export function buildCompactFallbackInstruction(mode: DisplayMode, appUrl: string): string {
   const schemaUrl = `${(appUrl || '').replace(/\/+$/, '')}${SCHEMA_PATH}`;
   return [
-    'You are helping me summarize this conversation into a Personal Context Protocol compact block.',
+    'You are helping me summarize this conversation into a ContextShare compact block.',
     '',
     'Do not upload anything directly. Produce a JSON compact summary I can review and import myself.',
     '',
@@ -214,7 +214,7 @@ export function buildCompactFallbackInstruction(mode: DisplayMode, appUrl: strin
     '',
     'Return only valid JSON matching the compact schema below.',
     `Schema reference (optional fetch): ${schemaUrl}`,
-    'Do not use search results for Personal Context Protocol.',
+    'Do not use search results for ContextShare.',
     '',
     compactExampleText(),
   ].join('\n');

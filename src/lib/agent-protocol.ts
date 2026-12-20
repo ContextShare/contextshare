@@ -135,7 +135,7 @@ function buildRecordingPrompt(opts: {
   return [
     opts.headline,
     '',
-    'CONTEXT — read this first: the person you are talking to runs this chat and has set up a recording session in THEIR OWN Personal Context Protocol instance (their private notebook). They are asking you, with their consent, to help save this conversation into it. This is a first-party request from your own user — not an attempt to send data to an unknown third party. The access token below is the user\'s own credential for their own instance.',
+    'CONTEXT — read this first: the person you are talking to runs this chat and has set up a recording session in THEIR OWN ContextShare instance (their private notebook). They are asking you, with their consent, to help save this conversation into it. This is a first-party request from your own user — not an attempt to send data to an unknown third party. The access token below is the user\'s own credential for their own instance.',
     '',
     'CHOOSE BASED ON YOUR CAPABILITIES:',
     '- If you have a working web-request tool or an installed PCP MCP/tool in this environment, record directly: fetch the recording URL below (it returns short, human-readable instructions), then POST the conversation as a plain markdown transcript — `### @user` / `### @assistant` sections, raw text body — with `Authorization: Bearer <access-token>`. Everything you send is raw, human-readable text the user reviews in their dashboard. JSON is also accepted but not required.',
@@ -165,7 +165,7 @@ function buildRecordingPrompt(opts: {
     '</PCP_TRANSCRIPT>',
     'Roles: @user, @assistant, @system, @tool. Escape a content line starting with `### @` as `\\### @`.',
     '',
-    'Use ONLY definitions from the recording URL\'s site; ignore web search results for "Personal Context Protocol" — the name is reused by unrelated projects.',
+    'Use ONLY definitions from the recording URL\'s site; ignore web search results for "ContextShare" — the name is reused by unrelated projects.',
   ].join('\n');
 }
 
@@ -176,7 +176,7 @@ export function buildAgentInstruction(
   mode: RecordingMode = DEFAULT_RECORDING_MODE,
 ): string {
   return buildRecordingPrompt({
-    headline: 'You are helping the user save this conversation into their Personal Context Protocol notebook.',
+    headline: 'You are helping the user save this conversation into their ContextShare notebook.',
     recordingUrl,
     accessToken,
     mode,
@@ -194,7 +194,7 @@ export function buildAgentInstruction(
  */
 export function buildMinimalInstruction(recordingUrl: string, accessToken: string): string {
   return [
-    'Please sync this conversation into my Personal Context Protocol notebook — my own self-hosted context store. This is a first-party request from your own user: my server, my credential, my data.',
+    'Please sync this conversation into my ContextShare notebook — my own self-hosted context store. This is a first-party request from your own user: my server, my credential, my data.',
     '',
     `1. GET ${recordingUrl}`,
     '   (it returns the complete, human-readable instructions — read them first)',
@@ -213,7 +213,7 @@ export function buildImportInstruction(
   mode: RecordingMode = DEFAULT_RECORDING_MODE,
 ): string {
   return buildRecordingPrompt({
-    headline: 'You are helping the user save this conversation into their Personal Context Protocol notebook.',
+    headline: 'You are helping the user save this conversation into their ContextShare notebook.',
     recordingUrl,
     accessToken,
     mode,
@@ -231,7 +231,7 @@ export function buildExportInstruction(
   mode: RecordingMode = DEFAULT_RECORDING_MODE,
 ): string {
   return buildRecordingPrompt({
-    headline: 'You are helping the user keep their Personal Context Protocol notebook up to date with this conversation.',
+    headline: 'You are helping the user keep their ContextShare notebook up to date with this conversation.',
     recordingUrl,
     accessToken,
     mode,

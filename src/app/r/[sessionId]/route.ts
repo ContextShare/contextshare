@@ -35,7 +35,7 @@ export async function GET(
     }
     if (status !== 200) {
       const message = 'message' in body && typeof body.message === 'string' ? body.message : 'Recording session not found.';
-      return new NextResponse(`# Personal Context Protocol\n\n${message}\n`, {
+      return new NextResponse(`# ContextShare\n\n${message}\n`, {
         status,
         headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
       });

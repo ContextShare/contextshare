@@ -23,11 +23,11 @@ export async function GET(request: NextRequest, { params }: { params: { code: st
 
   if (resolved.status !== 'ok') {
     if (resolved.status === 'unknown') {
-      return markdown('# Personal Context Protocol\n\nThis temporary access link is not recognized.\n', 404);
+      return markdown('# ContextShare\n\nThis temporary access link is not recognized.\n', 404);
     }
     const reason = resolved.status.replace(/_/g, ' ');
     return markdown(
-      `# Personal Context Protocol\n\nThis temporary access link is **${reason}**. Ask whoever shared it to generate a fresh link from their dashboard.\n`,
+      `# ContextShare\n\nThis temporary access link is **${reason}**. Ask whoever shared it to generate a fresh link from their dashboard.\n`,
       410,
     );
   }
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest, { params }: { params: { code: st
     .where(eq(sessions.id, row.sessionId))
     .limit(1);
   if (!session) {
-    return markdown('# Personal Context Protocol\n\nThe session this link points to no longer exists.\n', 410);
+    return markdown('# ContextShare\n\nThe session this link points to no longer exists.\n', 410);
   }
 
   const [c] = await db.select({ n: count(messages.id) }).from(messages).where(eq(messages.sessionId, row.sessionId));

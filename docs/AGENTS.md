@@ -1,4 +1,4 @@
-# PCP Project-Specific Agent Rules
+# ContextShare project instructions
 
 These rules extend the canonical [Trance-0/AGENTS.md](https://github.com/Trance-0/AGENTS.md).
 
@@ -7,7 +7,7 @@ owner decision is pending, keep independent work moving.
 
 ## Project context
 
-**Personal Context Protocol** - Vercel + Neon Postgres web app for scoped AI session recording.
+ContextShare records scoped AI sessions and connects tasks, projects and optional services. It runs on PostgreSQL.
 
 ## Critical invariants
 
