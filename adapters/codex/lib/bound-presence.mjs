@@ -17,6 +17,9 @@ export async function trackActivity(cfg, hook, transcriptPath, recoveredOwner, {
   const path = join(dir, 'activity', `${id}.json`);
   const recorded = await json(path, null);
   const previous = platform === 'win32' ? await latestActivity(cfg, id, recorded) : recorded;
+  // Context compaction can emit SessionStart in the middle of one turn.
+  // Keep its original prompt and lease. A compact hook alone proves no work.
+  if (previous?.windows && hook.hook_event_name === 'SessionStart' && hook.source === 'compact') return;
   const prompt = hook.hook_event_name === 'UserPromptSubmit';
   const changedAt = recoveredOwner ? 0 : now();
   const windows = !recoveredOwner && platform === 'win32' && prompt

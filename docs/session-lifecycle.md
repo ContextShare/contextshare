@@ -122,10 +122,11 @@ verified upload. It cannot prove the remote copy was never edited later.
   the last error before reopening. `SESSION_OUTSIDE_CONNECTION_SCOPE` requires
   checking the owner and upload authorization for the existing session.
 
-Windows cannot use the Linux writer check. The watcher retries a changed
-active transcript under its original run ID even if a Stop hook was missed.
-An unchanged file cannot hold the lease indefinitely. A delayed thread name
-can complete a pending launch without the watcher closing it immediately.
+Windows uses fresh native events to verify a running turn. The watcher
+retries a changed active transcript under its original run ID even if a
+Stop hook was missed. An unchanged file cannot hold the lease indefinitely.
+A delayed thread name can complete a pending launch without the watcher
+closing it immediately.
 
 ## Lifecycle order
 
@@ -176,6 +177,13 @@ See the [device commands](releases/codex-0.4.14.md) to opt in or out.
 
 The lease lasts **65 seconds**, with **20-second** heartbeats while a verified
 local writer remains alive. Each batch renews the lease during long uploads.
+On Windows the watcher can renew the same unexpired writer between transcript
+polls when a new native work event identifies the enrolled thread and its
+running turn. The event must be less than 30 seconds old. A heartbeat records
+the new expiry only after the server confirms the same session and run.
+Each successful heartbeat consumes its evidence once. A file timestamp,
+approval wait or open editor alone cannot sustain a writer.
+
 The connection and run ID must match on every managed transcript write.
 Database insert guards cover messages and compactions, including legacy ingestion
 paths; ordinary recording tokens cannot bypass a managed session's writer lease.
@@ -202,13 +210,17 @@ On Windows the Codex plugin cannot check a Linux process descriptor.
 An enrolled prompt starts a short activity window once its local thread,
 connection and writer match. The watcher checks for fresh turn events or
 a verified Approval wait every five seconds. The session and its parent
-tasks can lose the highlight after 45 seconds without evidence. A new
+tasks lose the highlight after the site cutoff (30 seconds by default).
+An in-turn compaction preserves the current activity record. A new
 event on that same turn can restore it after a quiet interval of up to
 24 hours, subject to writer verification. Stop or turn completion ends
 the highlight. An activity report cannot grant access or renew the writer.
 
-**Working** describes recent activity. A separate verified receipt shows
-whether PCP has the latest transcript. Activity can outpace a sync.
+**Working** describes recent activity. The task's **Activity and sync**
+column shows **Last active** from the presence poll and **Last sync** from
+the most recent confirmed transcript receipt. The times advance independently.
+When no activity report is available, **Last message** shows the recorded
+message timestamp from the task snapshot. Activity can outpace a sync.
 
 ## Read access and freshness
 

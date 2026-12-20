@@ -82,6 +82,44 @@ export async function recoverActivity(cfg, id, settings, previous, now, freshnes
 
 const stampFile = (cfg, id) => join(windowsPresenceDir(cfg), 'waits', id + '.json');
 
+// The writer heartbeat runs independently of transcript uploads. Require
+// a new, native event attributed to both this thread and its active turn.
+// A prompt, presence acknowledgement, file timestamp or wait cannot renew it.
+export async function windowsWriterEvent(cfg, id, state, now) {
+  if (!cfg.deviceId || !cfg.instanceId || state.owner || !state.remoteId ||
+      !(Date.parse(state.expiresAt) > now) || state.externalKey !== cfg.deviceId + ':codex:' + id) return;
+  const settings = await json(join(cfg.stateDir, 'settings.json'), null);
+  if (settings?.purpose !== 'upload' || settings.config?.sync_enabled !== true ||
+      settings.device_id !== cfg.deviceId || settings.instance_id !== cfg.instanceId ||
+      (settings.session_id && settings.session_id !== state.remoteId)) return;
+  const dir = windowsPresenceDir(cfg);
+  const activity = await latestActivity(cfg, id, await json(join(dir, 'activity', id + '.json'), null));
+  const prompt = activity?.windows;
+  if (!prompt || !turnId(prompt.turn) || activity.closed || activity.activity !== 'working' ||
+      !Number.isSafeInteger(prompt.at) || prompt.at > now || prompt.path !== state.transcript_path ||
+      prompt.baseUrl !== cfg.baseUrl || prompt.instanceId !== cfg.instanceId || prompt.deviceId !== cfg.deviceId ||
+      (prompt.recoveredWriter && (prompt.recoveredWriter !== state.runId || prompt.recoveredSession !== state.remoteId))) return;
+  const ack = await json(join(dir, 'activity-acks', id + '.json'), null);
+  if (ack?.run === activity.run && (ack.ended || ack.instanceId !== cfg.instanceId || ack.baseUrl !== cfg.baseUrl ||
+      ack.windows?.writer !== state.runId || ack.windows?.session !== state.remoteId)) return;
+  const hook = await json(join(cfg.stateDir, 'sessions', id + '.json'), null);
+  if (hook?.session_id !== id || hook.transcript_path !== prompt.path || await source(cfg, hook) !== prompt.path) return;
+  let evidence;
+  for await (const record of rolloutTail(prompt.path)) {
+    const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
+    if (!Number.isFinite(at) || at > now) continue;
+    if (at < prompt.at) break;
+    const p = record.payload;
+    if (record.type === 'event_msg' && (started.has(p?.type) || stopped.has(p?.type))) {
+      if (stopped.has(p.type) || p.turn_id !== prompt.turn || (p.thread_id && p.thread_id !== id)) return;
+      break;
+    }
+    if (!evidence && p?.thread_id === id && p.turn_id === prompt.turn && at > (state.writerEventAt ?? 0) &&
+        recent(at, now, 30_000) && workEvent(record, id)) evidence = at;
+  }
+  return evidence;
+}
+
 export async function windowsPrompt(cfg, hook, path, at) {
   const settings = await json(join(cfg.stateDir, 'settings.json'), null);
   if (!settings?.instance_id || !settings.device_id || settings.purpose !== 'upload' ||

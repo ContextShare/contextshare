@@ -8,6 +8,7 @@ import { hookSignal, RolloutGrew } from './rollout-reader.mjs';
 import { readRollout, receiptMatches, syncTranscript, track, visibleText } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
+import { windowsWriterEvent } from './windows-presence.mjs';
 import { redactSecrets } from './redact.mjs';
 import { taskTitle, threadTitle } from './task-title.mjs';
 import { repositoryKey } from './launch.mjs';
@@ -301,14 +302,33 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
   });
 }
 
-export async function heartbeatLifecycles(cfg,request=fetch,confirmWriter=writerIsLive) {
+export async function heartbeatLifecycles(cfg,request=fetch,confirmWriter=writerIsLive,
+  {platform=process.platform,now=Date.now}={}) {
   const names=await readdir(join(cfg.stateDir,'lifecycle')).catch(()=>[]);
   await Promise.allSettled(names.filter(n=>n.endsWith('.json')).map(async name=>{
     const id=name.slice(0,-5);if(!validId(id))return;
     await locked(join(cfg.stateDir,'lifecycle',`${id}.lock`),async()=>{
-      const state=await json(lifecycleFile(cfg,id),null);
-      if(state?.status!=='active' || state.baseUrl!==cfg.baseUrl || state.instanceId!==cfg.instanceId || !await confirmWriter(state.owner))return;
-      await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'heartbeat'},request,4500);
+      const file=lifecycleFile(cfg,id);
+      const state=await json(file,null);
+      if(state?.status!=='active' || state.baseUrl!==cfg.baseUrl || state.instanceId!==cfg.instanceId)return;
+      const body={native_id:id,run_id:state.runId,action:'heartbeat'};
+      if(platform!=='win32' || state.owner){
+        if(await confirmWriter(state.owner))await call(cfg,'lifecycle',body,request,4500);
+        return;
+      }
+      // A delayed check-in can outlast the writer lease. Renew only a
+      // still-active writer independently verified by native Windows work.
+      // A heartbeat cannot acquire a new lease or start a different run.
+      const pending=endFile(cfg,id,state);
+      if(!pending || matchesEnd(state,await json(pending,null)))return;
+      const writerEventAt=await windowsWriterEvent(cfg,id,state,now());
+      if(!writerEventAt)return;
+      const result=await call(cfg,'lifecycle',body,request,4500);
+      const expiresAt=result.lease?.expires_at;
+      if(result.session_id!==state.remoteId || result.external_key!==state.externalKey ||
+          result.lease?.run_id!==state.runId || !(Date.parse(expiresAt)>Math.max(now(),Date.parse(state.expiresAt))) ||
+          matchesEnd(state,await json(pending,null)) || JSON.stringify(await json(file,null))!==JSON.stringify(state))return;
+      await atomic(file,JSON.stringify({...state,expiresAt,writerEventAt}));
     });
   }));
 }
