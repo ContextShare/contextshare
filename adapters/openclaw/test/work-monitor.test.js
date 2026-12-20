@@ -21,7 +21,9 @@ test('delegated progress survives restart and reports a terminal blocker once', 
     const restarted = new WorkMonitor(options); await restarted.poll(); await restarted.poll();
     assert.deepEqual(updates.map(x => x.sequence), [0, 1, 2]);
     assert.equal(updates.at(-1).state, 'blocked'); assert.match(updates.at(-1).text, /quota exhausted/);
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.ok(fs.lstatSync(file).isFile());
+    // Only POSIX systems expose owner permissions through stat.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

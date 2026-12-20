@@ -107,7 +107,9 @@ test("disk queue: dedupe, bound, backoff, permanent drop, atomic persistence wit
   assert.equal(q.push({ kind: "turn", key: "a" }), false);
   q.push({ kind: "turn", key: "b" }); q.push({ kind: "turn", key: "c" }); q.push({ kind: "turn", key: "d" });
   assert.deepEqual(q.items.map((i) => i.key), ["b", "c", "d"]);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.ok(fs.lstatSync(file).isFile());
+  // Windows exposes only the read-only attribute through stat, not the file ACL.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   q.fail("b");
   assert.deepEqual(q.due().map((i) => i.key), ["c", "d"]);
   clock += 5000;
