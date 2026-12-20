@@ -1,11 +1,9 @@
 'use client';
 
-import Link from 'next/link';
+import { RulesLink } from '@features/rules/link';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, Circle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Circle } from 'lucide-react';
 import { TaskDescriptionHistory } from './task-description-history';
-import { uiAuthHeaders } from '@/lib/client-auth';
-import { useComponentSettings } from '@/lib/use-component-settings';
 
 export function checklistCounts(description: string) {
   let open = 0, finished = 0;
@@ -19,36 +17,6 @@ export function checklistCounts(description: string) {
 }
 
 const action = 'inline-flex min-h-10 items-center gap-1.5 rounded px-1.5 text-sm font-medium text-sky-800 hover:underline focus-visible:outline-2 focus-visible:outline-sky-600 dark:text-sky-300';
-
-function RulesLink({id}: {id: string}) {
-  const settings = useComponentSettings();
-  const enabled = settings?.editable && settings.components.some(c => c.id==='contextrules' && c.enabled);
-  const [grant, setGrant] = useState<{id: string; settings: typeof settings}>();
-  useEffect(() => {
-    if (!enabled) return;
-    const headers = uiAuthHeaders();
-    if (!headers['X-PCP-CSRF'] || headers.Authorization) return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(),10_000);
-    // A linked session can grant board visibility without any right to see
-    // task rules. Check the owner's scope without fetching prompt content.
-    void fetch('/api/v1/rules/library?task_id='+encodeURIComponent(id), {
-      method: 'HEAD', signal: controller.signal, headers, cache: 'no-store', redirect: 'error',
-    }).then(response => {
-      const next = uiAuthHeaders();
-      if (response.ok && !controller.signal.aborted && !next.Authorization &&
-        next['X-PCP-CSRF'] === headers['X-PCP-CSRF']) setGrant({id, settings});
-    }).catch(() => {}).finally(() => window.clearTimeout(timeout));
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-    };
-  },[enabled,id,settings]);
-  if (!enabled || !grant || grant.id!==id || grant.settings!==settings) return null;
-  return <Link className={action} href={'/rules?task_id='+encodeURIComponent(id)} prefetch={false}>
-    View task rules <ArrowUpRight aria-hidden size={15} />
-  </Link>;
-}
 
 type Draft = { original: string; text: string; conflict?: { current: string; attempted: string } };
 type Props = {
@@ -134,7 +102,7 @@ export function TaskDescription({id,stored,onSave}: Props) {
           className={action} onClick={() => setExpanded(current => !current)}>
           <Toggle size={15} aria-hidden />{expanded ? 'Collapse description' : 'Expand description'}
         </button>}
-        <RulesLink id={id} />
+        <RulesLink id={id} className={action} />
       </div>
     </div>
     {open+finished>0 && <p id={summary} role="status" aria-label="Action items" aria-atomic="true"

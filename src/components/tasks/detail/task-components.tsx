@@ -4,9 +4,9 @@ import { useEffect, useState } from 'react';
 import { lazyComponent, Widget } from '@cdk/lazy';
 import { useComponentSettings } from '@/lib/use-component-settings';
 
-const TaskRules = lazyComponent('rules', () => import('./task-rules').then(m => m.TaskRules));
-const TaskIndex = lazyComponent('search index', () => import('./task-index').then(m => m.TaskIndex));
-const TaskApprovalHistory = lazyComponent('approval history', () => import('./task-approval-history').then(m => m.TaskApprovalHistory));
+const TaskRules = lazyComponent('rules', () => import('@features/rules/widget').then(m => m.TaskRules));
+const TaskIndex = lazyComponent('search index', () => import('@features/search/widgets').then(m => m.TaskIndex));
+const TaskApprovalHistory = lazyComponent('approval history', () => import('@features/approval/widgets').then(m => m.TaskApprovalHistory));
 
 export function TaskComponents({taskId}:{taskId:string}) {
   const settings = useComponentSettings();

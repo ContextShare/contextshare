@@ -1,24 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, BarChart3, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
+import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
 import { formatDate } from './format';
 import { Message } from './types';
 import { Attachment, MessageMedia } from './message-media';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
-import { StatsDetail } from './stats-detail';
-import type { Spotlight } from './stats-display';
+import type { TranscriptTools } from './session-transcript';
 
-interface MessageListProps {
+interface MessageListProps extends Pick<TranscriptTools, 'spotlight' | 'action'> {
   sessionId: string;
   messages: Message[];
   onChanged: () => void;
   hasCompactions?: boolean;
   busyReview: boolean;
-  spotlight: Spotlight | null;
-  locate?: (messageId: string) => void;
   children?: React.ReactNode;
 }
 
@@ -38,7 +35,7 @@ function isUserRole(role: string) {
  * Compaction/system messages span the full width. Scrolls independently within
  * its parent container. Multi-select, inline edit, and bulk delete remain.
  */
-export function MessageList({ sessionId, messages, onChanged, hasCompactions = false, busyReview, spotlight, locate, children }: MessageListProps) {
+export function MessageList({ sessionId, messages, onChanged, hasCompactions = false, busyReview, spotlight, action, children }: MessageListProps) {
   const artifactsEnabled = useComponentEnabled('contextartifacts');
   const [media, setMedia] = useState<Record<string, Attachment[]>>({});
   const [mediaError, setMediaError] = useState('');
@@ -286,7 +283,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
             {messages.map((message, index) => {
               const isEditing = editingId === message.id;
               const isUser = isUserRole(message.role);
-              const focused = spotlight?.entry.row.messageId === message.id;
+              const focused = spotlight?.messageId === message.id;
 
               return (
                 <div key={message.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -311,18 +308,14 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                   )}
 
                   <article
-                    aria-label={`Message #${message.ordinal}`} data-stats-selected={focused || undefined}
+                    aria-label={`Message #${message.ordinal}`} {...(focused ? spotlight?.attributes : {})}
                     className={`min-w-0 max-w-[92%] [overflow-wrap:anywhere] sm:max-w-[80%] ${bubbleTone(message.role, isUser)} ${bubblePadding(message.role)} ${focused ? 'ring-2 ring-sky-500 ring-offset-2 dark:ring-offset-slate-950' : selected.has(message.id) ? 'ring-2 ring-sky-400' : ''}`}
                   >
                     {/* Role badge + ordinal */}
                     <div className={`mb-1.5 flex flex-wrap items-center gap-2 text-xs ${isUser ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`}>
                       <span className="font-semibold uppercase tracking-wide">{message.role}</span>
                       <span className="tabular-nums">#{message.ordinal}</span>
-                      {locate && !selectMode && !isEditing && <button type="button" onClick={() => locate(message.id)}
-                        title="Show in session stats" aria-label={`Show stats for message #${message.ordinal}`}
-                        className="inline-flex min-h-7 min-w-7 items-center justify-center rounded hover:bg-sky-200/30">
-                        <BarChart3 size={15} aria-hidden="true" />
-                      </button>}
+                      {!selectMode && !isEditing && action?.(message)}
                       {!selectMode && !isEditing && (
                         <button
                           className="rounded p-0.5 opacity-50 hover:opacity-100"
@@ -370,7 +363,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                       </p>
                     )}
                     {focused && spotlight && <div ref={operation}>
-                      <StatsDetail entry={spotlight.entry} />
+                      {spotlight.detail}
                     </div>}
                   </article>
                 </div>

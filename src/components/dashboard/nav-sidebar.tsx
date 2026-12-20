@@ -7,7 +7,7 @@ import { Archive, ChevronRight, Folder, FolderPlus, Inbox, MessageSquare, Pencil
 import { activityGroups } from '@/lib/activity-groups';
 import { sessionActivityLight } from '@/lib/presence';
 import { Session, Topic } from './types';
-import { SessionSearch } from '../session-search';
+import { SessionSearch } from '@features/search/input';
 import { ContextMenu, ContextMenuItem } from './context-menu';
 
 export const UNCATEGORIZED = '__none__';

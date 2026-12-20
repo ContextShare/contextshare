@@ -20,10 +20,10 @@ function sections(personal: boolean, admin: boolean): Group[] {
         {key: 'installed-plugins', label: 'Connections', icon: Plug},
       ] : [],
     ]},
-    { label: 'Component Settings', items: [
+    ...components.length ? [{ label: 'Component Settings', items: [
       {key: 'components', label: 'Overview', icon: LayoutGrid},
       ...components.map(({href, id, label, icon}) => ({key: href.slice(1), component: id, label, icon})),
-    ]},
+    ]}] : [],
     { label: 'Developer Settings', items: [
       ...personal ? [{key:'credentials', label: 'Integration credentials', icon: KeyRound}] : [],
       {key: 'diagnostics', label: 'Diagnostics', icon: Activity},

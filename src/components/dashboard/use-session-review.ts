@@ -1,60 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
-import { useComponentEnabled } from '@/lib/use-component-settings';
-import type { StatEvent } from '@/lib/stats/timeline.mjs';
-import type { DecisionWait } from '@/lib/stats/activity.mjs';
 import type { Message } from './types';
 
-type Review = {
-  decisionWaits: DecisionWait[];
+export type ReportSource<T> = {
+  read(get: (path: string) => Promise<unknown>, messages: Message[], progress: (count: number) => void): Promise<T | null>;
+  unavailable: T;
+};
+
+type Review<T> = {
+  source: ReportSource<T> | null;
+  report: T | null;
   progress: number;
   messages: Message[];
-  events: StatEvent[] | null;
   busy: boolean;
   error: string;
-  notice: string;
 };
-const empty: Review = { messages: [], events: null, decisionWaits: [], progress: 0, busy: false, error: '', notice: '' };
+const empty: Review<never> = { messages: [], report: null, source: null, progress: 0, busy: false, error: '' };
 
 class ResponseError extends Error {
   constructor(readonly status: number) { super('Session data unavailable'); }
 }
 
-// Never render a partially downloaded timeline as a session total.
-async function readPages(get: (path: string) => Promise<unknown>, messages: Message[], progress: (n: number) => void) {
-  const anchors = new Set(messages.map(message => message.id));
-  const events: StatEvent[] = [];
-  let decisionWaits: DecisionWait[] = [];
-  let after = '';
-  let count = 0;
-  for (;;) {
-    const page = await get('stats' + (after ? '?after=' + after : '')) as {
-      disabled?: boolean; events: StatEvent[]; next: string | null; decision_waits?: DecisionWait[];
-    };
-    if (page?.disabled === true) return null;
-    if (!Array.isArray(page?.events) || page.events.length > 200) throw new Error();
-    if (!after && Array.isArray(page.decision_waits)) {
-      if (page.decision_waits.length > 50000) throw new Error();
-      decisionWaits = page.decision_waits.map(({start_ms, end_ms}) => ({start_ms, end_ms}));
-    }
-    count += page.events.length;
-    if (count > 50000) throw new Error();
-    for (const event of page.events) if (anchors.has(event.message_id)) events.push(event);
-    if (page.next === null) return {events, decisionWaits};
-    progress(count);
-    if (!page.events.length || typeof page.next !== 'string' || !/^[a-f0-9]{64}$/.test(page.next) || page.next <= after) {
-      throw new Error();
-    }
-    after = page.next;
-  }
-}
-
-// The workspace is keyed by session ID. Changes to Approvals invalidate
-// the open timeline without restarting a collapsed transcript request.
-export function useSessionReview(id: string | undefined, enabled: boolean, open: boolean, denied: (id: string, status: number) => void) {
-  const approvalsEnabled = useComponentEnabled('contextapproval');
-  const includeDecisionWaits = open && approvalsEnabled;
-  const [review, setReview] = useState(empty);
+// The workspace is keyed by session ID. Load any supplemental report with the
+// same authenticated reader and cancellation boundary as its transcript.
+export function useSessionReview<T>(id: string | undefined, enabled: boolean, source: ReportSource<T> | null,
+  denied: (id: string, status: number) => void) {
+  const open = source !== null;
+  const [review, setReview] = useState<Review<T>>(empty);
   const [disabled, setDisabled] = useState(false);
   const [revision, setRevision] = useState(0);
   const complete = useRef(-1);
@@ -122,32 +94,28 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
         if (!current()) return;
         complete.current = revision;
         setReview({ ...empty, messages, busy: open });
-        if (!open) return;
-        let events: StatEvent[] = [];
-        let decisionWaits: DecisionWait[] = [];
-        let notice = '';
+        if (!source) return;
+        let report: T | null;
         try {
-          const pages = await readPages(get, messages, count => {
+          report = await source.read(get, messages, count => {
             if (current()) setReview(old => ({...old, progress: count}));
           });
           if (!current()) return;
-          if (pages === null) {
+          if (report === null) {
             setDisabled(true);
             setReview({ ...empty, messages });
             return;
           }
-          events = pages.events;
-          if (includeDecisionWaits) decisionWaits = pages.decisionWaits;
         } catch (error) {
           if (!current()) return;
           if (error instanceof ResponseError) {
             // A missing route on a previous server and a deleted session can
-            // both return 404. Recheck the transcript once, without retrying stats.
+            // both return 404. Recheck the transcript once, without retrying the report.
             if ([401, 403, 404].includes(error.status)) messages = await transcript();
           }
-          notice = 'Session stats are unavailable. Showing message timestamps only.';
+          report = source.unavailable;
         }
-        if (current()) setReview({ ...empty, messages, events, decisionWaits, notice });
+        if (current()) setReview({ ...empty, messages, source, report });
       } catch (error) {
         if (!current()) return;
         if (error instanceof ResponseError && [401, 403, 404].includes(error.status)) {
@@ -160,8 +128,8 @@ export function useSessionReview(id: string | undefined, enabled: boolean, open:
     }
     void load();
     return () => { active = false; controller.abort(); };
-  }, [id, open, includeDecisionWaits, revision, denied]);
+  }, [id, open, source, revision, denied]);
 
-  // Drop old waits in this render, before the replacement request starts.
-  return { ...review, decisionWaits: includeDecisionWaits ? review.decisionWaits : empty.decisionWaits, refresh, revision, disabled };
+  // Hide the previous scope's data before the replacement request starts.
+  return { ...review, report: source === review.source ? review.report : null, refresh, revision, disabled };
 }

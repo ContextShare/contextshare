@@ -6,14 +6,14 @@ import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/
 import { CopyTaskId } from '@/components/tasks/copy-task-id';
 import { AgentTree } from './agent-tree';
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { Archive, Check, ClipboardPaste, KeyRound, Lock, RotateCcw, Settings2, Shield, ShieldAlert } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import { ImportPanel } from './import-panel';
 import { FallbackTools } from './fallback-tools';
 import { SessionTranscript } from './session-transcript';
-import { ContextUsageWindow } from '../stats/context-usage';
+import { useReportSource } from '@features/stats/review';
 import { useSessionReview } from './use-session-review';
 import { ImportExportPanel } from './import-export-panel';
 import { TaskDescriptionHistory } from '@/components/tasks/detail/task-description-history';
@@ -102,10 +102,9 @@ export function SessionWorkspace({
 }: SessionWorkspaceProps) {
   const lights = useLights();
   const [now, setNow] = useState(() => Date.now());
-  const { days, taskId, refresh: reportRefresh } = useContext(ContextUsageWindow);
-  const { messages, events, decisionWaits, progress, busy, notice, error: reviewError, refresh, revision, disabled } =
-    useSessionReview(selectedSession?.id, statsEnabled, statsOpen, onDenied);
-  const usageWindow = useMemo(() => ({ days, taskId, refresh: reportRefresh + revision }), [days, taskId, reportRefresh, revision]);
+  const source = useReportSource(statsOpen);
+  const { messages, report, progress, busy, error: reviewError, refresh, revision, disabled } =
+    useSessionReview(selectedSession?.id, statsEnabled, source, onDenied);
   useEffect(() => { if (disabled && statsOpen) onStatsChange(false); }, [disabled, statsOpen, onStatsChange]);
   const historyRequest = useRef<AbortController | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -305,15 +304,13 @@ export function SessionWorkspace({
           </div>
         )}
 
-        {selectedSession && <ContextUsageWindow.Provider value={usageWindow}>
-          <SessionTranscript
-            key={selectedSession.id} decisionWaits={decisionWaits} progress={progress}
-            sessionId={selectedSession.id} messages={messages} events={events} busy={busy}
-            error={reviewError} notice={notice} refresh={refresh} refreshKey={refreshKey}
+        {selectedSession && <SessionTranscript
+            key={selectedSession.id} report={report} progress={progress} revision={revision}
+            sessionId={selectedSession.id} messages={messages} busy={busy}
+            error={reviewError} refresh={refresh} refreshKey={refreshKey}
             onChanged={handleChanged} enabled={statsEnabled && !disabled}
             open={statsOpen && !disabled} onOpenChange={onStatsChange}
-          />
-        </ContextUsageWindow.Provider>}
+        />}
       </div>
 
       {pasteOpen && selectedSession && (

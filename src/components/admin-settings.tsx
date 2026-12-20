@@ -10,6 +10,7 @@ import { group, muted, SettingRow, sub } from './setting-row';
 
 type Deployment = { signIn:boolean; group:string|null; recovery:boolean; managedToken:boolean; rules:string;
   search:boolean; smtp:boolean; components:string[] };
+const visibleIntervals = intervalKeys.filter(key => key !== 'approvalsSeconds' || components.length);
 const url = '/api/v1/admin/settings';
 const input = 'rounded-lg border border-slate-200 bg-slate-50 p-2 text-right text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950';
 const save = 'rounded-xl bg-primary-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 dark:bg-primary-300 dark:text-slate-950';
@@ -89,10 +90,10 @@ export function AdminSettings({page}:{page:string}) {
         <h2 className={sub}>Plugin heartbeats</h2>
         <div className={group}>{numberRow('cutoffSeconds')}{numberRow('refreshSeconds')}</div>
         <h2 className={sub}>Background refresh</h2>
-        <div className={group}>{intervalKeys.slice(2).map(numberRow)}</div>
+        <div className={group}>{visibleIntervals.slice(2).map(numberRow)}</div>
       </>}
       <div className="my-4 flex flex-wrap items-center justify-between gap-2">
-        <button className="p-2 text-sm text-primary-700 dark:text-primary-300" type="button" onClick={()=>change(colors?DEFAULT_COLORS:Object.fromEntries(intervalKeys.map(k=>[k,defaults[k]])))}>Reset to defaults</button>
+        <button className="p-2 text-sm text-primary-700 dark:text-primary-300" type="button" onClick={()=>change(colors?DEFAULT_COLORS:Object.fromEntries(visibleIntervals.map(k=>[k,defaults[k]])))}>Reset to defaults</button>
         <button className={save} disabled={!!error} type="submit">{busy?'Saving…':colors?'Save colors':'Save intervals'}</button>
       </div>
     </fieldset>
@@ -106,8 +107,10 @@ function DeploymentPanel({data:d}:{data:Deployment}) {
     ['Administrator group',d.group || 'Unavailable','Membership at sign-in grants site administration.'],
     ['Emergency login',d.recovery?'Enabled':'Off','Controls whether a recovery token can sign in.'],
     ['Recovery token',d.managedToken?'Deployment managed':'Managed in recovery','Only a deployment operator can override an environment token.'],
-    ['Rule delivery',d.rules,'Controls delivery of approved rules to plugins.'],
-    ['OpenSearch',d.search?'Configured':'Off','The search backend is configured on the server.'],
+    ...components.length ? [
+      ['Rule delivery',d.rules,'Controls delivery of approved rules to plugins.'],
+      ['OpenSearch',d.search?'Configured':'Off','The search backend is configured on the server.'],
+    ] : [],
     ['SMTP host list',d.smtp?'Configured':'Unset','Server policy for outbound email providers.'],
   ];
   return <section>
@@ -115,10 +118,12 @@ function DeploymentPanel({data:d}:{data:Deployment}) {
     <p className={muted+' mt-1'}>Read-only server policy. Changes require a deployment.</p>
     <h2 className={sub}>Access and services</h2>
     <div className={group}>{rows.map(([label,value,help])=><SettingRow key={label} label={label} help={help}>{value}</SettingRow>)}</div>
+    {components.length > 0 && <>
     <h2 className={sub}>Components</h2>
     <div className={group}>{components.map(c=><SettingRow key={c.id} label={c.label} help={c.description+'. Open personal preferences to change your own selection.'}>
       <a className="text-primary-700 underline dark:text-primary-300" href={'#'+c.href.slice(1)}>{d.components.includes(c.id)?'Available':'Unavailable'}</a>
     </SettingRow>)}</div>
     <p className={muted+' mt-4'}>View the <a className="underline" href="#artifacts">storage map</a> or review <a className="underline" href="#diagnostics">diagnostics and events</a>.</p>
+    </>}
   </section>;
 }

@@ -18,7 +18,7 @@ import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
 import { TaskDescription } from './task-description';
 import { TaskComponents } from './task-components';
-import { TaskHistoryAccess } from '@/components/approvals/task-history-access';
+import { TaskHistoryAccess } from '@features/approval/bridges';
 import { fromDateInputValue, toDateInputValue } from './format';
 
 /**

@@ -5,8 +5,8 @@ import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { SettingHelp } from './setting-row';
 import { components } from './component-navigation';
-import { SearchIndexStatus } from './search-status';
-import { StorageSettings } from './artifacts/storage';
+import { SearchIndexStatus } from '@features/search/widgets';
+import { StorageSettings } from '@features/artifacts/storage';
 import { refreshComponentSettings, setComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 
 const labels: Record<ComponentId, [string, string]> = {

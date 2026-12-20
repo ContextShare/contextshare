@@ -1,3 +1,4 @@
+import { standalone } from '@/lib/component-mode';
 import Link from 'next/link';
 import type { ComponentId } from '@/lib/component-contract';
 import { useComponentSettingsState } from '@/lib/use-component-settings';
@@ -13,7 +14,7 @@ type ComponentEntry = {
 };
 
 // Keep the catalog in docs/components/index.md in sync with this registration.
-export const components: readonly ComponentEntry[] = [
+export const components: readonly ComponentEntry[] = standalone ? [] : [
   { id: 'contextapproval', label: 'Approvals', icon: ListChecks, href: '/approvals', personal: true,
     description: 'Review questions from waiting agents' },
   { id: 'contextstats', label: 'Stats', icon: ChartColumn, href: '/stats', personal: true,

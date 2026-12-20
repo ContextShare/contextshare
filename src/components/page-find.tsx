@@ -7,7 +7,7 @@ import { uiAuthHeaders } from '@/lib/client-auth';
 import { markMatches, pageMatches, revealMatch } from '@/lib/page-find';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { scopeLabels, type SearchHit } from '@/lib/search-options';
-import { searchUrl } from './session-search';
+import { SearchAll, engineLabel, limitedHint } from '@features/search/input';
 
 type Results = {results: SearchHit[]; limited: boolean; enhanced: boolean};
 const control = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800';
@@ -51,9 +51,8 @@ function CatalogMatches({query, close}: {query: string; close: () => void}) {
   return <section aria-label="PCP results" className="border-t p-2 dark:border-slate-700">
     <div className="flex items-center justify-between gap-2 px-1 py-1">
       <h3 className="text-xs font-semibold">PCP results{data && data !== 'offline' && data.enhanced &&
-        <span className="ml-2 font-normal text-slate-500 dark:text-slate-400">OpenSearch</span>}</h3>
-      <Link prefetch={false} href={searchUrl(query, 'all', 'keyword')} onClick={close}
-        className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-300">Search all</Link>
+        <span className="ml-2 font-normal text-slate-500 dark:text-slate-400">{engineLabel}</span>}</h3>
+      <SearchAll query={query} close={close} />
     </div>
     {!data || data === 'offline' || !data.results.length
       ? <p role="status" className={`px-1 pb-1 ${muted}`}>{!data ? 'Searching PCP…'
@@ -65,7 +64,7 @@ function CatalogMatches({query, close}: {query: string; close: () => void}) {
           <span className={muted}>{scopeLabels[hit.category ?? 'sessions']}</span>
         </Link>
       </li>)}</ul>}
-    {data && data !== 'offline' && data.limited && <p className={muted}>Showing a sample. Search all for more results.</p>}
+    {data && data !== 'offline' && data.limited && <p className={muted}>{limitedHint}</p>}
   </section>;
 }
 

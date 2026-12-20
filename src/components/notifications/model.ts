@@ -1,4 +1,5 @@
 import { notificationEvents, type NotificationEvent } from '@/lib/notification-types';
+import { approvalInstalled } from '@features/approval/metadata';
 
 // Only link to the PCP views that can resolve a notification. Treat each
 // source ID as opaque, including when the server percent-encoded it.
@@ -7,7 +8,7 @@ export function sourceLink(href: string | null): { href: string; label: string }
   if (href === '/settings#installed-plugins') return { href, label: 'Open connections' };
   if (href === '/settings#diagnostics') return { href, label: 'Check installed version' };
   const sources = [
-    ['/approvals?id=', 'Open approval'],
+    ...(approvalInstalled ? [['/approvals?id=', 'Open approval']] : []),
     ['/dashboard?session=', 'Open session'],
     ['/tasks/', 'Open task'],
   ];

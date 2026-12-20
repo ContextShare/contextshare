@@ -6,8 +6,7 @@ import Link from 'next/link';
 import { SiteNav } from '@/components/site-nav';
 import { NavSidebar } from '@/components/dashboard/nav-sidebar';
 import { SessionWorkspace } from '@/components/dashboard/session-workspace';
-import { ContextUsageWindow } from '@/components/stats/context-usage';
-import { timelineDays, timelineTask } from '@/components/stats/query';
+import { useDashboardStats } from '@features/stats/dashboard';
 import { TokenModal } from '@/components/dashboard/token-modal';
 import { CreateModal, TopicCreateValues, SessionCreateValues } from '@/components/dashboard/create-modal';
 import { Modal } from '@/components/modal';
@@ -18,7 +17,6 @@ import { buildExportInstruction, buildImportInstruction, buildMinimalInstruction
 import { buildMcpInstruction } from '@/lib/agent-schema';
 import { DEFAULT_SESSION_TITLE, DEFAULT_TOPIC_TITLE, generateUniqueTitle } from '@/lib/naming';
 import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, csrfCookie, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
-import { useComponentEnabled } from '@/lib/use-component-settings';
 
 /**
  * Dashboard content. Wrapped in Suspense so useSearchParams works without
@@ -30,15 +28,8 @@ function DashboardContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlSessionId = searchParams.get('session') || '';
-  const linkedStatsId = searchParams.get('stats') === '1' ? urlSessionId : '';
-  const statsDays = linkedStatsId ? timelineDays(searchParams) : 30;
-  const statsTask = linkedStatsId ? timelineTask(searchParams) : undefined;
   const [topics, setTopics] = useState<Topic[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
-  // Null follows the current link. An empty string is an explicit close,
-  // including while Next is replacing the URL after a timeline visit.
-  const [statsFor, setStatsFor] = useState<string | null>(null);
-  const statsEnabled = useComponentEnabled('contextstats');
   const [identityChanged, setIdentityChanged] = useState(false);
   const catalog = useRef(0);
   const [selectedSessionId, setSelectedSessionId] = useState(urlSessionId);
@@ -95,28 +86,12 @@ function DashboardContent() {
   // Sync URL param to state on mount and when URL changes
   useEffect(() => {
     setSelectedSessionId(urlSessionId);
-    setStatsFor(null);
-  }, [urlSessionId, linkedStatsId]);
+  }, [urlSessionId]);
 
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) || null;
   const selectedTopic = topics.find((topic) => topic.id === selectedSession?.topic_id) || null;
-  const statsOpen = hasUiToken && statsEnabled && !!selectedSession && selectedSession.id === urlSessionId &&
-    (statsFor ?? linkedStatsId) === selectedSession.id;
-
-  useEffect(() => {
-    if (!statsEnabled) setStatsFor(value => value === null ? null : '');
-  }, [statsEnabled]);
-
-  function changeStats(open: boolean) {
-    setStatsFor(open ? selectedSessionId : '');
-    if (!open && linkedStatsId && selectedSessionId === linkedStatsId) {
-      const params = new URLSearchParams(searchParams.toString());
-      params.delete('stats');
-      params.delete('stats_days');
-      params.delete('stats_task');
-      router.replace(`/dashboard?${params}`, { scroll: false });
-    }
-  }
+  const {enabled: statsEnabled, open: statsOpen, change: changeStats, reset: resetStats} =
+    useDashboardStats(urlSessionId, selectedSession?.id, hasUiToken);
 
   useEffect(() => {
     setEditingSession(false);
@@ -126,13 +101,13 @@ function DashboardContent() {
     catalog.current++;
     setLoading(false);
     setSessions(rows => rows.filter(session => session.id !== id));
-    setStatsFor('');
+    resetStats();
     setError('This session is unavailable. Refresh the session list to check access.');
     if (status === 401) {
       setIdentityChanged(true);
       window.location.replace('/login?next=' + encodeURIComponent(window.location.pathname + window.location.search));
     }
-  }, []);
+  }, [resetStats]);
 
   useEffect(() => {
     const csrf = csrfCookie();
@@ -497,23 +472,21 @@ function DashboardContent() {
         >
           <div className="h-8 w-0.5 rounded bg-slate-300 group-hover:bg-sky-500 dark:bg-slate-600" />
         </div>
-        <ContextUsageWindow.Provider value={{ days: statsDays, refresh: 0, taskId: statsTask }}>
-          <SessionWorkspace
-            key={selectedSession?.id ?? ''}
-            statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={changeStats}
-            onDenied={denyReview}
-            error={error} status={status} hasUiToken={hasUiToken} uiTokenInput={uiTokenInput}
-            selectedTopic={selectedTopic} selectedSession={selectedSession}
-            topics={topics.filter(t => !t.archived)} sessions={sessions}
-            editingSession={editingSession} editTitle={editTitle} editTopicId={editTopicId}
-            onUiTokenInputChange={setUiTokenInput} onSaveUiToken={saveUiToken}
-            onStartEditSession={startEditSession} onEditTitleChange={setEditTitle}
-            onEditTopicIdChange={setEditTopicId} onSaveSessionEdits={saveSessionEdits}
-            onCancelSessionEdits={() => setEditingSession(false)}
-            onArchiveSelectedSession={archiveSelectedSession} onRestoreSelectedSession={restoreSelectedSession}
-            onSetMode={setMode} onCopyMcpPrompt={copyMcpPrompt} onCreateAccessLink={createAccessLink}
-          />
-        </ContextUsageWindow.Provider>
+        <SessionWorkspace
+          key={selectedSession?.id ?? ''}
+          statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={changeStats}
+          onDenied={denyReview}
+          error={error} status={status} hasUiToken={hasUiToken} uiTokenInput={uiTokenInput}
+          selectedTopic={selectedTopic} selectedSession={selectedSession}
+          topics={topics.filter(t => !t.archived)} sessions={sessions}
+          editingSession={editingSession} editTitle={editTitle} editTopicId={editTopicId}
+          onUiTokenInputChange={setUiTokenInput} onSaveUiToken={saveUiToken}
+          onStartEditSession={startEditSession} onEditTitleChange={setEditTitle}
+          onEditTopicIdChange={setEditTopicId} onSaveSessionEdits={saveSessionEdits}
+          onCancelSessionEdits={() => setEditingSession(false)}
+          onArchiveSelectedSession={archiveSelectedSession} onRestoreSelectedSession={restoreSelectedSession}
+          onSetMode={setMode} onCopyMcpPrompt={copyMcpPrompt} onCreateAccessLink={createAccessLink}
+        />
       </div>
       {tokenModalSession && <TokenModal sessionId={tokenModalSession.id} sessionTitle={tokenModalSession.title} onClose={() => setTokenModalSession(null)} />}
       {createModal?.kind === 'topic' && (
