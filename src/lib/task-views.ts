@@ -33,7 +33,7 @@ async function projectMeta(actor: UiActor): Promise<{ refs: Map<string, { id: st
   return { refs, list: rows.map((r) => ({ id: r.id, display_name: r.display_name, canonical_key: r.canonical_key })) };
 }
 
-async function taskProjectLinks(): Promise<{ projectIds: Map<string, string[]>; primaryProject: Map<string, string> }> {
+async function taskProjectLinks(actor:UiActor): Promise<{ projectIds: Map<string, string[]>; primaryProject: Map<string, string> }> {
   const rows = await db.select().from(taskProjects);
   const projectIds = new Map<string, string[]>();
   const primaryProject = new Map<string, string>();
@@ -42,6 +42,23 @@ async function taskProjectLinks(): Promise<{ projectIds: Map<string, string[]>; 
     list.push(row.projectId);
     projectIds.set(row.taskId, list);
     if (row.isPrimary) primaryProject.set(row.taskId, row.projectId);
+  }
+  // A unique session project supplies a display default only. Keep explicit
+  // multi-project tags, intentional removal and the shared task record intact.
+  const inferred=await db.select({task:sessions.taskId,project:sessions.projectId}).from(sessions)
+    .where(and(visibleSessionsFilter(actor),eq(sessions.archived,false),ne(sessions.sessionClass,'group'),
+      isNotNull(sessions.taskId),isNotNull(sessions.projectId),
+      sql`NOT EXISTS(SELECT FROM task_versions v WHERE v.task_id=${sessions.taskId}
+        AND v.action IN ('task.project_linked','task.project_unlinked','task.project_updated'))`))
+    .groupBy(sessions.taskId,sessions.projectId);
+  const explicit=new Set(projectIds.keys());
+  for (const {task,project} of inferred) {
+    if (!task || !project || explicit.has(task)) continue;
+    const ids=projectIds.get(task) ?? [];
+    ids.push(project);
+    projectIds.set(task,ids);
+    if (ids.length===1) primaryProject.set(task,project);
+    else primaryProject.delete(task);
   }
   return { projectIds, primaryProject };
 }
@@ -170,7 +187,7 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
   const [topicRows, projectResult, links, counts, taskRows] = await Promise.all([
     db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
     projectMeta(actor),
-    taskProjectLinks(),
+    taskProjectLinks(actor),
     sessionCounts(actor, sort === 'started'),
     db.select().from(tasks).where(visibleTasksFilter(actor)),
   ]);
@@ -250,7 +267,7 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
   const [topicRows, projectResult, links, counts] = await Promise.all([
     db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
     projectMeta(actor),
-    taskProjectLinks(),
+    taskProjectLinks(actor),
     sessionCounts(actor),
   ]);
 

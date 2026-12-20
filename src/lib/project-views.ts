@@ -1,7 +1,9 @@
 import { visibleConflictsFilter } from '@/lib/conflict-access';
 import { and, count, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db } from './db';
-import { messages, projects, sessions } from './schema';
+import { messages, pluginInstances, projects, sessions } from './schema';
+import { activeProjectRemotes, curatedProjectField } from './project-identity';
+import { definitionRevision } from './project-definition';
 import { visibleProjectsFilter } from './project-access';
 import { visibleSessionsFilter } from './session-access';
 import { aliasesFor, projectJson, projectWorkspacesFor, workspaceJson } from './project-store';
@@ -29,6 +31,7 @@ export async function listProjectsFor(actor: UiActor) {
       const ws = workspaces.filter((w) => w.projectId === row.id);
       return {
         ...projectJson(row),
+        editable: actor.isAdmin || actor.userId === row.ownerUserId,
         session_count: Number(c?.sessions ?? 0),
         last_activity_at: c?.last ?? null,
         workspace_count: ws.length,
@@ -53,10 +56,23 @@ export async function projectDetailFor(actor: UiActor, projectId: string) {
     .where(and(eq(sessions.projectId, projectId), visible))
     .orderBy(sql`${sessions.lastMessageAt} DESC NULLS LAST`, desc(sessions.createdAt))
     .limit(2000);
-  const workspaces = await projectWorkspacesFor([projectId]);
+  const editable = actor.isAdmin || row.ownerUserId===actor.userId;
+  const workspaces = editable ? await projectWorkspacesFor([projectId]) : [];
+  const aliases = await aliasesFor(projectId);
+  const instances = editable && actor.kind==='user'
+    ? await db.select({device_id:pluginInstances.deviceId, label:pluginInstances.label}).from(pluginInstances)
+        .where(and(eq(pluginInstances.ownerUserId,actor.userId),eq(pluginInstances.revoked,false),
+          eq(pluginInstances.purpose,'upload'),isNull(pluginInstances.scopeSessionId),
+          sql`(${pluginInstances.credentialExpiresAt} IS NULL OR ${pluginInstances.credentialExpiresAt} > now())`))
+    : [];
   const conflicts = await listConflicts({ status: 'open', visibility: visibleConflictsFilter(actor), entityIds: [projectId, ...sessionRows.map((s) => s.id)] });
   return {
-    project: { ...projectJson(row), aliases: await aliasesFor(projectId) },
+    project: { ...projectJson(row), git_remotes:activeProjectRemotes(row,aliases), aliases, editable },
+    ...(editable && {
+      revision: definitionRevision(row,workspaces,aliases), instances,
+      curated_remotes: curatedProjectField(row.syncClockJson,'git_remotes'),
+      curated_workspaces: curatedProjectField(row.syncClockJson,'workspaces'),
+    }),
     workspaces: workspaces.map(workspaceJson),
     sessions: sessionRows.map((s) => ({ ...s, message_count: Number(s.message_count) })),
     conflicts: conflicts.map(conflictJson),

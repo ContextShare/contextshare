@@ -23,7 +23,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, params.id)).limit(1);
     if (!project) return NextResponse.json({ error: `${consequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
     const ws = parsed.data;
-    const out = await upsertWorkspace(project.id, { deviceId: ws.device_id, deviceLabel: ws.device_label, deviceKind: ws.device_kind, directory: ws.directory, defaultBranch: ws.default_branch, seenAt: new Date(), device: 'web' }, `human:${auth.actor.userId}`);
+    const out = await upsertWorkspace(project.id, { deviceId: ws.device_id, deviceLabel: ws.device_label, deviceKind: ws.device_kind, directory: ws.directory, defaultBranch: ws.default_branch, seenAt: new Date(), device: 'web' }, `human:${auth.actor.userId}`, new Date(), auth.actor.isAdmin ? undefined : auth.actor.userId);
     return NextResponse.json({ workspace: workspaceJson(out.workspace), created: out.created }, { status: out.created ? 201 : 200 });
   } catch (error) {
     logError({ consequence, moduleProcess: 'project administration / add workspace', cause: 'workspace write failed', error });

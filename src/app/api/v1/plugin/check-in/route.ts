@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
+import { workspaceRoots } from '@/lib/workspace-keys';
 import { db } from '@/lib/db';
 import { pluginInstances } from '@/lib/schema';
 import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
@@ -31,7 +32,9 @@ export async function POST(request: NextRequest) {
     return updated;
   });
   if (!row) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);
-  return NextResponse.json({ instance_id: row.id, device_id: row.deviceId, revision: row.revision,
+  const config=normalizePluginConfig(pluginConfigSchema.parse(row.desiredConfig));
+  const workspace_roots=config.sync_enabled ? await db.transaction(tx=>workspaceRoots(tx,row)) : undefined;
+  return NextResponse.json({ workspace_roots, instance_id: row.id, device_id: row.deviceId, revision: row.revision,
     credential_expires_at: row.credentialExpiresAt, client_type: row.clientType, purpose: row.purpose, session_id: row.scopeSessionId,
-    config: normalizePluginConfig(pluginConfigSchema.parse(row.desiredConfig)), release: { ...release, update_available: outdated } }, { headers: { 'Cache-Control': 'no-store' } });
+    config, release: { ...release, update_available: outdated } }, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -1,4 +1,4 @@
-import type { DeviceKind } from './project-identity';
+import { normalizeRemote, type DeviceKind } from './project-identity';
 
 /**
  * "How to start dev here" snippets shown per workspace on the project page.
@@ -24,14 +24,21 @@ function repoName(remote: string | null, directory: string): string {
 
 /** PowerShell quoting for Windows paths; POSIX single quotes elsewhere. */
 function quote(directory: string, windows: boolean): string {
-  if (windows) return `"${directory.replace(/\//g, '\\').replace(/"/g, '`"')}"`;
+  if (windows) {
+    const path = directory.replace(/\//g, '\\');
+    // Use literal strings for PowerShell interpolation and quotation characters.
+    if (/[$`"'\u2018-\u201f]/.test(path)) return "'" + path.replace(/['\u2018-\u201b]/g, ch => ch + ch) + "'";
+    return '"' + path + '"';
+  }
   return /^[A-Za-z0-9_./~-]+$/.test(directory) ? directory : `'${directory.replace(/'/g, `'\\''`)}'`;
 }
 
 export function startDevSnippet(workspace: SnippetWorkspace, remote: string | null): string[] {
   const windows = workspace.device_kind === 'windows';
   const dir = quote(workspace.directory, windows);
-  const branch = workspace.default_branch ? ` --branch ${workspace.default_branch}` : '';
+  remote = remote && normalizeRemote(remote);
+  const branch = workspace.default_branch && /^[a-z0-9_][a-z0-9_./+-]*$/i.test(workspace.default_branch)
+    ? ` --branch ${workspace.default_branch}` : '';
   const lines: string[] = [];
   if (windows) {
     if (remote) lines.push(`if (-not (Test-Path ${dir})) { git clone${branch} ${cloneUrl(remote)} ${dir} }`);

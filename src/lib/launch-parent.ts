@@ -8,7 +8,7 @@ import { LifecycleError, type LifecycleTx } from './session-writer-lock';
 export const launchKey = z.string().trim().toLowerCase().max(300).regex(/^git:[a-z0-9.-]+(?:\/[a-z0-9._-]+)+$/);
 export const nativeId = z.union([z.string().uuid(), z.string().regex(/^ses_[a-zA-Z0-9_-]{5,100}$/)]);
 export const adapter = z.enum(['codex','opencode','claude']);
-export type LaunchHints = {project_key?:string; parent_native_id?:string; adapter?:z.infer<typeof adapter>};
+export type LaunchHints = {project_key?:string; workspace_keys?:string[]; parent_native_id?:string; adapter?:z.infer<typeof adapter>};
 
 /** Neither a repo URL nor a native ID is authority. Resolve the nearest owner
  * policy first, including disabled boundaries, and lock it through registration. */

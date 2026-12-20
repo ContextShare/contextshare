@@ -8,6 +8,7 @@ import { captureDelegation, resolveDelegations } from './task-delegations';
 // private until both endpoints have valid bindings on this connection.
 export async function recordSpawn(tx: LifecycleTx, instance: Connection, id: string, key: string, parentKey?: string) {
   const owner = instance.ownerUserId;
+  const linkedChildren:string[]=[];
   if (parentKey) {
     const [existing] = await tx.execute<{parent_key:string}>(sql`
       SELECT parent_key FROM session_spawns WHERE child_id=${id}`);
@@ -44,6 +45,10 @@ export async function recordSpawn(tx: LifecycleTx, instance: Connection, id: str
       ) SELECT EXISTS(SELECT FROM pending JOIN ancestors ON child_id=id) AS cycle,
           ARRAY(SELECT child_id FROM linked) AS children`);
     if (result.cycle) throw new LifecycleError('SESSION_PARENT_CYCLE');
-    if (result.children.length) await resolveDelegations(tx, instance, result.children);
+    if (result.children.length) {
+      linkedChildren.push(...result.children);
+      await resolveDelegations(tx, instance, result.children);
+    }
   }
+  return linkedChildren;
 }

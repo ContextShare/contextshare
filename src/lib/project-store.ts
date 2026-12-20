@@ -1,16 +1,22 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import { events, projectAliases, projects, projectWorkspaces } from './schema';
 import { createId } from './auth';
 import {
   canonicalKeyFor,
+  activeProjectRemotes,
+  curatedProjectField,
   DeviceKind,
   directoryBasename,
   mergeRemotes,
+  uniqueRemotes,
+  MAX_DEFINITION_REMOTES,
+  matchProjectDefinition,
   nameCanonicalKey,
   normalizeDirectory,
   normalizeRemote,
   remoteCanonicalKey,
+  workspacePath,
 } from './project-identity';
 import { decideFieldWrite, readClock, type ClockMap } from './sync-policy';
 
@@ -27,6 +33,7 @@ export type ProjectRow = typeof projects.$inferSelect;
 export type WorkspaceRow = typeof projectWorkspaces.$inferSelect;
 
 export class ProjectOwnerConflict extends Error {}
+export class ProjectMatchConflict extends Error {}
 
 export interface EnsureProjectInput {
   restrictToOwner?: string;
@@ -36,6 +43,7 @@ export interface EnsureProjectInput {
   remotes?: string[];
   aliases?: string[];
   ownerUserId?: string | null;
+  workspace?: WorkspaceInput;
 }
 
 export interface EnsureProjectResult {
@@ -45,30 +53,47 @@ export interface EnsureProjectResult {
   aliasesAdded: string[];
   /** Aliases already pointing at another project; never reassigned. */
   aliasConflicts: Array<{ alias: string; project_id: string }>;
+  workspace?: Awaited<ReturnType<typeof registerWorkspace>>;
 }
 
 const remoteMatch = (remote: string) =>
   sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${projects.gitRemotesJson}) AS r(v) WHERE lower(r.v) = ${remote.toLowerCase()})`;
 
-/** Find a project by canonical key, alias, or any of its remotes. */
+/** Explicit canonical identifiers remain stable, including after a rename.
+ * Discovery by remote is separate so a removed URL cannot re-bind a checkout. */
 export async function findProject(input: { keys?: string[]; remotes?: string[] }, tx: Tx | typeof db = db): Promise<ProjectRow | null> {
   const keys = [...new Set((input.keys || []).filter(Boolean))];
-  const remotes = mergeRemotes(input.remotes || []);
-  for (const remote of remotes) keys.push(remoteCanonicalKey(remote));
   if (keys.length) {
-    const [byKey] = await tx.select().from(projects).where(inArray(projects.canonicalKey, keys)).limit(1);
-    if (byKey) return byKey;
-    const [alias] = await tx.select({ projectId: projectAliases.projectId }).from(projectAliases).where(inArray(projectAliases.aliasKey, keys)).limit(1);
-    if (alias) {
-      const [row] = await tx.select().from(projects).where(eq(projects.id, alias.projectId)).limit(1);
-      if (row) return row;
-    }
+    const rows = await tx.select().from(projects).where(or(inArray(projects.canonicalKey, keys),
+      inArray(projects.id,tx.select({id:projectAliases.projectId}).from(projectAliases).where(inArray(projectAliases.aliasKey,keys))))).limit(2);
+    if (rows.length) return rows.length===1 ? rows[0] : null;
   }
-  for (const remote of remotes) {
-    const [row] = await tx.select().from(projects).where(remoteMatch(remote)).limit(1);
-    if (row) return row;
-  }
-  return null;
+  if (!input.remotes?.length) return null;
+  return (await lookupDefinition(tx,input)).project;
+}
+
+async function lookupDefinition(tx: Tx | typeof db, input: {remotes?:string[]; deviceId?:string|null; directory?:string|null}) {
+  const remotes = mergeRemotes(input.remotes || []);
+  const keys = remotes.map(remoteCanonicalKey);
+  const matchingDevice = input.deviceId ? eq(projectWorkspaces.deviceId,input.deviceId) : undefined;
+  const rows = await tx.select().from(projects).where(and(eq(projects.archived,false),or(
+    keys.length ? inArray(projects.canonicalKey,keys) : undefined,
+    keys.length ? inArray(projects.id,tx.select({id:projectAliases.projectId}).from(projectAliases).where(inArray(projectAliases.aliasKey,keys))) : undefined,
+    ...remotes.map(remoteMatch),
+    input.directory ? inArray(projects.id,tx.select({id:projectWorkspaces.projectId}).from(projectWorkspaces).where(matchingDevice)) : undefined,
+  )));
+  const ids = rows.map(r=>r.id);
+  const checkouts = input.directory && ids.length ? await tx.select().from(projectWorkspaces)
+    .where(and(matchingDevice,inArray(projectWorkspaces.projectId,ids))) : [];
+  const aliases = keys.length && ids.length ? await tx.select().from(projectAliases).where(inArray(projectAliases.aliasKey,keys)) : [];
+  const outcome = matchProjectDefinition(rows.map(row=>({
+    id:row.id,
+    remotes:activeProjectRemotes(row,aliases.filter(a=>a.projectId===row.id).map(a=>a.aliasKey)),
+    curatedRemotes:curatedProjectField(row.syncClockJson,'git_remotes'),
+    curatedWorkspaces:curatedProjectField(row.syncClockJson,'workspaces'),
+    workspaces:checkouts.filter(ws=>ws.projectId===row.id),
+  })),input);
+  return {...outcome, project:rows.find(row=>row.id===outcome.id) ?? null};
 }
 
 function remotesOf(row: ProjectRow): string[] {
@@ -92,7 +117,17 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
   return db.transaction(async (tx) => {
     // Input aliases are claims to add, not lookup keys: matching on them could
     // silently fold two projects together.
-    let project = await findProject({ keys: [canonicalKey] }, tx) ?? await findProject({ remotes }, tx);
+    // Plugin reports commonly send the remote *as* the canonical key. This
+    // is discovery evidence, not permission to pick one shared repository.
+    const derivedKey = actor.startsWith('scoped:') && remotes.some(remote => remoteCanonicalKey(remote) === canonicalKey);
+    const explicit = Boolean(input.canonicalKey && !derivedKey) || !remotes.length;
+    let project = explicit ? await findProject({keys:[canonicalKey]},tx) : null;
+    if (!project && remotes.length) {
+      const found = await lookupDefinition(tx,{remotes, deviceId:input.workspace?.deviceId, directory:input.workspace?.directory});
+      if (found.candidates.length > 1) throw new ProjectMatchConflict();
+      // Directory-only evidence cannot add an unrelated repository during discovery.
+      if (found.matchedBy === 'remote' || found.matchedBy === 'both') project = found.project;
+    }
     let created = false;
     if (!project) {
       const displayName = (input.displayName || '').trim() || (remotes[0] ? directoryBasename(remotes[0]) : canonicalKey.replace(/^(git|name):/, ''));
@@ -121,9 +156,14 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
       }
     }
 
-    if (input.restrictToOwner && project.ownerUserId !== input.restrictToOwner) throw new ProjectOwnerConflict();
-    const existing = remotesOf(project);
-    const merged = mergeRemotes(existing, remotes);
+    // All writers acquire the project before editing its remotes, aliases or directories.
+    [project] = await tx.select().from(projects).where(eq(projects.id,project.id)).for('update');
+    if (!project || (input.restrictToOwner && project.ownerUserId !== input.restrictToOwner)) throw new ProjectOwnerConflict();
+    const existing = activeProjectRemotes(project);
+    if (actor.startsWith('scoped:') && curatedProjectField(project.syncClockJson,'git_remotes')
+        && remotes.some(remote=>!existing.some(current=>current.toLowerCase()===remote.toLowerCase()))) throw new ProjectMatchConflict();
+    const merged = uniqueRemotes(existing, remotes);
+    if (merged.length > MAX_DEFINITION_REMOTES && merged.length > existing.length) throw new ProjectMatchConflict();
     const remotesAdded = merged.filter((r) => !existing.some((e) => e.toLowerCase() === r.toLowerCase()));
     if (remotesAdded.length) {
       const [row] = await tx.update(projects).set({ gitRemotesJson: merged, updatedAt: now }).where(eq(projects.id, project.id)).returning();
@@ -144,7 +184,8 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
     if (!created && (remotesAdded.length || aliasesAdded.length)) {
       await audit(tx, 'project.extended', actor, { project_id: project.id, remotes_added: remotesAdded, aliases_added: aliasesAdded }, now);
     }
-    return { project, created, remotesAdded, aliasesAdded, aliasConflicts };
+    const workspace = input.workspace ? await registerWorkspace(tx,project,input.workspace,actor,now) : undefined;
+    return { project, created, remotesAdded, aliasesAdded, aliasConflicts, workspace };
   });
 }
 
@@ -155,32 +196,20 @@ export interface ResolveInput {
   name?: string | null;
 }
 
-/** Resolve by git remote, then workspace directory (on a device), then name or alias. */
+/** Never break a tie or conflicting evidence with a name or most-recent timestamp. */
 export async function resolveProject(input: ResolveInput): Promise<{ project: ProjectRow; matchedBy: 'remote' | 'workspace' | 'name' } | null> {
-  if (input.remote && normalizeRemote(input.remote)) {
-    const project = await findProject({ remotes: [input.remote] });
-    if (project) return { project, matchedBy: 'remote' };
-  }
-  if (input.directory) {
-    const directory = normalizeDirectory(input.directory);
-    const where = input.deviceId
-      ? and(eq(projectWorkspaces.deviceId, input.deviceId), eq(projectWorkspaces.directory, directory))
-      : eq(projectWorkspaces.directory, directory);
-    const [ws] = await db
-      .select({ projectId: projectWorkspaces.projectId })
-      .from(projectWorkspaces)
-      .where(where)
-      .orderBy(sql`${projectWorkspaces.lastSeenAt} DESC NULLS LAST`)
-      .limit(1);
-    if (ws) {
-      const [project] = await db.select().from(projects).where(eq(projects.id, ws.projectId)).limit(1);
-      if (project) return { project, matchedBy: 'workspace' };
-    }
+  if (input.remote || input.directory) {
+    if (input.directory && !workspacePath(input.directory)) return null;
+    if (input.remote && !normalizeRemote(input.remote)) return null;
+    const found = await lookupDefinition(db,{...input,remotes:input.remote ? [input.remote] : []});
+    if (found.project) return {project:found.project,matchedBy:found.matchedBy==='workspace' ? 'workspace' : 'remote'};
+    if (found.candidates.length) return null;
   }
   const nameKey = nameCanonicalKey(input.name || (input.directory ? directoryBasename(input.directory) : ''));
   if (nameKey) {
     const project = await findProject({ keys: [nameKey] });
-    if (project) return { project, matchedBy: 'name' };
+    if (project && !project.archived && !(input.directory && curatedProjectField(project.syncClockJson,'workspaces'))
+        && !(input.remote && curatedProjectField(project.syncClockJson,'git_remotes'))) return { project, matchedBy: 'name' };
   }
   return null;
 }
@@ -199,10 +228,30 @@ export interface WorkspaceInput {
  * Register a workspace or refresh it. `last_seen_at` only moves forward;
  * `default_branch` and `device_label` are last-writer-wins by plugin time.
  */
-export async function upsertWorkspace(projectId: string, input: WorkspaceInput, actor: string, now = new Date()) {
-  const directory = normalizeDirectory(input.directory);
-  const seenAt = new Date(Math.min(input.seenAt.getTime(), now.getTime()));
+export async function upsertWorkspace(projectId: string, input: WorkspaceInput, actor: string, now = new Date(), owner?:string) {
   return db.transaction(async (tx) => {
+    const [project] = await tx.select().from(projects).where(eq(projects.id,projectId)).for('update');
+    if (!project || (owner && project.ownerUserId!==owner)) throw new ProjectOwnerConflict();
+    return registerWorkspace(tx,project,input,actor,now);
+  });
+}
+
+async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceInput, actor:string, now:Date) {
+    const projectId = project.id;
+    const seenAt = new Date(Math.min(input.seenAt.getTime(), now.getTime()));
+    const key = workspacePath(input.directory,input.deviceKind);
+    const onDevice = await tx.select().from(projectWorkspaces).where(and(
+      eq(projectWorkspaces.projectId,projectId), eq(projectWorkspaces.deviceId,input.deviceId)));
+    const known = onDevice.find(ws=>workspacePath(ws.directory,ws.deviceKind)===key);
+    const directory = known?.directory ?? normalizeDirectory(input.directory);
+    if (actor.startsWith('scoped:') && curatedProjectField(project.syncClockJson,'workspaces')) {
+      if (!known || known.deviceKind!==input.deviceKind) throw new ProjectMatchConflict();
+      // The reporter may refresh presence, but cannot overwrite reviewed metadata.
+      if (known.lastSeenAt && seenAt<=known.lastSeenAt) return {workspace:known,created:false,changed:[] as string[]};
+      const [workspace] = await tx.update(projectWorkspaces).set({lastSeenAt:seenAt,updatedAt:now})
+        .where(eq(projectWorkspaces.id,known.id)).returning();
+      return {workspace,created:false,changed:[] as string[]};
+    }
     const [inserted] = await tx
       .insert(projectWorkspaces)
       .values({
@@ -258,7 +307,6 @@ export async function upsertWorkspace(projectId: string, input: WorkspaceInput, 
     if (!Object.keys(set).length) return { workspace: current, created: false, changed };
     const [row] = await tx.update(projectWorkspaces).set({ ...set, syncClockJson: clock, updatedAt: now }).where(eq(projectWorkspaces.id, current.id)).returning();
     return { workspace: row, created: false, changed };
-  });
 }
 
 export async function projectWorkspacesFor(projectIds: string[]): Promise<WorkspaceRow[]> {

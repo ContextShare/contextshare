@@ -9,6 +9,7 @@ import { LifecycleError, type LifecycleTx, lockSession } from './session-writer-
 import { launchParent, type LaunchHints } from './launch-parent';
 import { resolveBinding } from './session-binding';
 import { resumeParent, recordContinuation } from './session-continuation';
+import { assignNewSession } from './project-assignment';
 import { recordSpawn } from './session-spawns';
 export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string};
 
@@ -29,6 +30,7 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   const binding = await resolveBinding(tx,instance,provider,body.native_id,create);
   const key = binding.key;
   let session = binding.session;
+  const isNew = !session;
   if (body.resume_from && session) {
     // Prior releases created child tasks. Keep those links retryable in place.
     const [same] = await tx.execute<{parent_id:string}>(sql`SELECT c.parent_id FROM session_continuations c JOIN sessions s ON s.id=c.source_id
@@ -57,6 +59,7 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   }
   if (!session || !await authorizeConnectionSession(instance,session,'upload',tx)) throw new LifecycleError('SESSION_OUTSIDE_CONNECTION_SCOPE',403);
   if (!ending && session.mode === 'locked') throw new LifecycleError('SESSION_READ_ONLY');
+  let linkedChildren:string[]=[];
   if (registering && key && session.externalKey === key) {
     if (body.parent_native_id) {
       const [continued] = await tx.execute(sql`SELECT 1 FROM session_continuations WHERE destination_id=${session.id}`);
@@ -64,7 +67,14 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
     }
     // A continuation may itself have pending children, but is never a spawn.
     const parentKey = body.parent_native_id && `${instance.deviceId}:${provider}:${body.parent_native_id}`;
-    await recordSpawn(tx,instance,session.id,key,parentKey);
+    linkedChildren=await recordSpawn(tx,instance,session.id,key,parentKey);
+  }
+  if (isNew && accountDevice(instance)) {
+    const assigned = await assignNewSession(tx,instance.ownerUserId,instance.id,session.id,body);
+    if (assigned) session = await lockSession(tx,session.id);
+  }
+  for (const childId of linkedChildren) {
+    if (childId!==session.id) await assignNewSession(tx,instance.ownerUserId,instance.id,childId,{});
   }
   return session;
 }

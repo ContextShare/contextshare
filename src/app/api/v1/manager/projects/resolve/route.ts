@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectToken } from '@/lib/project-access';
-import { deviceId } from '@/lib/project-validations';
+import { workspaceDeviceId } from '@/lib/project-validations';
 import { projectJson, projectWorkspacesFor, resolveProject, workspaceJson } from '@/lib/project-store';
 import { logError } from '@/lib/logging';
 
@@ -9,8 +9,8 @@ export const dynamic = 'force-dynamic';
 /**
  * Resolve the project for a checkout:
  * `GET /api/v1/manager/projects/resolve?remote=<url>&directory=<abs path>&device_id=<id>&name=<basename>`.
- * Tries the git remote, then the registered workspace directory (on that
- * device when device_id is given), then the name or an explicit alias.
+ * Combines git remotes and checkout roots. Returns no match when the
+ * evidence conflicts or the most specific match is shared by two projects.
  */
 export async function GET(request: NextRequest) {
   const consequence = 'Unable to resolve project';
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
     if (!input.remote && !input.directory && !input.name) {
       return NextResponse.json({ error: `${consequence}: project manager API / query validation - give remote, directory or name`, code: 'VALIDATION_ERROR' }, { status: 400 });
     }
-    if (input.deviceId && !deviceId.safeParse(input.deviceId).success) {
+    if (input.deviceId && !workspaceDeviceId.safeParse(input.deviceId).success) {
       return NextResponse.json({ error: `${consequence}: project manager API / query validation - device_id is malformed`, code: 'VALIDATION_ERROR' }, { status: 400 });
     }
     for (const value of Object.values(input)) {

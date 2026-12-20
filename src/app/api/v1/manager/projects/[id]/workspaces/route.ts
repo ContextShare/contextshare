@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
 import { requireProjectToken, validationError } from '@/lib/project-access';
 import { workspaceSchema } from '@/lib/project-validations';
-import { upsertWorkspace, workspaceJson } from '@/lib/project-store';
+import { ProjectMatchConflict, upsertWorkspace, workspaceJson } from '@/lib/project-store';
 import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
@@ -26,6 +26,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     }, gate.actor);
     return NextResponse.json({ workspace: workspaceJson(out.workspace), created: out.created, changed: out.changed }, { status: out.created ? 201 : 200 });
   } catch (error) {
+    if (error instanceof ProjectMatchConflict) return NextResponse.json({error:'Workspace registration failed. Add this checkout to the saved project definition first.',code:'PROJECT_DEFINITION_CONFLICT'}, {status:409});
     logError({ consequence, moduleProcess: 'project manager API / register workspace', cause: 'workspace write failed', error });
     return NextResponse.json({ error: `${consequence}: project manager API / register workspace - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
   }

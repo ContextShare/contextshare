@@ -4,7 +4,9 @@ import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { authorizeProject, authorizeProjectWrite, validationError } from '@/lib/project-access';
-import { updateProjectSchema } from '@/lib/project-validations';
+import { projectDefinitionSchema, updateProjectSchema } from '@/lib/project-validations';
+import { DefinitionError, replaceDefinition } from '@/lib/project-definition';
+import { boundedText } from '@/lib/bounded-body';
 import { ensureProject, projectJson } from '@/lib/project-store';
 import { projectDetailFor } from '@/lib/project-views';
 import { applyProjectFields } from '@/lib/sync-store';
@@ -12,6 +14,26 @@ import { readClock } from '@/lib/sync-policy';
 import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
+
+/** Atomically replace the editable definition reviewed on the project page. */
+export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
+  const consequence = 'Unable to save the project';
+  try {
+    const auth = await authenticateUi(request);
+    if ('error' in auth) return authErrorResponse(auth);
+    const denied = await authorizeProjectWrite(auth.actor, params.id, consequence);
+    if (denied) return authErrorResponse(denied);
+    const input = await boundedText(request, 1024 * 1024).then(JSON.parse).catch(() => null);
+    const parsed = projectDefinitionSchema.safeParse(input);
+    if (!parsed.success) return validationError(consequence,'project definition editor',parsed.error.errors);
+    const result = await replaceDefinition(auth.actor,params.id,parsed.data);
+    return NextResponse.json({success:true, ...result}, {headers:{'Cache-Control':'no-store'}});
+  } catch (error) {
+    if (error instanceof DefinitionError) return NextResponse.json({error:error.message,code:error.code}, {status:error.status});
+    logError({consequence, moduleProcess:'project definition editor', cause:'reviewed update failed', error});
+    return NextResponse.json({error:'Unable to save the project. The definition editor could not verify the update. Reload to check for changes.',code:'INTERNAL_ERROR'}, {status:500});
+  }
+}
 
 /** Project detail: remotes, aliases, workspaces per machine, visible sessions, open conflicts (admin). */
 export async function GET(request: NextRequest, { params }: { params: { id: string } }) {

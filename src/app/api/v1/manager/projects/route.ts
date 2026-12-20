@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
 import { requireProjectToken, validationError } from '@/lib/project-access';
 import { ensureProjectSchema } from '@/lib/project-validations';
-import { ensureProject, projectJson, projectWorkspacesFor, upsertWorkspace, workspaceJson } from '@/lib/project-store';
+import { ProjectMatchConflict, ensureProject, projectJson, projectWorkspacesFor, workspaceJson } from '@/lib/project-store';
 import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
@@ -39,20 +39,17 @@ export async function POST(request: NextRequest) {
     const parsed = ensureProjectSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return validationError(consequence, 'project manager API / request validation', parsed.error.errors);
     const body = parsed.data;
+    const ws = body.workspace;
     const result = await ensureProject({
       canonicalKey: body.canonical_key, displayName: body.display_name, description: body.description,
       remotes: body.git_remotes, aliases: body.aliases,
-    }, gate.actor);
-    let workspace = null;
-    if (body.workspace) {
-      const ws = body.workspace;
-      const seen = ws.seen_at ? new Date(ws.seen_at) : new Date();
-      const out = await upsertWorkspace(result.project.id, {
+      workspace: ws && {
         deviceId: ws.device_id, deviceLabel: ws.device_label, deviceKind: ws.device_kind, directory: ws.directory,
-        defaultBranch: ws.default_branch, seenAt: seen, device: ws.device_id,
-      }, gate.actor);
-      workspace = { ...workspaceJson(out.workspace), created: out.created, changed: out.changed };
-    }
+        defaultBranch: ws.default_branch, seenAt: ws.seen_at ? new Date(ws.seen_at) : new Date(), device: ws.device_id,
+      },
+    }, gate.actor);
+    const out = result.workspace;
+    const workspace = out ? { ...workspaceJson(out.workspace), created: out.created, changed: out.changed } : null;
     return NextResponse.json({
       project: projectJson(result.project),
       created: result.created,
@@ -62,6 +59,7 @@ export async function POST(request: NextRequest) {
       workspace,
     }, { status: result.created ? 201 : 200 });
   } catch (error) {
+    if (error instanceof ProjectMatchConflict) return NextResponse.json({error:'Project registration failed. The checkout is ambiguous or outside its saved project definition.',code:'PROJECT_DEFINITION_CONFLICT'}, {status:409});
     logError({ consequence, moduleProcess: 'project manager API / ensure project', cause: 'project, alias or workspace write failed', error });
     return NextResponse.json({ error: `${consequence}: project manager API / ensure project - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
   }

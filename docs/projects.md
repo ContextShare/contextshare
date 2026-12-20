@@ -1,9 +1,46 @@
-# Projects across machines
+# ContextShare projects across machines
 
-Since v0.2.2 PCP has first-class **projects**. A project is one piece of work
-(normally one git repository) that may be checked out on several machines:
-OpenClaw containers, the Linux host, other Linux machines, Windows and macOS.
-A **session** holds the context of one task inside a project.
+A **project** groups related sessions, Git remotes and working directories.
+One project can have several repositories or mirrors and several checkouts
+per instance. Projects can share a repository or have overlapping directories.
+Editing a definition preserves the project ID and existing session links.
+
+## Edit a project
+
+1. In **Projects**, open **Project definitions**. Search by name, ID or
+   remote. Select **Edit** next to the project.
+2. Update the display name and description. Enter each remote as an HTTPS
+   URL, SSH address or `host/owner/repo`. The first entry supplies the
+   suggested clone command.
+3. Add a row for each allowed working directory. Pick an instance or type
+   its exact device ID. Set the machine type and absolute checkout path.
+   The label and default branch are optional. Use the same type for each
+   row on the same instance.
+4. Choose **Save project**. Changing a list makes that list authoritative
+   for plugin registration, even if you remove every entry. A plugin can
+   refresh the last-seen time of a listed checkout. To restore a removed
+   checkout or remote, add it back in the editor.
+5. When Conditional Rules is enabled, use **Edit project prompt in
+   Conditional Rules** to manage instructions for this project. Rules
+   follow the stable project key through display name changes.
+
+The owner and administrators can edit the definition and view directory
+paths. A shared session alone gives read access to the project summary and
+the caller's own visible sessions. Instance suggestions come from the
+signed-in account's active upload instances. Entering an ID or path helps
+match sessions and grants no filesystem access. The prompt link is available
+to the signed-in owner or an administrator managing an unowned import.
+
+The browser retrieves a revision from `GET /api/v1/projects/:id`. It sends
+that revision, `display_name`, `description`, `git_remotes` and `workspaces`
+in one authenticated `PUT /api/v1/projects/:id`. Each checkout contains
+`device_id`, `device_label`, `device_kind`, `directory` and `default_branch`.
+The server checks ownership and the revision under a lock. A stale write
+returns HTTP 409 and keeps the draft on screen. Copy any changes to retain
+before discarding the draft and reloading. Ordinary last-seen updates leave
+the revision unchanged.
+
+## Stored data
 
 | Table | What it holds |
 |---|---|
@@ -16,25 +53,35 @@ A **session** holds the context of one task inside a project.
 See [data-model.md](data-model.md) for columns and
 [protocol.md](protocol.md#projects-web-ui) for the APIs.
 
-## Identity: one PCP project per session-manager project
+## Stable identity and matching
 
-PCP uses the same identity as the OpenCode `session-manager` plugin
-(`opencode/lib/project-identity.ts` in the AGENTS.md repository), so a PCP
-project corresponds to exactly one canonical session-manager project:
+For compatibility with the OpenCode `session-manager` plugin, each project
+keeps the canonical identifier assigned when it was created.
 
 1. **Git remote.** Normalized to `host/owner/repo` like the plugin's
-   `remoteKey` (scheme, credentials, `.git`, trailing slash dropped; host
-   lower-cased). Canonical key `git:<host/owner/repo>` (lower-cased). Two
-   machines that cloned one repository share the project whatever directory
-   or hash they used locally.
-2. **Directory name.** Without any remote: `name:<basename>` (lower-cased),
-   the plugin's `idForName`.
+   `remoteKey`. ContextShare drops the scheme, credentials, `.git` and
+   trailing slash, then lowercases the host. The initial key is
+   `git:<host/owner/repo>` in lowercase.
+2. **Directory name.** Without a remote the key is `name:<basename>`
+   in lowercase, matching the plugin's `idForName`.
 3. **Aliases.** Anything else that should resolve to a project is an explicit
    row in `project_aliases`. PCP never folds two projects together by guessing.
 
-Remotes and aliases are only ever added. The resolve API
-(`GET /manager/projects/resolve`) tries the remote, then a registered
-workspace directory (on that device), then the name or alias.
+The resolver at `GET /api/v1/manager/projects/resolve` combines remote and
+directory evidence. It filters by the supplied device ID, then picks the
+longest matching directory among compatible projects. For example,
+`/work/app/ui` wins over `/work/app` for a session in `/work/app/ui/src`
+when both projects share a remote. A matching path must end at a directory
+boundary. `/work/app` does not include `/work/app2`. Windows comparisons
+ignore case and slash direction.
+
+Tied matches and contradictory evidence return `found: false`. With no
+matching evidence the resolver can fall back to an existing name key or
+alias, subject to the reviewed lists. A saved remote list replaces
+remote matching through the initial Git key and historical aliases.
+Sharing a remote alone cannot override a reviewed directory list when
+the instance and path are known. With no directory evidence a unique
+active remote can still identify the project.
 
 ### Why the session-manager folders split
 
@@ -55,8 +102,8 @@ folder on every device. Splits happen when the **id** differs:
 - the directory name can differ from the repository name
   (`marketing-roi-analysis` checked out from `MTA-strategy-optimizer`).
 
-PCP resolves these by remote first. For reorganizing existing data the planner
-(`adapters/session-import/organize-projects.mjs`) also uses evidence:
+For reorganizing existing data the planner
+(`adapters/session-import/organize-projects.mjs`) uses multiple sources of evidence,
 a remote recorded for the **same directory** by another session, the remote
 whose plugin id equals the session's OpenCode project id, git on the host, or
 the only remote ever seen for that directory name. Each name it folds in this
@@ -65,8 +112,8 @@ mappings by hand.
 
 ## Workspaces and "how to start dev here"
 
-Workspaces come from the plugins (`POST /manager/projects/:id/workspaces`), the
-admin UI, or the reorganization. Directories are normalized (`d:\x\` and
+Workspaces come from the plugins (`POST /api/v1/manager/projects/:id/workspaces`), the
+project editor, or the reorganization. Directories are normalized (`d:\x\` and
 `D:/x` are one workspace). The session-manager's placeholder worktrees under
 `~/.local/share/opencode/session-manager/projects/` and Codex's throwaway
 `~/.codex/worktrees/` are never workspaces.
@@ -74,7 +121,7 @@ admin UI, or the reorganization. Directories are normalized (`d:\x\` and
 The project page shows each workspace with a snippet: `git clone` into the
 directory when it is missing, then `cd` (PowerShell `Set-Location` on
 Windows), then `opencode`, whose Session Manager lists every machine's
-sessions for the project. For a project with a remote and no OpenClaw
+sessions for the project. For a project with automatic directory discovery, a remote and no OpenClaw
 workspace yet it suggests `/home/node/.openclaw/workspace/git/<repo>` for the
 OpenClaw container.
 
