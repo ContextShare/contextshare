@@ -109,6 +109,21 @@ async function taskFiles(page, phone) {
   await request(taskPath+'/'+file.id,PCP_OTHER_SESSION,404);
   await verifyDownload(page,role(view,'link','Download '+name),createHash('sha256').update(text).digest('hex'));
 
+  stage = 'hide a task after its last visible attachment disappears';
+  await sql`UPDATE sessions SET archived=true WHERE id=${sid}`;
+  try {
+    await click(view,'All tasks');
+    await view.getByText('No matching tasks with attachments.',{exact:true}).waitFor();
+    assert.equal(await role(view,'button','Open task '+taskTitle).count(),0);
+    const direct = await (await request(taskPath,token,200)).json();
+    assert.equal(direct.task.attachment_count,0);
+    assert.ok(direct.files.some(f=>f.id===file.id));
+  } finally {
+    await sql`UPDATE sessions SET archived=false WHERE id=${sid}`;
+  }
+  await click(view,'Refresh task files');
+  await role(view,'button','Open task '+taskTitle).waitFor();
+
   stage = 'private task file preview from a search result';
   await page.goto(host+'/artifacts?task_id='+task+'&file_id='+file.id);
   const preview = role(view,'article','Task file preview');

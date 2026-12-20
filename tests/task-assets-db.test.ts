@@ -134,7 +134,7 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
       changes:0,bytes:0,written_bytes:0}],storage:{configured:true,mounted:true}});
     expect(JSON.stringify(result)).not.toContain(host);
     const privileged = await json<AssetTaskListing>({account:admin});
-    expect(privileged).toMatchObject({total:1,tasks:[{id:'own-admin'}],storage:{configured:true,mounted:true}});
+    expect(privileged).toMatchObject({total:0,page:1,tasks:[],storage:{configured:true,mounted:true}});
     for (const row of [result,privileged,await json<AssetFolder>({account:admin,task:'own-admin'})]) {
       expect(row.storage).toEqual({configured:true,mounted:true});
       expect(JSON.stringify(row)).not.toContain(host);
@@ -156,9 +156,38 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     await json({query:'?owner=other'},400);
     await json({task:'one',query:'?attachment_page=01'},400);
     await json({task:'one',query:'?path=/'},400);
-    await raw`INSERT INTO tasks(id,title,owner_user_id)
-      SELECT 'bulk-'||i,'Page sample '||i,'member' FROM generate_series(1,21) n(i)`;
-    expect(await json({query:'?q=page%20sample&page=999'})).toMatchObject({total:21,page:2,limit:20,tasks:[{id:expect.any(String)}]});
+  });
+
+  it('pages only tasks with visible attachments, including children of an empty parent', async () => {
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('bulk-root','Page sample parent','member')`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id)
+      SELECT 'bulk-'||i,'Page sample '||i,'member','bulk-root' FROM generate_series(1,42) n(i)`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id)
+      SELECT 's-'||i,'Media','bulk-'||i,'member' FROM generate_series(1,42) n(i)`;
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+      SELECT 'item-'||i,'s-'||i,1,'user','Text',now() FROM generate_series(1,42) n(i)`;
+    await raw`INSERT INTO attachments(id,session_id,message_id,external_key,blob_sha256,upload_sha256,size_bytes,mime_type,filename)
+      SELECT 'file-'||i,'s-'||i,'item-'||i,'key-'||i,${sha},${sha},${mediaBody.length},'image/webp','file.webp'
+      FROM generate_series(1,42,2) n(i)`;
+    const query = '?q=page%20sample';
+    const first = await json<AssetTaskListing>({query});
+    const last = await json<AssetTaskListing>({query:query+'&page=999'});
+    expect(first).toMatchObject({total:21,page:1,limit:20});
+    expect(first.tasks).toHaveLength(20);
+    expect(last).toMatchObject({total:21,page:2,limit:20,tasks:[{attachment_count:1}]});
+    const ids = [...first.tasks,...last.tasks].map(task => task.id).sort();
+    expect(ids).toEqual(Array.from({length:21},(_,i) => 'bulk-'+(2*i+1)).sort());
+    await raw`DELETE FROM attachments WHERE session_id='s-1'`;
+    expect(await json({query:query+'&page=2'})).toMatchObject({total:20,page:1});
+  });
+
+  it('keeps direct links to private files even when their task has no attachments', async () => {
+    const task = 'bulk-private';
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Private notes only','member')`;
+    const {file} = await create(task,'note.txt','hello');
+    expect(await json({query:'?q=private%20notes'})).toMatchObject({total:0,page:1,tasks:[]});
+    expect(await json({task})).toMatchObject({task:{file_count:1,attachment_count:0},files:[{id:file.id}]});
+    expect(await json({task,id:file.id})).toMatchObject({content:'hello'});
   });
 
   it('checks grants, enabled state, CSRF and cookie identity again after the request body arrives', async () => {
@@ -211,6 +240,7 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     try {
       await json({task:'one',media:'att-valid'},404);
       expect((await json<AssetFolder>({task:'one'})).attachments).toEqual([]);
+      expect(await json({query:'?q=%25_'})).toMatchObject({total:0,tasks:[]});
     } finally { await raw`UPDATE sessions SET archived=false WHERE id='valid'`; }
   });
 
