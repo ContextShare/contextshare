@@ -20,9 +20,11 @@ async function runtimeDatabaseReady(sql, version) {
       AND (SELECT count(*) FROM public.schema_migrations WHERE (version,checksum) IN (
         ('049_session_health','session_health_v1'),('050_task_assets','task_assets_v1'),
         ('051_conditional_rules','conditional_rules_v1'),('052_notification_providers','notification_providers_v1'),
-        ('053_task_bridges','task_bridges_v1'))) = 5
+        ('053_task_bridges','task_bridges_v1'),('056_task_asset_versions','task_asset_versions_v1'))) = 6
       AND NOT EXISTS (
         SELECT FROM (VALUES ('session_outcomes','evidence_hash'), ('session_health_revisions','generation'),
+          ('task_asset_versions','asset_id'),('task_asset_versions','version'),('task_asset_versions','sha256'),
+          ('task_asset_versions','size_bytes'),('task_asset_versions','saved_at'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
           ('rule_revisions','paths'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
           ('notification_settings','provider'),('notification_settings','enabled'),('notification_inbox','event_id'),
@@ -36,7 +38,8 @@ async function runtimeDatabaseReady(sql, version) {
       )
       AND to_regprocedure('public.pcp_bridge_endpoint(text,text)') IS NOT NULL
       AND NOT EXISTS (
-        SELECT FROM (VALUES ('tasks','pcp_bridge_task_move'),('tasks','pcp_bridge_task_delete'),
+        SELECT FROM (VALUES ('task_assets','pcp_task_asset_version_capture'),
+          ('tasks','pcp_bridge_task_move'),('tasks','pcp_bridge_task_delete'),
           ('task_context_policies','pcp_bridge_policy_change'),('task_bridges','pcp_bridge_audit')
         ) required(rel,trig)
         WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_trigger t
@@ -76,11 +79,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and migrations 048 through 052.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 056.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and migrations 048 through 052.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 056.');
   process.exitCode = 1;
 });

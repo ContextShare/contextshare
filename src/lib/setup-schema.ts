@@ -702,6 +702,8 @@ async function applySchema() {
     if (!sitePreferences) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/054_site_settings.sql'), 'utf8')));
     const [statsDetails] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '055_session_stats_details'`);
     if (!statsDetails) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/055_session_stats_details.sql'), 'utf8')));
+    const [taskAssetVersions] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '056_task_asset_versions'`);
+    if (!taskAssetVersions) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/056_task_asset_versions.sql'), 'utf8')));
     const [pluginUpdatesInstalled] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`);
     if (!pluginUpdatesInstalled) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/037_plugin_outdated_notifications.sql'), 'utf8')));
   });

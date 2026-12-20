@@ -73,6 +73,22 @@ SELECT 'task_assets_v1' WHERE EXISTS (SELECT FROM public.schema_migrations
 SELECT encode(sha256(convert_to(owner_user_id,'UTF8')),'hex') || '/' ||
        encode(sha256(convert_to(task_id,'UTF8')),'hex') || '/' || sha256 || ' ' || size_bytes
 FROM public.task_assets;
+-- Pre-056 backups only contain the current pointers. Require the ledger
+-- and table to agree and cover every retained revision after migration.
+SELECT to_regclass('public.task_asset_versions') IS NOT NULL AS history \gset
+\if :history
+SELECT 'invalid' WHERE NOT EXISTS (SELECT FROM public.schema_migrations
+  WHERE version='056_task_asset_versions' AND checksum='task_asset_versions_v1')
+  OR EXISTS (SELECT FROM public.task_assets a WHERE NOT EXISTS (
+    SELECT FROM public.task_asset_versions v
+    WHERE v.asset_id=a.id AND v.version=a.version AND v.sha256=a.sha256 AND v.size_bytes=a.size_bytes));
+SELECT DISTINCT encode(sha256(convert_to(a.owner_user_id,'UTF8')),'hex') || '/' ||
+       encode(sha256(convert_to(a.task_id,'UTF8')),'hex') || '/' || v.sha256 || ' ' || v.size_bytes
+FROM public.task_asset_versions v JOIN public.task_assets a ON a.id=v.asset_id
+WHERE v.version <> a.version;
+\else
+SELECT 'invalid' WHERE EXISTS (SELECT FROM public.schema_migrations WHERE version='056_task_asset_versions');
+\endif
 \else
 SELECT 'legacy' WHERE NOT EXISTS (SELECT FROM public.schema_migrations WHERE version='050_task_assets');
 \endif
@@ -105,4 +121,4 @@ case $(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$ID") in
   *) fail 'the isolated check failed or timed out' ;;
 esac
 echo 'PCP.Jenkins/restore — archive and application metadata verified'
-if [[ $MODE == task_assets_v1 ]]; then echo 'PCP.Jenkins/restore — all active private files verified against the database'; fi
+if [[ $MODE == task_assets_v1 ]]; then echo 'PCP.Jenkins/restore — private files and retained versions verified against the database'; fi

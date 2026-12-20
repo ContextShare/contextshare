@@ -54,8 +54,8 @@ def check_tar(needed):
             require(needed.pop(key, item.size) == item.size)
             content = archive.extractfile(item).read(65537)
             require(len(content) == item.size and sha256(content).hexdigest() == parts[2])
-    # Prior immutable versions need no live pointer. Every active pointer must
-    # nevertheless resolve to bytes in its own owner and task namespace.
+    # Unlinked objects may predate migration 056. Every current and retained
+    # revision must resolve to bytes in its own owner and task namespace.
     require('.' in seen and not needed)
 
 

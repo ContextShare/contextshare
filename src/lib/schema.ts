@@ -748,6 +748,15 @@ export const taskAssets = pgTable('task_assets', {
   task: index('task_assets_task_id').on(t.taskId),
 }));
 
+// 056. File snapshots reference immutable bytes in the parent's owner/task store.
+export const taskAssetVersions = pgTable('task_asset_versions', {
+  assetId: uuid('asset_id').notNull().references(() => taskAssets.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  sha256: text('sha256').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  savedAt: timestamp('saved_at', { withTimezone: true }).notNull(),
+}, t => ({ pk: primaryKey({ columns: [t.assetId, t.version] }) }));
+
 // 051. A source reference never confers access to its project, task or content.
 export const ruleBodies = pgTable('rule_bodies', {
   ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
