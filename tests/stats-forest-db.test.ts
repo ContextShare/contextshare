@@ -338,6 +338,62 @@ describe.skipIf(!enabled)('personal Stats forest (isolated PostgreSQL)', () => {
     expect((await load()).references).toEqual([]);
   });
 
+  it('previews, confirms and audits binding changes without claiming mirrors or crossing accounts', async () => {
+    const {POST} = await import('../src/app/api/v1/stats/forest/[id]/bindings/route');
+    const {sessionValue,csrfValue} = await web.createWebSession('gates');
+    const send = async (id:string,body:unknown,status=200,csrf=csrfValue) => {
+      const reply = await POST(new NextRequest('https://pcp.test/api/v1/stats/forest/'+id+'/bindings',{
+        method:'POST',headers:{cookie:web.SESSION_COOKIE+'='+sessionValue,'X-PCP-CSRF':csrf},
+        body:JSON.stringify(body),
+      }),{params:{id}});
+      const value = await reply.json();
+      expect(reply.status,value.code).toBe(status);
+      expect(reply.headers.get('cache-control')).toBe('private, no-store');
+      return value;
+    };
+    const preview = {action:'preview'};
+    await send('review',preview,403);
+    await raw`UPDATE users SET is_admin=true WHERE id='gates'`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id,external_key) VALUES
+      ('review','Review',null,'full-private-key'),('before','Before',null,null),
+      ('restore','Restore','gates',null),('other-account','Hidden','foreign',null)`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,external_key,class,archived) VALUES
+      ('original','Check',null,'before','full-private-key','unattributed',false),
+      ('copy','Check',null,'before',null,'unattributed',false),
+      ('blocked','Check',null,'before',null,'group',false),
+      ('arch','Check','gates','restore',null,'trusted',true),
+      ('hidden-review','Check','foreign','other-account',null,'trusted',false)`;
+    await send('review',preview,403,'bad');
+    await send('other-account',preview,404);
+    const result = await send('review',{...preview,query:'Check'});
+    expect(JSON.stringify(result)).not.toMatch(/full-private-key|hidden-review|other-account/);
+    expect(result.candidates.find((c:{id:string})=>c.id==='blocked').action).toBeNull();
+    const [original] = (await send('review',preview)).candidates;
+    expect(original).toMatchObject({id:'original',action:'move',exact:true,source_id:'before'});
+    const confirm = (item:typeof original) => ({action:item.action,confirmed:true,session_id:item.id,
+      source_id:item.source_id,revision:item.revision});
+    await send('review',{...confirm(original),confirmed:false},400);
+    await send('review',{...confirm(original),source_id:null},409);
+    await raw`UPDATE sessions SET title='Changed' WHERE id='original'`;
+    await send('review',confirm(original),409);
+    const [current] = (await send('review',preview)).candidates;
+    await send('review',confirm(current));
+    await send('review',confirm(current),409);
+    const [linked] = (await send('review',preview)).candidates;
+    expect(linked).toMatchObject({action:'claim',unowned:true});
+    await send('review',confirm(linked));
+    await send('review',confirm(linked),409);
+    const [archive] = (await send('restore',preview)).candidates;
+    expect(archive.action).toBe('restore');
+    await send('restore',confirm(archive));
+    const forest = await read(sessionValue);
+    for (const id of ['review','restore']) expect(forest.tasks.find((t:{id:string})=>t.id===id).session_count).toBe(1);
+    expect(await raw`SELECT owner_user_id,task_id FROM sessions WHERE id='copy'`).toMatchObject([{owner_user_id:null,task_id:'before'}]);
+    expect(await raw`SELECT action FROM events WHERE actor='human:gates' AND details_json->>'source'='stats'`).toHaveLength(3);
+    await raw`UPDATE users SET is_admin=false WHERE id='gates'`;
+    await send('review',preview,403);
+  });
+
   it('restores imported parents for admins while keeping context and measurements personal', async () => {
     const load = await signedIn('reader');
     await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id,description) VALUES
