@@ -32,6 +32,9 @@ adapters/**
 !adapters/codex/
 !adapters/codex/lib/
 !adapters/codex/lib/action-detail-contract.mjs
+!adapters/openclaw/
+!adapters/openclaw/lib/
+!adapters/openclaw/lib/tool-kinds.mjs
 thirdparty/
 
 # Storage guard integration test scratch

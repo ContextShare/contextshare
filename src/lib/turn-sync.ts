@@ -1,3 +1,4 @@
+import { recordChannelStats } from '@features/stats/sync';
 import { lastImportOrdinal } from './import-receipts';
 import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
 import { db } from './db';
@@ -25,6 +26,7 @@ export async function appendTurn(
   turn: AppendInput[],
   actor: string,
   now = new Date(),
+  measurements?: unknown,
 ): Promise<SyncResult> {
   return db.transaction(async (tx) => {
     // Lock the session row so concurrent turns get distinct ordinals.
@@ -48,10 +50,13 @@ export async function appendTurn(
 
     const firstOrdinal = (await lastImportOrdinal(tx, session.id)) + 1;
 
+    const inserted: string[] = [];
     let ordinal = firstOrdinal;
     for (const message of turn) {
+      const id = createId('msg');
+      inserted.push(id);
       await tx.insert(messages).values({
-        id: createId('msg'),
+        id,
         sessionId: session.id,
         topicId: session.topicId,
         ordinal,
@@ -69,6 +74,11 @@ export async function appendTurn(
       ordinal += 1;
     }
 
+    if (measurements && !grant.delegated) {
+      // A savepoint keeps optional reports from interrupting message recording.
+      await tx.transaction(inner => recordChannelStats(inner, session.id, grant.principal, externalKey, inserted, measurements))
+        .catch(() => console.warn('ContextShare skipped channel Stats because the optional measurement save failed.'));
+    }
     await tx.insert(syncedTurns).values({ sessionId: session.id, externalKey, firstOrdinal, messageCount: turn.length, createdAt: now });
     await tx.update(sessions).set({ lastMessageAt: now }).where(eq(sessions.id, session.id));
     await tx.insert(events).values({

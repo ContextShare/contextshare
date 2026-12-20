@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { statsEnabled } from '@features/stats/sync';
 import { createGrantSchema, endGrantSchema } from '@/lib/validations';
 import { serviceInternalError, serviceRequest } from '@/lib/service-route';
 import { createTurnGrant, revokeGrant } from '@/lib/turn-grants';
@@ -36,6 +37,8 @@ export async function POST(request: NextRequest) {
       readable_session_ids: result.readableSessionIds,
       expires_at: result.expiresAt.toISOString(),
       linked: Boolean(result.linkedUserId),
+      ...(body.chat === 'direct' && result.linkedUserId && await statsEnabled(result.linkedUserId)
+        ? { stats_version: 1 } : {}),
       claim: result.claim
         ? {
           code: result.claim.code,

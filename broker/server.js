@@ -96,10 +96,26 @@ async function postJson(fetchImpl, url, headers, body, timeoutMs) {
 }
 
 function replyText(completion) {
-  const content = completion?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('');
-  return '';
+  const message = completion?.choices?.[0]?.message;
+  if (!message || (message.role && message.role !== 'assistant')) return '';
+  const content = message.content;
+  const visible = typeof content === 'string' ? content : Array.isArray(content)
+    ? content.filter(p => ['text','output_text'].includes(p?.type) && typeof p.text === 'string' &&
+      !p.hidden && p.visibility !== 'hidden').map(p => p.text).join('') : '';
+  return visible.replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,'').trim();
+}
+
+// This gateway often returns an all-zero OpenAI placeholder. No usage in
+// that case. Never forward the gateway response or provider-specific extras.
+function usageReport(usage) {
+  const counters = { input:usage?.prompt_tokens, output:usage?.completion_tokens, total:usage?.total_tokens,
+    cached:usage?.prompt_tokens_details?.cached_tokens, reasoning:usage?.completion_tokens_details?.reasoning_tokens };
+  const values = Object.values(counters).filter(n => n != null);
+  if (!values.some(n => n > 0) || !values.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 2147483647)) return;
+  if (counters.input < counters.cached || counters.output < counters.reasoning ||
+      (counters.total != null && counters.input != null && counters.output != null &&
+        counters.total !== counters.input+counters.output)) return;
+  return Object.fromEntries(Object.entries(counters).filter(([,v]) => v != null));
 }
 
 function createBroker(cfg = loadConfig(), deps = {}) {
@@ -155,13 +171,15 @@ function createBroker(cfg = loadConfig(), deps = {}) {
       completion = { ok: false, status: 0, json: null };
     }
     const reply = completion.ok ? replyText(completion.json).trim() : '';
-    const media = completion.ok && Array.isArray(completion.json?.choices?.[0]?.message?.attachments) ? completion.json.choices[0].message.attachments : [];
+    const message = completion.ok && completion.json?.choices?.[0]?.message;
+    const media = (!message?.role || message.role === 'assistant') && Array.isArray(message?.attachments) ? message.attachments : [];
     if (!reply && !media.length) {
       await complete({ status: 'error', error_code: completion.ok ? 'EMPTY_REPLY' : `OPENCLAW_${completion.status || 'UNREACHABLE'}` });
       log('WARN', `AstrBot turn failed: PCP broker / OpenClaw — ${completion.ok ? 'empty reply' : `HTTP ${completion.status || 'unreachable'}`} for ${t.turn_id} (${t.agent}).`);
       return send(res, 502, { error: 'OpenClaw did not reply', code: 'OPENCLAW_ERROR' });
     }
-    const recorded = await complete({ status: 'ok', reply, ...(media.length ? { media } : {}) });
+    const usage = t.stats_version === 1 && usageReport(completion.json?.usage);
+    const recorded = await complete({ status: 'ok', reply, ...(media.length ? { media } : {}), ...(usage ? { usage } : {}) });
     if (media.length && (!recorded.ok || !recorded.json?.media?.length)) {
       log('WARN', `Attachment delivery refused: PCP broker/recording — media could not be saved for ${t.turn_id}.`);
       return send(res, 502, { error: 'Attachment not sent: PCP broker/recording — media storage failed', code: 'MEDIA_RECORDING_FAILED' });

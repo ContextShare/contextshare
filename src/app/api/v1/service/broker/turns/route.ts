@@ -1,5 +1,6 @@
 import { boundedText } from '@/lib/bounded-body';
 import { MediaError } from '@/lib/media';
+import { statsEnabled } from '@features/stats/sync';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyServiceCredential } from '@/lib/service-auth';
 import { prepareBrokerTurn } from '@/lib/broker';
@@ -25,6 +26,7 @@ export async function POST(request: NextRequest) {
     }
     return NextResponse.json({
       turn_id: result.turnId,
+      ...(result.statsOwner && await statsEnabled(result.statsOwner) ? { stats_version:1 } : {}),
       session_key: result.sessionKey,
       agent: result.agent,
       model: result.model,

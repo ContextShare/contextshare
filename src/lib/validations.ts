@@ -181,6 +181,8 @@ export const createGrantSchema = z.object({
 export const endGrantSchema = z.object({ session_key: sessionKeySchema }).strict();
 
 export const syncTurnSchema = z.object({
+  // Optional telemetry is validated independently inside appendTurn's savepoint.
+  measurements: z.unknown().optional(),
   media: z.array(mediaInputSchema.extend({ message_index: z.number().int().min(0).max(49) })).max(4).optional(),
   session_key: sessionKeySchema,
   external_key: z.string().min(1).max(200),

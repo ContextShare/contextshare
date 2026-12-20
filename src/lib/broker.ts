@@ -63,10 +63,19 @@ export const ingressBodySchema = z.object({
 
 export type IngressStamp = z.infer<typeof stampSchema>;
 
+const tokens = z.number().int().min(0).max(2_147_483_647).optional();
+const brokerUsage = z.object({input:tokens,output:tokens,cached:tokens,reasoning:tokens,total:tokens}).strict()
+  .refine(({input,output,cached,reasoning,total}) =>
+    !(input!==undefined && cached!==undefined && cached>input) &&
+    !(output!==undefined && reasoning!==undefined && reasoning>output) &&
+    (total===undefined || (input!==undefined && output!==undefined
+      ? total===input+output : total>=(input ?? cached ?? 0)+(output ?? reasoning ?? 0))));
+
 export const completeTurnSchema = z.object({
   turn_id: z.string().regex(/^grt_[0-9a-f]{48}$/),
   status: z.enum(['ok', 'error']),
   reply: z.string().max(MAX_REPLY_CHARS * 2).optional(),
+  usage: brokerUsage.optional().catch(undefined),
   error_code: z.string().max(64).optional(),
   media: z.array(outboundMediaSchema).max(4).optional(),
 }).strict();
@@ -155,6 +164,7 @@ export type PreparedTurn = {
   messages: Array<{ role: 'system' | 'user'; content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> }>;
   expiresAt: Date;
   homeSessionId: string;
+  statsOwner: string | null;
 };
 
 const unauthorized = (code: string): BrokerFailure => ({ ok: false, status: 401, code, error: `Unable to accept AstrBot turn: broker / ingress verification - ${code.toLowerCase().replace(/_/g, ' ')}` });
@@ -263,6 +273,7 @@ export async function prepareBrokerTurn(
     messages: [{ role: 'system', content: system }, { role: 'user', content: media.length ? [{ type: 'text', text: message.text }, ...media.filter(m => m.mime.startsWith('image/')).map((m) => ({ type: 'image_url' as const, image_url: { url: m.dataUrl } }))] : message.text }],
     expiresAt: granted.expiresAt,
     homeSessionId: granted.homeSessionId,
+    statsOwner: stamp.chat === 'private' ? granted.linkedUserId : null,
   };
 }
 
@@ -287,7 +298,12 @@ export async function completeBrokerTurn(
   let recorded = false;
   const reply = (input.reply || '').trim();
   if (input.status === 'ok' && (reply || outgoing.stored.length)) {
-    const saved = await appendTurn(grant, `${row.externalKey}:out`, [{ role: 'assistant', content: (reply || '[media attachment]').slice(0, MAX_REPLY_CHARS), provider: 'openclaw', base_model: `openclaw/${row.agent}` }], `broker:${broker.id}`, now);
+    // Measure the broker's prepare-to-completion span. It includes gateway
+    // and tool time. It cannot establish model response or first-token time.
+    const elapsed = {kind:'round',index:0,state:'complete',start_ms:row.createdAt.getTime(),end_ms:now.getTime()};
+    const usage = input.usage && Object.values(input.usage).some(v => v && v>0)
+      ? [{kind:'model',index:0,state:'complete',end_ms:now.getTime(),usage:input.usage}] : [];
+    const saved = await appendTurn(grant, `${row.externalKey}:out`, [{ role: 'assistant', content: (reply || '[media attachment]').slice(0, MAX_REPLY_CHARS), provider: 'openclaw', base_model: `openclaw/${row.agent}` }], `broker:${broker.id}`, now, [elapsed,...usage]);
     if (!saved.ok) return saved;
     await attachMedia(grant.homeSessionId, saved.firstOrdinal, `${row.externalKey}:out`, outgoing.stored);
     recorded = true;

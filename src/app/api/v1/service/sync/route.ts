@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     const inputs = ctx.body.media || [];
     if (inputs.some(m => m.message_index >= ctx.body.messages.length)) return NextResponse.json({ error: 'Unable to sync media: service/message index - attachment references a missing message' }, { status: 400 });
     const media = await normalizeMedia(inputs);
-    const result = await appendTurn(ctx.grant!, ctx.body.external_key, ctx.body.messages, `service:${ctx.credential.id}`);
+    const result = await appendTurn(ctx.grant!, ctx.body.external_key, ctx.body.messages, `service:${ctx.credential.id}`, new Date(), ctx.body.measurements);
     if (!result.ok) return NextResponse.json({ error: result.error, code: result.code }, { status: result.status });
     for (const index of new Set(inputs.map(m => m.message_index))) {
       await attachMedia(ctx.grant!.homeSessionId, result.firstOrdinal + index, `${ctx.body.external_key}:m${index}`,
