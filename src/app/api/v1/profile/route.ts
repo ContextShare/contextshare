@@ -1,17 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, count, eq, ne, sql } from 'drizzle-orm';
-import { db } from '@/lib/db';
-import { sessions } from '@/lib/schema';
-import { visibleSessionsFilter } from '@/lib/session-access';
+import { profileStats } from '@/lib/profile-stats';
 import { logError } from '@/lib/logging';
-import { readOidcConfig } from '@/lib/oidc-config';
+import { effectiveOidcConfig } from '@/lib/oidc-provider';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
 
-function accountUrl() {
-  const oidc = readOidcConfig();
+async function accountUrl() {
+  const oidc = await effectiveOidcConfig();
   if (!oidc.enabled) return null;
   const issuer = new URL(oidc.config.issuer);
   if (issuer.username || issuer.password || issuer.search || issuer.hash) return null;
@@ -28,17 +25,11 @@ export async function GET(request: NextRequest) {
   const { actor } = auth;
   if (actor.kind !== 'user') return NextResponse.json({ account_url: null, stats: null }, { headers });
   try {
-    // Profile counts are independent of optional telemetry and never inherit
-    // broader admin or linked-principal access.
-    const [stats] = await db.select({
-      sessions: count(),
-      archived: sql<number>`count(*) FILTER (WHERE ${sessions.archived})::int`,
-    }).from(sessions).where(and(
-      visibleSessionsFilter(actor), eq(sessions.ownerUserId, actor.userId), ne(sessions.sessionClass, 'group'),
-    ));
-    return NextResponse.json({ account_url: accountUrl(), stats }, { headers });
+    const stats = await profileStats(actor);
+    if (!stats) return NextResponse.json({ error: 'Unable to load the profile because this account no longer exists.' }, { status: 401, headers });
+    return NextResponse.json({ account_url: await accountUrl(), stats }, { headers });
   } catch (error) {
-    logError({ consequence: 'Unable to load session counts', moduleProcess: 'profile / personal sessions', cause: 'query failed', error });
-    return NextResponse.json({ error: 'Unable to load session counts. The profile query failed.' }, { status: 500, headers });
+    logError({ consequence: 'Unable to load account statistics', moduleProcess: 'profile / account usage', cause: 'query failed', error });
+    return NextResponse.json({ error: 'Unable to load account statistics because the profile query failed.' }, { status: 500, headers });
   }
 }

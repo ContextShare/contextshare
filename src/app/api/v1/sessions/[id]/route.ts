@@ -1,6 +1,6 @@
 import { authorizeTaskWrite, authorizeTopic } from '@/lib/board-access';
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { authenticateUi, authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
 import { authorizeSession, isValidPrincipal } from '@/lib/session-access';
 import { ownerForPrincipal } from '@/lib/claims';
 import { db } from '@/lib/db';
@@ -89,6 +89,10 @@ export async function PATCH(
       return NextResponse.json({ error: 'Unable to update session: session administration / request validation - invalid request body', code: 'VALIDATION_ERROR', details: validation.error.errors }, { status: 400 });
     }
 
+    // A category move can also change which folder-scoped credentials apply.
+    if (authResult.method === 'recovery' && Object.keys(validation.data).some(key => key !== 'title')) {
+      return authErrorResponse(providerSignInRequired());
+    }
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, params.id));
     if (!existing) {
       return NextResponse.json({ error: 'Unable to update session: session administration / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });

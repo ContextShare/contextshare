@@ -1,7 +1,7 @@
 import { authorizeTaskReferences } from '@/lib/board-access';
 import { authorizeTaskWrite } from '@/lib/board-access';
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { authenticateUi, authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
 import { logError } from '@/lib/logging';
 import { deleteTask, TaskDescriptionConflict, TaskError, updateTask } from '@/lib/task-store';
 import { taskDetail } from '@/lib/task-views';
@@ -35,6 +35,11 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     const parsed = updateTaskSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json({ error: `${consequence}: task administration / request validation - invalid request body`, code: 'VALIDATION_ERROR', details: parsed.error.errors }, { status: 400 });
+    }
+    // Reparenting changes inherited context grants. Moving a task also moves
+    // its attached sessions across folder-scoped credential boundaries.
+    if (auth.method === 'recovery' && (parsed.data.topic_id !== undefined || parsed.data.parent_id !== undefined)) {
+      return authErrorResponse(providerSignInRequired());
     }
     const refError = await authorizeTaskReferences(auth.actor, parsed.data, consequence);
     if (refError) return authErrorResponse(refError);

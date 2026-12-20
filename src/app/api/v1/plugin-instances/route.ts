@@ -10,6 +10,8 @@ import { isPluginOutdated, normalizePluginConfig, pluginConfigSchema, releaseInf
 import { createId } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
+const connectionLabel = z.string().regex(/^[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+$/).trim().min(1).max(80);
+
 export async function GET(request: NextRequest) {
   const auth = await authenticateUi(request);
   if ('error' in auth) return authErrorResponse(auth);
@@ -19,7 +21,11 @@ export async function GET(request: NextRequest) {
     client_type: pluginInstances.clientType, purpose: pluginInstances.purpose, session_id: pluginInstances.scopeSessionId,
     expires_at: pluginInstances.credentialExpiresAt, last_confirmed_sync_at: pluginInstances.lastConfirmedSyncAt,
     report: pluginInstances.report, last_seen_at: pluginInstances.lastSeenAt, revoked: pluginInstances.revoked,
-  }).from(pluginInstances).where(eq(pluginInstances.ownerUserId, auth.userId)).orderBy(sql`${pluginInstances.lastSeenAt} DESC NULLS LAST`, desc(pluginInstances.createdAt), desc(pluginInstances.id));
+  }).from(pluginInstances).where(eq(pluginInstances.ownerUserId, auth.userId)).orderBy(
+    sql`${pluginInstances.lastConfirmedSyncAt} DESC NULLS LAST`,
+    sql`${pluginInstances.lastSeenAt} DESC NULLS LAST`,
+    desc(pluginInstances.createdAt), desc(pluginInstances.id),
+  );
   const release = releaseInfo();
   return NextResponse.json({ instances: rows.map(row => {
     const report = row.report as { plugin_version?: string };
@@ -34,7 +40,7 @@ export async function POST(request: NextRequest) {
   const auth = await authenticateUi(request);
   if ('error' in auth) return authErrorResponse(auth);
   if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
-  const parsed = z.object({ label: z.string().trim().min(1).max(80),
+  const parsed = z.object({ label: connectionLabel,
     device_id: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/), config: pluginConfigSchema,
     client_type: z.literal('manual').optional(), purpose: z.enum(['upload', 'resume']).optional(),
     session_id: z.string().min(1).optional(), expires_in: z.enum(['1h', '24h']).optional() }).strict().safeParse(await request.json().catch(() => null));
@@ -60,16 +66,23 @@ export async function PATCH(request: NextRequest) {
   const auth = await authenticateUi(request);
   if ('error' in auth) return authErrorResponse(auth);
   if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
-  const parsed = z.object({ id: z.string().min(1), revision: z.number().int().positive(), config: pluginConfigSchema.optional(), revoke: z.literal(true).optional() }).strict()
-    .refine(x => Boolean(x.config) !== Boolean(x.revoke)).safeParse(await request.json().catch(() => null));
+  const parsed = z.object({
+    id: z.string().min(1), revision: z.number().int().positive().max(2147483646),
+    label: connectionLabel.optional(), config: pluginConfigSchema.optional(), revoke: z.literal(true).optional(),
+  }).strict().refine(x => [x.label, x.config, x.revoke].filter(v => v !== undefined).length === 1)
+    .safeParse(await request.json().catch(() => null));
   if (!parsed.success) return pluginError('INVALID_SETTINGS', 400);
   const b = parsed.data;
   const result = await db.transaction(async (tx) => {
-    const [row] = await tx.update(pluginInstances).set({ ...(b.config ? { desiredConfig: normalizePluginConfig(b.config) } : {}),
+    // A display-only rename must not change the device identity, credentials,
+    // writer grants or desired_config (which also fences pending approvals).
+    const [row] = await tx.update(pluginInstances).set({
+      ...(b.label ? { label: b.label } : {}),
+      ...(b.config ? { desiredConfig: normalizePluginConfig(b.config) } : {}),
       ...(b.revoke ? { revoked: true } : {}), revision: b.revision + 1, updatedAt: new Date(),
     }).where(and(eq(pluginInstances.id, b.id), eq(pluginInstances.ownerUserId, auth.userId),
       eq(pluginInstances.revision, b.revision), eq(pluginInstances.revoked, false))).returning({ id: pluginInstances.id });
-    if (row) await tx.insert(events).values({ id: createId('evt'), action: b.revoke ? 'plugin.revoked' : 'plugin.settings_changed', actor: 'human',
+    if (row) await tx.insert(events).values({ id: createId('evt'), action: b.revoke ? 'plugin.revoked' : b.label ? 'plugin.renamed' : 'plugin.settings_changed', actor: 'human',
       detailsJson: { instance_id: b.id, revision: b.revision + 1, config: b.config ? normalizePluginConfig(b.config) : undefined, by: auth.userId } });
     return row;
   });
