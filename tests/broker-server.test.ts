@@ -141,6 +141,22 @@ describe('PCP broker process', () => {
     expect((await fetch(`${base}/v1/chat/completions`, { method: 'POST', body: '{}' })).status).toBe(404);
   });
 
+  it('keeps visible reply parts and ignores tool output and hidden reasoning', () => {
+    const reply=(content:unknown,role='assistant')=>replyText({choices:[{message:{role,content}}]});
+    expect(reply([{type:'text',text:'yes'}, {type:'thinking',text:'private'}, {type:'text',text:'private',hidden:true},
+      {type:'output_text',text:'!'}, {type:'tool_result',text:'secret'}])).toBe('yes!');
+    expect(reply('<think>hidden</think>answer')).toBe('answer');
+    expect(reply('ok<thinking>incomplete')).toBe('ok');
+    expect(reply('tool output','tool')).toBe('');
+  });
+
+  it('does not turn a gateway usage placeholder into recorded zeroes', async () => {
+    const h=await start(harness({prepare:()=>json(200,{...PREPARED,stats_version:1}),
+      openclaw:()=>json(200,{choices:[{message:{content:'reply'}}],usage:{prompt_tokens:0,completion_tokens:0,total_tokens:0}})}));
+    await turn();
+    expect(JSON.parse(h.calls[2].body)).not.toHaveProperty('usage');
+  });
+
   it('upstreams must be loopback http or https; replies may be content parts', () => {
     expect(upstreamOk('http://127.0.0.1:3000')).toBe(true);
     expect(upstreamOk('http://[::1]:18789')).toBe(true);

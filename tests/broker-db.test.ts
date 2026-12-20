@@ -13,6 +13,7 @@ import sharp from 'sharp';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { NextRequest } from 'next/server';
 import postgres from 'postgres';
+import { standalone } from '../src/lib/component-mode';
 
 const BASE_DB = process.env.PCP_TEST_DATABASE_URL || '';
 const enabled = Boolean(BASE_DB) && /test/i.test(new URL(BASE_DB || 'postgres://x/none').pathname);
@@ -335,6 +336,76 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
       const receipts = await lib.db.execute(lib.sql`SELECT action FROM events WHERE id=${'evt_delivery_' + 'a'.repeat(32)}`) as unknown as Array<{ action: string }>;
       expect(receipts).toEqual([{ action: 'broker.media.adapter_accepted' }]);
     } finally { delete process.env.PCP_BLOB_DIR; fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  describe('AstrBot broker measurements', () => {
+    const reported = { input: 16, cached: 4, output: 8, reasoning: 2, total: 24 };
+    const finish = (turn_id: string, usage: unknown) =>
+      call('complete', { authorization: `Bearer ${tok.broker}` },
+        JSON.stringify({ turn_id, status: 'ok', reply: 'response received', usage }));
+    const rows = (turnId: string) => lib.db.execute(lib.sql`
+      SELECT s.kind, s.action, s.total_tokens, s.input_tokens, s.output_tokens, s.cached_tokens, s.reasoning_tokens,
+        s.start_ms = floor(extract(epoch from g.created_at) * 1000)::bigint AS starts_at_grant,
+        s.end_ms = floor(extract(epoch from g.revoked_at) * 1000)::bigint AS ends_at_completion,
+        s.end_ms >= s.start_ms AS elapsed, m.role
+      FROM turn_grants g JOIN messages m ON g.home_session_id=m.session_id
+        AND m.metadata_json->>'external_key'=(g.external_key || ':out')
+      JOIN session_stats s ON s.message_id=m.id WHERE g.id=${turnId} ORDER BY s.sequence`);
+
+    it('measures one server-side round and attributes the counters to the private reply once', async () => {
+      const { status, body: turn } = await prepare(body(stamp(), 'measure this reply'));
+      expect(status).toBe(200);
+      expect(turn.stats_version).toBe(standalone ? undefined : 1);
+      expect((await finish(turn.turn_id, reported)).body).toEqual({ success: true, recorded: true });
+      expect((await finish(turn.turn_id, reported)).status).toBe(404);
+      const events = await rows(turn.turn_id);
+      expect(events).toHaveLength(standalone ? 0 : 2);
+      if (standalone) return;
+      expect(events[0]).toMatchObject({ kind: 'round', role: 'assistant', starts_at_grant: true,
+        ends_at_completion: true, elapsed: true, action: null, total_tokens: null });
+      expect(events[1]).toMatchObject({ kind: 'model', role: 'assistant', action: null,
+        starts_at_grant: null, ends_at_completion: true, input_tokens: 16, cached_tokens: 4,
+        output_tokens: 8, reasoning_tokens: 2, total_tokens: 24 });
+    });
+
+    it('preserves the reply and elapsed time when gateway usage is missing, zero or inconsistent', async () => {
+      for (const usage of [undefined, { input: 0, output: 0, total: 0 }, { input: 'invalid' },
+        { ...reported, total: 1 }, { ...reported, cached: 17 }, { ...reported, reasoning: 9 }]) {
+        const turn = await prepare(body(stamp(), 'reply without trustworthy usage'));
+        expect(turn.status).toBe(200);
+        expect((await finish(turn.body.turn_id, usage)).body).toEqual({ success: true, recorded: true });
+        const events = await rows(turn.body.turn_id);
+        expect(events.map(e => e.kind)).toEqual(standalone ? [] : ['round']);
+      }
+    });
+
+    it('does not collect stats on unlinked or group replies, including an owner speaking in a group', async () => {
+      for (const who of [{ sender_id: STRANGER_QQ }, { chat: 'group', group_id: GROUP }]) {
+        const turn = await prepare(body(stamp(who), 'chat without statistics'));
+        expect(turn.status).toBe(200);
+        expect(turn.body.stats_version).toBeUndefined();
+        expect((await finish(turn.body.turn_id, reported)).body.recorded).toBe(true);
+        expect(await rows(turn.body.turn_id)).toHaveLength(0);
+      }
+    });
+
+    it('checks the owner preference again before recording the completed reply', async () => {
+      const { db, sql } = lib;
+      const first = await prepare(body(stamp(), 'change settings during this turn'));
+      expect(first.status).toBe(200);
+      try {
+        await db.execute(sql`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id='usr_owner'`);
+        expect((await finish(first.body.turn_id, reported)).body.recorded).toBe(true);
+        expect(await rows(first.body.turn_id)).toHaveLength(0);
+        const next = await prepare(body(stamp(), 'keep statistics disabled'));
+        expect(next.status).toBe(200);
+        expect(next.body.stats_version).toBeUndefined();
+        expect((await finish(next.body.turn_id, reported)).body.recorded).toBe(true);
+        expect(await rows(next.body.turn_id)).toHaveLength(0);
+      } finally {
+        await db.execute(sql`UPDATE users SET component_preferences='{}' WHERE id='usr_owner'`);
+      }
+    });
   });
 
   it('delegated task updates remain scoped after the parent finishes and poll only to its signed ingress', async () => {

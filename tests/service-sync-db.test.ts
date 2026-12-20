@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { NextRequest } from 'next/server';
 import postgres from 'postgres';
+import { standalone } from '../src/lib/component-mode';
 
 const BASE_DB = process.env.PCP_TEST_DATABASE_URL || '';
 const enabled = Boolean(BASE_DB) && /test/i.test(new URL(BASE_DB || 'postgres://x/none').pathname);
@@ -321,6 +322,104 @@ describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (da
     expect(live[0].n).toBe(1);
     expect((await call('grants', 'DELETE', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa' } })).body.ended).toBe(1);
     expect((await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa' } })).status).toBe(403);
+  });
+
+  describe('OpenClaw channel measurements', () => {
+    const start = Date.UTC(2026, 2, 13);
+    const report = [
+      { kind: 'round', index: 0, state: 'complete', start_ms: start, end_ms: start + 800 },
+      { kind: 'tool', index: 0, state: 'complete', tool: 'exec_command', duration_ms: 100,
+        detail: { name: 'exec', commands: ['ls', 'npm test'] } },
+      { kind: 'tool', index: 0, state: 'complete', tool: 'web',
+        detail: { name: 'web_search', sources: ['https://example.org/guide'] } },
+      { kind: 'model', index: 1, state: 'complete', action: 'response_elapsed',
+        start_ms: start + 400, end_ms: start + 750, usage: { input: 10, cached: 3, output: 6, total: 16 } },
+    ];
+    const direct = { principal: 'telegram:222', chat: 'direct' };
+    const sync = (session_key: string, external_key: string, measurements: unknown = report) =>
+      call('sync', 'POST', { bearer: openclaw, body: { session_key, external_key, measurements,
+        messages: [{ role: 'user', content: 'question' }, { role: 'assistant', content: 'answer' }] } });
+    const counts = (key: string) => lib.db.execute(lib.sql`
+      SELECT count(DISTINCT m.id)::int AS messages, count(DISTINCT k.message_id)::int AS anchors,
+        count(s.event_key)::int AS measurements FROM messages m
+      LEFT JOIN message_sync_keys k ON k.message_id=m.id
+      LEFT JOIN session_stats s ON s.message_id=m.id
+      WHERE m.metadata_json->>'external_key'=${key}`);
+    const messagesOnly = { messages: 2, anchors: 0, measurements: 0 };
+
+    it('assigns offsets to the new private messages and ignores a changed replay', async () => {
+      const session_key = 'agent:main:telegram:direct:222';
+      const key = 'oc:linked:1';
+      const g = await grant(openclaw, { ...direct, session_key });
+      expect(g.status).toBe(200);
+      expect(g.body.stats_version).toBe(standalone ? undefined : 1);
+      const first = await sync(session_key, key);
+      expect(first.body).toMatchObject({ duplicate: false, session_id: g.body.session_id, message_count: 2 });
+      const retry = await sync(session_key, key, [report[0]]);
+      expect(retry.body).toMatchObject({ duplicate: true, first_ordinal: first.body.first_ordinal });
+      expect((await counts(key))[0]).toEqual(standalone ? messagesOnly : { messages: 2, anchors: 2, measurements: 4 });
+      if (standalone) return;
+      const rows = await lib.db.execute(lib.sql`
+        SELECT s.kind, m.role, s.event_key, s.round_key, s.action, s.detail, s.total_tokens
+        FROM session_stats s JOIN messages m ON m.id=s.message_id
+        JOIN message_sync_keys k ON k.message_id=m.id AND k.external_id=s.message_key
+        WHERE s.session_id=${g.body.session_id} AND m.metadata_json->>'external_key'=${key} ORDER BY s.sequence`);
+      expect(rows.map(r => [r.kind, r.role])).toEqual([
+        ['round', 'user'], ['tool', 'user'], ['tool', 'user'], ['model', 'assistant'],
+      ]);
+      expect(rows.every(r => r.round_key === rows[0].event_key)).toBe(true);
+      expect(rows[1].detail).toEqual(report[1].detail);
+      expect(rows[2].detail).toEqual(report[2].detail);
+      expect(rows[3]).toMatchObject({ action: 'response_elapsed', total_tokens: 16 });
+    });
+
+    it('ignores unsolicited measurements from unlinked direct and linked group senders', async () => {
+      for (const sender of [
+        { principal: 'telegram:881', chat: 'direct' },
+        { principal: 'telegram:222', chat: 'group', group_id: 'stats-group' },
+      ]) {
+        const key = 'oc:excluded:' + sender.chat;
+        const g = await grant(openclaw, { ...sender, session_key: key });
+        expect(g.status).toBe(200);
+        expect(g.body.stats_version).toBeUndefined();
+        expect((await sync(key, key)).status).toBe(200);
+        expect((await counts(key))[0]).toEqual(messagesOnly);
+      }
+    });
+
+    it('checks the owner preference at both grant and upload, including an existing grant', async () => {
+      const key = 'oc:disabled:1';
+      const g = await grant(openclaw, { ...direct, session_key: key });
+      expect(g.status).toBe(200);
+      const { db, sql } = lib;
+      try {
+        await db.execute(sql`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id='usr_bob'`);
+        const next = await grant(openclaw, { ...direct, session_key: key + ':new' });
+        expect(next.status).toBe(200);
+        expect(next.body.stats_version).toBeUndefined();
+        expect((await sync(key, key)).status).toBe(200);
+        expect((await counts(key))[0]).toEqual(messagesOnly);
+      } finally {
+        await db.execute(sql`UPDATE users SET component_preferences='{}' WHERE id='usr_bob'`);
+      }
+    });
+
+    it('rejects the entire optional report for malformed, oversized or client-linked data while retaining the turn', async () => {
+      const session_key = 'oc:bad-metadata';
+      expect((await grant(openclaw, { ...direct, session_key })).status).toBe(200);
+      const invalid = [
+        { unexpected: 'payload' }, Array(201).fill(report[1]), [report[0], { ...report[3], index: 2 }],
+        [report[0], { ...report[1], message_id: 'msg_b1' }],
+        [{ ...report[0], event_key: 'a'.repeat(64) }], [report[0], { ...report[1], detail: { name: 'exec', commands: ['ls /private'] } }],
+        [report[0], { ...report[2], detail: { name: 'web_search', sources: ['https://example.org/guide?query=private'] } }],
+        [report[0], { ...report[3], usage: { input: 4, output: 1, total: 7 } }],
+      ];
+      for (const [i, malformed] of invalid.entries()) {
+        const key = session_key + ':' + i;
+        expect((await sync(session_key, key, malformed)).status).toBe(200);
+        expect((await counts(key))[0]).toEqual(messagesOnly);
+      }
+    });
   });
 
   it('a revoked credential stops working immediately', async () => {
