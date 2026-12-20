@@ -84,7 +84,7 @@ export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClo
     <aside
       aria-label="Task detail panel"
       data-presence={presence}
-      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[min(100vw,720px)] flex-col border-l border-slate-200 bg-slate-50 shadow-2xl lg:sticky lg:top-0 lg:z-10 lg:h-[calc(100vh-57px)] lg:w-[var(--pcp-detail-w)] lg:max-w-none lg:shrink-0 lg:shadow-none dark:border-slate-800 dark:bg-slate-950"
+      className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-[min(100vw,720px)] flex-col border-l border-slate-200 shadow-2xl lg:sticky lg:top-0 lg:z-10 lg:h-[calc(100vh-57px)] lg:w-[var(--pcp-detail-w)] lg:max-w-none lg:shrink-0 lg:shadow-none dark:border-slate-800 ${presence ? '' : 'bg-slate-50 dark:bg-slate-950'}`}
       role="complementary"
       style={{ ['--pcp-detail-w' as string]: `${width}px` } as React.CSSProperties}
     >
