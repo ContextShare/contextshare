@@ -48,10 +48,16 @@ def resolve(name):
     require((folder / 'SHA256SUMS').read_text().splitlines() == checks, name + ' checksum')
     contents = {}
     # No tar paths are extracted. Only the reviewed module names enter the build.
+    expanded = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as package:
         for entry in package:
-            require(entry.isfile() and entry.size <= 1_000_000 and len(contents) < 50 and
-                    entry.name not in contents and re.fullmatch(r'package/(src/)?[\w.-]+', entry.name),
+            # New packages also carry the integration sources. Only the
+            # explicitly selected library files below enter this release.
+            expanded += entry.size
+            require(entry.isfile() and 0 <= entry.size <= 1_000_000 and len(contents) < 256 and
+                    expanded <= 8_000_000 and entry.name not in contents and
+                    re.fullmatch(r'package/(?:src/(?:host/(?:[A-Za-z0-9_\[\]-]+/){1,15})?)?[\w-][\w.-]*',
+                                 entry.name, re.ASCII),
                     name + ' archive member')
             contents[entry.name] = package.extractfile(entry).read()
     meta = json.loads(contents['package/component.json'])
