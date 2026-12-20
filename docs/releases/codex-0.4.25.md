@@ -6,7 +6,7 @@ that directory available. The installer preserves device enrollment and
 receipts and removes the old PCP plugin after verifying its replacement.
 Restart Codex and review the five hooks in **Settings → Hooks** or `/hooks`.
 
-With core 0.4.48 or later the agent checks the connected account before
+With core 0.4.49 or later the agent checks the connected account before
 routing questions to **Components → Approvals**. New chats receive
 instructions even while the task needs a name. If the board is disabled
 or unavailable, the agent uses local input. Native permissions remain

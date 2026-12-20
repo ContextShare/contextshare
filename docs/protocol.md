@@ -3,7 +3,7 @@
 Base path: `/api/v1`
 
 The [component and profile APIs](protocol-components.md) cover Settings,
-session timing, personal analytics, task binding diagnostics, task prompts,
+session timing, personal analytics, task binding review and repair, task prompts,
 rules and index status.
 See the [connection and file APIs](protocol-connections.md) for session
 files, resume, sharing and device discovery via `GET /api/v1/plugin/capabilities`.

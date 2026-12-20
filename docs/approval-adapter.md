@@ -22,7 +22,7 @@ native permission prompt.
   Cloud orchestration can skip plugin hooks. The skill also works manually
   when hooks did not run.
 - Run `node bin/pcp-approval.mjs status` from the installed adapter in
-  the original thread. On core 0.4.48 or later look for `approvals: enabled`
+  the original thread. On core 0.4.49 or later look for `approvals: enabled`
   and `writer: ready`. The check has no side effects. On an unregistered
   thread use `node bin/pcp-approval.mjs prepare "Describe the current task"`
   with your own short title. It can only register a fresh thread, with

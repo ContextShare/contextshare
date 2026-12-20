@@ -324,7 +324,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
             <ProjectPicker task={task} projects={detail.projects} onSave={saveProjects} busy={busy} />
           </section>
 
-          <section>
+          <section id="sessions" className="scroll-mt-24">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions ({detail.sessions.length})</h2>
               <CopyTaskId id={task.id} key={task.id} />

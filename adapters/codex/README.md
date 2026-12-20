@@ -14,7 +14,7 @@ your own server to connect a new device.
 
 At session start and on each prompt the plugin checks the connected
 account's effective Approvals setting. It uses the configured server and
-does not forward the prompt to the discovery endpoint. With core 0.4.48
+does not forward the prompt to the discovery endpoint. With core 0.4.49
 or later, enabled Approvals and sync, the agent asks through the board by
 default. Even a new chat that still needs a title receives the routing
 instruction. Where Codex supports the input hook, it redirects local

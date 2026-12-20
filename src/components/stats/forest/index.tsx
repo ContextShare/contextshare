@@ -72,7 +72,7 @@ export function TaskForest() {
       </button>
     </header>
     {data ? <ContextUsageWindow.Provider value={{ days, refresh: refresh + read }}>
-      <ForestBrowser data={data} />
+      <ForestBrowser data={data} refresh={()=>{setBusy(true); setRead(n=>n+1);}} />
     </ContextUsageWindow.Provider> : busy
       ? <p role="status" className={quiet+' px-4 pb-6 text-sm'}>Loading task forest…</p>
       : <p role="alert" className="px-4 pb-6 text-sm">Unable to load your task forest. Use Refresh forest to try again.</p>}

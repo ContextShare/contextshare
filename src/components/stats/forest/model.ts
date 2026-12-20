@@ -68,12 +68,12 @@ function expand(nodes: Node[], active: Node) {
 export function makeModel(data: StatsForest, project: string, selected?: string) {
   // A project filter can hide a recorded descendant of a visible parent.
   const parents = new Map(data.tasks.map(t => [t.id,t.parent_id]));
-  const recordedBelow = new Set<string>();
+  const recordedBelow = new Map<string,string>();
   for (const t of data.tasks) {
     if (!t.session_count && !t.binding?.direct) continue;
     let parent = t.parent_id;
     while (parent && !recordedBelow.has(parent)) {
-      recordedBelow.add(parent);
+      recordedBelow.set(parent,t.id);
       parent = parents.get(parent) ?? null;
     }
   }

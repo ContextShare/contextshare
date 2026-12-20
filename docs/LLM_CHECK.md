@@ -57,10 +57,16 @@ Run this checklist before declaring any modification round complete.
 
 Append what this round actually did below:
 
-- 2026-12-20 UTC - ContextShare for Codex 0.4.25 and core 0.4.48.
+- 2026-12-20 UTC - ContextShare for Codex 0.4.25 and core 0.4.49.
   Tested fresh prompt delivery, migration, update consent, account opt-out
   and delivery once on disposable PostgreSQL. Build and types passed.
   Rechecked native modules on Node 22 and POSIX permissions on Linux.
+
+- 2026-12-19 - Stats session actions. Verified the combined review,
+  descendant navigation, search, move, claim, mirror warning and restore
+  on disposable PostgreSQL with desktop and phone browser checks. Passed
+  the forest tests, typecheck, build, curl preview and diff checks.
+  No production binding changes or schema changes.
 
 - 2026-12-17 - Stats binding review (v0.4.47). Verified personal scope,
   admin binding counts, source key matches, filtering and descendant logic.
@@ -964,36 +970,4 @@ Append what this round actually did below:
   PostgreSQL, media and task files. Keep the instance secret separate.
   After release, verify the public build, worker readiness and mounts.
 
-### Codex 0.4.18 verification
-
-- Hold the lifecycle lock through a prompt, then release it. Check that
-  history reads stay blocked until a fresh grant succeeds. A read-only
-  probe must leave a healthy snapshot intact. Try a replacement run
-  and an overlapping read.
-- Interrupt the second sync batch and the manifest retry. Check the
-  guard message, previous receipt and recovery by the detached watcher.
-  Keep the public server release reference on the last published plugin.
-- Jenkins 125 passed 130 Codex checks, 863 application and database
-  checks and the packaged browser workflows. Windows and Linux jobs
-  published 0.4.18 from `a94fa39`. Its archive matched Jenkins. With
-  the tag now published, the next server build can advertise 0.4.18.
-
-### Mobile Stats 0.4.39 and Codex 0.4.19 checks
-
-- Jenkins 129 at `ae31819` passed 869 checks, the 130 Codex tests and
-  browser workflows. The twelve-sibling phone fixture spans 420 pixels
-  before scaling. Repeat on short screens with opposing 100-round branches.
-- For Codex, stream an isolated fixture over 64 MiB. Split UTF-8 at a
-  block boundary. Check redaction, original message identities and Stats
-  ordinals. Interrupt verification with an append and a rewrite. Require
-  a stable rehash before presence, context or Stats can reuse the receipt.
-- Hold a writer lock during SessionEnd and check safe final replay.
-  Keep the server's plugin version on the published tag until the new
-  archive passes Jenkins and hosted Windows and Linux verification.
-- Jenkins 132 at `0772981` passed 146 Codex tests and 869 core and
-  database checks. Hosted Windows and Linux jobs verified the packaged
-  0.4.19 client. The published archive matched Jenkins. The next core
-  build can advertise that tag.
-- Move a resumed thread to a restricted branch in a disposable database.
-  Verify that a new task policy grants only its own brief and session.
-  Exclude parent, sibling and earlier source history. Confirm revocation.
+See [Codex verification records](verification-codex.md) for later plugin checks.

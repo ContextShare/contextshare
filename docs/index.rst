@@ -66,6 +66,7 @@
 
    AGENTS
    LLM_CHECK
+   verification-codex
    TODO
 
 Indices and tables
