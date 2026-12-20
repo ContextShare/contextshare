@@ -255,8 +255,10 @@ The digest and ordered references are recorded without prompt bodies.
 ## Private task files and session health
 
 [Task files](components/artifacts.md) use `GET /api/v1/artifacts/tasks`
-for paged folders and GET or POST on `/api/v1/artifacts/tasks/:task` for
-listing or creation. GET or PATCH `/api/v1/artifacts/tasks/:task/:file`
+for paged folders. Only owned tasks with visible message attachments
+appear in the results and total. GET or POST on `/api/v1/artifacts/tasks/:task`
+lists or creates private files even on tasks without attachments.
+GET or PATCH `/api/v1/artifacts/tasks/:task/:file`
 to read or update an individual file. Saves use a version check. Append
 `?download=1` for a download. The read-only attachment route
 `GET /api/v1/artifacts/tasks/:task/attachments/:id` rechecks private

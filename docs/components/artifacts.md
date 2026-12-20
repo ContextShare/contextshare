@@ -7,8 +7,10 @@ original store. The page cannot browse your computer or upload a file.
 
 ## Private task files
 
-1. Sign in with your personal account and open a task you own. Search by
-   title or use a link such as `/artifacts?task_id=tsk_example`.
+1. Sign in with your personal account. The list and title search show only
+   tasks you own with at least one visible message attachment. A subtask can
+   appear even when its parent has no attachments. To create or edit a private
+   file on any task you own, open a link such as `/artifacts?task_id=tsk_example`.
 2. Choose **New file**, enter a name and type your text. Use a name ending
    in `.txt`, `.md` or `.json`. Names begin with a letter or number and can
    include letters, digits, spaces, periods, underscores and hyphens.
@@ -47,7 +49,7 @@ Responses are private and uncached.
 
 | Path under `/api/v1/artifacts/tasks` | Operation |
 | --- | --- |
-| `GET ?q=title&page=1` | List 20 owned tasks per page, usage and storage status. |
+| `GET ?q=title&page=1` | List up to 20 owned tasks with visible attachments per page, usage and storage status. |
 | `GET /{task_id}?attachment_page=1` | List private file metadata and up to 20 verified message attachments. |
 | `POST /{task_id}` | Create a file from `{name, content}`. |
 | `GET /{task_id}/{id}` | Read `{file, content}` or add `?download=1` to download it. |

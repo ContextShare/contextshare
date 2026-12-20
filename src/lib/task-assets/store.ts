@@ -58,12 +58,14 @@ const stats = sql`
 const limit = assetLimits.page;
 
 export async function listing(tx: LifecycleTx, actor: Owner, q: string, page: number) {
+  // Apply the attachment requirement before counting and paging. Keep
+  // direct folder access independent so owners can still edit private files.
   const [result] = await tx.execute<{data: Omit<AssetTaskListing, 'storage'>}>(sql`
     WITH owned AS (SELECT id,title,completed,updated_at FROM tasks WHERE owner_user_id=${actor.userId}
       ${q ? sql`AND strpos(lower(title),lower(${q}::text))>0` : sql``}),
     private_files AS (SELECT * FROM task_assets WHERE owner_user_id=${actor.userId} AND task_id IN (SELECT id FROM owned)),
     media AS (${references(actor)} AND sessions.task_id IN (SELECT id FROM owned)),
-    rows AS (${stats}),
+    rows AS (${stats} WHERE a.attachment_count > 0),
     bounds AS (SELECT count(*) AS total,
       least(${page}::int, greatest(1,ceil(count(*)::numeric/${limit})))::int AS page FROM rows),
     shown AS (SELECT * FROM rows ORDER BY activity DESC,id LIMIT ${limit}
