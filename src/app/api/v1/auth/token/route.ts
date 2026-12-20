@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateUi, requireAdmin, authErrorResponse } from '@/lib/ui-auth';
+import { authenticateUi, requireAdmin, authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
 import { configuredAdminToken, storeAdminToken, validateAdminToken } from '@/lib/admin-token';
 import { ensureDatabaseSchema } from '@/lib/setup-schema';
 import { logError } from '@/lib/logging';
@@ -10,6 +10,12 @@ export async function PATCH(request: NextRequest) {
   try {
     await ensureDatabaseSchema();
 
+    const authResult = await authenticateUi(request);
+    if ('error' in authResult) return authErrorResponse(authResult);
+    if (authResult.method === 'recovery') return authErrorResponse(providerSignInRequired());
+    const denied = requireAdmin(authResult.actor, 'Unable to update admin token');
+    if (denied) return authErrorResponse(denied);
+
     if (configuredAdminToken()) {
       return NextResponse.json(
         {
@@ -19,16 +25,6 @@ export async function PATCH(request: NextRequest) {
         { status: 409 },
       );
     }
-
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json(
-        { error: authResult.error, code: authResult.code },
-        { status: authResult.status },
-      );
-    }
-    const denied = requireAdmin(authResult.actor, 'Unable to update admin token');
-    if (denied) return authErrorResponse(denied);
 
     const body = await request.json().catch(() => ({}));
     const newToken = typeof body.new_token === 'string' ? body.new_token.trim() : '';

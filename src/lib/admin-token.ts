@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { generateSalt, hashToken } from '@/lib/auth';
+import { generateSalt, hashToken, verifyToken } from '@/lib/auth';
 import { uiAuth } from '@/lib/schema';
 import { eq, sql } from 'drizzle-orm';
 
@@ -125,6 +125,12 @@ export async function reconcileConfiguredAdminToken() {
     return { configured: false, applied: false };
   }
 
+  // Ordinary setup checks must not replace an unchanged credential while a
+  // concurrent administrator sign-in is verifying that credential.
+  const [current] = await db.select().from(uiAuth).where(eq(uiAuth.id, 'ui_1'));
+  if (current?.source === 'env' && await verifyToken(token, current.tokenHash, current.salt)) {
+    return { configured: true, applied: false };
+  }
   await storeAdminToken(token, 'env');
   return { configured: true, applied: true };
 }

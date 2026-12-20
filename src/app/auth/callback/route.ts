@@ -1,17 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { readOidcConfig } from '@/lib/oidc-config';
+import { effectiveOidcConfig, finishProviderChange } from '@/lib/oidc-provider';
 import { completeLogin } from '@/lib/oidc-login';
-import { db } from '@/lib/db';
-import { events } from '@/lib/schema';
-import { createId } from '@/lib/auth';
 import { logError } from '@/lib/logging';
 import {
   OIDC_STATE_COOKIE,
   SESSION_COOKIE,
   clearOidcStateCookie,
   clearSessionCookies,
-  createWebSession,
-  destroyWebSession,
   setSessionCookies,
 } from '@/lib/web-session';
 
@@ -23,7 +18,17 @@ export const dynamic = 'force-dynamic';
  * is revoked first) and never creates a session on any failure.
  */
 export async function GET(request: NextRequest) {
-  const oidc = readOidcConfig();
+  const oidc = await effectiveOidcConfig();
+
+  const trial = request.cookies.get(OIDC_STATE_COOKIE)?.value;
+  if (trial?.startsWith('trial_') && oidc.enabled) {
+    const verified = await finishProviderChange(trial,request.cookies.get(SESSION_COOKIE)?.value ?? '',
+      request.nextUrl.searchParams).catch(()=>false);
+    const response = NextResponse.redirect(new URL('/profile?provider='+(verified ? 'saved' : 'failed'),oidc.config.appOrigin),303);
+    clearOidcStateCookie(response);
+    response.headers.set('Cache-Control','private, no-store');
+    return response;
+  }
 
   const deny = (code: string) => {
     const path = `/login?auth_error=${encodeURIComponent(code)}`;
@@ -45,7 +50,8 @@ export async function GET(request: NextRequest) {
     const result = await completeLogin(
       oidc.config,
       { code: params.get('code'), state: params.get('state'), error: params.get('error') },
-      request.cookies.get(OIDC_STATE_COOKIE)?.value,
+      request.cookies.get(OIDC_STATE_COOKIE)?.value, fetch, new Date(),
+      { previous: request.cookies.get(SESSION_COOKIE)?.value, userAgent: request.headers.get('user-agent') },
     );
 
     if (!result.ok) {
@@ -53,20 +59,10 @@ export async function GET(request: NextRequest) {
       return deny(result.code);
     }
 
-    // Session fixation defence: never reuse a session id from before login.
-    await destroyWebSession(request.cookies.get(SESSION_COOKIE)?.value);
-    const session = await createWebSession(result.userId);
-    await db.insert(events).values({
-      id: createId('evt'),
-      action: 'auth.login',
-      actor: 'human',
-      detailsJson: { user_id: result.userId, is_admin: result.isAdmin, method: 'oidc' },
-      createdAt: new Date(),
-    });
-
+    const { session } = result;
     const response = NextResponse.redirect(new URL(result.returnTo, oidc.config.appOrigin), 303);
     clearOidcStateCookie(response);
-    setSessionCookies(response, session.sessionValue, session.csrfValue);
+    setSessionCookies(response, session.sessionValue, session.csrfValue, session.maxAge);
     response.headers.set('Cache-Control', 'no-store');
     return response;
   } catch (error) {

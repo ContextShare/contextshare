@@ -4,6 +4,7 @@ import type { NextResponse } from 'next/server';
 import { db } from './db';
 import { users, webSessions } from './schema';
 import { randomUrlToken, safeEqual } from './oidc';
+import { browserLabel, HOUR_MS, rememberHours } from './browser-retention';
 
 /**
  * Browser login sessions for OIDC users. The session cookie holds a random
@@ -20,7 +21,8 @@ export const CSRF_COOKIE = '__Host-pcp_csrf';
 export const OIDC_STATE_COOKIE = '__Host-pcp_oidc';
 export const CSRF_HEADER = 'x-pcp-csrf';
 
-export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const SESSION_TTL_MS = 12 * HOUR_MS;
+export const RECOVERY_TTL_MS = HOUR_MS;
 export const OIDC_STATE_TTL_MS = 10 * 60 * 1000;
 
 export function sha256Hex(value: string) {
@@ -37,22 +39,38 @@ export interface WebSessionUser {
   groups: string[];
 }
 
-/** Create a fresh session row; returns the raw cookie values (never stored). */
-export async function createWebSession(userId: string, now = new Date()) {
+type SessionOptions = {
+  method?: 'oidc' | 'recovery';
+  rememberHours?: number;
+  authenticatedAt?: Date;
+  userAgent?: string | null;
+};
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Create a fresh login. Recovery can join a one-use redemption transaction. */
+export async function createWebSession(userId: string, now = new Date(), options: SessionOptions = {}, tx?: Tx) {
   const sessionValue = randomUrlToken(32);
   const csrfValue = randomUrlToken(32);
-  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
-  await db.insert(webSessions).values({
+  const method = options.method ?? 'oidc';
+  const hours = method === 'oidc' ? rememberHours(options.rememberHours) : 0;
+  const createdAt = method === 'oidc' && options.authenticatedAt && options.authenticatedAt < now
+    ? options.authenticatedAt : now;
+  const lifetime = method === 'recovery' ? RECOVERY_TTL_MS : hours ? hours * HOUR_MS : SESSION_TTL_MS;
+  const expiresAt = new Date(now.getTime() + lifetime);
+  await (tx ?? db).insert(webSessions).values({
     idHash: sha256Hex(sessionValue),
     userId,
+    authMethod: method,
+    rememberHours: hours,
+    deviceLabel: browserLabel(options.userAgent),
     csrfHash: sha256Hex(csrfValue),
-    createdAt: now,
+    createdAt,
     expiresAt,
     lastSeenAt: now,
   });
   // Opportunistic cleanup keeps the table small without a scheduler.
-  await db.delete(webSessions).where(lt(webSessions.expiresAt, now));
-  return { sessionValue, csrfValue, expiresAt };
+  if (!tx) await db.delete(webSessions).where(lt(webSessions.expiresAt, now));
+  return { sessionValue, csrfValue, expiresAt, maxAge: Math.floor(lifetime / 1000) };
 }
 
 export async function destroyWebSession(sessionValue: string | undefined) {
@@ -61,7 +79,8 @@ export async function destroyWebSession(sessionValue: string | undefined) {
 }
 
 export type WebSessionLookup =
-  | { found: true; user: WebSessionUser; csrfHash: string; expiresAt: Date }
+  | { found: true; user: WebSessionUser; csrfHash: string; expiresAt: Date; createdAt: Date;
+      method: 'oidc' | 'recovery'; rememberHours: number; deviceId: string }
   | { found: false };
 
 export async function lookupWebSession(sessionValue: string, now = new Date()): Promise<WebSessionLookup> {
@@ -69,6 +88,10 @@ export async function lookupWebSession(sessionValue: string, now = new Date()): 
     .select({
       csrfHash: webSessions.csrfHash,
       expiresAt: webSessions.expiresAt,
+      method: webSessions.authMethod,
+      createdAt: webSessions.createdAt,
+      rememberHours: webSessions.rememberHours,
+      deviceId: webSessions.deviceId,
       userId: users.id,
       sub: users.oidcSub,
       displayName: users.displayName,
@@ -87,6 +110,10 @@ export async function lookupWebSession(sessionValue: string, now = new Date()): 
     found: true,
     csrfHash: row.csrfHash,
     expiresAt: row.expiresAt,
+    method: row.method,
+    createdAt: row.createdAt,
+    rememberHours: row.rememberHours,
+    deviceId: row.deviceId,
     user: {
       userId: row.userId,
       sub: row.sub,
@@ -106,8 +133,7 @@ export function csrfMatches(headerValue: string | null, csrfHash: string) {
 
 const baseCookie = { secure: true, sameSite: 'lax' as const, path: '/' };
 
-export function setSessionCookies(response: NextResponse, sessionValue: string, csrfValue: string) {
-  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+export function setSessionCookies(response: NextResponse, sessionValue: string, csrfValue: string, maxAge = SESSION_TTL_MS / 1000) {
   response.cookies.set(SESSION_COOKIE, sessionValue, { ...baseCookie, httpOnly: true, maxAge });
   // Readable by same-origin scripts so they can echo it; useless cross-site.
   response.cookies.set(CSRF_COOKIE, csrfValue, { ...baseCookie, httpOnly: false, maxAge });

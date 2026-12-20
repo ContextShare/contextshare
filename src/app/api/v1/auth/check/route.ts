@@ -4,6 +4,7 @@ import { ensureDatabaseSchema } from '@/lib/setup-schema';
 import { AdminTokenConfigurationError, adminTokenSource, reconcileConfiguredAdminToken } from '@/lib/admin-token';
 import { logError } from '@/lib/logging';
 import { breakGlassEnabled, BREAK_GLASS_ENV } from '@/lib/oidc-config';
+import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,6 +44,10 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     if (error instanceof AdminTokenConfigurationError) {
+      if (!(await serviceDiagnosticsEnabled())) return NextResponse.json({
+        error: 'Administrator sign-in is unavailable because setup needs attention.',
+        code: 'ADMIN_SIGN_IN_UNAVAILABLE',
+      }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
       return NextResponse.json(
         {
           error: `Unable to log in: deployment credential setup / PCP_ADMIN_TOKEN validation - ${error.message}. Open the deployment guide and update PCP_ADMIN_TOKEN, or remove it to let PCP generate a first-login token.`,

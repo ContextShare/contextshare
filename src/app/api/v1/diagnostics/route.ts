@@ -6,8 +6,10 @@ import { APP_VERSION } from '@/lib/version';
 import { logError } from '@/lib/logging';
 import { validateRuntimeConfig } from '@/lib/config';
 import { featureReport } from '@/lib/feature-report';
+import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 
 export const dynamic = 'force-dynamic';
+const headers = { 'Cache-Control': 'private, no-store' };
 
 /**
  * What this deployment actually is: `GET /api/v1/diagnostics` with the admin
@@ -25,32 +27,39 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const auth = await authenticateUi(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+    if ('error' in auth) return authErrorResponse(auth);
+    // Upgrade notices use the same destination. Keep the version available
+    // without running probes or returning any other deployment details.
+    if (!auth.actor.isAdmin || !(await serviceDiagnosticsEnabled())) {
+      return NextResponse.json({ debug_enabled: false, build: { version: APP_VERSION } }, { headers });
     }
 
     // Each probe is isolated: a database that is down must still yield a
     // report saying so, rather than a 500 that says nothing.
     const database = await probeDatabase();
-    const counts = database.ok && auth.actor.isAdmin ? await probeCounts() : null;
+    const counts = database.ok ? await probeCounts() : null;
     const migrations = database.ok ? await probeMigrations() : [];
+    const commit = process.env.PCP_BUILD_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GIT_COMMIT_SHA || '';
+    const branch = process.env.VERCEL_GIT_COMMIT_REF || '';
+    const environment = process.env.VERCEL_ENV || process.env.NODE_ENV || '';
 
     return NextResponse.json({
+      debug_enabled: true,
       build: {
         version: APP_VERSION,
         // Which commit is actually serving this request: the question a
         // version number alone cannot answer when two branches share one.
-        commit: process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.GIT_COMMIT_SHA ?? null,
-        branch: process.env.VERCEL_GIT_COMMIT_REF ?? null,
+        commit: /^[a-f0-9]{7,64}$/i.test(commit) ? commit : null,
+        branch: /^[a-z0-9._/-]{1,128}$/i.test(branch) ? branch : null,
         runtime: `node ${process.version}`,
-        environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? 'unknown',
+        environment: ['production','development','preview','test'].includes(environment) ? environment : 'unknown',
       },
-      database: auth.actor.isAdmin ? database : { ...database, error: database.ok ? null : 'Database unavailable' },
+      database,
       counts,
       migrations,
-      config: auth.actor.isAdmin ? validateRuntimeConfig(process.env).issues : [],
+      config: validateRuntimeConfig(process.env).issues,
       features: featureReport(migrations.map((row) => row.version)),
-    });
+    }, { headers });
   } catch (error) {
     logError({
       consequence: 'Unable to read diagnostics',
@@ -70,11 +79,11 @@ async function probeDatabase(): Promise<{ ok: boolean; latencyMs: number | null;
   try {
     await db.execute(sql`select 1`);
     return { ok: true, latencyMs: Date.now() - started, error: null };
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       latencyMs: null,
-      error: error instanceof Error ? error.message.slice(0, 200) : 'unknown database error',
+      error: 'Database status is unavailable because the connection check failed.',
     };
   }
 }

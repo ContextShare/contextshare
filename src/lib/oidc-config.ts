@@ -26,6 +26,8 @@ export interface OidcConfig {
   adminGroup: string;
   /** Origin of the redirect URI; used to build absolute post-login redirects. */
   appOrigin: string;
+  /** Set for database-backed settings to reject racing policy changes. */
+  providerRevision?: number;
 }
 
 export type OidcConfigResult =

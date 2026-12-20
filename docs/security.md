@@ -1,7 +1,8 @@
 # Security Model
 
-PCP limits what an AI session token can do, and (since v0.2.0) which human
-can see which session.
+ContextShare checks human account access, browser sessions and agent
+credentials separately. See [Human sign-in](auth-oidc.md) for setup and
+recovery instructions.
 
 ## Repairing Stats bindings
 
@@ -57,24 +58,75 @@ questions, responses or waiter details are copied to measurements.
 
 ## Human Sign-in
 
-- People sign in with Casdoor OIDC (authorization code + state + nonce + PKCE
-  S256). ID tokens are verified against the issuer's JWKS (asymmetric
-  algorithms only), issuer, audience, expiry and nonce. See
-  [auth-oidc.md](auth-oidc.md).
-- Sign-in requires `PCP_OIDC_REQUIRED_GROUP`; `PCP_OIDC_ADMIN_GROUP` members are
-  admins. Groups are re-read at every login.
-- Missing OIDC configuration disables sign-in (fail closed).
-- Browser sessions are server-side (`web_sessions`, hashed ids, 12-hour TTL),
-  regenerated on every login, in `__Host-` HttpOnly/Secure/SameSite=Lax
-  cookies. Cookie-authenticated writes need the `X-PCP-CSRF` header.
-- Admins see all sessions. Other members see only sessions they own or whose
-  principal is linked to them; unowned and group sessions are admin-only;
-  everything else returns 403.
-- The single admin token is a break-glass path, disabled unless
-  `PCP_BREAK_GLASS_ADMIN_LOGIN=1`.
-- Claim codes (identity linking) are single-use, expire after 15 minutes, are
-  stored only as SHA-256 hashes, are rate limited per user, and grant nothing
-  outside the signed-in web UI.
+ContextShare uses the OIDC authorization code flow with state, nonce and
+PKCE S256. It checks the asymmetric signature, issuer, audience, validity
+and nonce. Every provider login requires membership in the required group.
+The administrator group grants additional privileges. A verified login
+without the required group revokes that account's browser sessions and
+personal recovery token. Group changes at the provider are observed on
+sign-in. Browser activity alone never refreshes the group snapshot.
+
+### Browser sessions
+
+A new provider login rotates the browser session. ContextShare stores
+digests of random session and CSRF values. The host-only session cookie
+is HttpOnly, Secure and SameSite=Lax. Cookie-authenticated API writes
+also require `X-PCP-CSRF`. The default session lasts 12 hours.
+
+[Remembered devices](auth-oidc.md#remembered-devices) have a rolling
+inactivity window of 12, 24, 48 or 72 hours. The server caps renewals
+at 30 days from the original authentication. Background requests leave
+the expiry unchanged. Renewal and revocation recheck the live session,
+owner, device and CSRF value under database locks. A browser name or
+device ID cannot authenticate a request.
+
+### Recovery credentials
+
+- An OIDC sign-in within ten minutes allows a member to generate,
+  replace or revoke their single active [personal recovery token](auth-oidc.md#personal-recovery).
+  A token expires after 1, 7, 14 or 30 days. The browser combines 16
+  interaction samples with 32 random bytes from Web Crypto. The server
+  mixes the digest with independent randomness. Raw movements and timing
+  stay in the browser.
+- The stored hash binds the token to the account, issuer, subject,
+  administrator status, client ID, groups policy and public origin.
+  Redemption checks the last verified group snapshot, requires a
+  signed-out browser on the configured origin and pauses after eight
+  failed attempts for a live token within a 15-minute window. The token
+  is consumed in the transaction that creates the one-hour session.
+- A recovery session can continue ordinary work. It cannot extend its
+  lifetime, issue credentials, change security settings, approve new
+  devices or manage the provider. A change of issuer, subject or
+  administrator status on the user record revokes pending personal
+  recovery tokens and active recovery sessions for that account.
+- The deployment-wide [break-glass administrator token](deployment-vercel-neon.md#admin-token-recovery)
+  works only when the operator explicitly enables it. It has no personal
+  account, browser retention settings or provider editing rights.
+- Identity claim codes link a platform principal to a signed-in account.
+  They are single-use, hashed and rate limited, expire after 15 minutes
+  and cannot be used to sign in.
+
+### Provider administration
+
+The deployment pins the issuer and callback. An OIDC administrator
+must start a [provider change](auth-oidc.md#changing-the-identity-provider)
+within ten minutes of signing in. A separate, one-use verification
+requires the same browser, issuer and subject, both groups under the
+proposed policy, and the current settings revision. Verification expires
+after ten minutes. An unsuccessful trial leaves the active settings intact.
+
+ContextShare encrypts overrides with AES-256-GCM using a key derived from
+`PCP_INSTANCE_SECRET` and authenticates the issuer and callback as
+associated data. Preserve the secret separately from the database.
+Unreadable overrides disable provider sign-in and personal recovery.
+`PCP_OIDC_USE_ENV=1` selects the deployment configuration explicitly
+and disables edits. Removing it makes the stored configuration active again
+if it can be read.
+
+A verified change invalidates pending OIDC logins. Changing either group
+signs out all other browsers. Changing either group or the client ID
+also revokes all unused personal recovery tokens. A secret-only change
+keeps existing browser sessions and recovery tokens.
 
 ## Service Credentials and Turn Grants
 
@@ -117,20 +169,25 @@ questions, responses or waiter details are copied to measurements.
   `/api/v1/manager/projects*`, `/manager/sessions/by-key/:key/context`,
   `/merge-messages` and `/manager/merge-tasks*`.
 - `manage_projects` is never implied for a token minted before v0.2.2.
-- On the web UI, non-admins see only projects they own or that contain a
-  session visible to them, and only those sessions. Creating or editing
-  projects, workspaces, session-project links, conflicts and merge requests is
-  admin-only and CSRF-checked.
-- Merge tasks only store both versions; PCP never sends content to a model.
+- In the web UI, members see projects they own or that contain a visible
+  session. Their access to the project's sessions remains limited to
+  visible sessions. They can create projects and edit projects and
+  workspaces they own. Cookie-authenticated changes require CSRF checks.
+- Merge tasks store both versions. ContextShare never sends the content to a model.
 - These writes never delete rows or change message content.
 
 ## Token Rules
 
-- UI token (break-glass admin token) is created during deploy initialization or fallback setup. It only opens the UI while `PCP_BREAK_GLASS_ADMIN_LOGIN=1`.
-- Session tokens are generated per session.
-- Token values are stored as salted hashes.
-- Session token validation checks token hash, revocation flag, expiration field, and session scope.
-- Plaintext tokens must not be logged or returned after creation, except the PCP-generated zero-config first-login admin token. That generated token is printed once in build/start logs and must be changed immediately after first login. User-supplied admin tokens and Settings-rotated tokens must never be printed.
+- Deploy initialization or first-run setup creates the legacy
+  administrator credential. It works only while break-glass access
+  is enabled.
+- Administrator and session recording tokens are stored as salted hashes.
+  Validation of a recording token checks its hash, revocation, expiration
+  and session scope.
+- Keep plaintext credentials out of logs. A generated first-login admin
+  token is printed once during initialization. Protect those logs and
+  rotate the token after first use. Operator-supplied and Settings-managed
+  tokens must never be printed.
 
 ## AI Boundaries
 
@@ -190,26 +247,36 @@ Commit only placeholder examples such as `.env.example`.
 
 ## Diagnostics
 
-Errors and logs must include:
+The footer's **Server status** link opens `/server-status` before and
+after setup. Anyone can check the installed version and whether setup
+has completed. A failed status check offers a retry and hides database
+initialization. Restrict access to a new deployment while completing
+first-run setup.
 
-1. Consequence
-2. Module/process
-3. Cause
+Debug mode starts enabled on a fresh installation. The first OIDC
+administrator sign-in or successful use of the break-glass admin token
+turns it off. Later sign-ins preserve the administrator's choice. Use
+**Settings → Admin Settings → Deployment → Debug mode** only for the
+duration of troubleshooting.
 
-Shape:
+While debug mode is on, the public setup and login pages can reveal
+configuration issues, including variable names. They omit secret values.
+Only authenticated administrators can see detailed probes, database
+counts, migrations and feature information in **Diagnostics & events**.
+With debug off, `/api/v1/diagnostics` returns the installed version
+and a disabled flag to signed-in users. The authenticated event log
+continues to enforce resource visibility independently. If the server
+cannot read the debug policy, it withholds diagnostic details.
 
-```text
-Unable to append messages: AI session recording / append message transaction - session lookup failed
-```
-
-Future hardening work is tracked in [TODO.md](TODO.md).
+Keep operational errors useful by recording the affected action, the
+component and a safe cause. Exclude secrets, tokens and request bodies
+from error details. See [TODO.md](TODO.md) for further hardening.
 
 ## Execution grants and media
 
-Adapter execution requires signed platform identity, current operator policy,
-exact agent-bound live grant and tool allowlist. Group rules require isolated
-agent workspaces; group PCP context remains group-only. Policy changes take
-effect at the next tool request. Native HTTP routes retain their default deny.
+Broker execution grants are retired. Channel identity and context
+permissions grant access to authorized data only. Retire legacy execution
+runners separately.
 
 Media is private even for publicly shared sessions. PCP checks session or grant
 authorization on every content request; hashes are storage identifiers only.

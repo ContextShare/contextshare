@@ -8,7 +8,9 @@ import { intervals, type IntervalKey } from '@/lib/site-preferences';
 import { isSiteColor } from '@/lib/site-colors';
 import { componentAvailable } from '@/lib/component-settings';
 import { componentIds } from '@/lib/component-contract';
-import { readOidcConfig, breakGlassEnabled } from '@/lib/oidc-config';
+import { breakGlassEnabled } from '@/lib/oidc-config';
+import { effectiveOidcConfig } from '@/lib/oidc-provider';
+import { readServiceDiagnostics } from '@/lib/service-diagnostics';
 import { configuredAdminToken } from '@/lib/admin-token';
 import { db } from '@/lib/db';
 import { events, siteSettings } from '@/lib/schema';
@@ -19,6 +21,7 @@ const seconds = (k: IntervalKey) => z.number().int().min(intervals[k].min).max(i
 const revision = z.number().int().nonnegative().max(2147483646);
 const color = z.string().refine(isSiteColor);
 const update = z.union([
+  z.object({revision, debugEnabled:z.boolean()}).strict(),
   z.object({revision, primary:color, secondary:color}).strict(),
   z.object({revision, cutoffSeconds:seconds('cutoffSeconds'), refreshSeconds:seconds('refreshSeconds'),
     approvalsSeconds:seconds('approvalsSeconds'), connectionsSeconds:seconds('connectionsSeconds'),
@@ -28,10 +31,11 @@ const update = z.union([
 function reply(body: unknown, status = 200) {
   return NextResponse.json(body, {status, headers:{'Cache-Control':'private, no-store'}});
 }
-function deployment() {
-  const oidc = readOidcConfig();
+async function deployment() {
+  const oidc = await effectiveOidcConfig();
   const mode = process.env.PCP_RULES_DELIVERY;
   return {
+    debug: await readServiceDiagnostics(),
     signIn: oidc.enabled,
     group: oidc.enabled ? oidc.config.adminGroup : null,
     recovery: breakGlassEnabled(),
@@ -49,7 +53,7 @@ async function settings(request: NextRequest) {
   const denied = requireAdmin(auth.actor, 'Unable to access site settings');
   if (denied) return authErrorResponse(denied);
   try {
-    if (request.method === 'GET') return reply({settings: await readSiteSettings(), deployment: deployment()});
+    if (request.method === 'GET') return reply({settings: await readSiteSettings(), deployment: await deployment()});
     const input = update.safeParse(await request.json().catch(() => null));
     if (!input.success) return reply({error:'Check the site settings and try again.'}, 400);
     const {revision, ...patch} = input.data;
@@ -57,8 +61,17 @@ async function settings(request: NextRequest) {
       if (auth.actor.kind === 'user') {
         const [current] = await tx.execute(sql`SELECT 1 FROM users u JOIN web_sessions w ON w.user_id=u.id
           WHERE w.id_hash=${sha256Hex(request.cookies.get(SESSION_COOKIE)?.value ?? '')}
-          AND w.expires_at>clock_timestamp() AND u.id=${auth.actor.userId} AND u.is_admin FOR SHARE OF u,w`);
+          AND w.expires_at>clock_timestamp() AND w.auth_method='oidc'
+          AND u.id=${auth.actor.userId} AND u.is_admin FOR SHARE OF u,w`);
         if (!current) return reply({error:'Administrator access changed.'},403);
+      }
+      if ('debugEnabled' in patch) {
+        const [debug] = await tx.execute(sql`UPDATE service_diagnostics SET enabled=${patch.debugEnabled},
+          revision=revision+1 WHERE id=1 AND revision=${revision} RETURNING enabled, revision`);
+        if (!debug) return reply({error:'Debug mode changed in another window. Reload before saving.'},409);
+        await tx.insert(events).values({id:createId('evt'), action:'site.diagnostics.updated', actor:'human',
+          detailsJson:{by:auth.actor.userId, revision:debug.revision, enabled:debug.enabled}, createdAt:new Date()});
+        return reply({debug});
       }
       const [next] = await tx.update(siteSettings).set({...patch, revision: revision+1})
         .where(and(eq(siteSettings.id,1),eq(siteSettings.revision,revision))).returning();

@@ -20,9 +20,38 @@ export type UiActor =
   | { kind: 'break_glass'; userId: 'admin'; displayName: 'Break-glass admin'; isAdmin: true };
 
 export type UiAuthError = { error: string; code: string; status: number };
-export type UiAuthResult = { success: true; actor: UiActor; userId: string; sessionExpiresAt: Date | null } | UiAuthError;
+export type UiAuthResult = { success: true; actor: UiActor; userId: string; sessionExpiresAt: Date | null;
+  method?: 'oidc' | 'recovery'; rememberHours?: number; deviceId?: string } | UiAuthError;
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// A temporary recovery login may continue ordinary work. New write routes
+// start closed so a new credential, grant or approval endpoint cannot silently
+// extend a recovery session's authority. Usual CSRF and ownership checks apply.
+const recoveryWrites = [
+  /^POST (?:sessions|tasks|topics)$/,
+  /^POST topics\/[\w-]+\/(?:rename|sessions)$/,
+  /^POST sessions\/[\w-]+\/(?:document|import|messages\/delete)$/,
+  /^PATCH sessions\/[\w-]+(?:\/messages\/[\w-]+)?$/,
+  /^PATCH tasks\/[\w-]+$/,
+  /^POST tasks\/[\w-]+\/(?:resources|versions)$/,
+  /^DELETE tasks\/[\w-]+\/resources\/[\w-]+$/,
+  /^POST artifacts\/tasks\/[\w-]+$/,
+  /^PATCH artifacts\/tasks\/[\w-]+\/[\w-]+$/,
+  /^PATCH notifications\/inbox$/,
+];
+
+export function providerSignInRequired(): UiAuthError {
+  return { error: 'Recovery sign-in cannot make this change. Sign in with your identity provider.',
+    code: 'OIDC_SIGN_IN_REQUIRED', status: 403 };
+}
+
+function allowedRecoveryWrite(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  if (!path.startsWith('/api/v1/')) return false;
+  const action = request.method.toUpperCase() + ' ' + path.slice('/api/v1/'.length).replace(/\/$/, '');
+  return recoveryWrites.some(pattern => pattern.test(action));
+}
 
 export async function authenticateUi(request: NextRequest): Promise<UiAuthResult> {
   const authHeader = request.headers.get('authorization');
@@ -70,6 +99,10 @@ export async function authenticateUi(request: NextRequest): Promise<UiAuthResult
       };
     }
 
+    if (lookup.method === 'recovery' && !SAFE_METHODS.has(request.method.toUpperCase()) &&
+        !allowedRecoveryWrite(request)) {
+      return providerSignInRequired();
+    }
     const actor: UiActor = {
       kind: 'user',
       userId: lookup.user.userId,
@@ -77,7 +110,8 @@ export async function authenticateUi(request: NextRequest): Promise<UiAuthResult
       pictureUrl: lookup.user.pictureUrl,
       isAdmin: lookup.user.isAdmin,
     };
-    return { success: true, actor, userId: actor.userId, sessionExpiresAt: lookup.expiresAt };
+    return { success: true, actor, userId: actor.userId, sessionExpiresAt: lookup.expiresAt,
+      method:lookup.method, rememberHours:lookup.rememberHours, deviceId:lookup.deviceId };
   } catch (error) {
     logError({
       consequence: 'Unable to verify sign-in session',

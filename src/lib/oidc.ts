@@ -70,7 +70,7 @@ export function safeEqual(a: string, b: string) {
 async function fetchJson(fetchImpl: FetchLike, url: string, init: RequestInit | undefined, what: string) {
   let response: Response;
   try {
-    response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+    response = await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
   } catch (error) {
     const cause = error instanceof Error ? error.name : 'unknown error';
     throw new OidcError('OIDC_PROVIDER_UNREACHABLE', `${what} request failed (${cause})`);
@@ -97,6 +97,16 @@ export async function discover(config: OidcConfig, fetchImpl: FetchLike = fetch)
   if (normalizeIssuer(doc.issuer) !== normalizeIssuer(config.issuer)) {
     throw new OidcError('OIDC_DISCOVERY_INVALID', 'OIDC discovery issuer does not match PCP_OIDC_ISSUER');
   }
+  for (const endpoint of [doc.authorization_endpoint, doc.token_endpoint, doc.jwks_uri]) {
+    let url: URL;
+    try { url = new URL(endpoint); } catch {
+      throw new OidcError('OIDC_DISCOVERY_INVALID', 'The provider returned an invalid endpoint URL');
+    }
+    if (url.username || url.password || url.hash || (url.protocol !== 'https:' &&
+        !(url.protocol === 'http:' && url.origin === new URL(config.issuer).origin))) {
+      throw new OidcError('OIDC_DISCOVERY_INVALID', 'The provider returned an insecure endpoint URL');
+    }
+  }
   discoveryCache.set(config.issuer, { value: doc, at: Date.now() });
   return doc;
 }
@@ -117,6 +127,8 @@ export function buildAuthorizationRequest(config: OidcConfig, discovery: OidcDis
   url.searchParams.set('client_id', config.clientId);
   url.searchParams.set('redirect_uri', config.redirectUri);
   url.searchParams.set('scope', 'openid profile email');
+  // Require the provider to prompt again when the local sign-in ends.
+  url.searchParams.set('prompt', 'login');
   url.searchParams.set('state', state);
   url.searchParams.set('nonce', nonce);
   url.searchParams.set('code_challenge', pkceChallenge(codeVerifier));
@@ -183,6 +195,7 @@ export function profilePicture(value: string) {
 }
 
 export interface VerifiedIdentity {
+  authTime?: number;
   pictureUrl: string | null;
   sub: string;
   displayName: string;
@@ -241,6 +254,10 @@ export async function verifyIdToken(
   if (typeof payload.sub !== 'string' || !payload.sub) {
     throw new OidcError('OIDC_ID_TOKEN_INVALID', 'ID token has no subject');
   }
+  if (payload.auth_time !== undefined && (typeof payload.auth_time !== 'number' ||
+      !Number.isFinite(payload.auth_time) || payload.auth_time > Date.now() / 1000 + CLOCK_TOLERANCE_SECONDS)) {
+    throw new OidcError('OIDC_ID_TOKEN_INVALID', 'ID token has an invalid authentication time');
+  }
 
   const claim = (name: string) => (typeof payload[name] === 'string' ? (payload[name] as string).trim() : '');
   const groups = Array.isArray(payload.groups)
@@ -249,6 +266,7 @@ export async function verifyIdToken(
 
   return {
     sub: payload.sub,
+    ...(typeof payload.auth_time === 'number' ? { authTime: payload.auth_time } : {}),
     displayName: (claim('displayName') || claim('name') || claim('preferred_username') || payload.sub).slice(0, 200),
     pictureUrl: profilePicture(claim('picture') || claim('avatar')),
     email: claim('email') || null,

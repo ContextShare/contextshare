@@ -1,5 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 import { logError } from '@/lib/logging';
 import { ADMIN_TOKEN_RECOVERY_URL, DEPLOYMENT_GUIDE_URL, configuredAdminToken } from '@/lib/admin-token';
 import { resolveScopedToken } from '@/lib/scoped-token';
@@ -26,9 +27,13 @@ export async function verifyUiToken(request: NextRequest) {
   const { verifyToken } = await import('@/lib/auth');
 
   try {
-    const [stored] = await db.select().from(uiAuth);
+    const [stored] = await db.select().from(uiAuth).where(eq(uiAuth.id, 'ui_1'));
     
     if (!stored) {
+      if (!(await serviceDiagnosticsEnabled())) {
+        return { error: 'Unable to sign in because the administrator credential is unavailable.',
+          code: 'UNAUTHORIZED', status: 401 } as const;
+      }
       if (configuredAdminToken()) {
         return {
           error: `Unable to log in: deployment credential setup / PCP_ADMIN_TOKEN reconciliation - PCP_ADMIN_TOKEN is configured, but the admin credential was not initialized in the database. Open the app home page to run setup again, or follow the deployment guide: ${DEPLOYMENT_GUIDE_URL}`,
@@ -49,6 +54,10 @@ export async function verifyUiToken(request: NextRequest) {
     const isValid = await verifyToken(token, stored.tokenHash, stored.salt);
 
     if (!isValid) {
+      if (!(await serviceDiagnosticsEnabled())) {
+        return { error:'Unable to sign in because the administrator token is incorrect.',
+          code:'UNAUTHORIZED', status:401 } as const;
+      }
       const guidance = configuredAdminToken()
         ? 'this value does not match PCP_ADMIN_TOKEN. PCP_ADMIN_TOKEN owns the admin credential, so log in with exactly that env-var value (32+ characters), or change the env var and redeploy.'
         : 'no PCP_ADMIN_TOKEN is set, so the active token is the one PCP generated and printed once in your deploy/build logs (search for "generated first-login admin token"). On each deploy a fresh token is generated and the old one stops working. To choose your own stable token instead, set PCP_ADMIN_TOKEN (32+ characters) and redeploy — the env var then owns the credential and overrides the generated one.';
@@ -60,11 +69,15 @@ export async function verifyUiToken(request: NextRequest) {
       } as const;
     }
 
-    // Update last used
-    await db
+    // Token rotation may have won the race while scrypt was verifying the
+    // submitted value. Only record a login for the credential we verified.
+    const [verified] = await db
       .update(uiAuth)
       .set({ lastUsedAt: new Date() })
-      .where(eq(uiAuth.id, 'ui_1'));
+      .where(and(eq(uiAuth.id, 'ui_1'), eq(uiAuth.tokenHash, stored.tokenHash), eq(uiAuth.salt, stored.salt)))
+      .returning({id:uiAuth.id});
+    if (!verified) return { error:'Unable to sign in because the administrator token changed. Try again.',
+      code:'UNAUTHORIZED', status:401 } as const;
 
     return {
       success: true,

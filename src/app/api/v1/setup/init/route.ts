@@ -9,11 +9,13 @@ import {
   configuredAdminToken,
   generatedAdminTokenMessage,
   logGeneratedAdminToken,
+  reconcileConfiguredAdminToken,
   storeAdminToken,
   validateAdminToken,
 } from '@/lib/admin-token';
 import { logError } from '@/lib/logging';
 import { APP_VERSION } from '@/lib/version';
+import { readSetupPolicy, serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,6 +26,10 @@ export async function POST() {
     const deployToken = configuredAdminToken();
     const validationError = deployToken ? validateAdminToken(deployToken) : '';
     if (validationError) {
+      if (!(await serviceDiagnosticsEnabled())) return NextResponse.json({
+        error: 'Unable to initialize the database because the server configuration needs attention.',
+        code: 'SETUP_UNAVAILABLE',
+      }, { status: 503 });
       return NextResponse.json(
         {
           error: `Unable to initialize database: deployment credential setup / PCP_ADMIN_TOKEN validation - ${validationError}. Open the deployment guide and update PCP_ADMIN_TOKEN, or remove it to let PCP generate a first-login token.`,
@@ -34,10 +40,16 @@ export async function POST() {
       );
     }
 
+    // Enabling diagnostics later must never reopen first-login setup.
+    const { pending } = await readSetupPolicy();
+    if (!pending) return NextResponse.json({
+      error: 'Setup is unavailable because an administrator has already signed in.',
+      code: 'ALREADY_INITIALIZED',
+    }, { status: 400 });
     const [existing] = await db.select().from(appInstance);
     if (existing) {
       if (deployToken) {
-        await storeAdminToken(deployToken, 'env');
+        await reconcileConfiguredAdminToken();
         return NextResponse.json({
           success: true,
           initialized: true,
@@ -100,7 +112,7 @@ export async function POST() {
     });
     return NextResponse.json(
       {
-        error: 'Unable to initialize database: app setup / database initialization transaction - schema bootstrap, admin token storage, or app instance insert failed',
+        error: 'Unable to complete setup because the database could not be initialized.',
         code: 'INTERNAL_ERROR',
       },
       { status: 500 },
