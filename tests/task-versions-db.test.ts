@@ -68,6 +68,11 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
     expect(second.next).toBeNull();
     expect((await revisions('fields',owner,'&before=bad')).status).toBe(400);
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('fields-linked','Work','member','fields')`;
+    const linked = await task.GET(new NextRequest('https://pcp.test/api/v1/tasks/fields',
+      {headers:headers(member)}), {params:{id:'fields'}});
+    expect(linked.status).toBe(200);
+    expect(linked.headers.get('cache-control')).toContain('no-store');
+    expect(await linked.json()).toMatchObject({viewer_is_owner:false});
     expect((await revisions('fields',member)).status).toBe(404);
     expect((await (await revisions('fields')).json()).read_only).toBe(true);
     const restore = {confirm:true,version_id:first.items[1].id,expected_revision:first.revision};
@@ -133,7 +138,9 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
     await raw`UPDATE tasks SET priority=1 WHERE id='desc'`;
     const ordinary = await task.GET(new NextRequest('https://pcp.test/api/v1/tasks/desc',{headers:headers(owner)}),{params});
     expect(ordinary.status).toBe(200);
-    expect(await ordinary.json()).not.toHaveProperty('versions');
+    const detail = await ordinary.json();
+    expect(detail.viewer_is_owner).toBe(true);
+    expect(detail).not.toHaveProperty('versions');
     const response = await page();
     expect(response.headers.get('cache-control')).toContain('no-store');
     const first = await response.json();

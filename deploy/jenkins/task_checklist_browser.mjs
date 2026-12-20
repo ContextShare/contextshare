@@ -28,6 +28,8 @@ let phase = 'isolated runtime';
 const role = (page,kind,name) => page.getByRole(kind,{name,exact:true});
 const field = page => role(page,'textbox','Description');
 const rules = page => role(page,'link','View task rules');
+const files = page => role(page,'link','View task files');
+const filePath = '/artifacts?task_id='+encodeURIComponent(id);
 const panel = page => role(page,'region','Task description');
 const button = (page,label) => role(page,'button',label);
 
@@ -156,8 +158,10 @@ async function verify(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
   const launchRequests = [];
+  const privateReads = [];
   page.on('request',request => {
     const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/v1/artifacts/tasks')) privateReads.push(url.pathname);
     if (url.port === '17643' || url.pathname.endsWith('/launch') || url.pathname.endsWith('/task-launch'))
       launchRequests.push(url.pathname);
   });
@@ -175,6 +179,14 @@ async function verify(browser,sql) {
   assert.equal(await page.evaluate(() => window.copiedTask),id);
   await counts(page,3,2);
   assert.equal(await rules(page).getAttribute('href'),rulePath);
+  assert.equal(await files(page).getAttribute('href'),filePath);
+  assert.equal(await files(page).getAttribute('target'),'_blank');
+  assert.deepEqual(privateReads,[]);
+  const [folder] = await Promise.all([page.waitForEvent('popup'),files(page).click()]);
+  await folder.waitForURL(host+filePath);
+  await button(folder,'New file').waitFor();
+  await folder.getByText('No attachments on this task.',{exact:true}).waitFor();
+  await folder.close();
   await toggle(page);
   await full(page,description);
   assert.equal(writes,0);
@@ -214,6 +226,7 @@ async function verify(browser,sql) {
   await full(page,updated);
   await counts(drawer,2,3);
   assert.equal(await rules(drawer).getAttribute('href'),rulePath);
+  assert.equal(await files(drawer).getAttribute('href'),filePath);
   assert.deepEqual(launchRequests,[]);
   await button(drawer,'Close task detail').click();
   await drawer.waitFor({state:'hidden'});
@@ -249,6 +262,8 @@ async function verify(browser,sql) {
     const json = await response.json();
     const rules = json.components.find(c => c.id==='contextrules');
     rules.preferred = rules.enabled = false;
+    const artifacts = json.components.find(c => c.id==='contextartifacts');
+    artifacts.preferred = artifacts.enabled = false;
     settings++;
     await route.fulfill({response,json});
   });
@@ -259,6 +274,7 @@ async function verify(browser,sql) {
   await counts(phone,2,3);
   assert.ok(settings>0);
   assert.equal(await rules(phone).count(),0);
+  assert.equal(await files(phone).count(),0);
   assert.equal(heads,0);
   await phone.context().close();
   await concurrentEdits(browser,sql);
@@ -269,6 +285,7 @@ async function verify(browser,sql) {
   let requests = 0;
   historyPage.on('request',r=>{ if (r.url().includes('/versions?field=description')) requests++; });
   await historyPage.goto(task);
+  assert.equal(await files(historyPage).getAttribute('href'),filePath);
   await history.waitFor();
   assert.equal(requests,0);
   await history.getByText('Task description history',{exact:true}).tap();

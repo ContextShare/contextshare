@@ -26,6 +26,7 @@ describe('Task descriptions', () => {
     expect(html).toContain('1 finished');
     expect(html).toContain('&lt;script&gt;literal&lt;/script&gt;');
     expect(html).not.toContain('View task rules');
+    expect(html).not.toContain('View task files');
     expect(html).not.toContain('readonly');
   });
 

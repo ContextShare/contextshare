@@ -284,6 +284,7 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
         await raw`UPDATE sessions SET owner_user_id='u1' WHERE id='ses_old'`;
       }
       const detail=await taskDetail({...actor,isAdmin:!owned},'tsk_old');
+      expect(detail?.viewer_is_owner).toBe(owned);
       expect(detail?.task).not.toHaveProperty('can_launch');
       expect(detail?.sessions[0]).toMatchObject({session_url:'/dashboard?session=ses_old',hosted_machine:'win-test'});
       expect(JSON.stringify(detail?.sessions)).not.toContain(thread);
