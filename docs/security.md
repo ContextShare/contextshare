@@ -266,9 +266,15 @@ manual task membership confer no completion permission.
 
 ## Approval boundary
 
+The read-only device capability check returns the effective account
+setting and supported contract before a writer exists. The plugin rejects
+redirects, incompatible contracts and mismatched device identities. It
+generates instructions locally and never treats remote text or a release
+URL as a command. An update notice cannot grant installation or hook trust.
+
 Only the signed-in owner of both the task and session can decide. A group,
 an administrator reading another account, a scoped recording token and the
-legacy UI token cannot act for the owner. Plugin calls require the original
+legacy UI token cannot act for the owner. Decision calls require the original
 account upload grant, immutable native binding and active run. The service
 rechecks current scope, credential status and expiry. Use short redacted
 summaries. Pattern checks cannot identify every secret. Notifications carry

@@ -6,7 +6,7 @@ The [component and profile APIs](protocol-components.md) cover Settings,
 session timing, personal analytics, task binding diagnostics, task prompts,
 rules and index status.
 See the [connection and file APIs](protocol-connections.md) for session
-files, resume and sharing.
+files, resume, sharing and device discovery via `GET /api/v1/plugin/capabilities`.
 
 [Task context](task-context.md#retrieval-levels) covers L1 validators,
 L2 and L3 discovery, direct history and independent description cursors.

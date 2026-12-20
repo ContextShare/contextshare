@@ -317,6 +317,17 @@ after archival restores its session and the applicable task path.
 
 ## Approval decisions
 
+`GET /api/v1/plugin/capabilities` requires a current instance bearer token.
+It returns `instance_id`, `device_id`, `approval` and the server's recommended
+`release`. It accepts no question or transcript. The approval descriptor
+has `id: "contextapproval"`, `contract: "decision.wait.v1"` and a boolean
+`enabled`. This combines deployment availability, core compatibility, the
+owner's account preference and eligibility for account-wide upload with
+sync enabled. The response is private and uncached. Anonymous, browser-only,
+expired and revoked credentials receive 401. The call neither starts a
+writer nor reads or changes questions. Submission still checks the exact
+session, task, writer, device and current policy.
+
 The in-process pilot uses contract `decision.wait.v1`. Both APIs require
 authentication. POST bodies are JSON limited to 64 KiB. Unknown fields,
 duplicate option IDs, malformed expiry dates and recognized credentials are

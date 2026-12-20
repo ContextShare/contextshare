@@ -21,6 +21,11 @@ extension completely.
 
 ## Device connections
 
+The [capability check](protocol-connections.md#approval-decisions) lets an
+enrolled device verify the owner's Approval setting before its first task
+exists. Codex also compares the recommended release against its installed
+version. It requests permission before an update. Check-in and discovery
+share the same published release metadata.
 
 `GET /api/v1/plugin-instances` lists only the signed-in user's instances and the
 recommended Codex release. Instances are ordered by last check-in (newest first),
