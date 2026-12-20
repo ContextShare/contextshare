@@ -1,4 +1,4 @@
-﻿Personal Context Protocol Documentation
+﻿ContextShare Documentation
 =======================================
 
 .. toctree::
@@ -34,6 +34,7 @@
    projects
    task-context
    session-lifecycle
+   releases/codex-0.4.28
    releases/codex-0.4.27
    releases/codex-0.4.26
    releases/codex-0.4.25
