@@ -44,6 +44,13 @@ function matchesEnd(state, intent) {
     (!intent.transcript_path || !state.transcript_path || intent.transcript_path === state.transcript_path);
 }
 
+function renewedExpiry(state, result, now) {
+  const expiresAt=result?.lease?.expires_at;
+  if(state.remoteId && state.externalKey && result?.session_id===state.remoteId && result.external_key===state.externalKey &&
+      result.lease?.run_id===state.runId && typeof expiresAt==='string' &&
+      Date.parse(expiresAt)>Math.max(now,Date.parse(state.expiresAt)))return expiresAt;
+}
+
 // A prompt can time out while another process owns the lifecycle file.
 // Signal the missed refresh without touching that writer's file or lock.
 // Each run has one private marker. A successful refresh acknowledges its
@@ -180,8 +187,8 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
     // state we actually wrote, since the new scan may discover compaction or
     // update the in-memory lease before the next write.
     let retried=false, superseded=false, persisted;
-    async function checkBinding() {
-      if(!retried)return;
+    async function checkBinding(force=false) {
+      if(!retried && !force)return;
       if(superseded)throw Error('LIFECYCLE_BINDING_CHANGED');
       superseded=true;
       if(cfg.configFile){
@@ -198,6 +205,20 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       const next=JSON.stringify(state);
       await atomic(file,next);
       persisted=next;
+    }
+    // A multi-batch transfer owns this lock, so the periodic watcher cannot
+    // publish renewals. Share only an acknowledged extension of this writer.
+    // Presence still requires independent evidence of a live native turn.
+    async function onHeartbeat(reply) {
+      if(state.owner || state.status!=='active')return;
+      const expiresAt=renewedExpiry(state,reply,Date.now());
+      if(!expiresAt)return;
+      const end=endFile(cfg,id,state);
+      if(!end || matchesEnd(state,await json(end,null)))return;
+      await checkBinding(true);
+      hookSignal(cfg)?.throwIfAborted();
+      state.expiresAt=expiresAt;
+      await save();
     }
     if(!checkChanges)await save();
     if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
@@ -254,7 +275,8 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       if(state.status!=='closing')state.status='active';
       await save();
       if(current.transcript_path) {
-        const sync=()=>syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot,{lifecycle:true,checkBinding:retried?checkBinding:undefined});
+        const sync=()=>syncTranscript(cfg,current,request,{...state,force:state.status==='closing'},snapshot,
+          {lifecycle:true,onHeartbeat,checkBinding:retried?checkBinding:undefined});
         let receipt;
         try { receipt=await sync(); }
         catch(error) {
@@ -324,10 +346,9 @@ export async function heartbeatLifecycles(cfg,request=fetch,confirmWriter=writer
       const writerEventAt=await windowsWriterEvent(cfg,id,state,now());
       if(!writerEventAt)return;
       const result=await call(cfg,'lifecycle',body,request,4500);
-      const expiresAt=result.lease?.expires_at;
-      if(result.session_id!==state.remoteId || result.external_key!==state.externalKey ||
-          result.lease?.run_id!==state.runId || !(Date.parse(expiresAt)>Math.max(now(),Date.parse(state.expiresAt))) ||
-          matchesEnd(state,await json(pending,null)) || JSON.stringify(await json(file,null))!==JSON.stringify(state))return;
+      const expiresAt=renewedExpiry(state,result,now());
+      if(!expiresAt || matchesEnd(state,await json(pending,null)) ||
+          JSON.stringify(await json(file,null))!==JSON.stringify(state))return;
       await atomic(file,JSON.stringify({...state,expiresAt,writerEventAt}));
     });
   }));

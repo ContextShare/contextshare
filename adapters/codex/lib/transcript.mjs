@@ -313,12 +313,13 @@ async function previousPrefix(cfg, lease, file, messages) {
   return messageDigest(messages, hint.count, true) === hint.digest ? hint.count : 0;
 }
 
-async function transfer(cfg, base, lease, snapshot, request, scope, from) {
+async function transfer(cfg, base, lease, snapshot, request, scope, from, onHeartbeat) {
   let statsLease = lease;
   const { messages } = snapshot;
   for (let i = from; i < messages.length; i += 20) {
     if (lease) {
       const heartbeat = await call(cfg, 'lifecycle', { native_id: base.native_id, run_id: lease.runId, action: 'heartbeat' }, request);
+      await onHeartbeat?.(heartbeat);
       if (heartbeat?.session_id === lease.remoteId && heartbeat?.lease?.run_id === lease.runId && heartbeat?.lease?.expires_at) {
         statsLease = { ...lease, expiresAt: heartbeat.lease.expires_at };
       }
@@ -329,7 +330,7 @@ async function transfer(cfg, base, lease, snapshot, request, scope, from) {
   return { receipt, statsLease };
 }
 
-export async function syncTranscript(cfg, hook, request = fetch, lease, prepared, { lifecycle = false, checkBinding } = {}) {
+export async function syncTranscript(cfg, hook, request = fetch, lease, prepared, { lifecycle = false, checkBinding, onHeartbeat } = {}) {
   const id = hook.session_id;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '')) throw Error('INVALID_SESSION_ID');
   // A heartbeat, proof or previous batch can outlive the writer. Validate
@@ -371,10 +372,10 @@ export async function syncTranscript(cfg, hook, request = fetch, lease, prepared
         await previousPrefix(cfg, lease, hintFile, messages);
       let result;
       try {
-        result = await transfer(cfg, base, lease, snapshot, request, scope, prefix);
+        result = await transfer(cfg, base, lease, snapshot, request, scope, prefix, onHeartbeat);
       } catch (error) {
         if (!prefix || error.code !== 'REMOTE_TRANSCRIPT_MISMATCH') throw error;
-        result = await transfer(cfg, base, lease, snapshot, request, scope, 0);
+        result = await transfer(cfg, base, lease, snapshot, request, scope, 0, onHeartbeat);
       }
       const { receipt, statsLease } = result;
       await checkBinding?.();

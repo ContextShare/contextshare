@@ -56,3 +56,21 @@ plus waiter tests passed 111 checks.
 - On Windows, use a registered long turn across a sync gap longer than
   the lease. Verify activity independently of the last message. Confirm
   that expired evidence and unrelated threads cannot renew the writer.
+
+## ContextShare 0.4.27
+
+Two Windows tests use a disposable server and synthetic activity. Check
+the task light and the session connection separately from sync health.
+
+- Pause uploads for 107 seconds. Emit native events every 20 seconds,
+  including compaction. Check that only fresh events renew the writer.
+  All 23 samples showed Working.
+- Hold the lifecycle lock throughout a seven-batch upload by delaying
+  each batch for 15.3 seconds. Append a native command every 15 seconds
+  and poll presence every five seconds. Version 0.4.26 lost activity on
+  10 of 24 checks because the upload kept the new expiry only for Stats.
+  Persisting the acknowledged expiry kept all 24 checks active. Stop
+  cleared the task light and SessionEnd closed the connection.
+- Replay PowerShell writes and wrappers with Stats enabled. Verify
+  missing labels can be filled without changing previous command lists,
+  source URLs, event keys or provider totals.
