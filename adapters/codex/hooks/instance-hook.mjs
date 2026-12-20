@@ -59,12 +59,13 @@ async function sharedContext(config, payload, request, { disabled = false, sessi
 export async function promptContext(config, settings, payload, request = fetch) {
   const { hook_event_name: event, session_id: id } = payload;
   const remote = capabilities(config, settings, request);
-  let output;
+  let output, parent;
   try {
     if (settings?.config?.sync_enabled !== true) {
       output = await sharedContext(config, payload, request, { disabled: true });
     } else {
       const state = await runLifecycle(config, payload, request);
+      parent = state?.parentNativeId;
       if (!state && resumeMarker(payload.prompt)) throw Error('RESUME_BUSY');
       if (state?.needsTitle && event === 'UserPromptSubmit') {
         const cli = fileURLToPath(new URL('../bin/pcp-title.mjs', import.meta.url));
@@ -80,7 +81,7 @@ export async function promptContext(config, settings, payload, request = fetch) 
   } catch (error) {
     output = failedHook(payload, error);
   }
-  return decisionContext(config, settings, payload, await remote, output);
+  return decisionContext(config, settings, parent ? { ...payload, parent_thread_id: parent } : payload, await remote, output);
 }
 
 export async function instanceHook(payload) {

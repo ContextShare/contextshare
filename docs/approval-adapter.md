@@ -23,10 +23,12 @@ native permission prompt.
   when hooks did not run.
 - Run `node bin/pcp-approval.mjs status` from the installed adapter in
   the original thread. On core 0.4.49 or later look for `approvals: enabled`
-  and `writer: ready`. The check has no side effects. On an unregistered
-  thread use `node bin/pcp-approval.mjs prepare "Describe the current task"`
-  with your own short title. It can only register a fresh thread, with
-  no transcript. A starting thread needs the naming command from its hook.
+  and `writer: ready`. The check has no side effects. For `unregistered`
+  or `refresh_required`, use
+  `node bin/pcp-approval.mjs prepare "Describe the current task"`
+  with your own short title. It can register a fresh thread or revalidate
+  the same active run without sending a transcript. It cannot replace a
+  writer. A starting thread needs the naming command from its hook.
   If the check fails or the owner disables Approvals, use local input.
 
 - The original wait command also works from a checkout or a

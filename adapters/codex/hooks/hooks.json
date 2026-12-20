@@ -35,7 +35,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(?:functions\\.)?request_user_input(?:_async)?$",
+        "matcher": "^(?:functions\\.|message_user\\.|message_user__)?request_user_input(?:_async)?$",
         "hooks": [
           {
             "type": "command",

@@ -4,7 +4,8 @@ import { VERSION } from '../lib/instance.mjs';
 
 const skill = fileURLToPath(new URL('../skills/contextshare-approval/SKILL.md', import.meta.url));
 const route = 'For every decision, clarification or other user input you need, use the contextshare-approval skill ' +
-  '(' + skill + ') to ask through ContextShare Approvals before asking locally or calling request_user_input. ' +
+  '(' + skill + ') to ask through ContextShare Approvals before asking locally or calling request_user_input, ' +
+  'request_user_input_async or their message_user variants, including inside a tool wrapper. ' +
   'Send the question there instead of waiting on a local input tool or ending the turn. ' +
   'Never duplicate a pending question. Continue independent work. ' +
   'Keep secrets, sign-in and native tool permissions local. Honor an explicit local choice. ' +
@@ -18,7 +19,7 @@ export async function decisionContext(cfg, settings, payload, remote, output) {
     'ContextShare Approvals is disabled or unverified for this turn. Disregard earlier routing instructions. ' +
     'Keep new questions local and reconcile any pending request before asking again.'];
   let systemMessage = output?.systemMessage;
-  if (event === 'UserPromptSubmit' && !payload.parent_session_id && !payload.parent_thread_id &&
+  if (event === 'UserPromptSubmit' && !payload.parent_session_id && !payload.parent_thread_id && !payload.agent_id &&
       await claimUpdateNotice(cfg, settings, remote.update)) {
     const notice = `ContextShare ${remote.update} is ready to install on this device (installed ${VERSION}).`;
     lines.push(notice, 'Inform the user now and request explicit approval for this version before downloading or installing. ' +

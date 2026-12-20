@@ -26,10 +26,12 @@ the thread ID or device configuration. Use the remote board only when
 - For `writer: starting`, follow the task naming command from the hook
   or run the sibling `pcp-title.mjs` with the current `CODEX_THREAD_ID`
   and a short descriptive title, then check again.
-- For `writer: unregistered` after a missed hook, run
+- For `writer: unregistered` after a missed hook or `writer: refresh_required`
+  after a long turn, run
   `node "<resolved CLI path>" prepare "Short action and target"` with
-  your own descriptive title. This registers only this thread without
-  sending a transcript. Avoid copied prompts and secrets.
+  your own descriptive title. This registers only this thread or rechecks
+  its existing writer without sending a transcript. Avoid copied prompts
+  and secrets. Proceed only if the result says `ready`.
 - If registration or the writer check fails, explain the problem and
   ask locally. Never replace a writer or retry a decision under a new ID.
 
