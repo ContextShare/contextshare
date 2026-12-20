@@ -1,7 +1,26 @@
-# openclaw-pcp
+# ContextShare for OpenClaw
 
-OpenClaw plugin for the Personal Context Protocol (design Phase 3, native
-channels: Telegram and OpenClaw-WeChat). No runtime dependencies; Node 18.19+.
+Version 0.4.0 records OpenClaw conversations from Telegram and OpenClaw-WeChat.
+It requires Node 18.19 or later and has no runtime dependencies. Existing
+deployments keep the `openclaw-pcp` extension ID and service credential.
+
+## Messages and optional statistics
+
+The plugin reads native messages, transcript envelopes and structured
+message parts. It preserves visible text, captions, transcripts and supported
+images in order. Tool payloads, private reasoning and injected context stay
+out of the recorded conversation.
+
+With ContextShare 0.4.58 and Stats installed, set `statsEnabled` to `true`
+in the extension configuration after the account owner opts in. It defaults
+to `false`. The server must also authorize measurements for the linked
+direct conversation. The plugin checks the grant again at upload time.
+Groups, broker calls and historical imports do not receive these measurements.
+
+The `before_message_write` hook observes timing without changing the message.
+Stats can show the response duration, model usage, tool name, command label
+and safe source links when OpenClaw supplies the evidence. Missing usage
+remains unknown. Turning off Stats leaves message syncing available.
 
 ## What it does
 

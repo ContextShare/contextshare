@@ -1,8 +1,8 @@
 {
   "id": "openclaw-pcp",
-  "name": "Personal Context Protocol",
-  "version": "0.3.2",
-  "description": "PCP turn grants and cross-channel context, grant-checked pcp_* tools, async turn sync, HTTP-run tool backstop, claim links, owner-bound channels.",
+  "name": "ContextShare",
+  "version": "0.4.0",
+  "description": "ContextShare for OpenClaw records private channel turns, shares scoped context and optionally measures tools and model responses.",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -22,6 +22,7 @@
       "httpSessionKeyPatterns": { "type": "array", "items": { "type": "string" } },
       "contextEnabled": { "type": "boolean" },
       "syncEnabled": { "type": "boolean" },
+      "statsEnabled": { "type": "boolean", "default": false, "description": "Report sanitized timing, usage and tool details for new linked direct chats when the server allows Stats." },
       "claimsEnabled": { "type": "boolean" },
       "maxQueueItems": { "type": "integer", "minimum": 10, "maximum": 10000 },
       "ownerBoundChannels": { "type": "array", "items": { "type": "string" } },

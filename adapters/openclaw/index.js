@@ -1,5 +1,5 @@
 /**
- * openclaw-pcp: OpenClaw <-> Personal Context Protocol (design Phase 3,
+ * openclaw-pcp: ContextShare for OpenClaw (design Phase 3,
  * native channels). See README.md.
  *
  * - before_prompt_build: turn grant + bounded cross-session context (2 s cap;
@@ -24,6 +24,7 @@ import { promises as fsp } from "node:fs";
 import path from "node:path";
 import { createPcpClient, PcpError } from "./lib/client.js";
 import { WorkMonitor } from "./lib/work-monitor.js";
+import { TurnMeasurements } from "./lib/measurements.js";
 import { DiskQueue } from "./lib/queue.js";
 import { redactSecrets } from "./lib/redact.js";
 import { applyOwnerBinding, checkOwnerPrincipals, compilePatterns, DEFAULT_HTTP_SESSION_PATTERNS, isBrokerSessionKey, isHttpSessionKey, resolveTarget } from "./lib/session.js";
@@ -42,6 +43,7 @@ const DEFAULTS = {
   httpSessionKeyPatterns: DEFAULT_HTTP_SESSION_PATTERNS,
   contextEnabled: true,
   syncEnabled: true,
+  statsEnabled: false,
   claimsEnabled: true,
   maxQueueItems: 500,
   ownerBoundChannels: [],
@@ -114,6 +116,7 @@ export function createPlugin(api, deps = {}) {
   }
   const queue = deps.queue || new DiskQueue({ file: path.join(cfg.stateDir, "queue.json"), maxItems: cfg.maxQueueItems, now, logger });
 
+  const measurements = cfg.statsEnabled === true && cfg.syncEnabled ? new TurnMeasurements(now) : null;
   const grants = new Map(); // sessionKey -> live grant snapshot
   const lastTargets = new Map(); // sessionKey -> last trusted target seen at prompt build
   const pendingClaims = new Map(); // `${channel}:${peer}` -> { url, expiresAt }
@@ -153,6 +156,7 @@ export function createPlugin(api, deps = {}) {
       // Restricted (unpinned principal on an owner-bound channel): home only.
       readable: restricted ? readable.filter((id) => id === response.session_id) : readable,
       linked: response.linked === true,
+      measure: response.stats_version === 1 && response.linked === true && !restricted && target.chat === "direct",
       claim: restricted ? null : response.claim || null,
     };
     if (restricted && grant.linked) {
@@ -198,8 +202,10 @@ export function createPlugin(api, deps = {}) {
     flushing = (async () => {
       for (const item of queue.due()) {
         try {
-          await withGrant(item.sessionKey, item.target, (grant) => client.sync({
+          await withGrant(item.sessionKey, applyOwnerBinding(item.target, ownerBinding), (grant) => client.sync({
             session_key: item.sessionKey, external_key: item.key,
+            ...(measurements && grant.measure && item.measurements && item.home === grant.homeSessionId
+              ? { measurements: item.measurements } : {}),
             messages: item.messages.map(({ media, ...message }) => message),
             ...(item.messages.some(m => m.media?.length) ? { media: item.messages.flatMap((m, index) => (m.media || []).map(image => ({ ...image, message_index: index }))) } : {}),
           }, cfg.syncTimeoutMs), { timeoutMs: cfg.syncTimeoutMs });
@@ -219,11 +225,16 @@ export function createPlugin(api, deps = {}) {
     return flushing;
   }
 
-  function enqueue(kind, sessionKey, target, baseKey, messages) {
+  function enqueue(kind, sessionKey, target, baseKey, messages, report) {
     if (!cfg.syncEnabled || messages.length === 0) return;
     const clean = redactMessages(messages, stats);
+    let offset = 0;
     for (const batch of batches(baseKey.slice(0, 190), clean)) {
-      queue.push({ kind, key: batch.key, sessionKey, target, messages: batch.messages });
+      const events = report?.events.filter(e => e.index >= offset && e.index < offset + batch.messages.length)
+        .map(e => ({ ...e, index: e.index - offset }));
+      queue.push({ kind, key: batch.key, sessionKey, target, messages: batch.messages,
+        ...(events?.length ? { measurements: events, home: report.home } : {}) });
+      offset += batch.messages.length;
     }
     void flush().catch(() => undefined);
   }
@@ -347,15 +358,33 @@ export function createPlugin(api, deps = {}) {
     ];
   }, { optional: true, names: TOOL_NAMES });
 
+  // Observe a write synchronously. OpenClaw treats a returned object as a message rewrite.
+  if (measurements) api.on("before_message_write", (event, ctx) => {
+    try { if (eligible(ctx)) measurements.observeMessage(event?.message, ctx.sessionKey); }
+    catch { logger.warn("ContextShare skipped optional OpenClaw timing because message metadata could not be read."); }
+  });
+
+  function eligible(ctx) {
+    const grant = grants.get(ctx?.sessionKey);
+    return measurements && grant?.measure && grant.expiresAt > now() && !isBrokerSessionKey(ctx?.sessionKey);
+  }
+
   // ---- Async uploads.
   api.on("agent_end", (event, ctx) => {
     try {
       if (!ctx?.sessionKey || !ctx.sessionId || (ctx.trigger && ctx.trigger !== "user")) return;
       const target = targetFor(ctx.sessionKey, ctx.channelId || ctx.messageProvider) || lastTargets.get(ctx.sessionKey);
       if (!target || target.chat !== "direct") return;
-      const turn = extractTurn(event?.messages);
+      const grant = grants.get(ctx.sessionKey);
+      const anchors = eligible(ctx) && grant.principal === target.principal ? new Map() : null;
+      const turn = extractTurn(event?.messages, anchors);
       if (!turn) return;
-      enqueue("turn", ctx.sessionKey, target, `oc:${ctx.sessionId}:${turn.anchorId}`, turn.messages);
+      let report;
+      if (anchors) {
+        try { report = { home: grant.homeSessionId, events: measurements.finish(event, ctx, anchors) }; }
+        catch { logger.warn("ContextShare skipped optional OpenClaw Stats because turn metadata could not be read."); }
+      }
+      enqueue("turn", ctx.sessionKey, target, `oc:${ctx.sessionId}:${turn.anchorId}`, turn.messages, report);
     } catch {
       logger.warn("PCP sync skipped: openclaw-pcp/agent_end — turn could not be prepared; agent unaffected.");
     }
@@ -390,6 +419,8 @@ export function createPlugin(api, deps = {}) {
   });
 
   api.on("after_tool_call", async (event, ctx) => {
+    try { if (eligible(ctx)) measurements.observeTool(event, ctx); }
+    catch { logger.warn("ContextShare skipped optional OpenClaw timing because tool metadata could not be read."); }
     if (event.toolName === "sessions_spawn" && isBrokerSessionKey(ctx?.sessionKey)) {
       let result = event.result?.details;
       if (!result) try { result = JSON.parse(event.result?.content?.find(p => p.type === "text")?.text || "{}"); } catch { return; }

@@ -1,9 +1,9 @@
 {
   "name": "openclaw-pcp",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "OpenClaw plugin: PCP turn grants, cross-channel context, pcp_* tools, async sync, HTTP tool backstop and claim links.",
+  "description": "ContextShare for OpenClaw records channel messages, scoped context, attachments and optional turn statistics.",
   "openclaw": { "extensions": ["./index.js"] },
   "scripts": { "test": "node --test test/*.test.js" },
   "engines": { "node": ">=18.19" }
