@@ -66,6 +66,7 @@
       "src/components/artifacts/task-browser.tsx",
       "src/components/artifacts/task-editor.tsx",
       "src/components/artifacts/task-files.tsx",
+      "src/components/artifacts/task-history.tsx",
       "src/extensions/artifacts/search.ts",
       "src/extensions/artifacts/storage.ts",
       "src/extensions/artifacts/voice.ts",
