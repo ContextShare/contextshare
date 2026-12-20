@@ -17,6 +17,7 @@ import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
 import { TaskDescription } from './task-description';
+import { TaskVersionHistory } from './task-version-history';
 import { TaskComponents } from './task-components';
 import { TaskHistoryAccess } from '@features/approval/bridges';
 import { fromDateInputValue, toDateInputValue } from './format';
@@ -34,6 +35,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [descriptionDraft, setDescriptionDraft] = useState(false);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -315,8 +317,14 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
                   disabled={busy}
                 />
               </label>
-              <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''} onSave={saveDescription} />
+              <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''} onSave={saveDescription}
+                onDraftChange={setDescriptionDraft} />
             </div>
+            {task.id===id && <TaskVersionHistory key={id} taskId={id} updatedAt={task.updated_at}
+              disabled={busy || editingTitle || descriptionDraft} onSaved={async ()=>{
+                setStatus('Task version saved.');
+                await load();
+              }}/>}
           </header>
 
           <section>
