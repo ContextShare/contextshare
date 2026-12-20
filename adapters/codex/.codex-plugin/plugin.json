@@ -1,6 +1,6 @@
 {
   "name": "contextshare",
-  "version": "0.4.26",
+  "version": "0.4.27",
   "description": "Sync Codex sessions, route questions to the owner's Approvals board when enabled and request approval for available updates.",
   "interface": { "displayName": "ContextShare" },
   "hooks": "./hooks/hooks.json",
