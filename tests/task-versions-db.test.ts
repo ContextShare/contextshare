@@ -40,6 +40,87 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
       method:'PATCH', headers:headers(user), body:JSON.stringify(body),
     }), {params:{id}});
 
+  const revisions = (id:string, user=owner, query='') =>
+    history.GET(new NextRequest('https://pcp.test/api/v1/tasks/'+id+'/versions?field=task'+query,
+      {headers:headers(user)}), {params:{id}});
+  const saveRevision = (id:string, body:Record<string,unknown>, user=owner) =>
+    history.POST(new NextRequest('https://pcp.test/api/v1/tasks/'+id+'/versions', {
+      method:'POST',headers:headers(user),body:JSON.stringify(body),
+    }), {params:{id}});
+
+  it('pages the six editable task fields without disclosing sensitive, moved or linked records',async()=>{
+    await raw`INSERT INTO tasks(id,title,description,external_key,owner_user_id,due_at)
+      VALUES ('fields','First','Text','Private plugin key','owner','2026-04-02T12:34:00Z')`;
+    await raw`UPDATE tasks SET position=90,generated_title='Private generated title' WHERE id='fields'`;
+    for (let i=1;i<=6;i++) await raw`UPDATE tasks SET title=${'Field '+i} WHERE id='fields'`;
+    const response = await revisions('fields');
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    const first = await response.json();
+    expect(first.read_only).toBe(false);
+    expect(first.items).toHaveLength(5);
+    expect(first.items[0].saved).toEqual({title:'Field 6',description:'Text',priority:null,
+      expected_turns:null,due_at:'2026-04-02T12:34:00.000Z',completed:false});
+    expect(first.current).toEqual(first.items[0].saved);
+    expect(JSON.stringify(first)).not.toMatch(/Private|owner_user_id|position|parent_id|topic_id|external_key/);
+    const second = await (await revisions('fields',owner,'&before='+first.next)).json();
+    expect(second.items.map((item:{saved:{title:string}})=>item.saved.title)).toEqual(['Field 1','First']);
+    expect(second.items[1].action).toBe('task.created');
+    expect(second.next).toBeNull();
+    expect((await revisions('fields',owner,'&before=bad')).status).toBe(400);
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('fields-linked','Work','member','fields')`;
+    expect((await revisions('fields',member)).status).toBe(404);
+    expect((await (await revisions('fields')).json()).read_only).toBe(true);
+    const restore = {confirm:true,version_id:first.items[1].id,expected_revision:first.revision};
+    expect((await saveRevision('fields',restore,member)).status).toBe(404);
+    expect((await saveRevision('fields',restore)).status).toBe(404);
+  });
+
+  it('requires review, refuses foreign revisions and appends a restore without changing placement, ownership or links',async()=>{
+    await raw`INSERT INTO tasks(id,title,description,priority,owner_user_id,expected_turns,due_at,completed,completed_at)
+      VALUES ('restore','First','Initial',0,'owner',7,'2026-04-02T12:34:00Z',true,'2026-04-02T12:34:00Z')`;
+    await raw`UPDATE tasks SET title='Second',description=NULL,priority=2,parent_id='b',position=42,expected_turns=8,
+      due_at=NULL,external_key='opaque',generated_description='unreviewed' WHERE id='restore'`;
+    await raw`INSERT INTO task_resources(id,task_id,title,url) VALUES ('stable','restore','Guide','https://pcp.test')`;
+    const page = await (await revisions('restore')).json();
+    const restore = {confirm:true,version_id:page.items[1].id,expected_revision:page.revision};
+    for (const extra of [{confirm:false},{expected_revision:null},{owner_user_id:'other'},
+      {draft:{...page.current,topic_id:'other'}},{draft:{...page.current,description:'a'.repeat(4001)}}]) {
+      expect((await saveRevision('restore',{...restore,...extra})).status).toBe(400);
+    }
+    const other = (await (await revisions('b')).json()).items[0].id;
+    expect((await saveRevision('restore',{...restore,version_id:other})).status).toBe(404);
+    expect((await saveRevision('restore',{...restore,version_id:page.items[0].id})).status).toBe(409);
+    expect((await saveRevision('restore',restore)).status).toBe(200);
+    expect((await saveRevision('restore',restore)).status).toBe(409);
+    const next = await (await revisions('restore')).json();
+    expect(next.items).toHaveLength(3);
+    expect(next.current).toEqual(page.items[1].saved);
+    expect(next.items[0]).toMatchObject({action:'task.reverted',actor:'human:owner',saved:next.current});
+    expect(next.items.slice(1)).toEqual(page.items);
+    const [row] = await raw`SELECT owner_user_id,parent_id,position,external_key,generated_description,completed_at
+      FROM tasks WHERE id='restore'`;
+    expect(row).toMatchObject({owner_user_id:'owner',parent_id:'b',position:42,external_key:'opaque',generated_description:'unreviewed'});
+    expect(row.completed_at.toISOString()).toBe('2026-04-02T12:34:00.000Z');
+    expect(await raw`SELECT id FROM task_resources WHERE task_id='restore'`).toEqual([{id:'stable'}]);
+    expect(await raw`SELECT reverted_version_id FROM task_versions WHERE id=${next.items[0].id}`)
+      .toEqual([{reverted_version_id:restore.version_id}]);
+  });
+
+  it('serializes competing edits from history and refuses stale saves even when values match again',async()=>{
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('draft','Original','owner')`;
+    const page = await (await revisions('draft')).json();
+    const save = {confirm:true,version_id:page.items[0].id,expected_revision:page.revision};
+    const responses = await Promise.all(['One','Two'].map(title=>
+      saveRevision('draft',{...save,draft:{...page.current,title,description:'Edited',completed:true}})));
+    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    const current = await (await revisions('draft')).json();
+    expect(current.items).toHaveLength(2);
+    expect(current.items[0]).toMatchObject({action:'task.updated',saved:{completed:true,description:'Edited'}});
+    expect((await saveRevision('draft',{...save,expected_revision:current.revision})).status).toBe(200);
+    expect((await saveRevision('draft',{...save,draft:{...page.current,title:'Late'}})).status).toBe(409);
+    expect((await (await revisions('draft')).json()).items).toHaveLength(3);
+  });
+
   it('loads private description edits on demand with stable cursors and no unrelated snapshots', async () => {
     const endpoint = 'https://pcp.test/api/v1/tasks/desc/versions?field=description';
     const params = {id:'desc'};
@@ -70,6 +151,7 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('desc-linked','Work','member','desc')`;
     expect((await page(member)).status).toBe(404);
     expect((await page(member,'&before='+first.next)).status).toBe(404);
+    expect((await (await page()).json()).read_only).toBe(true);
   });
 
   it('serializes concurrent description edits and records only the winning change', async () => {

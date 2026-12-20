@@ -178,7 +178,8 @@ DO \$\$ BEGIN
       OR NOT EXISTS (SELECT FROM users WHERE id='reviewer' AND component_preferences='{}'::jsonb)
       OR (SELECT count(*) FROM schema_migrations WHERE version IN ('046_session_stats', '047_component_preferences', '048_session_stats_timing',
         '049_session_health', '050_task_assets', '051_conditional_rules', '052_notification_providers',
-        '053_task_bridges')) <> 8
+        '053_task_bridges', '054_site_settings', '055_session_stats_details', '056_task_asset_versions')) <> 11
+      OR to_regclass('public.task_asset_versions') IS NULL
       OR to_regclass('public.task_bridges') IS NULL
   THEN RAISE EXCEPTION 'Component migrations did not preserve the fixture'; END IF;
 END \$\$;

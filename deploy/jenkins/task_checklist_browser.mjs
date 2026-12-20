@@ -281,6 +281,91 @@ async function verify(browser,sql) {
   await history.getByText('Page 2',{exact:true}).waitFor();
   await button(history,'Previous').tap();
   await history.getByText('Page 1',{exact:true}).waitFor();
+  phase = 'description copies stay unsaved until requested and restores require confirmation';
+  const previous = history.locator('details').nth(1);
+  await previous.locator('summary').tap();
+  await previous.getByText('Revision 6',{exact:true}).waitFor();
+  const detail = host+'/api/v1/tasks/'+id;
+  const edits = [];
+  historyPage.on('request',request=>{
+    if (request.url()===detail && request.method()==='PATCH') edits.push(request.postDataJSON());
+  });
+  historyPage.once('dialog',dialog=>dialog.dismiss());
+  await button(previous,'Restore this description').tap();
+  assert.equal(await field(historyPage).inputValue(),'Revision 7');
+  await button(previous,'Edit this description').tap();
+  assert.equal(await field(historyPage).inputValue(),'Revision 6');
+  assert.ok(await field(historyPage).evaluate(el=>el===document.activeElement));
+  await field(historyPage).fill('Working draft');
+  await field(historyPage).press('Tab');
+  assert.equal(await button(previous,'Restore this description').isDisabled(),true);
+  await button(historyPage,'Discard description draft').tap();
+  assert.equal(await field(historyPage).inputValue(),'Revision 7');
+  assert.equal(edits.length,0);
+  await button(previous,'Edit this description').tap();
+  await field(historyPage).fill('Saved draft');
+  await button(historyPage,'Save as new description').tap();
+  await historyPage.getByText('Description updated.',{exact:true}).waitFor();
+  await button(historyPage,'Save as new description').waitFor({state:'hidden'});
+  assert.deepEqual(edits,[{description:'Saved draft',expected_description:'Revision 7'}]);
+  await history.locator('summary').first().tap();
+  await previous.locator('summary').tap();
+  historyPage.once('dialog',dialog=>dialog.accept());
+  const restored = historyPage.waitForResponse(r=>r.url()===detail && r.request().method()==='PATCH');
+  await button(previous,'Restore this description').tap();
+  assert.equal((await restored).status(),200);
+  await historyPage.waitForFunction(()=>document.querySelector('textarea[aria-label="Description"]')?.value==='Revision 7');
+  assert.deepEqual(edits[1],{description:'Revision 7',expected_description:'Saved draft'});
+
+  phase = 'shared task version history on a narrow screen';
+  const versions = historyPage.getByText('Task version history',{exact:true}).locator('..');
+  await versions.locator('summary').first().press('Enter');
+  await versions.getByText('Page 1',{exact:true}).waitFor();
+  const latest = versions.locator('details').first();
+  const older = versions.locator('details').nth(1);
+  await latest.locator('summary').press('Space');
+  await latest.getByText('Current',{exact:true}).waitFor();
+  assert.equal(await button(latest,'Restore task version').count(),0);
+  await older.locator('summary').tap();
+  await button(older,'Edit task version').tap();
+  const dialog = role(historyPage,'dialog','Edit task version');
+  await dialog.waitFor();
+  assert.equal(await field(dialog).inputValue(),'Saved draft');
+  await role(dialog,'textbox','Title').fill('New title');
+  await role(dialog,'combobox','Priority').selectOption('0');
+  await role(dialog,'checkbox','Completed').check();
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  const submit = button(dialog,'Save new task version');
+  const post = ()=>historyPage.waitForResponse(r=>r.url()===detail+'/versions' && r.request().method()==='POST');
+  phase = 'concurrent changes force a fresh review without losing the task draft';
+  await sql`UPDATE tasks SET title='Another tab' WHERE id=${id}`;
+  const conflict = post();
+  await submit.tap();
+  assert.equal((await conflict).status(),409);
+  await button(dialog,'Review latest task').tap();
+  await dialog.getByText('Current · Another tab',{exact:true}).waitFor();
+  assert.equal(await role(dialog,'textbox','Title').inputValue(),'New title');
+  const savedVersion = post();
+  await submit.tap();
+  assert.equal((await savedVersion).status(),200);
+  await dialog.waitFor({state:'hidden'});
+  await role(historyPage,'heading','New title').waitFor();
+  await versions.getByText('Page 1',{exact:true}).waitFor();
+  phase = 'confirmed restore replays only the reviewed task fields and appends a revision';
+  await older.locator('summary').tap();
+  await button(older,'Restore task version').tap();
+  const confirmation = role(historyPage,'dialog','Restore task version');
+  await confirmation.getByText('New · Another tab',{exact:true}).waitFor();
+  await button(confirmation,'Cancel').tap();
+  assert.equal((await sql`SELECT title FROM tasks WHERE id=${id}`)[0].title,'New title');
+  await button(older,'Restore task version').tap();
+  const restoredVersion = post();
+  await button(confirmation,'Confirm task restore').tap();
+  assert.equal((await restoredVersion).status(),200);
+  await role(historyPage,'heading','Another tab').waitFor();
+  const [current] = await sql`SELECT title,description,priority,completed FROM tasks WHERE id=${id}`;
+  assert.deepEqual(current,{title:'Another tab',description:'Revision 7',priority:null,completed:false});
+  assert.equal((await sql`SELECT action FROM task_versions WHERE task_id=${id} ORDER BY created_at DESC,id DESC LIMIT 1`)[0].action,'task.reverted');
   phase = 'lazy component widgets';
   const widgets = role(historyPage,'region','Task components');
   await widgets.waitFor();
@@ -294,7 +379,40 @@ async function verify(browser,sql) {
     await widgets.getByText(expected,{exact:true}).waitFor();
     await control.tap();
   }
+  phase = 'another sign-in cannot act on an earlier task review';
+  await latest.locator('summary').tap();
+  await button(latest,'Edit task version').tap();
+  await role(dialog,'textbox','Title').fill('Must stay local');
+  let attempts = 0;
+  historyPage.on('request',request=>{
+    if (request.url()===detail+'/versions' && request.method()==='POST') attempts++;
+  });
+  await historyPage.context().addCookies([{
+    name:'__Host-pcp_csrf',url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax',value:randomUUID(),
+  }]);
+  await submit.tap();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(attempts,0);
+  await button(dialog,'Cancel').tap();
   await historyPage.context().close();
+  phase = 'task history readers without write permission have no edit or restore controls';
+  const linked = 'ses_history_'+tag;
+  await sql`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES (${linked},'Other workspace','other',${id})`;
+  try {
+    const reader = await open(browser,false);
+    await reader.goto(task);
+    for (const label of ['Task description history','Task version history']) {
+      const versions = reader.getByText(label,{exact:true}).locator('..');
+      await versions.locator('summary').first().press('Enter');
+      const row = versions.locator('details').nth(1);
+      await row.locator('summary').press('Enter');
+      await row.locator('pre,dl').waitFor();
+      assert.equal(await row.getByRole('button').count(),0);
+    }
+    await reader.context().close();
+  } finally {
+    await sql`DELETE FROM sessions WHERE id=${linked} AND owner_user_id='other'`;
+  }
   assert.deepEqual(errorNames,[]);
 }
 
@@ -318,7 +436,7 @@ async function main() {
     seeded = true;
     browser = await chromium.launch({headless:true});
     await verify(browser,sql);
-    console.log('Verified checklist counts, expansion, concurrent edits, manual reconciliation, task-specific Rules, drawer and phone access.');
+    console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
   } finally {
     try { await browser?.close(); }
     finally {

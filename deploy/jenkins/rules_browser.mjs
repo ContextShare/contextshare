@@ -411,6 +411,11 @@ async function revisionChecks(page, active) {
   const row = await expand(page, 'cart');
   await button(row, 'History').click();
   const history = role(page, 'dialog', 'Revision history');
+  const current = history.locator('summary').filter({hasText: 'Revision 2'});
+  await current.press('Enter');
+  assert.match(await current.innerText(), /Active publication/);
+  await button(history, 'Edit revision 2 as draft').waitFor();
+  assert.equal(await button(history, 'Restore revision 2 as draft').count(), 0);
   await history.locator('summary').filter({hasText: 'Revision 1'}).click();
   await button(history, 'Restore revision 1 as draft').click();
   const draft = role(page, 'dialog', 'Edit draft');

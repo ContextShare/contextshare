@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 const migration = readFileSync('drizzle/034_task_versions.sql', 'utf8');
 const route = readFileSync('src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route.ts', 'utf8');
 const detail = readFileSync('src/components/tasks/detail/task-description.tsx', 'utf8');
+const descriptions = readFileSync('src/components/tasks/detail/task-description-history.tsx', 'utf8');
+const taskHistory = readFileSync('src/components/tasks/detail/task-version-history.tsx', 'utf8');
 
 describe('task version history', () => {
   it('defines an append-only snapshot ledger and direct-SQL capture triggers', () => {
@@ -18,7 +20,10 @@ describe('task version history', () => {
     expect(route).toContain('revertTaskVersionSchema');
     expect(route).toContain('confirm must be true');
     expect(route).toContain('authorizeTaskWrite');
-    expect(detail).toContain("!window.confirm('Restore just this description? This creates a new history entry.");
+    expect(descriptions).toContain('confirmRestore="Restore just this description? This creates a new history entry.');
+    expect(descriptions).toContain("from '@cdk/history'");
+    expect(taskHistory).toContain("from '@cdk/history'");
+    expect(taskHistory).toContain('Confirm task restore');
     expect(detail).toContain('onRestore={restore}');
   });
 });

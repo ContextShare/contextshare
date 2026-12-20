@@ -2,6 +2,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { checklistCounts, TaskDescription } from '../src/components/tasks/detail/task-description';
+import { descriptionSnapshots, TaskDescriptionHistory } from '../src/components/tasks/detail/task-description-history';
+import { TaskVersionHistory } from '../src/components/tasks/detail/task-version-history';
 
 describe('Task descriptions', () => {
   beforeAll(() => { vi.stubGlobal('React', React); });
@@ -34,5 +36,30 @@ describe('Task descriptions', () => {
     expect(html).toContain('Mention [ ] in prose.');
     expect(html).not.toContain('Action items');
     expect(html).not.toContain('Collapse description');
+  });
+
+  it('keeps both histories collapsed without exposing titles, text or write controls', () => {
+    const history = renderToStaticMarkup(React.createElement(TaskDescriptionHistory,{taskId:'sensitive-id'}));
+    const task = renderToStaticMarkup(React.createElement(TaskVersionHistory,{
+      taskId:'sensitive-id',updatedAt:'private time',disabled:false,onSaved:async()=>{},
+    }));
+    expect(history).toContain('Task description history');
+    expect(task).toContain('Task version history');
+    expect(history+task).not.toMatch(/sensitive-id|private time|<button|<textarea|<dialog|<details open/);
+  });
+
+  it('keeps original, repeated and deleted descriptions, marking only the actual latest version', () => {
+    const change = (id:string,previous:string|null,saved:string|null)=>({id,actor:'owner',created_at:'2026-12-20',previous,saved});
+    const recent = {changes:[change('c','B','A'),change('b','A','B')],next:'b'};
+    const first = descriptionSnapshots(recent,true,'A');
+    expect(first.next).toBe('b');
+    expect(first.items.map(item=>[item.id,item.current,item.text])).toEqual([['c',true,'A'],['b',false,'B']]);
+    expect(descriptionSnapshots(recent,true,'Another').items.some(item=>item.current)).toBe(false);
+    const older = {changes:[change('a',null,'A')],next:null};
+    const second = descriptionSnapshots(older,false,'A');
+    expect(second.items.map(item=>[item.id,item.current,item.text])).toEqual([['a',false,'A'],['a-before',false,'']]);
+    expect(descriptionSnapshots({changes:[change('d','A',null)],next:null},true,'').items[0])
+      .toMatchObject({text:'',current:true});
+    expect(descriptionSnapshots({changes:[],next:null},true)).toEqual({items:[],next:null});
   });
 });

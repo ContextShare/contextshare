@@ -60,6 +60,19 @@ class TaskArchive(unittest.TestCase):
         self.check('task_assets_v1\n' + entry * 2 + 'complete\n')
         self.check('task_assets_v1\ncomplete\n')
 
+    def test_missing_historical_version_fails_even_with_intact_current_document(self):
+        self.archive()
+        previous = b'previous document'
+        key = path.rsplit('/', 1)[0] + '/' + sha256(previous).hexdigest()
+        history = current.replace('complete\n', f'{key} {len(previous)}\ncomplete\n')
+        with self.assertRaises(ValueError):
+            self.check(history)
+        with tarfile.open('task-assets.tar', 'a') as output:
+            obj = tarfile.TarInfo('./' + key)
+            obj.size = len(previous)
+            output.addfile(obj, BytesIO(previous))
+        self.check(history)
+
     def test_missing_mismatched_and_unsafe_data(self):
         self.archive()
         for invalid in (current.replace('a'*64, 'f'*64), current.replace(entry, path + ' 1\n'),
