@@ -328,8 +328,8 @@ async function upgradeNotice(page, sql, version) {
   await link.click();
   await page.waitForURL(host + '/settings#diagnostics');
   const settings = region(page, 'Selected settings');
-  await role(settings, 'heading', 'Diagnostics').waitFor();
-  await text(settings, version).first().waitFor();
+  await role(settings, 'heading', 'Installed version').waitFor();
+  await text(settings, 'ContextShare ' + version).waitFor();
   await bell(page).click();
   await role(popup, 'link', 'Notification settings').click();
   await page.waitForURL(host + '/settings#notifications');

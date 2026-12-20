@@ -168,26 +168,34 @@ async function main() {
 
     step = 'temporary destination activity reports';
     const panel = page.locator('#installed-plugins');
-    const article = panel.locator(`#plugin-${destination.instance.id}`);
+    const table = panel.getByRole('table', { name: 'Connections' });
+    const destinationRow = table.locator(`#plugin-${destination.instance.id}`);
+    const sourceRow = table.locator(`#plugin-${source.instance.id}`);
     const destinationNative = randomUUID();
     const report = () => request(destination.token, '/api/v1/plugin/presence', {
       native_id: destinationNative, completions: ['connection-fixture'],
     });
     assert.equal((await report()).status, 404);
-    const submit = page.getByRole('button', { name: 'Allow activity reports', exact: true });
-    const form = panel.locator('form').filter({ has: submit });
-    async function selectReport(connection, uuid) {
-      await connection.getByRole('button', { name: 'Allow Codex activity reports' }).click();
-      await form.getByRole('combobox').selectOption(sid);
-      await form.getByLabel('Reporting Codex session UUID').fill(uuid);
+    const editor = panel.getByRole('dialog', { name: /^Edit connection for / });
+    const reports = panel.getByRole('dialog', { name: /^Activity reports for / });
+    const submit = reports.getByRole('button', { name: 'Allow activity reports', exact: true });
+    async function selectReport(row, instance, uuid) {
+      await row.getByRole('button', { name: 'Edit', exact: true }).click();
+      await editor.getByText(instance.id, { exact: true }).waitFor();
+      await editor.getByText(instance.device_id, { exact: true }).waitFor();
+      await editor.getByRole('button', { name: 'Allow Codex activity reports' }).click();
+      await reports.getByRole('combobox').selectOption(sid);
+      await reports.getByLabel('Reporting Codex session UUID').fill(uuid);
     }
-    await selectReport(article, destinationNative);
-    // Keep both forms open. Editing a manual credential must not redirect the grant.
+    // Keep an unrelated credential draft behind the modal. Neither its scope
+    // nor the destination of a report grant should change when both are open.
     const advanced = panel.locator('details').filter({ has: page.getByLabel('Credential name') });
     await advanced.locator('summary').click();
     await advanced.getByLabel('Purpose').selectOption('resume');
     await advanced.getByLabel('Access scope: one session').selectOption(otherSession);
+    await selectReport(destinationRow, destination.instance, destinationNative);
     await submit.click();
+    await reports.waitFor({ state: 'hidden' });
     await panel.getByRole('status').filter({ hasText: 'Codex activity reports allowed until' }).waitFor();
     assert.equal((await report()).status, 200);
     const [grant] = await raw`SELECT local_key FROM connection_sessions
@@ -203,15 +211,16 @@ async function main() {
     });
     assert.equal(remap.status, 403);
     assert.equal((await remap.json()).code, 'SESSION_OUTSIDE_CONNECTION_SCOPE');
-    await selectReport(panel.locator(`#plugin-${source.instance.id}`), native);
+    await selectReport(sourceRow, source.instance, native);
     const [protectedBinding] = await Promise.all([
       page.waitForResponse(r => r.url() === base + '/api/v1/connections/authorize' && r.request().method() === 'POST'),
       submit.click(),
     ]);
     assert.equal(protectedBinding.status(), 409);
     assert.equal((await protectedBinding.json()).code, 'PERMANENT_UPLOAD_BINDING_PROTECTED');
-    await panel.getByRole('alert').filter({ hasText: 'This connection already records that session.' }).waitFor();
-    await form.getByRole('button', { name: 'Cancel' }).click();
+    await reports.getByRole('alert').filter({ hasText: 'This connection already records that session.' }).waitFor();
+    await reports.getByRole('button', { name: 'Cancel' }).click();
+    await reports.waitFor({ state: 'hidden' });
     assert.equal(await upload(native), sid);
 
     step = 'one-session resume credential';
@@ -235,10 +244,22 @@ async function main() {
       await page.setViewportSize(viewport);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
-    step = 'destination disconnect';
-    await article.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    step = 'cancel destination disconnect';
+    const disconnect = destinationRow.getByRole('button', { name: 'Disconnect', exact: true });
+    const confirmation = panel.getByRole('dialog', { name: /^Disconnect for / });
+    await disconnect.click();
+    await confirmation.getByText(destination.instance.device_id, { exact: true }).waitFor();
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    assert.equal((await report()).status, 200);
+    step = 'confirm destination disconnect';
+    await disconnect.click();
+    await confirmation.getByRole('button', { name: 'Confirm disconnect' }).click();
+    await confirmation.waitFor({ state: 'hidden' });
     await panel.getByText('Connection disconnected.', { exact: false }).waitFor();
     assert.equal((await handoff(destination.token)).status, 401);
+    assert.equal((await report()).status, 401);
+    assert.equal(await upload(native), sid);
     step = 'uncaught browser errors';
     assert.equal(pageErrors, 0);
   } finally {

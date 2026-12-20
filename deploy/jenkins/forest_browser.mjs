@@ -17,6 +17,7 @@ const secret = 'omit-' + token;
 const [root, branch, leaf, blocked, bridge, outside, foreign] =
   ['root', 'branch', 'leaf', 'blocked', 'bridge', 'outside', 'foreign'].map(key);
 const [source, destination, archived, group, first, second] = Array.from({length: 6}, () => 'ses_' + randomUUID());
+const leafActivity = '2026-01-02T12:00:00.000Z';
 const link = randomUUID();
 const errors = [];
 let phase = 'isolated runtime identity';
@@ -47,6 +48,12 @@ async function seed(sql) {
       (${group},${secret},${leaf},'reviewer',false,'group'),
       (${first},${secret},${root},'reviewer',false,'trusted'),
       (${second},${secret},${bridge},'reviewer',false,'trusted')`;
+    // The newest eligible recording is on a completed descendant. Newer
+    // archived and group recordings must not affect the activity timestamp.
+    await tx`UPDATE sessions SET created_at='2026-01-01T00:00:00Z',
+      last_message_at=CASE WHEN id=${destination} THEN ${leafActivity}::timestamptz
+        WHEN id IN (${archived},${group}) THEN '2026-01-03T00:00:00Z'::timestamptz END
+      WHERE id IN (${source},${destination},${archived},${group},${first},${second})`;
     await tx`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
       VALUES (${destination},${source},${branch},'reviewer','codex')`;
     const [a, b] = [first, second].sort();
@@ -88,7 +95,9 @@ async function checkScope() {
   const child = data.tasks.find(task => task.id === leaf);
   assert.ok(Number.isFinite(Date.parse(child.updated_at)));
   assert.deepEqual(child, {id: leaf, title: title('leaf'), parent_id: branch, completed: true, session_count: 1,
-    round_count: null, health: 'unmeasured', projects: [{id: project, name: label}], updated_at: child.updated_at});
+    round_count: null, health: 'unmeasured', projects: [{id: project, name: label}], updated_at: child.updated_at,
+    last_activity_at: leafActivity});
+  assert.equal(data.tasks.find(task => task.id === blocked).last_activity_at, null);
   const refs = data.references.filter(ref => ref.from.startsWith(key('')) || ref.to.startsWith(key('')));
   const [from, to] = [root, bridge].sort();
   const expected = [
@@ -110,6 +119,18 @@ const graph = page => role(forest(page), 'group', 'Task dependency graph');
 const details = page => role(page, 'region', 'Task details');
 const node = id => 'button[data-task-id="' + id + '"]';
 const edge = (type, from, to) => 'svg [data-edge="' + type + '"][data-from="' + from + '"][data-to="' + to + '"]';
+
+async function checkInitialFocus(page, id) {
+  await page.waitForFunction(selector => {
+    const diagram = document.querySelector('[aria-label="Task dependency graph"]');
+    const marker = diagram?.querySelector(selector)?.getBoundingClientRect();
+    if (!marker) return false;
+    const bounds = diagram.getBoundingClientRect();
+    return marker.width >= 20 && Math.abs(marker.x + marker.width/2 - bounds.x - bounds.width/2) < 1 &&
+      Math.abs(marker.y + marker.height/2 - bounds.y - bounds.height/2) < 1;
+  }, node(id) + '[data-marker="point"]');
+  assert.equal(await details(page).count(), 0);
+}
 
 async function open(browser, phone) {
   const context = await browser.newContext(phone
@@ -139,6 +160,7 @@ async function open(browser, phone) {
   await role(panel, 'combobox', 'Filter forest by project').selectOption({label});
   await graph(page).locator(node(outside)).waitFor({state: 'detached'});
   await inspect(graph(page), 'leaf').waitFor();
+  await checkInitialFocus(page, leaf);
   return page;
 }
 
@@ -575,9 +597,9 @@ async function checkExpandedCard(page,name) {
 }
 
 async function checkMobileTree(page,width) {
-  phase = width+'px initial root and direct children with recent work several levels down';
+  phase = width+'px initial root and direct children without session activity';
   const {tasks,references} = mobileTree();
-  let ordered = tasks;
+  let ordered = tasks.map(t => t.health === 'working' ? {...t,health:'turn_complete'} : t);
   await page.setViewportSize({width,height:780});
   await page.route(endpoint,route=>route.fulfill({json:{tasks:ordered,references}}));
   await page.goto(host+'/stats');
@@ -595,6 +617,13 @@ async function checkMobileTree(page,width) {
     return inside(root) && root.width > 150 &&
       points.filter(b=>b.bottom<root.top).length>=4 && points.some(b=>b.top>root.bottom);
   });
+  phase = width+'px initial centering on the most recently active live descendant';
+  const recent = tasks.find(t => t.id === key('grandchild'));
+  recent.health = 'working';
+  recent.last_activity_at = leafActivity;
+  ordered = tasks;
+  await page.goto(host+'/stats');
+  await checkInitialFocus(page, recent.id);
   await fit();
   await noOverflow(page);
   phase = width+'px branch length, generation padding and sibling spacing';
@@ -705,7 +734,8 @@ async function verify(browser, sql) {
   await page.waitForURL(host + '/rules?task_id=' + root);
   await page.getByRole('button', {name: 'View prompt for ' + title('root'), exact: true, pressed: true}).waitFor();
   await button(page, 'View prompt for ' + title('branch')).waitFor();
-  assert.ok((await page.locator('pre[aria-label="Full PCP task prompt"]').textContent()).includes(secret));
+  const preview = page.locator('[role="region"][aria-label="Full ContextShare task prompt"]');
+  assert.ok((await preview.locator('[data-prompt-section="brief"] [data-markdown="rendered"]').textContent()).includes(secret));
   phase = 'crossing columns and reopened descendants avoid obscuring task cards';
   await checkRouting(page);
   phase = '483-task overview, tree navigation, center marker and focus restoration';

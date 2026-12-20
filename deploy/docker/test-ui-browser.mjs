@@ -179,10 +179,12 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
       check(label + name + ' core destination', await entry.getAttribute('href') === href);
     }
     const footer = role(page, 'contentinfo', 'Site footer');
-    const source = role(footer, 'link', 'Source code');
-    check(label + 'has one source link in a single-line footer outside the header',
+    const source = role(footer, 'link', width < 640 ? 'Source' : 'Source code');
+    const status = role(footer, 'link', 'Server status');
+    check(label + 'has source and server status links in a single-line footer outside the header',
       await nav.locator('a[href*="github.com"]').count() === 0 && await footer.count() === 1 &&
       await source.isVisible() && await source.getAttribute('href') === 'https://github.com/ContextShare/contextshare' &&
+      await status.isVisible() && await status.getAttribute('href') === '/server-status' &&
       await footer.evaluate(el => {
         const rect = el.getBoundingClientRect();
         return rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1 &&
@@ -345,15 +347,80 @@ async function connection(run) {
   });
 }
 
+async function profile({ page, check, stage, admin }) {
+  stage('personal profile independent of Stats');
+  await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
+  const [providerResponse, recoveryResponse] = await Promise.all([
+    page.waitForResponse(r => r.url() === base.origin + '/api/v1/profile/provider'),
+    page.waitForResponse(r => r.url() === base.origin + '/api/v1/profile/recovery'),
+    role(page.locator('#account-options'), 'link', 'Profile').click(),
+  ]);
+  await page.waitForURL('**/profile');
+  const personal = role(page, 'region', 'Personal sessions');
+  const storage = role(page, 'region', 'Storage used');
+  await personal.waitFor();
+  await storage.waitFor();
+  const count = personal.locator('dt').filter({ hasText: /^Total sessions$/ }).locator('+ dd');
+  check('Profile counts owned sessions only and keeps timeline links separate',
+    await count.innerText() === (admin ? '0' : '1') && await page.locator('main a[href*="stats=1"]').count() === 0);
+  check('Profile shows registration time, storage and its breakdown',
+    await page.locator('dt').filter({ hasText: /^Registered$/ }).locator('+ dd time[datetime]').isVisible() &&
+    await storage.getByText('0 B', { exact: true }).count() === 6 &&
+    await storage.getByText('Task files and revisions', { exact: true }).isVisible());
+
+  stage('profile security and current device retention');
+  const security = role(page, 'region', 'Security');
+  const devices = role(security, 'region', 'Signed-in devices');
+  await devices.getByText('This browser', { exact: true }).waitFor();
+  await devices.getByText('Change sign-in duration', { exact: true }).click();
+  const remember = role(devices, 'checkbox', 'Remember this device');
+  const hours = devices.getByRole('combobox');
+  check('device retention is opt-in', !await remember.isChecked() && await hours.count() === 0);
+  await remember.check();
+  check('remembered devices are capped at three days idle and thirty days total',
+    await hours.inputValue() === '72' &&
+    await hours.evaluate(el => Array.from(el.options, o => o.value).join(',') === '12,24,48,72') &&
+    await devices.getByText(/up to 30 days from sign-in/).isVisible());
+  await hours.selectOption('24');
+  check('changing retention requires sign-in and cannot revoke this browser',
+    await hours.inputValue() === '24' && await button(devices, 'Sign in again to apply').isVisible() &&
+    await devices.getByRole('button', { name: /^Sign out / }).count() === 0 && await fits(page));
+  await remember.uncheck();
+
+  stage('profile identity provider and recovery controls');
+  const provider = role(security, 'region', 'Identity provider (OIDC)');
+  const recovery = role(security, 'region', 'Recovery token');
+  const settings = await providerResponse.json();
+  await provider.getByRole('status').waitFor({ state: 'hidden' });
+  check('provider controls are restricted to eligible administrators',
+    providerResponse.ok() && await button(provider, 'Edit provider').isVisible() ===
+      Boolean(admin && settings.enabled && settings.canManage && !settings.managed));
+  // The standard isolated Docker fixture has no OIDC provider. It must never
+  // issue credentials to a synthetic browser session when sign-in is disabled.
+  if (!settings.enabled) {
+    await recovery.getByRole('alert').waitFor();
+    check('disabled provider cannot generate a recovery token',
+      await provider.getByText('Provider sign-in is unavailable on this server.').isVisible() &&
+      recoveryResponse.status() === 403 && await button(recovery, 'Generate token').count() === 0);
+  } else {
+    await button(recovery, 'Generate token').click();
+    const create = button(recovery, 'Create token');
+    await recovery.getByRole('combobox').selectOption('14');
+    check('recovery creation requires interaction and offers a retention period',
+      recoveryResponse.ok() && await create.isDisabled() && await recovery.getByRole('combobox').inputValue() === '14');
+    const collect = button(recovery, 'Collect movement');
+    await collect.focus();
+    const samples = role(recovery, 'progressbar', 'Interaction samples');
+    const remaining = await samples.evaluate(el => el.max - el.value);
+    for (let n = 0; n < remaining; n++) await page.keyboard.press('Space');
+    check('interaction enables recovery creation', await create.isEnabled());
+    await button(recovery, 'Cancel').click();
+    await button(recovery, 'Generate token').waitFor();
+  }
+}
+
 async function approvals({ page, check, stage, shot, phone, admin, theme }) {
   if (!admin && theme === 'light') {
-    stage('personal profile independent of Stats');
-    await button(page, 'Account: UI Member').click();
-    await role(page.locator('#account-options'), 'link', 'Profile').click();
-    await page.waitForURL('**/profile');
-    await role(page, 'heading', 'Personal sessions').waitFor();
-    check('Profile keeps session counts separate from timeline links',
-      await page.locator('main a[href*="stats=1"]').count() === 0 && await fits(page));
     stage('Stats and session attachments via Components');
     await (await navEntry(page, 'Stats')).click();
     await page.waitForURL('**/stats');
@@ -488,11 +555,19 @@ async function credentials(run) {
 async function home({ page, check, stage, shot }) {
   stage('signed-in landing page');
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  const main = page.locator('main section');
-  const entry = role(main, 'link', 'Open sessions').first();
-  await entry.waitFor();
+  const readme = page.locator('main article');
+  await role(readme, 'heading', 'ContextShare').waitFor();
+  const entry = await navEntry(page, 'Sessions');
   check('home links to sessions without a login prompt',
-    await entry.getAttribute('href') === '/dashboard' && await role(main, 'link', 'Open login portal').count() === 0);
+    await entry.getAttribute('href') === '/dashboard' && await role(primary(page), 'link', 'Login').count() === 0);
+  if (page.viewportSize().width < 768) await page.keyboard.press('Escape');
+  if (page.viewportSize().width < 1024) await page.locator('summary').filter({ hasText: 'On this page' }).click();
+  const sections = role(page, 'navigation', 'README sections');
+  check('README links target headings in the installed documentation',
+    await sections.evaluate(el => {
+      const links = Array.from(el.querySelectorAll('a'));
+      return links.length > 0 && links.every(a => document.getElementById(a.hash.slice(1))?.matches('article h2'));
+    }) && await fits(page));
   await shot('home');
 }
 
@@ -500,16 +575,74 @@ async function projects({ page, admin, check, stage, shot }) {
   stage('Projects task board');
   await (await navEntry(page, 'Projects')).click();
   await page.waitForURL('**/projects');
-  // The board only groups projects with tasks. The fixture has a session and
-  // two workspaces, so check its visibility via the project list API and detail.
   await button(page, 'Project').click();
   await button(page, 'Add task').waitFor();
   check('project board loads', await role(page, 'combobox', 'Sort by').isVisible());
   await shot('projects', { fullPage: true });
-  if (!admin) return;
+  // The fixture has no tasks, so it must still be discoverable independently
+  // of task-board grouping. Filter before applying any selection.
+  stage('project definitions and selection');
+  const definitions = role(page, 'region', 'Project definitions');
+  await definitions.getByRole('button', { name: /^Project definitions/ }).click();
+  await role(definitions, 'searchbox', 'Filter project definitions').fill('prj_ui');
+  const table = role(definitions, 'table', 'Project definitions');
+  await table.waitFor();
+  const edit = role(table, 'link', 'Edit circtime');
+  const copy = button(definitions, 'Copy project IDs');
+  if (!admin) {
+    await table.getByText('No matching rows.', { exact: true }).waitFor();
+    check('private project absent from member selection and editor',
+      await table.getByRole('link').count() === 0 && await copy.isDisabled());
+    return;
+  }
+  await edit.waitFor();
+  const select = role(table, 'checkbox', 'Select circtime');
+  await select.check();
+  check('project definitions support bulk selection and direct editing',
+    await copy.isEnabled() && await edit.getAttribute('href') === '/projects/prj_ui#definition' &&
+    await role(table, 'link', 'circtime').getAttribute('href') === '/projects/prj_ui' && await fits(page));
+  await button(definitions, 'Clear selection').click();
+  check('clearing selected projects resets available actions', !await select.isChecked() && await copy.isDisabled());
+
+  stage('project editor, multiple remotes and instance directories');
+  await edit.click();
+  await page.waitForURL('**/projects/prj_ui#definition');
+  const definition = role(page, 'region', 'Project definition');
+  const form = role(definition, 'form', 'Edit project');
+  const name = role(form, 'textbox', 'Project name');
+  const remote = role(form, 'textbox', 'Git remote 1');
+  const directories = role(form, 'textbox', 'Absolute working directory');
+  const prompt = role(definition, 'link', 'Edit project prompt in Conditional Rules');
+  await form.waitFor();
+  await prompt.waitFor();
+  check('project prompt opens Conditional Rules with the project selected',
+    await prompt.getAttribute('href') === '/rules?project_id=prj_ui' && await prompt.getAttribute('target') === '_blank');
+  const paths = await directories.evaluateAll(fields => fields.map(field => field.value));
+  check('editor loads the name, remote and both working directories',
+    await name.inputValue() === 'circtime' && await remote.inputValue() === 'github.com/example/circtime' &&
+    paths.length === 2 && paths.includes('D:/Documents/Github/circtime') &&
+    paths.includes('/home/node/.openclaw/workspace/git/circtime'));
+  await name.fill('Draft project');
+  await button(form, 'Add remote').click();
+  await role(form, 'textbox', 'Git remote 2').fill('github.com/example/mirror');
+  await button(form, 'Add directory').click();
+  const third = role(form, 'group', 'Directory 3');
+  await third.getByLabel('Instance ID').fill('openclaw-gateway');
+  await third.getByLabel('Absolute working directory').fill('/home/node/other/circtime');
+  check('multiple checkouts on one instance fit the editor',
+    await directories.count() === 3 && await button(form, 'Save project').isEnabled() && await fits(page));
+  await button(form, 'Remove directory 3').click();
+  await button(form, 'Remove Git remote 2').click();
+  await button(form, 'Cancel').click();
+  const opener = button(definition, 'Edit project');
+  await focused(opener);
+  await opener.click();
+  check('cancel discards edits without changing the project',
+    await name.inputValue() === 'circtime' && await directories.count() === 2 &&
+    await role(form, 'textbox', 'Git remote 2').count() === 0 && new URL(page.url()).hash === '');
+  await button(form, 'Cancel').click();
 
   stage('project detail, workspaces and session');
-  await page.goto('/projects/prj_ui', { waitUntil: 'domcontentloaded' });
   await role(page, 'heading', 'circtime').waitFor();
   const session = role(page, 'link', 'Deploy page via GitHub Actions');
   await session.waitFor();
@@ -542,6 +675,7 @@ async function runChecks(browser, who, viewportName, theme) {
     await navigation(run);
     await visibility(run);
     await connection(run);
+    await profile(run);
     await approvals(run);
     await credentials(run);
     await home(run);

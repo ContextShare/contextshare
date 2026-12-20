@@ -94,7 +94,33 @@ async function seed(sql) {
 const role = (page, kind, name) => page.getByRole(kind, { name, exact: true });
 const button = (page, name) => role(page, 'button', name);
 const promptFor = (page, which) => button(page, 'View prompt for ' + title(which));
-const prompt = page => page.locator('pre[aria-label="Full PCP task prompt"]');
+// The surrounding section shares the preview title and contains the controls.
+const previewFor = (page, name) => page.locator('[role="region"][aria-label="' + name + '"]');
+const prompt = page => previewFor(page, 'Full ContextShare task prompt');
+
+async function checkPreview(view, original) {
+  // Ordered list numbers and line breaks are elements in rendered Markdown.
+  // Check all visible content in order, then check exact bytes on copy.
+  const text = await view.textContent();
+  assert.equal(text.replaceAll('\n', ''), original.replace(/^\d+\. /gm, '').replaceAll('\n', ''));
+  assert.equal(await view.locator('[data-markdown="plain"]').count(), 0);
+  const briefs = view.locator('[data-prompt-section="brief"]');
+  const starts = await briefs.locator('[data-markdown="rendered"] > ol:first-child').evaluateAll(rows => rows.map(row => row.start));
+  assert.ok(starts.length > 0);
+  assert.deepEqual(starts, Array.from({length: await briefs.count()}, (_, i) => i + 1));
+}
+
+async function checkCopy(page, action, original) {
+  // Capture writes inside the isolated page. Never touch the host clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      writes: [], async writeText(text) { this.writes.push(text); },
+    }});
+  });
+  await button(page, action).click();
+  await page.getByText(action === 'Copy Rules only' ? 'Rules copied' : 'Copied', {exact: true}).waitFor();
+  assert.deepEqual(await page.evaluate(() => navigator.clipboard.writes), [original]);
+}
 
 async function open(browser, phone) {
   const ctx = await browser.newContext(phone
@@ -114,7 +140,7 @@ async function open(browser, phone) {
   return page;
 }
 
-const resolved = page => page.locator('pre[aria-label="Resolved project rules"]');
+const resolved = page => previewFor(page, 'Resolved project rules');
 const instructions = page => role(page, 'region', 'Rules in scope');
 const entry = (page, name) => instructions(page).locator('details').filter({
   has: page.locator('summary').filter({hasText: title(name)}),
@@ -219,10 +245,10 @@ async function checkSources(page, assembled) {
   await help(page, source(4), ['Task addition', title('root'), title('branch'), title('leaf')]);
   await help(page, source(6), ['Inherited task', 'Published brief · rev 1', root]);
   await help(page, source(8), ['Selected task', title('root'), title('branch'), leaf], 'focus', async () => {
-    assert.equal(await view.textContent(), assembled);
+    await checkPreview(view, assembled);
     assert.equal(await view.locator('strong').count(), 0);
   });
-  assert.equal(await view.textContent(), assembled);
+  await checkPreview(view, assembled);
 }
 
 async function paths(page, mode) {
@@ -354,45 +380,31 @@ async function linkedPrompt(page, original, sql) {
   await paths(page, 'unknown');
   await page.getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await button(page, 'Copy prompt').count(), 0);
-  assert.equal(await page.locator('pre[aria-label="Task text without project rules"]').textContent(), original);
+  await checkPreview(previewFor(page, 'Task text without project rules'), original);
   assert.equal(await button(page, 'Copy Rules only').count(), 0);
-  assert.equal(await page.locator('pre [data-prompt-section="git"]').count(), 0);
+  assert.equal(await page.locator('[data-prompt-section="git"]').count(), 0);
   await paths(page, 'files');
   const assembled = [unconditional, projectText, taskText, original].join('\n\n');
-  assert.equal(await prompt(page).textContent(), assembled);
+  await checkPreview(prompt(page), assembled);
   await checkSources(page, assembled);
   await help(page, button(page, 'How agents load context'), ['L1', 'L2', 'L3', 'immediate siblings', 'task ID']);
   phase = 'copying resolved Rules alone without task history';
-  await page.evaluate(expected => {
-    Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
-      writeText:async text=>{ if (text!==expected) throw new Error('Unexpected task history in Rules'); },
-    }});
-  }, [unconditional, projectText, taskText].join('\n\n'));
-  await button(page, 'Copy Rules only').click();
-  await page.getByText('Rules copied', {exact:true}).waitFor();
+  await checkCopy(page, 'Copy Rules only', [unconditional, projectText, taskText].join('\n\n'));
   console.log('Verified separate Rules copy, task history preview and on-demand retrieval guidance.');
-  // Compare a synthetic write inside this isolated page. Never use the host clipboard.
-  await page.evaluate(expected => {
-    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
-      writeText: async text => { if (text !== expected) throw new Error('Prompt mismatch'); },
-    }});
-  }, assembled);
   phase = 'path diff tooltips, additions and complete prompt copy';
   const diff = button(page, 'Path diff');
   await help(page, diff, ['Compare with No changed files', 'Copy still includes the full text'], 'hover');
   await diff.click();
   assert.equal(await diff.getAttribute('aria-pressed'), 'true');
-  const additions = page.locator('pre[aria-label="Instructions added by selected paths"]');
+  const additions = previewFor(page, 'Instructions added by selected paths');
   assert.equal(await additions.textContent(), projectText);
   assert.equal(await prompt(page).count(), 0);
   await help(page, additions.getByRole('button'), ['Matched file · src/view.tsx', 'src/**']);
-  await button(page, 'Copy full prompt').click();
-  await page.getByText('Copied', {exact: true}).waitFor();
+  await checkCopy(page, 'Copy full prompt', assembled);
   await help(page, button(page, 'Full prompt'), ['task briefs from parent to child', 'in copy order']);
   await button(page, 'Full prompt').press('Enter');
-  assert.equal(await prompt(page).textContent(), assembled);
-  await button(page, 'Copy prompt').click();
-  await page.getByText('Copied', {exact: true}).waitFor();
+  await checkPreview(prompt(page), assembled);
+  await checkCopy(page, 'Copy prompt', assembled);
   const inherited = await expand(page, 'cart');
   assert.equal(await button(inherited, 'Create draft').count(), 0);
   await stalePrompt(page, sql);
@@ -515,6 +527,7 @@ async function verify(browser, sql) {
   await preview.getByText(mirrorText, {exact:true}).waitFor();
   assert.equal(await preview.locator('input,textarea,button').count(),0);
   await button(page, 'Open project library').click();
+  await page.waitForURL(host + '/rules?project_id=' + project);
   await help(page, button(page, 'About Rules views'), ['Project library', 'Task prompts']);
   const active = await projectRules(page);
   await button(page, 'Task prompts').press('Enter');
@@ -528,9 +541,9 @@ async function verify(browser, sql) {
   assert.ok(!(await prompt(page).innerText()).includes('Generated context'));
   await promptFor(page, 'leaf').press('Enter');
   await page.getByText('Last line.', { exact: false }).first().waitFor();
-  assert.equal(await prompt(page).textContent(), result.text);
+  await checkPreview(prompt(page), result.text);
   assert.equal(await prompt(page).locator('strong').count(), 0);
-  await button(page, 'Copy prompt').waitFor();
+  await checkCopy(page, 'Copy prompt', result.text);
   await prompt(page).press('Escape');
   assert.ok(await promptFor(page, 'leaf').evaluate(element => element === document.activeElement));
   await linkedPrompt(page, result.text, sql);
@@ -560,7 +573,8 @@ async function verify(browser, sql) {
   const restricted = await read(owner, leaf);
   assert.deepEqual(restricted.sources.map(s => s.id), [branch, leaf]);
   assert.ok(!restricted.text.includes(goal));
-  assert.equal(await prompt(page).textContent(), restricted.text);
+  await checkPreview(prompt(page), restricted.text);
+  await checkCopy(page, 'Copy prompt', restricted.text);
   assert.equal(await page.getByText('Preview ready', { exact: true }).count(), 0);
   await button(page, 'Path and budget example').click();
   await page.getByText('Preview ready', { exact: true }).waitFor();
@@ -571,6 +585,8 @@ async function verify(browser, sql) {
   const phone = await open(browser, true);
   await phone.setViewportSize({width: 320, height: 680});
   await role(phone, 'region', 'Your projects').getByRole('button').filter({hasText: title('project')}).tap();
+  await phone.waitForURL(host + '/rules?project_id=' + project);
+  await entry(phone, 'mirror').locator('summary').waitFor();
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
   await expand(phone, 'mirror');
   await distinguishDrafts(phone);
@@ -584,9 +600,9 @@ async function verify(browser, sql) {
   await button(phone, 'Task prompts').tap();
   await promptFor(phone, 'leaf').tap();
   await prompt(phone).waitFor();
-  assert.equal(await prompt(phone).textContent(), restricted.text);
+  await checkPreview(prompt(phone), restricted.text);
   await help(phone, button(phone, 'How agents load context'), ['L1', 'L2', 'L3', 'same root'], 'tap');
-  assert.equal(await prompt(phone).textContent(), restricted.text);
+  await checkPreview(prompt(phone), restricted.text);
   phase = 'dark phone source details within policy and viewport';
   assert.ok(await phone.evaluate(() => document.documentElement.classList.contains('dark')));
   const briefs = prompt(phone).locator('[data-prompt-section="brief"]');
@@ -595,12 +611,13 @@ async function verify(browser, sql) {
     async text => { assert.ok(!text.includes(root) && !text.includes(title('root'))); });
   await help(phone, briefs.last().getByRole('button'), [title('branch'), title('leaf'), leaf], 'tap',
     async text => { assert.ok(!text.includes(root) && !text.includes(title('root'))); });
-  assert.equal(await prompt(phone).textContent(), restricted.text);
+  await checkPreview(prompt(phone), restricted.text);
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   await button(phone, 'Close prompt').tap();
   assert.ok(await promptFor(phone, 'leaf').evaluate(element => element === document.activeElement));
   await phone.goto(host + '/rules?task_id=' + encodeURIComponent(leaf));
-  assert.equal(await prompt(phone).textContent(), restricted.text);
+  await checkPreview(prompt(phone), restricted.text);
+  await checkCopy(phone, 'Copy prompt', restricted.text);
   assert.deepEqual(errors, []);
 }
 

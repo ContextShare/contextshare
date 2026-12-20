@@ -214,9 +214,14 @@ async function verify(browser,sql) {
   await rules(page).click();
   await page.waitForURL(host+rulePath);
   await page.getByRole('button',{name:'View prompt for '+name,exact:true,pressed:true}).waitFor();
-  const prompt = page.locator('pre[aria-label="Full PCP task prompt"]');
-  assert.ok((await prompt.textContent()).includes(updated));
-  assert.equal(await prompt.locator('[data-prompt-section="brief"]').count(),1);
+  const prompt = page.locator('[role="region"][aria-label="Full ContextShare task prompt"]');
+  const brief = prompt.locator('[data-prompt-section="brief"]');
+  await brief.waitFor();
+  assert.equal(await brief.count(),1);
+  assert.ok((await brief.textContent()).includes('Review first item'));
+  assert.equal(await brief.locator('[data-markdown="plain"]').count(),0);
+  await button(page,'Copy prompt').click();
+  assert.ok((await page.evaluate(() => window.copiedTask)).includes(updated));
 
   phase = 'board drawer and task switching';
   await page.goto(host+'/projects');
