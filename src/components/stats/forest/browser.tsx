@@ -5,10 +5,12 @@ import { field, link, quiet } from '../display';
 import { Finder, Key } from './controls';
 import { Details } from './details';
 import { BindingReview } from './bindings';
+import { BindingDialog } from './binding-dialog';
 import { Graph } from './graph';
 import { makeModel, projectsOf } from './model';
 
-export function ForestBrowser({data}: {data: StatsForest}) {
+export function ForestBrowser({data,refresh}: {data: StatsForest; refresh:()=>void}) {
+  const [review,setReview] = useState<string>();
   const root = useRef<HTMLDivElement>(null);
   const [project,setProject] = useState('');
   const [selected,setSelected] = useState<string>();
@@ -33,9 +35,12 @@ export function ForestBrowser({data}: {data: StatsForest}) {
     });
   }
   function jump(id: string) {
+    if (!model?.byId.has(id)) setProject('');
     setTarget({id});
     inspect(id);
   }
+  const actions = {jump,review:setReview,model};
+  const reviewing = data.tasks.find(t=>t.id===review);
   function close() {
     setSelected(undefined);
     requestAnimationFrame(() => {
@@ -61,13 +66,14 @@ export function ForestBrowser({data}: {data: StatsForest}) {
     {filter && <p className={quiet+' px-4 pb-2 text-xs'} role="status">
       Showing {model.nodes.length} of {data.tasks.length} tasks, including this project’s parent tasks.
     </p>}
-    <BindingReview key={filter} model={model} jump={jump} />
+    <BindingReview key={filter} {...actions} />
+    {reviewing && <BindingDialog key={reviewing.id} task={reviewing} close={()=>setReview(undefined)} refresh={refresh} />}
     <Key model={model} context={context} toggle={setContext} />
     <div className={'grid min-w-0 items-start border-t border-slate-200 dark:border-slate-700 ' +
         (current ? 'xl:grid-cols-[minmax(0,1fr)_19rem]' : 'grid-cols-1')}>
       <Graph key={filter} model={model} selected={current?.task.id} target={target} context={context}
         inspect={id => id===selected ? close() : inspect(id)} />
-      {current && <Details node={current} model={model} close={close} jump={jump} />}
+      {current && <Details node={current} close={close} {...actions} />}
     </div>
   </div>;
 }

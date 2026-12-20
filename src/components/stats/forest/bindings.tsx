@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ForestTask } from '@/lib/stats-forest';
-import { count, quiet } from '../display';
+import { control, count, quiet } from '../display';
 import type { Model } from './model';
 
 export function bindingLabel(task: ForestTask, nested: boolean) {
@@ -11,7 +11,32 @@ export function bindingLabel(task: ForestTask, nested: boolean) {
   return nested ? 'Sessions in descendants only' : 'No session found';
 }
 
-export function BindingNote({task, nested}: {task: ForestTask; nested: boolean}) {
+type Actions = {model: Model; jump:(id:string)=>void; review:(id:string)=>void};
+const total = 'Without direct sessions';
+const advice: Record<string,string> = {
+  [total]:'Check the recording location first. Parent tasks can stay empty.',
+  'Sessions in descendants only':'Keep the parent for planning. Open a recorded descendant to see the work without moving it.',
+  'Bound outside personal Stats':'Review the recordings. Claim only your own imports, restore archived work or leave shared sessions as they are.',
+  'Matching session elsewhere':'Compare both tasks. Keep an intentional move or move the recording back if it was misplaced.',
+  'No session found':'Find an existing recording by title or ID. A planning task can stay empty.',
+  'No personal sessions':'Check the task’s Sessions section for recordings you can access or link.',
+};
+
+function Action({task,model,jump,review}: Actions & {task:ForestTask}) {
+  const child = model.recordedBelow.get(task.id);
+  const b = task.binding;
+  const style = control+' px-2 text-xs text-sky-800 dark:text-sky-200';
+  if (!b) return <a className={style} href={'/tasks/'+encodeURIComponent(task.id)+'#sessions'}>Open task sessions</a>;
+  if (!b.direct && !b.key_elsewhere && child) {
+    return <button type="button" className={style} onClick={()=>jump(child)}>View recorded work</button>;
+  }
+  return <button type="button" className={style} onClick={()=>review(task.id)}>
+    {b.direct ? 'Review recordings' : b.key_elsewhere ? 'Compare tasks' : 'Find a session'}
+  </button>;
+}
+
+export function BindingNote({task,...actions}: Actions & {task: ForestTask}) {
+  const nested = actions.model.recordedBelow.has(task.id);
   const label = bindingLabel(task,nested);
   if (!label) return null;
   const b = task.binding;
@@ -22,46 +47,48 @@ export function BindingNote({task, nested}: {task: ForestTask; nested: boolean})
       b.archived && count(b.archived)+' archived',
       b.group && count(b.group)+' group',
     ].filter(Boolean).join(' · ') + '. Only your non-archived, non-group sessions count here.'
-    : b.key_elsewhere ? 'No direct session. A session with the same source key belongs to another task. Check the task history before relinking.'
-    : nested ? 'No direct session. A descendant has a recording, possibly outside this project filter.'
-    : 'No direct session or recording on a visible descendant. This alone cannot establish a sync failure.';
+    : null;
   return <div className={'rounded-lg border-l-4 px-3 py-2 text-xs leading-5 ' +
     (b?.direct===0 ? 'border-amber-500 bg-amber-50 text-amber-950 dark:bg-amber-950 dark:text-amber-100'
       : 'border-slate-400 bg-slate-100 dark:bg-slate-800')}>
-    <strong>{label}</strong><p>{detail}</p>
+    <strong>{label}</strong>{detail && <p>{detail}</p>}
+    <p className="mb-2">{advice[label]}</p>
+    <Action task={task} {...actions} />
   </div>;
 }
 
-export function BindingReview({model,jump}: {model: Model; jump: (id: string) => void}) {
+export function BindingReview({model,jump,review}: Actions) {
   const [selected,setSelected] = useState('');
   const groups = new Map<string,ForestTask[]>();
-  let empty = 0;
+  const empty:ForestTask[] = [];
   for (const {task} of model.nodes) {
     const label = bindingLabel(task,model.recordedBelow.has(task.id));
     if (!label) continue;
-    if (task.binding?.direct===0) empty++;
+    if (task.binding?.direct===0) empty.push(task);
     if (!groups.has(label)) groups.set(label,[]);
     groups.get(label)!.push(task);
   }
   if (!groups.size) return null;
-  const matches = groups.get(selected);
+  const options = empty.length ? new Map([[total,empty] as const,...groups]) : groups;
+  const matches = options.get(selected);
   return <section aria-label="Session bindings" className="mx-4 mb-2 text-xs">
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="mr-1 font-medium">{empty ? count(empty)+' without direct sessions' : 'Session review'}</span>
-      {Array.from(groups,([label,tasks]) => <button key={label} type="button" aria-expanded={label===selected}
+      {Array.from(options,([label,tasks]) => <button key={label} type="button" aria-expanded={label===selected}
         onClick={()=>setSelected(label===selected ? '' : label)}
         className={'min-h-8 rounded-lg border px-2 aria-expanded:ring-2 aria-expanded:ring-sky-500 ' +
-          (tasks[0].binding?.direct===0 ? 'border-amber-500 text-amber-900 dark:text-amber-200' : 'border-slate-400')}>
-        {label} · {count(tasks.length)}
+          (label===total ? 'border-slate-400 font-semibold' : tasks[0].binding?.direct===0 ? 'border-amber-500 text-amber-900 dark:text-amber-200' : 'border-slate-400')}>
+        {label===total ? count(tasks.length)+' without direct sessions' : label+' · '+count(tasks.length)}
       </button>)}
     </div>
-    {matches && <ul className="mt-2 max-h-52 divide-y divide-slate-200 overflow-auto rounded-lg border dark:divide-slate-700 dark:border-slate-700">
-      {matches.map(t => <li key={t.id}>
+    {matches && <p className={'mt-3 leading-5 '+quiet}>{advice[selected]}</p>}
+    {matches && <ul className="mt-2 max-h-64 divide-y divide-slate-200 overflow-auto rounded-lg border dark:divide-slate-700 dark:border-slate-700">
+      {matches.map(t => <li key={t.id} className="flex flex-wrap items-center gap-2 px-3 py-1.5">
         <button type="button" onClick={()=>jump(t.id)}
-          className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-2 px-3 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800">
-          <span className="min-w-0 break-words font-medium">{t.title}</span>
-          <span className={quiet+' break-all'}>{t.completed ? 'Completed' : 'Unfinished'} · {t.id}</span>
+          className="min-h-11 min-w-0 flex-1 basis-52 text-left hover:underline">
+          <span className="block break-words font-medium">{t.title}</span>
+          <span className={quiet+' break-all'}>{selected===total ? bindingLabel(t,model.recordedBelow.has(t.id)) : t.completed ? 'Completed' : 'Unfinished'} · {t.id}</span>
         </button>
+        <Action task={t} model={model} jump={jump} review={review} />
       </li>)}
     </ul>}
   </section>;

@@ -7,9 +7,9 @@ import { BindingNote } from './bindings';
 import { ContextUsagePanel } from '../context-usage';
 import { referenceName, type Model, type Node } from './model';
 
-type Props = {model: Model; node: Node; close: () => void; jump: (id: string) => void};
+type Props = {model: Model; node: Node; close: () => void; jump: (id: string) => void; review:(id:string)=>void};
 
-export function Details({model,node,close,jump}: Props) {
+export function Details({model,node,close,jump,review}: Props) {
   const { task } = node;
   const linked = model.links.get(task.id) ?? [];
   const children = model.children.get(task.id) ?? [];
@@ -44,7 +44,7 @@ export function Details({model,node,close,jump}: Props) {
       <p>{count(task.session_count)} {task.session_count===1 ? 'session' : 'sessions'} in personal Stats · Updated {new Date(task.updated_at).toLocaleDateString()}</p>
       <code className="block break-all">{task.id}</code>
     </div>
-    <BindingNote task={task} nested={model.recordedBelow.has(task.id)} />
+    <BindingNote task={task} model={model} jump={jump} review={review} />
     {task.legacy
       ? <p className={quiet}>Imported task without an owner. Personal context usage is unavailable.</p>
       : <ContextUsagePanel taskId={task.id} />}

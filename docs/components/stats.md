@@ -90,15 +90,23 @@ Site admins also see unowned imports from the board unless another account
 owns a linked session. Imported ancestors preserve the shape of the tree.
 Personal measurements and context links remain scoped to the signed-in owner.
 
-Select a session review count above the graph to list affected tasks and
-open any of them. Admins see amber marks on tasks without direct sessions,
-including completed tasks. **Sessions in descendants only** considers the
-entire visible tree even when a project filter hides the recording.
-**Matching session elsewhere** indicates an exact source key match. Check
-task history for moves or merges before changing links. **No session found**
-can include planning tasks that never had a recording.
+Select **without direct sessions** above the graph to review all amber tasks,
+including completed ones. The separate **Bound outside personal Stats**
+list already has recordings. Use each row’s action or open the task details.
 
-**Bound outside personal Stats** means recordings exist. Inspect the task for
+| Finding | Next step for site admins |
+| --- | --- |
+| Bound outside personal Stats | **Review recordings**. Open the original, verify the title and message count, then **Claim as mine** for your own unattributed import or **Restore session** for your archived recording. Leave duplicate mirrors and shared sessions alone. |
+| Sessions in descendants only | **View recorded work** jumps to a recorded descendant and clears the project filter if needed. The parent can stay empty. |
+| No session found | **Find a session** by title or ID. Link an unattached recording or check sync on the original device. Planning tasks may need no recording. |
+| Matching session elsewhere | **Compare tasks** shows the current task and exact source match. Choose **Keep as is** for an intentional move. Otherwise confirm the move back. |
+
+Moving a session removes it from its previous task. Claiming an import
+changes session ownership only. It cannot recover missing measurements
+or claim the task itself. Confirm each action separately. The forest
+refreshes after a change.
+
+Inspect the task for
 the direct count and any unowned, archived or group recordings. These counts
 can overlap. Members without admin access see **No personal sessions** and
 no information about excluded recordings. A zero count alone cannot diagnose
