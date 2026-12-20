@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { atomic, json } from './lib/instance.mjs';
-import { selectWatchTarget } from './lib/watch-target.mjs';
+import { atomic, json, load } from './lib/instance.mjs';
+import { ensureInstalledWatcher, selectWatchTarget } from './lib/watch-target.mjs';
 
 async function fixture(t, old = '0.4.13', version = '0.4.14') {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcp-watch-upgrade-'));
@@ -156,4 +157,99 @@ test('timeout preserves the owner and a concurrent installer keeps its own versi
   assert.equal(await other.switch(), 'superseded');
   assert.equal(await json(other.target), '0.4.15');
   assert.equal(await readFile(other.lock, 'utf8'), '417');
+});
+
+async function enrolled(t) {
+  const f = await fixture(t);
+  const config = join(f.stateDir, 'private config.json');
+  await atomic(config, JSON.stringify({ baseUrl: 'https://fixture.invalid', token: 'pcpi_' + 'b'.repeat(64),
+    codexHome: f.stateDir, stateDir: f.stateDir }));
+  f.cfg = await load(config);
+  f.settings = join(f.stateDir, 'settings.json');
+  f.save = patch => atomic(f.settings, JSON.stringify({ instance_id: 'pin_fixture', device_id: 'device',
+    config: { sync_enabled: true }, purpose: 'upload', client_type: 'plugin', ...patch }));
+  await f.save();
+  assert.equal(await f.switch(), 'ready');
+  f.launches = [];
+  f.start = overrides => ensureInstalledWatcher(f.cfg, '0.4.14', {
+    now: () => f.elapsed, timeout: 1_500, alive: pid => pid === 912,
+    launch: (...args) => {
+      f.launches.push(args);
+      const child = new EventEmitter();
+      child.unref = () => { f.detached = true; };
+      f.child = child;
+      return child;
+    },
+    sleep: async ms => { f.elapsed += ms; await f.tick?.(); },
+    ...overrides,
+  });
+  return f;
+}
+
+test('enrolled installer restarts a missing watcher once and verifies the live owner across reinstalls', async t => {
+  const f = await enrolled(t);
+  f.tick = async () => {
+    if (f.elapsed === 200) await atomic(f.lock, '912');
+  };
+  assert.equal(await f.start(), 'running');
+  assert.equal(f.elapsed, 400);
+  assert.equal(await f.start(), 'running');
+  assert.equal(f.launches.length, 1);
+  const [[executable, args, options]] = f.launches;
+  assert.equal(executable, process.execPath);
+  assert.ok(args[0].endsWith(join('bin','pcp-instance.mjs')));
+  assert.deepEqual(args.slice(1), ['watch', '--config', f.cfg.configFile]);
+  assert.deepEqual(options, {detached: true, stdio: 'ignore', windowsHide: true});
+  assert.equal(f.detached, true);
+  assert.equal(await readFile(f.lock, 'utf8'), '912');
+});
+
+test('inactive, scoped or changed enrollment cannot start background uploads', async t => {
+  const f = await enrolled(t);
+  for (const patch of [{config:{sync_enabled:false}}, {purpose:'resume'}, {session_id:'ses_bound'},
+    {client_type:'manual'}, {instance_id:null}, {device_id:null}]) {
+    await f.save(patch);
+    assert.equal(await f.start(), 'inactive');
+  }
+  await unlink(f.settings);
+  assert.equal(await f.start(), 'inactive');
+  await f.save({});
+  await atomic(f.target, JSON.stringify('0.4.13'));
+  assert.equal(await f.start(), 'superseded');
+  await atomic(f.target, JSON.stringify('0.4.14'));
+  await atomic(f.cfg.configFile, JSON.stringify({...f.cfg,baseUrl:'https://changed.invalid'}));
+  assert.equal(await f.start(), 'superseded');
+  assert.equal(f.launches.length, 0);
+});
+
+test('watcher startup tolerates a competing hook and never takes over its lock', async t => {
+  const f = await enrolled(t);
+  await atomic(f.lock, '417');
+  f.tick = async () => {
+    if (f.elapsed !== 200) return;
+    assert.equal(await readFile(f.lock, 'utf8'), '417');
+    await atomic(f.lock, '912');
+    f.child.emit('exit', 0);
+  };
+  assert.equal(await f.start(), 'running');
+  assert.equal(f.launches.length, 1);
+  assert.equal(await readFile(f.lock, 'utf8'), '912');
+});
+
+test('installer cannot report success after spawn failure, lock timeout, or a superseding selection', async t => {
+  for (const event of ['error','exit']) {
+    const f = await enrolled(t);
+    f.tick = () => f.child.emit(event);
+    assert.equal(await f.start(), 'failed');
+    assert.equal(f.launches.length, 1);
+  }
+  const stuck = await enrolled(t);
+  await atomic(stuck.lock, '-1');
+  assert.equal(await stuck.start({alive: () => assert.fail('invalid PID')}), 'pending');
+  assert.equal(stuck.launches.length, 0);
+  assert.equal(await readFile(stuck.lock,'utf8'), '-1');
+  const other = await enrolled(t);
+  other.tick = () => atomic(other.target, JSON.stringify('0.4.15'));
+  assert.equal(await other.start(), 'superseded');
+  assert.equal(other.launches.length, 1);
 });

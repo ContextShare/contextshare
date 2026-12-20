@@ -61,6 +61,10 @@ Append what this round actually did below:
   Tested fresh prompt delivery, migration, update consent, account opt-out
   and delivery once on disposable PostgreSQL. Build and types passed.
   Rechecked native modules on Node 22 and POSIX permissions on Linux.
+  Verified 31 live reports across repeated Windows writer renewals,
+  including work beyond the first MiB of rollout history. Rechecked
+  217 adapter tests on Linux and 57 PostgreSQL cases covering Approvals,
+  Rules, task scope and Stats. Tested watcher startup and reinstallation.
 
 - 2026-12-19 - Stats session actions. Verified the combined review,
   descendant navigation, search, move, claim, mirror warning and restore

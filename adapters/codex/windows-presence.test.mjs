@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic, json } from './lib/instance.mjs';
@@ -323,4 +323,75 @@ test('watcher restart during ongoing work requires a fresh event on that same tu
   assert.equal(await f.refresh(), undefined);
   await f.append({ type: 'token_count', turn_id: 'turn-one' });
   assert.equal((await f.refresh()).activity, 'working');
+});
+
+test('Windows Desktop recovers a long turn with a stale file time and fresh native work', async t => {
+  const f = await fixture(t);
+  const ids = { thread_id: f.id, turn_id: 'turn-one-secret' };
+  const start = new Date(f.now - 40 * 60_000);
+  await f.append({ type: 'task_started', turn_id: ids.turn_id }, 'event_msg', start);
+  // Large results can move the start several blocks behind the tail. A
+  // Windows editor can keep the launch-time mtime while appending records.
+  await f.append({ type: 'custom_tool_call_output', output: 'x'.repeat(3 * 1024 * 1024) }, 'response_item', start);
+  await f.append({ ...ids, type: 'item_completed', item: { type: 'CommandExecution', command: 'fixture-secret' } });
+  await utimes(f.file, start, start);
+  const first = await f.refresh();
+  assert.deepEqual(first, { run: first.run, start: true, state: 'unsynced', activity: 'working' });
+  f.now += 31_000;
+  await f.append({ ...ids, usage: { total_tokens: 34 } }, 'token_usage_record');
+  assert.deepEqual(await f.refresh(), { ...first, start: false });
+  f.now += 31_000;
+  assert.equal((await f.refresh()).state, 'closed');
+  await f.append({ ...ids, type: 'item_completed', item: { type: 'SubAgentActivity' } });
+  const resumed = await f.refresh();
+  assert.equal(resumed.activity, 'working');
+  assert.notEqual(resumed.run, first.run);
+  await f.append({ type: 'task_complete', turn_id: ids.turn_id });
+  await f.append({ ...ids, type: 'item_completed', item: { type: 'Reasoning' } });
+  assert.equal((await f.refresh()).activity, 'idle');
+  assert.equal((await f.refresh()).state, 'closed');
+  assert.equal(await f.refresh(), undefined);
+});
+
+test('only a matching recent thread and turn can recover an older native start', async t => {
+  const f = await fixture(t);
+  const ids = { thread_id: f.id, turn_id: 'turn-one' };
+  const work = { ...ids, type: 'item_completed', item: { type: 'FileChange' } };
+  await f.append({ type: 'task_started', turn_id: ids.turn_id }, 'event_msg', f.now - 90_000);
+  await f.append({ type: 'token_count' });
+  await f.append({ type: 'function_call' }, 'response_item');
+  await f.append({ ...work, thread_id: randomUUID() });
+  await f.append({ ...work, thread_id: undefined });
+  await f.append({ ...work, turn_id: 'other-turn' });
+  await f.append({ ...work, turn_id: undefined });
+  await f.append({ ...work, item: { type: 'UserMessage' } });
+  await f.append({ ...work, item: null });
+  await f.append(work, 'event_msg', f.now + 1);
+  await f.append(work, 'event_msg', f.now - 30_000);
+  await f.append({ ...ids, usage: { total_tokens: '5' } }, 'token_usage_record');
+  await f.append({ ...ids, thread_id: randomUUID(), usage: { total_tokens: 5 } }, 'token_usage_record');
+  assert.equal(await f.refresh(), undefined);
+  await f.append({ ...ids, usage: { total_tokens: 5 } }, 'token_usage_record');
+  f.state.expiresAt = new Date(f.now).toISOString();
+  await f.write('lifecycle', f.state);
+  assert.equal(await f.refresh(), undefined);
+  await f.renew();
+  assert.equal((await f.refresh()).activity, 'working');
+  f.now += 31_000;
+  await f.append({ ...work, thread_id: randomUUID() });
+  assert.equal((await f.refresh()).state, 'closed');
+});
+
+test('a remote activity report cannot skip a stop or invent a turn start beyond the tail', async t => {
+  const f = await fixture(t);
+  const ids = { thread_id: f.id, turn_id: 'turn-one' };
+  const work = { ...ids, type: 'item_completed', item: { type: 'WebSearch' } };
+  await f.append(work);
+  assert.equal(await f.refresh(), undefined);
+  await f.append({ type: 'task_started', turn_id: ids.turn_id }, 'event_msg', f.now - 50_000);
+  await f.append({ type: 'turn_aborted', turn_id: ids.turn_id }, 'event_msg', f.now - 40_000);
+  await f.append({ type: 'message', content: 'z'.repeat(1024 * 1024) }, 'response_item');
+  await f.append(work);
+  assert.equal(await f.refresh(), undefined);
+  assert.equal(f.reports.length, 0);
 });

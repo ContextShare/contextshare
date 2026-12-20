@@ -68,6 +68,10 @@ import { join } from 'node:path';
 import { atomic } from './lib/instance.mjs';
 import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
 
+// These fixtures model an open Linux writer, including its activity directory.
+// Windows prompt and recovery fixtures live in windows-presence.test.mjs.
+const writerPlatform = { platform: 'linux' };
+
 test('presence follows completed, resumed and aborted turns even when hooks are missed, then closes a vanished writer', async () => {
   const stateDir = await mkdtemp(join(tmpdir(), 'pcp-turn-presence-'));
   const config = { ...cfg, stateDir, token: 'fixture' };
@@ -77,7 +81,7 @@ test('presence follows completed, resumed and aborted turns even when hooks are 
   const refresh = () => refreshActivity(config, id, { instance_id: 'test' }, async (_, opts) => {
     calls.push(JSON.parse(opts.body).lease);
     return Response.json({ lease_accepted: true });
-  }, { writerIsLive: () => live });
+  }, { ...writerPlatform, writerIsLive: () => live });
   const marker = (type, at) => JSON.stringify({ type: 'event_msg', timestamp: new Date(at), payload: { type } });
   try {
     await atomic(join(stateDir, 'activity', `${id}.json`), JSON.stringify({ run: id, owner: {}, activity: 'working', changedAt: 2000 }));
@@ -95,7 +99,7 @@ test('presence follows completed, resumed and aborted turns even when hooks are 
     assert.equal(calls.length, 7);
     assert.deepEqual(calls.at(-1), { run: id, start: false, state: 'closed' });
     live = true;
-    await trackActivity(config, { ...event, hook_event_name: 'UserPromptSubmit' });
+    await trackActivity(config, { ...event, hook_event_name: 'UserPromptSubmit' }, undefined, undefined, writerPlatform);
     await refresh();
     assert.notEqual(calls.at(-1).run, id);
     assert.equal(calls.at(-1).start, true);
@@ -118,7 +122,7 @@ test('bound Codex publishes only verified live leases and retains a completion a
     calls.push(JSON.parse(opts.body));
     return fail ? new Response(null, { status: 503 }) : Response.json({ lease_accepted: true });
   };
-  const refresh = () => refreshActivity(config, id, settings, request, { writerIsLive: () => live });
+  const refresh = () => refreshActivity(config, id, settings, request, { ...writerPlatform, writerIsLive: () => live });
   try {
     await atomic(activityFile, JSON.stringify({ run, owner: {}, activity: 'working' }));
     await refresh();
@@ -126,7 +130,7 @@ test('bound Codex publishes only verified live leases and retains a completion a
     live = true;
     await refresh();
     assert.deepEqual(calls[0].lease, { run, start: true, state: 'unsynced', activity: 'working' });
-    await trackActivity(config, { ...event, hook_event_name: 'Stop', turn_id: 'turn-1' });
+    await trackActivity(config, { ...event, hook_event_name: 'Stop', turn_id: 'turn-1' }, undefined, undefined, writerPlatform);
     fail = true;
     await assert.rejects(refresh(), /503/);
     fail = false;
@@ -134,7 +138,7 @@ test('bound Codex publishes only verified live leases and retains a completion a
     assert.deepEqual(calls[1], calls[2]);
     assert.deepEqual(calls[2].completions, ['turn-1']);
     assert.equal(calls[2].lease.activity, 'idle');
-    await trackActivity(config, { ...event, hook_event_name: 'SessionEnd' });
+    await trackActivity(config, { ...event, hook_event_name: 'SessionEnd' }, undefined, undefined, writerPlatform);
     live = false;
     await refresh();
     assert.deepEqual(calls[3].lease, { run, start: false, state: 'closed' });
