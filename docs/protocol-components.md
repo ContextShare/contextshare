@@ -136,7 +136,7 @@ For site admins only, a zero count also returns `binding` with the total
 exact task source key matches a session bound to another task. This hint
 includes no source key or destination ID. It cannot prove a duplicate.
 
-`POST /api/v1/stats/forest/{id}/bindings` requires an active admin browser
+`POST /api/v1/stats/forest/:id/bindings` requires an active admin browser
 session, CSRF and enabled Stats. Send `action: preview` and an optional
 `query` for a title substring or exact session ID. A directly bound task
 returns excluded recordings. An empty one suggests matches and unattached
