@@ -1,8 +1,11 @@
-# PCP Data Model
+# ContextShare data model
 
 ## Overview
 
-Personal Context Protocol uses PostgreSQL via Neon. This document describes the schema, relationships, and constraints.
+ContextShare stores application data in PostgreSQL, including Neon and
+self-hosted installations. The [migration guide](migrations.md) covers
+installation and upgrades. The [API reference](protocol.md) describes
+how callers can read and change these records.
 
 ## Context delivery and measurement
 
@@ -19,66 +22,53 @@ these measurements. Stats summarizes them without a component data store.
 
 ## Design principles
 
-1. **Immutable messages**: Messages are never updated or deleted
-2. **Scoped tokens**: Each session token is bound to exactly one session
-3. **Audit trail**: Every action is logged as an event
-4. **Stable IDs**: IDs use `prefix_timestamp_id` format for readability
-5. **Soft deletes**: Archive/revoke flags instead of hard deletes
+- Recording tokens append messages within their session. Authorized human
+  corrections have separate audited routes.
+- Browser sessions, plugin connections and recording sessions have
+  separate credentials, identifiers and expiry rules.
+- Owners, linked identities, roles and resource-specific permissions
+  determine visibility. Linking a project does not grant session access.
+- Archiving and revocation preserve history where appropriate. Some
+  operations remove rows, including logout and redemption of a
+  single-use credential.
 
 ## Tables
 
 ### app_instance
 
-Single-row table tracking the application instance.
+Initialization creates the `instance_1` row. It can be absent before
+setup, including when an OIDC administrator has already signed in.
 
 | Column | Type | Description |
-|--------|------|-------------|
-| `id` | TEXT | Always `instance_1` |
+| --- | --- | --- |
+| `id` | TEXT | Primary key `instance_1` |
 | `created_at` | TIMESTAMPTZ | Instance creation time |
-| `initialized_at` | TIMESTAMPTZ | When setup was completed |
-| `version` | TEXT | Schema version |
+| `initialized_at` | TIMESTAMPTZ | First completed setup |
+| `version` | TEXT | Application version recorded at initialization or deployment |
 
-**Constraints**:
-- Primary key: `id`
-- Always exactly one row
-
-**Example**:
-```json
-{
-  "id": "instance_1",
-  "created_at": "2026-06-22T22:45:00Z",
-  "initialized_at": "2026-06-22T22:50:00Z",
-  "version": "0.1.15"
-}
-```
+Use `schema_migrations` to check which schema changes have run.
+The [first administrator marker](#service_diagnostics) separately
+controls access to initial setup.
 
 ### ui_auth
 
-Stores the UI admin token hash.
+The optional `ui_1` row stores the deployment-wide administrator
+credential. Its use requires `PCP_BREAK_GLASS_ADMIN_LOGIN=1`.
 
 | Column | Type | Description |
-|--------|------|-------------|
-| `id` | TEXT | Always `ui_1` |
-| `token_hash` | TEXT | Salted hash of UI token |
-| `salt` | TEXT | Salt for hashing |
-| `source` | TEXT | Credential owner: `deploy`, `env`, or `user` |
-| `created_at` | TIMESTAMPTZ | Token creation time |
-| `updated_at` | TIMESTAMPTZ | Last rotation time |
-| `last_used_at` | TIMESTAMPTZ | Last successful auth |
+| --- | --- | --- |
+| `id` | TEXT | Primary key `ui_1` |
+| `token_hash`, `salt` | TEXT | Salted scrypt hash and random salt |
+| `source` | TEXT | Credential source, one of `env`, `user` or `deploy` |
+| `created_at`, `updated_at` | TIMESTAMPTZ | Creation and most recent credential update |
+| `last_used_at` | TIMESTAMPTZ | Last successful token authentication, initially null |
 
-**Constraints**:
-- Primary key: `id`
-- Always exactly one row
-
-**Source / rotation**: `deploy` tokens are auto-generated and rotated on every
-deploy (the previous one stops working); `env` tokens come from
-`PCP_ADMIN_TOKEN` and are reconciled each deploy; `user` tokens are set in
-Settings and never auto-rotated. Precedence is environment > user > deploy.
-The default for any credential not explicitly set in Settings (including
-pre-existing ones) is `deploy`, so it rotates each deploy until the admin sets
-their own token or `PCP_ADMIN_TOKEN`.
-
-**Note**: The raw UI token is shown only during setup, never stored.
+Deployment initialization reconciles `PCP_ADMIN_TOKEN` first. Without
+that variable, a token saved through Settings persists. Otherwise each
+deployment initialization generates a new credential and prints it once.
+Fallback setup can also return a newly generated token once. Protect
+those logs and follow [administrator recovery](deployment-vercel-neon.md#admin-token-recovery).
+A personal recovery token belongs to a separate account record.
 
 ### topics
 
@@ -150,24 +140,41 @@ instruction. It is guidance to the agent, not a server-side filter.
 
 ### projects, project_aliases, project_workspaces
 
-Cross-machine projects (migration 013, see [projects.md](projects.md)).
+Migration 013 separates a [project's identity](projects.md) from its
+checkout locations.
 
-`projects`: `id` (`prj_...`), `canonical_key` (unique; `git:<host/owner/repo>`
-or `name:<basename>`, lower-case), `display_name`, `description`,
-`git_remotes_json` (normalized `host/owner/repo` list, only ever extended),
-`owner_user_id` (nullable = admin-only, like sessions), `sync_clock_json`,
-`archived`, `created_at`, `updated_at`.
+- `projects` stores the `prj_` identifier, unique lowercase `canonical_key`
+  (`git:<host/owner/repo>` or `name:<basename>`), `display_name`,
+  `description`, normalized `git_remotes_json`, nullable `owner_user_id`,
+  `sync_clock_json`, `archived` and timestamps.
+- `project_aliases` maps a unique `alias_key` to one `project_id` with
+  `source` and `created_at`. Before a human curates the remote list,
+  Git keys and aliases can contribute inferred remotes. Afterward the
+  saved remote list alone determines active Git matches. The canonical
+  identity and aliases remain available for direct lookup.
+- `project_workspaces` stores a `pws_` identifier, `project_id`,
+  `device_id`, `device_kind`, optional `device_label`, normalized absolute
+  `directory`, optional `default_branch`, `last_seen_at`,
+  `sync_clock_json` and timestamps. The unique key is
+  `(project_id, device_id, directory)`. An index on `(device_id, directory)`
+  supports lookups. A machine may have multiple checkouts of the same
+  project and different projects may use overlapping paths.
 
-`project_aliases`: `alias_key` (primary key, e.g. `name:old-folder`) →
-`project_id`, `source`, `created_at`. An alias resolves to exactly one project.
+For a [complete edit](protocol.md#edit-a-project-definition), the server
+locks the project and checks a revision derived from identity, owner,
+archive state, editable fields, project clocks, aliases and checkout
+definitions. Heartbeats do not invalidate the revision. Removing a
+checkout deletes its row. Changes to the remote or workspace list mark
+the corresponding clock with `device: "web"`. A scoped client can refresh
+a reviewed checkout's presence without changing its metadata.
 
-`project_workspaces`: `id` (`pws_...`), `project_id`, `device_id` (plugin
-device id, e.g. `win-1a2b3c4d`, `openclaw-gateway`), `device_label`,
-`device_kind` (`openclaw-container` \| `linux` \| `linux-remote` \| `windows`
-\| `macos`), `directory` (absolute, normalized: forward slashes, upper-case
-drive letter, no trailing slash), `default_branch`, `last_seen_at`,
-`sync_clock_json`, timestamps. Unique `(project_id, device_id, directory)`;
-index `(device_id, directory)`.
+`sessions.project_id` is a nullable reference to one project. Task links
+in `task_projects` can supply more than one candidate. The
+[assignment review](protocol.md#review-unassigned-sessions) uses a
+separate per-row revision and checks ownership, competing evidence and
+pending approvals. A successful assignment updates the project reference,
+its field clock and the session timestamp, and records
+`session.project_assigned`. It leaves the owner and task binding intact.
 
 ### sync_conflicts, merge_tasks
 
@@ -188,18 +195,30 @@ plugin's message id used by the append-only multi-machine merge.
 
 ### users
 
-Casdoor users who have signed in at least once (migration 011).
+Each provider account has a unique `(oidc_issuer, oidc_sub)` pair.
 
 | Column | Type | Description |
-|--------|------|-------------|
+| --- | --- | --- |
 | `id` | TEXT | `usr_<timestamp>_<id>` |
-| `oidc_issuer` | TEXT | Issuer that authenticated the user |
-| `oidc_sub` | TEXT | OIDC subject (Casdoor user id); unique with `oidc_issuer` |
-| `display_name` | TEXT | From the ID token at the last login |
-| `email` | TEXT | From the ID token (nullable) |
-| `groups_json` | JSONB | Groups snapshot from the last login |
-| `is_admin` | BOOLEAN | Admin group present at the last login |
-| `created_at` / `last_login_at` | TIMESTAMPTZ | |
+| `oidc_issuer`, `oidc_sub` | TEXT | Verified issuer and subject |
+| `display_name`, `email`, `picture_url` | TEXT | Provider profile with optional email and HTTPS picture |
+| `groups_json` | JSONB | Last verified membership snapshot |
+| `is_admin` | BOOLEAN | Whether the verified groups grant administrator access |
+| `created_at` | TIMESTAMPTZ | Registration on this service |
+| `last_login_at` | TIMESTAMPTZ | Most recent successful provider login |
+
+A verified loss of required membership clears the group snapshot and
+administrator flag, removes the account's browser sessions and unused
+recovery token, and records `auth.membership_denied`.
+
+The [profile API](protocol.md#profile-and-security) computes personal
+counts and logical storage from a single snapshot. It counts visible
+owned non-group sessions, including archived ones, alongside owned
+tasks and projects. Device totals count distinct active account-wide
+plugin and helper upload devices. Storage is the sum of message content,
+compaction summaries, attached message files, task descriptions and
+every owned task file revision. The file ledger includes the current
+version. The total excludes physical database overhead.
 
 ### identities
 
@@ -230,11 +249,79 @@ redemption rate limit.
 
 ### web_sessions and oidc_login_states
 
-Browser sign-in state. `web_sessions` stores the SHA-256 of the session cookie
-value and of its CSRF token, the user, and `expires_at` (12 hours).
-`oidc_login_states` holds in-flight authorization requests (`state`, `nonce`,
-PKCE `code_verifier`, `return_to`) for 10 minutes, keyed by the SHA-256 of the
-`__Host-pcp_oidc` cookie value, and is deleted when the callback consumes it.
+Migration `057_remembered_devices` extends the original browser records.
+`web_sessions` uses `id_hash` as the primary key and stores `csrf_hash`,
+both SHA-256 digests of random cookie values. Each row belongs to a
+`user_id` with cascading deletion. The unique `device_id` UUID and
+coarse `device_label` identify a browser sign-in in the owner's device
+list. Neither value authenticates requests.
+
+| `auth_method` | `remember_hours` | Session expiry |
+| --- | --- | --- |
+| `oidc` | 0 | Fixed twelve hours for new sign-ins. Existing sessions retain their original expiry on upgrade. |
+| `oidc` | 12, 24, 48 or 72 | No later than `last_seen_at` plus this window and no later than `created_at` plus 720 hours |
+| `recovery` | 0 | At most one hour from creation with no renewal |
+
+A foreground renewal updates `last_seen_at` and `expires_at` under a
+row lock. Ordinary reads leave both timestamps unchanged. The database
+checks both caps for remembered sessions and the fixed recovery limit.
+
+`oidc_login_states` holds `state`, `nonce`, PKCE `code_verifier`,
+`return_to` and `remember_hours` for ten minutes. Its primary key is the
+SHA-256 digest of the `__Host-pcp_oidc` cookie. The callback consumes
+the state once. Older pending states default to fixed expiry.
+
+### user_recovery_tokens
+
+Migration `058_recovery_login` allows one optional row per account.
+`user_id` is the primary key and cascades on account deletion. The
+unique UUID `revision` selects the token and protects replacement
+against stale edits. `token_hash` is a SHA-256 digest bound to the
+account, administrator status, client, group policy and public origin.
+The server stores neither the secret nor the interaction samples.
+
+`expires_at` must follow `created_at` by at most 720 hours.
+`failed_since` and `failures` track a fifteen-minute retry window with a
+maximum of eight failures. Redemption deletes the row and creates a
+recovery session in the same transaction. Changing `oidc_issuer`,
+`oidc_sub` or `is_admin` triggers deletion of any unused token and all
+active recovery sessions for that account.
+
+### oidc_provider_settings and oidc_provider_trials
+
+Migration `059_oidc_provider` adds a singleton settings row with `id = 1`,
+integer `revision`, `updated_at`, optional `encrypted_config` and a matching
+`required_group` for membership checks. Both nullable fields are absent
+together when no override is saved. `PCP_OIDC_USE_ENV=1` bypasses any
+saved override without deleting it.
+The issuer and redirect URI remain fixed by the deployment. A stable
+`PCP_INSTANCE_SECRET` protects the override with AES-256-GCM bound to
+that issuer and redirect URI.
+
+Each ten-minute trial stores a unique `cookie_hash`, `browser_hash`
+referencing `web_sessions.id_hash` with cascading deletion, the reviewed
+`revision`, `state`, `nonce`, PKCE `verifier`, candidate `encrypted_config`
+and creation and expiry times. A null candidate requests a reset.
+The [provider verification flow](auth-oidc.md#changing-the-identity-provider)
+checks the same administrator in the same browser before activating a
+candidate. A successful change clears pending OIDC login states.
+Changing group policy removes all other browser sessions. Changing
+either group or the client ID clears unused recovery tokens.
+
+### service_diagnostics
+
+Migration `060_service_diagnostics` stores `enabled`, `first_admin_at`
+and a nonnegative integer `revision` in the row with `id = 1`. On upgrade
+the earliest surviving evidence from `ui_auth.last_used_at`, administrator
+login times, OIDC browser sessions and administrator login events sets
+the marker. With no such evidence debug mode starts enabled.
+
+The first OIDC administrator session or successful break-glass token
+verification sets `first_admin_at`, disables debugging and increments
+the revision once. A later [debug setting](protocol.md#diagnostics)
+change updates the flag and its revision while keeping the marker.
+Initial setup stays closed. If the service cannot read this policy it
+withholds detailed diagnostics.
 
 ### service_credentials, turn_grants, synced_turns
 
@@ -274,8 +361,7 @@ Expired tokens are rejected at authentication time. Status is derived as
 - Primary key: `id`
 - Foreign key: `session_id → sessions.id`
 - Index: `session_id`
-- Index: `token_hash` (for lookup)
-- Index: `revoked`
+- Index on `token_prefix` for candidate lookup
 
 **Capabilities**:
 - Always: append messages to bound session
@@ -286,7 +372,7 @@ Expired tokens are rejected at authentication time. Status is derived as
 
 ### messages
 
-Immutable conversation messages.
+Ordered conversation messages within one recording.
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -314,12 +400,11 @@ Immutable conversation messages.
 - Index: `topic_id`
 - Index: `role`
 
-**Immutability**: Messages are append-only **for AI tokens** — an agent can only
-append; it can never update or delete, and AI corrections are new messages. A
-**human admin** (UI token) may edit or delete a message to fix a wrongly-recorded
-or wrongly-imported entry (`PATCH`/`POST .../messages/delete`), which is audited
-(`message.edited`, `message.deleted`). Deletes are hard deletes; ordinal gaps are
-fine because new appends use `max(ordinal) + 1`.
+Recording tokens can append messages and submit corrections as new
+messages. An authorized human can edit or delete a wrongly recorded
+message. These actions emit `message.edited` and `message.deleted`.
+Deletion removes the row. New appends use `max(ordinal) + 1`, so gaps
+are valid.
 
 **Content**:
 - Store pure text/markdown only
@@ -362,43 +447,31 @@ messages.
 
 ### events
 
-Audit trail for all actions.
+Recorded activity uses a shared ledger. An event may apply to the
+instance or an account without referring to a session.
 
 | Column | Type | Description |
-|--------|------|-------------|
-| `id` | TEXT | `evt_<timestamp>_<id>` |
-| `session_id` | TEXT | Related session (nullable) |
-| `topic_id` | TEXT | Related topic (nullable) |
-| `action` | TEXT | Action type |
-| `actor` | TEXT | Who performed action (`human`, `ai:<session_id>`) |
-| `details_json` | JSONB | Action details |
-| `created_at` | TIMESTAMPTZ | When action occurred |
+| --- | --- | --- |
+| `id` | TEXT | Primary key `evt_<timestamp>_<id>` |
+| `session_id` | TEXT | Related recording, when applicable |
+| `topic_id` | TEXT | Related topic, when applicable |
+| `action` | TEXT | Event name |
+| `actor` | TEXT | Actor, such as `human`, `human:<user_id>` or `plugin:<instance_id>` |
+| `details_json` | JSONB | Action-specific metadata |
+| `created_at` | TIMESTAMPTZ | Event time |
 
-**Constraints**:
-- Primary key: `id`
-- Index: `session_id`
-- Index: `topic_id`
-- Index: `action`
-- Index: `created_at`
-
-**Actions**:
-- `session.created`
-- `session.renamed`
-- `session.archived`
-- `token.created`
-- `token.revoked`
-- `message.appended`
-- `message.edited`
-- `message.deleted`
-- `compaction.recorded`
-- `token.revoked`
-- `token.renamed`
-- `session.shared`
-- `session.unshared`
-- `topic.created`
-- `topic.renamed`
-- `topic.archived`
-- `user.authenticated`
+- Session and project changes include `session.created`, `session.renamed`,
+  `session.archived`, `session.shared`, `session.unshared`,
+  `session.project_assigned` and `project.definition_updated`.
+- Recording events include `token.created`, `token.revoked`,
+  `token.renamed`, `message.appended`, `message.edited`, `message.deleted`,
+  `compaction.recorded`, `topic.created`, `topic.renamed` and `topic.archived`.
+- Account security events include `auth.login`, `auth.membership_denied`,
+  `auth.device_revoked`, `auth.recovery_generated` and `auth.recovery_revoked`.
+- Configuration events include `oidc.provider_updated`,
+  `site.diagnostics.updated`, `plugin.enrolled`, `plugin.renamed`,
+  `plugin.settings_changed` and `plugin.revoked`. Credential values stay
+  out of these events.
 
 ### Bark subscriptions and session activity
 
@@ -429,94 +502,85 @@ Track applied migrations.
 
 ## ID format
 
-All IDs use `prefix_<timestamp>_<random>` format:
-
-| Prefix | Table |
-|--------|-------|
-| `instance_` | app_instance |
-| `ui_` | ui_auth |
-| `topic_` | topics |
-| `ses_` | sessions |
-| `tok_` | session_tokens |
-| `msg_` | messages |
-| `cmp_` | compactions |
-| `evt_` | events |
-
-**Example**: `topic_1719099900_a3f2b1c4`
-
-This format:
-- Is human-readable
-- Sorts chronologically
-- Doesn't reveal database internals (unlike sequential integers)
-- Is unique across tables
+Most application records use a prefix, a millisecond timestamp and
+eight random hexadecimal digits, such as `ses_1797752599552_1c1682ed`.
+Examples include `usr_` for users, `prj_` for projects, `pws_` for
+workspaces, `pin_` for plugin instances, `ses_` for recordings, `tok_`
+for recording tokens, `msg_` for messages and `evt_` for events.
+Browser devices and recovery revisions use UUIDs. Singleton settings
+use fixed keys. Treat each identifier as opaque and use explicit time
+columns for chronology.
 
 ## Relationships
 
+```text
+users
+  ├─ web_sessions ── oidc_provider_trials
+  ├─ user_recovery_tokens (zero or one)
+  ├─ plugin_instances ── connection_sessions ── sessions
+  └─ projects
+       ├─ project_aliases
+       ├─ project_workspaces
+       └─ task_projects ── tasks
+
+sessions (optional owner, topic and project)
+  ├─ session_tokens
+  ├─ messages ── attachments
+  └─ events
 ```
-app_instance (1) ──┐
-ui_auth (1)        │
-                   │
-topics (N) ───┐    │
-              │    │
-              │    │
-              └─┐  │
-                │  │
-sessions (N) ───┼──┘
-                │
-                ├── session_tokens (N)
-                │
-                ├── messages (N)
-                │
-                └── events (N)
-```
+
+`app_instance`, `ui_auth`, `oidc_provider_settings` and
+`service_diagnostics` are instance-level records.
 
 ## Indexes
 
 ### Performance-critical indexes
 
-1. `messages(session_id, ordinal)` - Sequential message retrieval
-2. `session_tokens(token_hash)` - Token validation (lookup by hash)
-3. `sessions(topic_id, created_at DESC)` - Topic session listing
-4. `events(session_id, created_at DESC)` - Event timeline
+- `session_tokens(token_prefix)` selects candidates for credential checks.
+- `sessions(topic_id)` and `events(session_id)` support resource lookups.
+- `web_sessions(device_id)` uniquely identifies a browser sign-in.
+- `web_sessions(expires_at)` and `oidc_provider_trials(expires_at)`
+  support expiry checks and cleanup.
 
 ### Composite indexes
 
-- `messages(topic_id, created_at DESC)` - Topic-level message search
-- `session_tokens(session_id, revoked)` - Session token lookup
+- `messages(session_id, ordinal)` orders recording history.
+- `project_workspaces(device_id, directory)` identifies checkouts on a device.
+- `connection_sessions(instance_id, local_key)` prevents a local key from
+  being assigned twice within a connection.
 
 ## Migrations
 
-See [`docs/migrations.md`](migrations.md).
-
-**Rules**:
-- Never drop tables or columns in v0.1
-- Never delete data
-- Always backward-compatible
-- Test on fresh DB before deployment
+Use the [migration guide](migrations.md) for upgrade order, verification
+and rollback considerations. Keep `schema_migrations` in sync with
+completed changes. Test upgrades on an existing database as well as a
+fresh installation.
 
 ## Security considerations
 
 ### Token storage
 
-- Never store raw tokens
-- Always store salted hashes (Argon2 or bcrypt)
-- Use per-token random salts
-- Never log or return tokens after creation
+The administrator and recording token verifiers use salted scrypt
+hashes. High-entropy browser and plugin tokens use SHA-256 digests.
+Provider overrides and pending OAuth credentials require recoverable
+encryption. Protect the instance secret separately from the database.
+Generated first-login administrator credentials can appear in protected
+deployment logs. Rotate them promptly.
 
 ### Message content
 
-- Store as plain text/markdown
-- No encryption in v0.1
-- Provider secrets never enter database
-- User data is trusted (single-user app)
+Recordings can include sensitive user text, tool output and files.
+Treat the database, backups and exports as confidential. Treat supplied
+content as untrusted when rendering it or forwarding it to an agent.
 
 ### Access control
 
-- Web UI access is decided per session from `owner_user_id`, `principal`
-  (via `identities`) and `class`; admins see everything
-- Session tokens are scoped by foreign key
-- Token validation checks session match
-- Topic routes reject AI tokens (403)
+Browser access depends on ownership, linked principals, session class
+and the specific route. Private resources such as personal recovery
+settings and rule bodies have additional checks. An administrative role
+does not grant access to another account's credentials. Recording
+tokens bind to one session. Plugin writes check owner, credential scope
+and the target recording. See the [security model](security.md).
 
 ## Example queries
 
@@ -540,11 +604,18 @@ WHERE s.id = 'ses_1719099900_xxx';
 
 ### Validate session token
 
+First select candidate records by the 16-character prefix.
+
 ```sql
-SELECT id, session_id, can_rename_session
+SELECT id, session_id, token_hash, salt, revoked, expires_at, can_rename_session
 FROM session_tokens
-WHERE token_hash = $1 AND revoked = false;
+WHERE token_prefix = $1
+LIMIT 10;
 ```
+
+The application then verifies the token against the stored hash and salt,
+checks revocation and expiry, and verifies the requested session ID.
+A prefix match alone provides no access.
 
 ### Get recent events
 
@@ -645,30 +716,44 @@ distinguish source identity from normalized storage. No blob hash grants access.
 
 ## Plugin instances (027)
 
-`plugin_instances` stores owner, stable device ID, display label, SHA-256 of the
-high-entropy instance token, desired config/revision, latest structured report,
-last contact and revocation. Credentials are shown only at enrollment. Desired
-settings are human-managed and reports are plugin observations. `sync_receipts`
-adds nullable `snapshot_hash`: a checksum of the ordered recorded turns established
-by plugin verification. Legacy receipts have no verified snapshot checksum.
-Instance desired settings contain sync enablement and polling interval. Model and
-reasoning fields are nullable and normalized to null (unknown); they never set a
-local profile or session policy. Migration 029 clears prior desired model values
-without changing instance identity, credentials, or sync settings.
+Migration 027 introduced `plugin_instances` and an optional
+`sync_receipts.snapshot_hash` for verified ordered turns. Migration 031
+extended connections with session scope, purpose and expiry.
 
-`plugin_bind_requests` stores ten-minute device approval requests, a hash of the
-approval code, separate polling-code hash, local metadata, selected owner/config,
-and hash of the locally generated instance credential. No plaintext credential
-is stored or returned. Helper OAuth requests additionally store an encrypted
-pending credential and enforce throttled, one-use token claims. Expired requests
-are removed on subsequent requests.
+| Connection fields | Meaning |
+| --- | --- |
+| `id`, `owner_user_id` | Connection identifier and owning account. Account deletion cascades to its connections. |
+| `device_id`, `label` | Stable plugin device ID and editable display name. Browser sign-in UUIDs are separate. |
+| `token_hash`, `revoked`, `credential_expires_at`, `rotated_at` | Unique SHA-256 digest of the high-entropy credential and its status |
+| `client_type`, `purpose`, `scope_session_id` | Plugin, helper or manual client, upload or resume access and optional single-session scope |
+| `desired_config`, `revision` | Human-selected sync settings and integer revision starting at 1 |
+| `report`, `last_seen_at`, `last_confirmed_sync_at` | Latest structured observation, last check-in and last confirmed upload |
 
-`connection_sessions` is the owner authorization ledger for a connection and
-session. Each row names an `upload` or `resume` purpose, optional local device
-key, and an expiry bounded by the connection credential. Cross-device writes to
-the original require an explicit row. Migration 031 adopts unambiguous existing device/session
-pairs; other existing sessions require explicit owner approval. Revoked, expired, archived, group,
-or differently owned sessions fail the connection gate.
+A rename, settings change or revocation requires the owner's current
+revision and increments it. A rename preserves the credential, device ID,
+grants and settings. The sync configuration contains `sync_enabled`
+and `poll_seconds`. Migration 029 clears prior model and reasoning
+settings. These fields remain null so remote settings do not override
+local model selection.
+
+`plugin_bind_requests` holds a ten-minute request with separate approval
+and polling hashes, client metadata, selected owner and configuration,
+and a digest of the locally generated credential. Helper OAuth requests
+can include an encrypted pending credential and enforce throttled
+one-time claims.
+
+`connection_sessions` links a connection to a recording with primary key
+`(instance_id, session_id, purpose)`, optional `local_key` and `expires_at`.
+An account-wide plugin or helper may resume its owner's active non-group
+sessions. Upload to an original recording requires the corresponding
+writer grant. Manual credentials bind to one session and purpose.
+Revocation, expiry, archive, group class and owner mismatch block access.
+
+`plugin_update_notifications` deduplicates opted-in update alerts by
+instance and release version. The [connection API](protocol.md#connections-presence-and-session-files)
+also exposes release availability at check-in. The server derives
+workspace keys from eligible checkout roots and the instance ID for
+local project matching.
 
 ### task_versions
 

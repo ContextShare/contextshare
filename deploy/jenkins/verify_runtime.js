@@ -20,9 +20,20 @@ async function runtimeDatabaseReady(sql, version) {
       AND (SELECT count(*) FROM public.schema_migrations WHERE (version,checksum) IN (
         ('049_session_health','session_health_v1'),('050_task_assets','task_assets_v1'),
         ('051_conditional_rules','conditional_rules_v1'),('052_notification_providers','notification_providers_v1'),
-        ('053_task_bridges','task_bridges_v1'),('056_task_asset_versions','task_asset_versions_v1'))) = 6
+        ('053_task_bridges','task_bridges_v1'),('056_task_asset_versions','task_asset_versions_v1'),
+        ('057_remembered_devices','remembered_devices_v1'),('058_recovery_login','personal_recovery_login_v1'),
+        ('059_oidc_provider','oidc_provider_v1'),('060_service_diagnostics','service_diagnostics_v1'))) = 10
+      AND EXISTS (SELECT FROM public.service_diagnostics WHERE id=1)
+      AND EXISTS (SELECT FROM public.oidc_provider_settings WHERE id=1)
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.oidc_provider_settings')
+        AND attname='required_group' AND NOT attisdropped AND atttypid='text'::regtype)
       AND NOT EXISTS (
         SELECT FROM (VALUES ('session_outcomes','evidence_hash'), ('session_health_revisions','generation'),
+          ('web_sessions','device_id'),('web_sessions','device_label'),('web_sessions','auth_method'),
+          ('web_sessions','remember_hours'),('oidc_login_states','remember_hours'),
+          ('user_recovery_tokens','token_hash'),('user_recovery_tokens','revision'),
+          ('oidc_provider_settings','revision'),('oidc_provider_trials','browser_hash'),
+          ('service_diagnostics','enabled'),('service_diagnostics','revision'),
           ('task_asset_versions','asset_id'),('task_asset_versions','version'),('task_asset_versions','sha256'),
           ('task_asset_versions','size_bytes'),('task_asset_versions','saved_at'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
@@ -39,6 +50,7 @@ async function runtimeDatabaseReady(sql, version) {
       AND to_regprocedure('public.pcp_bridge_endpoint(text,text)') IS NOT NULL
       AND NOT EXISTS (
         SELECT FROM (VALUES ('task_assets','pcp_task_asset_version_capture'),
+          ('web_sessions','pcp_finish_diagnostic_setup'),('ui_auth','pcp_finish_diagnostic_setup'),
           ('tasks','pcp_bridge_task_move'),('tasks','pcp_bridge_task_delete'),
           ('task_context_policies','pcp_bridge_policy_change'),('task_bridges','pcp_bridge_audit')
         ) required(rel,trig)
@@ -79,11 +91,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 056.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 060.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 056.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 060.');
   process.exitCode = 1;
 });

@@ -87,17 +87,24 @@ export const claimAttempts = pgTable('claim_attempts', {
 // stored, together with the SHA-256 of the session's CSRF token.
 export const webSessions = pgTable('web_sessions', {
   idHash: text('id_hash').primaryKey(),
+  deviceId: uuid('device_id').notNull().defaultRandom(),
+  deviceLabel: text('device_label').notNull().default('Browser'),
+  authMethod: text('auth_method', { enum: ['oidc', 'recovery'] }).notNull().default('oidc'),
+  rememberHours: integer('remember_hours').notNull().default(0),
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   csrfHash: text('csrf_hash').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
-});
+}, (table) => ({
+  deviceIdIdx: uniqueIndex('web_sessions_device_id_idx').on(table.deviceId),
+}));
 
 // In-flight OIDC authorization requests (state, nonce, PKCE verifier), keyed by
 // the SHA-256 of a random value held in a short-lived browser cookie.
 export const oidcLoginStates = pgTable('oidc_login_states', {
   idHash: text('id_hash').primaryKey(),
+  rememberHours: integer('remember_hours').notNull().default(0),
   state: text('state').notNull(),
   nonce: text('nonce').notNull(),
   codeVerifier: text('code_verifier').notNull(),

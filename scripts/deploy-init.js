@@ -635,6 +635,9 @@ async function recordStartup(tx, version, group) {
 
   // Commit the version and one event per account together, even if several
   // replicas boot at once. Do not make any outbound request during startup.
+  const [policy] = await tx`SELECT required_group FROM oidc_provider_settings WHERE id=1 FOR SHARE`;
+  if (!policy) throw new Error('Cannot select upgrade recipients because the OIDC policy is missing.');
+  if (process.env.PCP_OIDC_USE_ENV !== '1') group = policy.required_group ?? group;
   await tx`WITH opted AS MATERIALIZED (
       SELECT n.user_id,n.id,n.nickname,n.provider FROM notification_settings n
       JOIN users u ON u.id=n.user_id
@@ -726,6 +729,10 @@ async function main() {
       if (!statsDetails) await tx.unsafe(await readFile(join(__dirname, '../drizzle/055_session_stats_details.sql'), 'utf8'));
       const [taskAssetVersions] = await tx`SELECT 1 FROM schema_migrations WHERE version = '056_task_asset_versions'`;
       if (!taskAssetVersions) await tx.unsafe(await readFile(join(__dirname, '../drizzle/056_task_asset_versions.sql'), 'utf8'));
+      for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics']) {
+        const [installed] = await tx`SELECT 1 FROM schema_migrations WHERE version=${name}`;
+        if (!installed) await tx.unsafe(await readFile(join(__dirname, '../drizzle', name + '.sql'), 'utf8'));
+      }
       const [pluginUpdatesInstalled] = await tx`SELECT 1 FROM schema_migrations WHERE version = '037_plugin_outdated_notifications'`;
       if (!pluginUpdatesInstalled) await tx.unsafe(await readFile(join(__dirname, '../drizzle/037_plugin_outdated_notifications.sql'), 'utf8'));
     });

@@ -1,49 +1,33 @@
-# PCP Migrations Guide
+# ContextShare migrations
 
 ## Overview
 
-PCP uses Drizzle ORM for database migrations. All migrations are applied automatically on first run.
-
-## Migration structure
-
-Migrations are stored in `drizzle/` directory:
-- `0000_initial.sql` - Initial schema creation
-- `0001_*.sql` - Subsequent migrations
-
-## Generating migrations
-
-After schema changes:
-
-```bash
-npm run db:generate
-```
-
-This creates a new migration file in `drizzle/` with:
-- Schema changes
-- Data preservation (no DROP statements)
-- Idempotent operations where possible
+The deployment initializer in `scripts/deploy-init.js` and the runtime
+setup path in `src/lib/setup-schema.ts` both install the required
+PostgreSQL schema. They use the `schema_migrations` ledger to track
+applied changes. SQL files in `drizzle/` also define constraints,
+functions and triggers that a schema-only synchronization can miss.
 
 ## Applying migrations
 
-### Automatic (recommended)
+Back up the database and keep the deployment secrets available separately.
+Test a clean installation and an upgrade on an isolated database. Run the
+normal deployment initializer, then repeat initialization and check the
+ledger. A build may rotate a generated emergency administrator token.
+Use the same deployment settings on every replica.
 
-The app checks migration status on startup and applies pending migrations automatically.
+Open **Server status** at `/server-status` to confirm setup. Detailed
+diagnostics require an administrator and [debug mode](security.md#diagnostics).
+If a setup probe fails, inspect deployment logs and database connectivity
+before retrying.
 
-### Manual
+## Generating migrations
 
-```bash
-npm run db:migrate
-```
-
-### Local development
-
-```bash
-# Set up local database
-export DATABASE_URL=postgresql://localhost:5432/pcp_dev
-npm run db:push  # Quick schema sync for dev
-# or
-npm run db:migrate  # Apply migrations
-```
+Use `npm run db:generate` to draft changes from the Drizzle model.
+Review the SQL for destructive operations, required backfills and
+idempotency. Include the reviewed change in both initialization paths
+and test it on fresh and upgraded databases. Generated SQL alone does
+not register a migration with the running application.
 
 ## Migration principles
 
@@ -225,30 +209,24 @@ credential and claims it once.
 
 ## Checking migration status
 
-```bash
-# Check if migrations are applied
-npm run db:studio
+Query the ledger for installed schema changes.
 
-# Or query directly
-SELECT * FROM schema_migrations ORDER BY applied_at;
+```sql
+SELECT version, checksum, applied_at
+FROM schema_migrations
+ORDER BY applied_at, version;
 ```
 
-## Rollback (if needed)
+`app_instance.version` records the application version written during
+deployment. Use the individual ledger entries to confirm migrations.
 
-Drizzle doesn't support automatic rollbacks. Manual approach:
+## Rollback
 
-1. Identify problematic migration
-2. Write reverse migration manually
-3. Apply reverse migration
-4. Document the issue
-
-**Prevention**: Test migrations thoroughly before deployment.
-
-## Version tracking
-
-Schema version is stored in `app_instance.version` and updated when migrations are applied.
-
-Current version: `0.1.15`
+Review the relevant migration notes before restoring an older image.
+Preserve new tables, triggers and data where the previous release can
+safely use the upgraded schema. Verify that the old application enforces
+the same access rules before reopening the service. PostgreSQL backups
+and matching private file storage must be restored together when needed.
 
 ## 015 — attachments
 
@@ -442,3 +420,34 @@ Keep both the table and capture trigger during rollback. Older application
 writes still create history. Restore the database and matching private
 task storage together. The restore check verifies current and historical
 objects against their stored digests and lengths.
+
+## 057 through 060 — Sign-in and service diagnostics
+
+Both initialization paths apply these SQL files in order. Existing
+accounts retain ownership of their sessions, projects and tasks.
+
+| Migration | Upgrade behavior |
+|---|---|
+| `057_remembered_devices` | Adds a browser UUID, label, sign-in method and inactivity period to `web_sessions`. Existing sessions keep their fixed expiration. Existing pending OIDC logins default to a fixed session. Database checks cap remembered sessions at 72 hours of inactivity and 720 hours from sign-in. |
+| `058_recovery_login` | Adds `user_recovery_tokens` with one optional hashed token per account, an expiry and retry counters. No tokens are generated on upgrade. A trigger invalidates a user's recovery token and recovery sessions if their issuer, subject or administrator role changes. |
+| `059_oidc_provider` | Creates `oidc_provider_settings` with no override and a separate `oidc_provider_trials` table for ten-minute verifications. Existing deployments initially use their six OIDC environment values. Replaying the migration preserves saved settings and revisions. |
+| `060_service_diagnostics` | Adds `service_diagnostics` with its own revision and first administrator timestamp. It uses surviving sign-in records to disable debug mode on existing installations. Without evidence of an administrator sign-in, debug starts enabled. The first administrator sign-in switches it off once. |
+
+After upgrading, review **Settings → Admin Settings → Deployment → Debug
+mode**, especially if old sign-in history was purged. Confirm the footer's
+**Server status** page works with debug off. Check that a member can sign
+in, see existing work and manage their own signed-in browsers. A recovery
+sign-in expires after one hour and cannot be renewed.
+
+Back up `PCP_INSTANCE_SECRET` separately. Encrypted overrides are bound
+to the deployment's issuer and callback. See [provider changes and
+recovery](auth-oidc.md#changing-the-identity-provider) before moving an
+installation or changing either URL.
+
+An older release may treat recovery sessions as ordinary OIDC sessions,
+ignore provider overrides or expose diagnostics by default. Before a
+rollback, confirm that the deployment's client and groups still enforce
+the intended policy. End incompatible browser sessions and pending login
+attempts before serving traffic. Restoring an older backup can also
+restore previously spent tokens or revoked sessions. Invalidate affected
+credentials before reopening access.
