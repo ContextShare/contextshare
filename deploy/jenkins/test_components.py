@@ -7,9 +7,9 @@ import unittest
 import components
 
 
-def package(extra=(), integration=components.integration):
-    meta = dict(id="contextapproval", version="0.2.0", scopes=[], core=">=0.4.34 <0.5.0",
-                contract="decision.wait.v1", integration=dict(contract=integration, core=">=0.4.52 <0.5.0"))
+def package(extra=(), integration=components.integration, host=">=0.4.58 <0.5.0"):
+    meta = dict(id="contextapproval", version="0.2.1", scopes=[], core=">=0.4.34 <0.5.0",
+                contract="decision.wait.v1", integration=dict(contract=integration, core=host))
     npm = dict(name="@contextshare/contextapproval", version=meta["version"])
     files = [("component.json", json.dumps(meta)), ("package.json", json.dumps(npm)),
              ("src/index.mjs", "export {}"), ("src/host/src/app/api/[task]/route.ts", "export {}")]
@@ -43,6 +43,8 @@ class Publication(unittest.TestCase):
             self.inspect(package([("src/host/src/app/another/route.ts", "extra")]))
         with self.assertRaisesRegex(ValueError, "contract"):
             self.inspect(package(integration="other"))
+        with self.assertRaisesRegex(ValueError, "contract"):
+            self.inspect(package(host=">=0.4.52 <0.5.0"))
 
     def test_duplicates_links_traversal_and_limits(self):
         for member in [("src/index.mjs", "duplicate"), ("src/other.mjs", None),

@@ -59,9 +59,8 @@ def inspect_archive(name, data, commit, files, contract, repository):
             contents[entry.name] = package.extractfile(entry).read()
     meta = json.loads(contents['package/component.json'])
     npm = json.loads(contents['package/package.json'])
-    # Stats needs the action validator. Rules and Artifacts require the
-    # revision controls pinned by core 0.4.54 and Artifacts uses migration 056.
-    minimum = {'contextstats': 53, 'contextrules': 54, 'contextartifacts': 54}.get(name, 52)
+    # The four account-bound components share the active OIDC group check.
+    minimum = 52 if name == 'contextsearch' else 58
     require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'

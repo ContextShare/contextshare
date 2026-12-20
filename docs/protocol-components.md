@@ -103,7 +103,43 @@ diagnostics have a wider scope than the visible-session counters.
 Casdoor settings and `stats` with `sessions` and `archived`. Total sessions
 include archived ones. Counts are personal even for admins and exclude
 group sessions. Personal counts remain available with Stats disabled.
-Break-glass login returns two nulls.
+Break-glass login returns two nulls. Personal statistics also report registration
+and last sign-in times, message counts, projects, tasks, completed tasks,
+devices and logical storage bytes by category. Counts cover owned records.
+Storage excludes database overhead and unrelated accounts.
+
+### Security settings
+
+OIDC browser sessions use the usual CSRF header for changes. Sensitive
+responses cannot be cached. Personal recovery sessions cannot manage these
+security settings.
+
+- `GET /profile/devices` lists browser sessions. `POST /profile/devices`
+  takes `current_device_id` with action `renew` or `revoke`. Revocation also
+  requires the target `device_id`. Renewal respects the chosen inactivity
+  window and the 30-day limit from authentication.
+- `GET /profile/recovery` reports availability, expiry and revision.
+  `POST /profile/recovery` accepts `generate` with the active revision or
+  null, a 64-digit hexadecimal contribution, and 1, 7, 14 or 30 days.
+  The token appears once. Use `revoke` with the matching revision to retire it.
+  Management requires an OIDC sign-in within ten minutes.
+  The same-origin `POST /auth/recovery` route outside the API prefix
+  exchanges a valid token once for a fixed one-hour browser session.
+- `GET /profile/provider` shows the issuer to members. Administrators
+  also see the client ID, group rules, callback URL, revision and management
+  status. `POST /profile/provider` stages `revision`, `clientId`, optional
+  `clientSecret`, `requiredGroup` and `adminGroup`. A new client ID requires a
+  secret. Alternatively send `revision` and `reset: true`. A fresh administrator
+  sign-in and the same browser are required. Follow the returned authorization
+  URL. Only the verified callback can apply a change.
+
+### Unassigned sessions
+
+`GET /projects/assignments` returns visible unassigned recordings with
+evidence, suggested project IDs and revisions. `POST /projects/assignments`
+takes `suggested` and up to 500 distinct `assignments` containing `id`,
+`project_id` and `revision`. The server checks access, evidence, existing
+links and protection flags again in a serializable transaction.
 
 ## File explorer
 
