@@ -69,6 +69,11 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
       delete state.seen;
     }
     state.writer=writer;
+    // The optional OpenCode recorder verifies the existing registration
+    // against this writer before reading messages or renewing the same run.
+    if (adapter==='opencode') state.binding={
+      session_id:session.session_id,task_id:session.task_id,external_key:session.external_key,
+    };
     const previous=automatic && (state.generation ?? null)===generation ? state.seen : undefined;
     state.registered=true;
     await atomic(file,JSON.stringify(state));
