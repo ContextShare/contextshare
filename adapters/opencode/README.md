@@ -2,7 +2,7 @@
 
 ## Native sessions and Stats
 
-OpenCode 2.6.4 loads the Promise plugin from a directory. Keep the adapter
+OpenCode 2.6.4 and 2.6.6 load the Promise plugin from a directory. Keep the adapter
 checkout intact and add this directory to the `plugins` array in
 `~/.config/opencode/opencode.jsonc`. Use the actual absolute path on your device.
 
@@ -45,7 +45,7 @@ eligible event.
 
 ### What the measurements mean
 
-- OpenCode 2.6.4 reports request dispatch, first token, stream end and completion.
+- OpenCode 2.6.4 and 2.6.6 report request dispatch, first token, stream end and completion.
   The timeline separates waiting for the first token from streaming and tool time.
   Older messages without these boundaries show elapsed response time, which may
   include tools. A question tool measures the time it spent awaiting input.
@@ -62,6 +62,16 @@ eligible event.
   Events without a visible transcript anchor stay local. In-flight messages wait
   until a completed snapshot. A run can submit up to 20,000 transcript messages
   per snapshot and 50,000 distinct Stats events per session.
+
+## Check a recorder upgrade
+
+Use an isolated OpenCode profile with a mock provider and a test enrollment.
+Check direct shell, read, write, edit, glob, grep and web search calls and a
+Code Mode execution containing a shell command and a search. Compare the
+sum of the two provider reports with the stored total. Confirm both waits
+are present, a retried batch adds no duplicate charge, and the public source
+omits its query string. Keep private arguments and tool output out of Stats.
+These eight scenarios passed on 2.6.6 on December 20, 2026.
 
 ## OpenCode Session Manager
 
