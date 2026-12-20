@@ -68,3 +68,23 @@ export const linkTaskSessionSchema = z.object({
 });
 
 export const revertTaskVersionSchema = z.object({ confirm: z.literal(true) });
+
+export const taskRevisionSchema = z.object({
+  title: z.string().min(1).max(200).refine(text=>text.trim()===text),
+  description: z.string().min(1).max(4000).nullable(),
+  priority,
+  expected_turns: expectedTurns,
+  due_at: dueAt,
+  completed: z.boolean(),
+}).strict();
+
+// Restoring a historical task only accepts the fields exposed in its editor.
+// Omitting draft restores the original version directly from the database.
+export const saveTaskRevisionSchema = z.object({
+  confirm: z.literal(true),
+  version_id: z.string().regex(/^tver_[0-9a-f]{32}$/),
+  expected_revision: z.string().regex(/^[0-9]{1,10}$/),
+  draft: taskRevisionSchema.optional(),
+}).strict();
+
+export type SaveTaskRevision = z.infer<typeof saveTaskRevisionSchema>;
