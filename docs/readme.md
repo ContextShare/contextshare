@@ -1,4 +1,4 @@
-# Personal Context Protocol — Documentation
+# ContextShare — Documentation
 
 Start with the [component catalog](components/index.md) for ownership, current
 features and proposed repositories. See the [minimal core roadmap](plans/minimal-core-roadmap.md) for the current
@@ -226,7 +226,7 @@ components. PCP saves the assistant attachments before delivery and records
 signed adapter-accepted/failed receipts. Media-only replies work; missing files
 or rejected storage report failure. Limit: four files, six MiB total.
 Local files must be inside the responding agent's workspace. This path needs
-the inline-media OpenClaw gateway patch and AstrBot relay plugin 0.3.0.
+the inline-media OpenClaw gateway patch and AstrBot relay plugin 0.3.0 or later.
 
 ## Delegated coding progress (0.4.3)
 
@@ -293,7 +293,7 @@ click **Save device**. The next outdated check-in creates one alert per instance
 and release, shared across subscribed devices. Publishing a GitHub tag alone
 does not change the version advertised by the server.
 
-Core 0.4.57 recommends [ContextShare for Codex 0.4.27](releases/codex-0.4.27.md).
+Core 0.4.58 recommends [ContextShare for Codex 0.4.28](releases/codex-0.4.28.md).
 After installing it, review the five hooks on each device. The first main
 prompt after a newer compatible release is recommended tells the agent to
 notify you and ask for approval. Downloads and installation require your

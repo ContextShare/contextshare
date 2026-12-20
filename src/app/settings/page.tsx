@@ -68,19 +68,26 @@ export default function SettingsPage() {
     <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       {!user ? <p className="mx-auto max-w-7xl px-6 py-8 text-sm" role="status">Loading settings…</p> :
-        <SettingsLayout key={user.user_id} personal={personal} admin={user.is_admin}>
+        <SettingsLayout key={user.user_id} personal={personal} admin={user.is_admin} recovery={user.method==='recovery'}>
           {(page, component) => {
             if (component || page === 'components') return <ComponentSettingsPanel selected={component} />;
-            if (page === 'diagnostics') return <DiagnosticsPanel enabled />;
-            if (user.is_admin && page === 'access') return <AdminAccess />;
-            if (user.is_admin && ['deployment','site-colors','refresh'].includes(page)) return <AdminSettings page={page} />;
-            if (user.is_admin && !personal && page === 'admin-token') return <RecoverySettings />;
+            if (page === 'diagnostics') return <DiagnosticsPanel enabled admin={user.is_admin} />;
+            if (user.is_admin && user.method!=='recovery' && page === 'access') return <AdminAccess />;
+            if (user.is_admin && ['deployment','site-colors','refresh'].includes(page)) {
+              return <AdminSettings page={page} readOnly={user.method==='recovery'} />;
+            }
+            if (user.is_admin && user.method==='break_glass' && page === 'admin-token') return <RecoverySettings />;
             if (personal) {
               if (page === 'notifications') return <NotificationSettingsPanel />;
               if (page === 'installed-plugins') return <PluginInstances />;
               if (page === 'credentials') return <CredentialsSettings allowGlobal={user.is_admin} />;
             }
-            return <GeneralSettings />;
+            return <>
+              {user.method==='recovery' && <p className={muted+' mb-4'}>
+                This recovery session lasts one hour. Sign in with your identity provider to manage credentials or change access.
+              </p>}
+              <GeneralSettings />
+            </>;
           }}
         </SettingsLayout>}
     </main>

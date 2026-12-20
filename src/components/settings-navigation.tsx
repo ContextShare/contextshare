@@ -11,7 +11,7 @@ import type { ComponentId } from '@/lib/component-contract';
 type Entry = { key: string; label: string; icon: LucideIcon; component?: ComponentId };
 type Group = { label: string; items: Entry[] };
 
-function sections(personal: boolean, admin: boolean): Group[] {
+function sections(personal: boolean, admin: boolean, recovery: boolean): Group[] {
   return [
     { label: 'Application Settings', items: [
       {key: 'general', label: 'General', icon: Settings2},
@@ -20,20 +20,20 @@ function sections(personal: boolean, admin: boolean): Group[] {
         {key: 'installed-plugins', label: 'Connections', icon: Plug},
       ] : [],
     ]},
-    ...components.length ? [{ label: 'Component Settings', items: [
+    ...components.length && !recovery ? [{ label: 'Component Settings', items: [
       {key: 'components', label: 'Overview', icon: LayoutGrid},
       ...components.map(({href, id, label, icon}) => ({key: href.slice(1), component: id, label, icon})),
     ]}] : [],
     { label: 'Developer Settings', items: [
       ...personal ? [{key:'credentials', label: 'Integration credentials', icon: KeyRound}] : [],
-      {key: 'diagnostics', label: 'Diagnostics', icon: Activity},
+      {key: 'diagnostics', label: admin ? 'Diagnostics & events' : 'Version & events', icon: Activity},
     ]},
     ...admin ? [{ label: 'Admin Settings', items: [
       {key:'site-colors', label:'Site colors', icon:Palette},
       {key:'refresh', label:'Live sessions & refresh', icon:Timer},
-      {key:'access', label:'Access', icon:Shield},
+      ...recovery ? [] : [{key:'access', label:'Access', icon:Shield}],
       {key:'deployment', label:'Deployment', icon:Server},
-      ...personal ? [] : [{key:'admin-token', label:'Admin token', icon:KeyRound}],
+      ...personal || recovery ? [] : [{key:'admin-token', label:'Admin token', icon:KeyRound}],
     ]}] : [],
   ];
 }
@@ -48,17 +48,18 @@ function sectionKey(hash: string) {
   return aliases.get(key) ?? (key.startsWith('plugin-') ? 'installed-plugins' : key);
 }
 
-export function SettingsLayout({ personal, admin, children }: {
+export function SettingsLayout({ personal, admin, recovery = false, children }: {
   personal: boolean;
   admin: boolean;
+  recovery?: boolean;
   children: (page: string, component?: ComponentId) => ReactNode;
 }) {
-  const groups = sections(personal, admin);
+  const groups = sections(personal, admin, recovery);
   const [hash, setHash] = useState(() => typeof window === 'undefined' ? '' : window.location.hash);
   const [expanded, setExpanded] = useState(false);
   const menu = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLDivElement>(null);
-  const fallback = personal || !admin ? 'general' : 'admin-token';
+  const fallback = personal || !admin || recovery ? 'general' : 'admin-token';
   const entries = groups.flatMap(group => group.items);
   const selected = entries.find(item => item.key === sectionKey(hash)) ?? entries.find(item => item.key === fallback)!;
   useEffect(() => {

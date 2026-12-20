@@ -1,4 +1,5 @@
 import { Code2 } from 'lucide-react';
+import Link from 'next/link';
 import { APP_VERSION } from '@/lib/version';
 
 const docs = 'https://contextshare.github.io/contextshare/';
@@ -12,13 +13,14 @@ export function SiteFooter() {
       <a href={docs} className={link} rel="noopener noreferrer" target="_blank">
         <span className="sm:hidden">Docs</span><span className="hidden sm:inline">Documentation</span>
       </a>
-      <span className="hidden items-center gap-5 md:flex">
+      <Link href="/server-status" className={link} prefetch={false}>Server status</Link>
+      <span className="hidden items-center gap-5 lg:flex">
         <a href={docs + 'protocol.html'} className={link} rel="noopener noreferrer" target="_blank">API reference</a>
         <a href={docs + 'deployment-vercel-neon.html'} className={link} rel="noopener noreferrer" target="_blank">Deployment guide</a>
         <a href={docs + 'plans/minimal-core-roadmap.html'} className={link} rel="noopener noreferrer" target="_blank">Roadmap</a>
       </span>
       <a href="https://github.com/ContextShare/contextshare" className={link} rel="noopener noreferrer" target="_blank">
-        <Code2 size={15} aria-hidden />Source code
+        <Code2 size={15} aria-hidden />Source<span className="hidden sm:inline">code</span>
       </a>
     </footer>
   );

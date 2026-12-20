@@ -1,4 +1,4 @@
-# Personal Context Protocol (PCP)
+# ContextShare
 
 Vercel + Neon Postgres web app for scoped AI session recording.
 
@@ -49,7 +49,7 @@ goals and scoped parent/sibling history search.
 
 ## What It Does
 
-Personal Context Protocol stores AI conversation context in user-managed topics and sessions.
+ContextShare stores AI conversation context in user-managed topics and sessions.
 
 - Admin users create topics and recording sessions in the web UI (one click, no
   naming required — defaults are generated and duplicates auto-suffixed). The
@@ -135,8 +135,10 @@ Both require the same environment variables:
 2. Create a Neon project and copy the Postgres connection string.
 3. Set the environment variables above in the Vercel project.
 4. Deploy. The build initializes the empty database and creates the admin credential.
-5. Log in with `PCP_ADMIN_TOKEN` if configured. Otherwise use the generated first-login
-   token printed once in Vercel build logs, then change it immediately in **Settings**.
+5. Open **Server status** in the footer to check initialization and sign in
+   with Casdoor. The first successful administrator sign-in switches debug
+   mode off. Administrators can enable it again in **Settings → Deployment**.
+   An admin token works only when `PCP_BREAK_GLASS_ADMIN_LOGIN=1`.
 
 Full guide: [Deployment: Vercel + Neon](docs/deployment-vercel-neon.md).
 
@@ -149,6 +151,17 @@ Full guide: [Deployment: Vercel + Neon](docs/deployment-vercel-neon.md).
 3. Log in the same way as Option A.
 
 Full guide: [Deployment: Docker Compose](docs/deployment-docker-compose.md).
+
+## Account security
+
+**Profile → Security** shows remembered devices and personal recovery options.
+Generate and save a one-use recovery token while Casdoor is available.
+A remembered browser can stay signed in for up to three days after activity
+and must authenticate again within 30 days. Administrators can also verify
+client and group changes here. The deployment controls the issuer and callback.
+
+The homepage renders this file from the installed release. Use **Server status**
+in the footer for initialization, sign-in status and the link to your sessions.
 
 ## Admin Token Recovery
 
@@ -269,7 +282,12 @@ components. PCP saves the assistant attachments before delivery and records
 signed adapter-accepted/failed receipts. Media-only replies work; missing files
 or rejected storage report failure. Limit: four files, six MiB total.
 Local files must be inside the responding agent's workspace. This path needs
-the inline-media OpenClaw gateway patch and AstrBot relay plugin 0.3.0.
+the inline-media OpenClaw gateway patch and AstrBot relay plugin 0.3.0 or later.
+
+The [OpenClaw extension](adapters/openclaw/README.md) and
+[AstrBot relay](adapters/astrbot/README.md) in version 0.4.0 preserve structured
+messages and transcripts. Linked private OpenClaw conversations can opt in
+to recording tool timings and reported model usage in Stats.
 
 ## Bark notifications
 

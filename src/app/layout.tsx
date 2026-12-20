@@ -10,8 +10,8 @@ import './globals.css';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Personal Context Protocol',
-  description: 'Scoped AI session recording with human control',
+  title: 'ContextShare',
+  description: 'Connect AI sessions to projects, tasks, shared context and approval requests in ContextShare.',
 };
 
 const themeScript = `

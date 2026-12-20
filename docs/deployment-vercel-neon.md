@@ -1,94 +1,119 @@
-# Deployment: Vercel + Neon
+# Deploy ContextShare on Vercel and Neon
 
 ## Requirements
 
-- GitHub account
-- Vercel account
-- Neon account
-- Node.js 18+ for local checks
+Use a GitHub checkout with the pinned `lib/` submodule, a Vercel project,
+a Neon Postgres database and an OIDC application. The repository requires
+Node.js 20 or newer for local checks.
 
 ## Deploy
 
-1. Create a Neon project and copy its Postgres connection string.
-2. Import this repo at [vercel.com/new](https://vercel.com/new).
-3. Set these Vercel environment variables:
+1. Create the Neon database. Keep its connection string private and use
+   a separate database for previews or development.
+2. Choose a stable public HTTPS origin. Register that origin followed by
+   `/auth/callback` with the OIDC provider. Give the first administrator
+   both the required and administrator groups.
+3. Import the repository at [Vercel](https://vercel.com/new). Ensure the
+   build checkout includes `lib/`. Configure the variables below for the
+   appropriate deployment environment.
 
-| Name | Value |
+| Variable | Value |
 |---|---|
 | `DATABASE_URL` | Neon Postgres connection string |
-| `PCP_INSTANCE_SECRET` | Random secret, 32+ chars |
-| `PCP_APP_URL` | `https://<your-app>.vercel.app` |
-| `PCP_ADMIN_TOKEN` | Optional 32+ character admin/reset token. Leave unset for zero-config first login. |
+| `PCP_INSTANCE_SECRET` | A stable private random secret, at least 32 characters, shared by all replicas and the notification worker |
+| `PCP_APP_URL` | The public HTTPS origin, such as `https://context.example.org` |
+| `PCP_OIDC_ISSUER` | Provider's HTTPS issuer |
+| `PCP_OIDC_REDIRECT_URI` | Exact callback URL, such as `https://context.example.org/auth/callback` |
+| `PCP_OIDC_CLIENT_ID` | Registered application client ID |
+| `PCP_OIDC_CLIENT_SECRET` | Matching private client secret |
+| `PCP_OIDC_REQUIRED_GROUP` | Group for all members |
+| `PCP_OIDC_ADMIN_GROUP` | Additional group for administrators |
 
-Generate local secrets with:
+Generate the instance secret once with `openssl rand -hex 32`. Back it up
+securely outside the database. Replacing it can make saved OIDC overrides,
+Bark keys and SMTP credentials unreadable.
 
-```bash
-openssl rand -hex 32
-```
+## First run and Server status
 
-4. Deploy or redeploy the Vercel project. The build connects to the empty Neon database, creates the schema, inserts the app instance, and creates the admin credential.
-5. Log in:
-   - If `PCP_ADMIN_TOKEN` is configured, use that value.
-   - If `PCP_ADMIN_TOKEN` is not configured, PCP generates a temporary first-login admin token for you during build. The token is printed once in Vercel build logs. Copy it, log in, then open **Settings** and change it immediately so the real credential is never visible in logs.
+Deploy with the production variables available to the build. With a working
+database, `scripts/deploy-init.js` installs the schema, records the app
+version and prepares the emergency administrator credential. The homepage
+uses the README from that build.
 
-## Zero-Config Admin Login
+Open **Server status** in the footer or visit `/server-status`.
+**App initialized** means setup has completed. If setup is pending,
+`/login` links here. Restrict access to the new site during initial setup
+and select **Initialize database** only on a confirmed first run. A failed
+probe presents **Check again**. Fix database connectivity or deployment
+configuration before retrying.
 
-`PCP_ADMIN_TOKEN` is optional. When it is missing, deploy initialization creates the admin credential automatically and logs the generated token with a banner like:
+Sign in at `/login` with the OIDC administrator account. The first
+administrator sign-in turns off debug mode. The status page stays
+available. If needed, an administrator can enable **Settings → Admin
+Settings → Deployment → Debug mode**. This reveals public configuration
+hints and allows detailed probes in **Diagnostics & events**. Disable it
+after troubleshooting. Turning debug back on cannot reopen first-run setup.
 
-```text
-personal-context-protocol v0.1.15 - generated deployment admin token
-Admin token: <generated-token>
-Log in with this token, then change it immediately in Settings.
-```
+## Account recovery and provider changes
 
-Only PCP-generated first-login tokens are printed. User-supplied `PCP_ADMIN_TOKEN` values and Settings-rotated tokens are not printed.
+- Sign in through OIDC and set up a [personal recovery token](auth-oidc.md#personal-recovery)
+  under **Profile → Security**. Keep it in a password manager. During a
+  provider outage, use `/login?method=recovery` from a signed-out browser.
+  A token works once and gives one hour of access.
+- Use [Remember this device](auth-oidc.md#remembered-devices) on a private
+  browser for up to 72 hours of inactivity and at most 30 days before the
+  next provider sign-in. A fixed sign-in lasts 12 hours.
+- An administrator can [change the client and groups](auth-oidc.md#changing-the-identity-provider)
+  after a recent provider sign-in. Changes require verification in the
+  same browser. Changing a group ends all other browser sessions.
+  Changing a group or the client ID revokes all personal recovery tokens.
+- Keep the six deployment values valid even after saving an override.
+  The issuer and callback are pinned to the deployment. Before changing
+  either or rotating the instance secret, verify **Restore deployment
+  settings** under **Profile → Security → Identity provider (OIDC)**.
 
-## Reset Admin Token With Env
-
-If the database is already initialized and the browser token is lost:
-
-1. Add or update `PCP_ADMIN_TOKEN` in Vercel with a new 32+ character value.
-2. Redeploy the project.
-3. Log in with that value.
-4. To keep the credential inside the app database instead of Vercel env, remove `PCP_ADMIN_TOKEN`, redeploy, then open **Settings** and set a custom admin token.
-
-Build and runtime logs report whether `PCP_ADMIN_TOKEN` is configured. If deploy initialization generates a first-login token because `PCP_ADMIN_TOKEN` is not configured, that generated token is printed once so the deployment can be used without pre-seeded credentials. Change it immediately after first login.
+If a saved override cannot be read or the saved client no longer works,
+verify the deployment credentials, groups, issuer and callback. Set
+`PCP_OIDC_USE_ENV=1` and redeploy to force the deployment configuration.
+Provider editing is disabled while this switch is set. The override stays
+in the database. Removing the switch reactivates it or blocks sign-in if
+it still cannot be decrypted. Resolve the underlying issue before removing
+the switch.
 
 ## Admin token recovery
 
-The admin (UI) credential comes from one of three sources. Precedence is
-**environment > user > deploy**:
+The deployment-wide break-glass token is normally disabled, even if the
+build printed one. An operator can enable it temporarily when regular
+sign-in is unavailable. It does not provide personal Profile security
+controls.
 
-| Source | How it is set | Rotation |
-|---|---|---|
-| `env` | `PCP_ADMIN_TOKEN` is configured | Reconciled to the env value on every deploy; the env var owns the credential |
-| `user` | You set a custom token in **Settings** after login | Never auto-rotated |
-| `deploy` | Neither of the above — PCP generates one | A fresh token is generated on **every deploy**; the previous deploy token stops working |
+1. Set `PCP_BREAK_GLASS_ADMIN_LOGIN=1`. For a known credential, set
+   `PCP_ADMIN_TOKEN` to a new private random value of at least 32
+   characters. Redeploy and use `/login?method=admin`.
+2. Repair the deployment and test OIDC in a separate browser. Sign out
+   of the emergency session, remove the break-glass flag and redeploy.
+3. Confirm that admin-token login is disabled. The presence of
+   `PCP_ADMIN_TOKEN` alone does not enable this login.
 
-### I entered the wrong password / lost the token
+The initializer selects the first applicable credential source.
 
-1. **Check your deploy logs.** If you did not set `PCP_ADMIN_TOKEN`, the active
-   token is the one PCP generated and printed once during build/start, under a
-   banner containing `Admin token:`. Because a new token is generated on each
-   deploy, use the token from the **most recent** deploy — do not reuse an older
-   one.
-2. **Set your own token via the environment.** Add `PCP_ADMIN_TOKEN` (32+
-   characters) in Vercel (or Docker Compose) and redeploy. The environment
-   variable then owns the credential and overrides any generated token, so it no
-   longer rotates per deploy and is never printed in logs.
-3. **Or set it in Settings.** After logging in, open **Settings** and set a
-   custom token. That marks the credential `user`-managed, so deploys stop
-   rotating it. (Settings rotation is disabled while `PCP_ADMIN_TOKEN` is
-   configured, because the env var owns the credential.)
+| Source | Behavior |
+|---|---|
+| Environment | `PCP_ADMIN_TOKEN` overrides stored values. Settings rotation is disabled while it is configured. |
+| User | A token set in **Settings → Admin Settings → Admin token** during break-glass access persists across deployments while the environment value is absent. |
+| Deploy | Without either source, each successful deploy initialization generates a fresh token and prints it once in that run's logs. Only the latest one works. |
 
-How they relate: setting `PCP_ADMIN_TOKEN` always wins and freezes the
-credential to that value; clearing it and setting a token in Settings keeps a
-stable token inside the database; with neither, PCP keeps the deployment usable
-by minting a fresh token each deploy and printing it once.
+Protect build and startup logs. First-run initialization through **Server
+status** can also display a newly generated token once. Store it securely
+before navigating away. To replace a generated token, use **Admin token**
+during a break-glass login. Removing an environment token and redeploying
+can generate a different credential. Operator-supplied and Settings-managed
+tokens are never printed.
 
 ## Docker Compose Alternative
 
-Docker Compose deployment is documented in [deployment-docker-compose.md](deployment-docker-compose.md). It builds the app image with the versioned tag `personal-context-protocol:0.1.15` by default, generates a local `.env` when needed, and runs Postgres locally.
+[Docker Compose](deployment-docker-compose.md) builds the versioned app
+image and runs Postgres locally. Use the same OIDC and recovery guidance.
 
 ## Local Development
 
@@ -101,21 +126,18 @@ the checkout step. The app compiles the CDK with its own React and Tailwind.
 git submodule update --init --checkout -- lib
 npm install
 cp .env.example .env.local
-npm run db:migrate
-npm run dev
 ```
 
-`.env.local` needs:
-
-```bash
-DATABASE_URL=postgresql://user:password@host:5432/db?sslmode=require
-PCP_INSTANCE_SECRET=local-dev-secret-with-32-plus-chars
-PCP_APP_URL=http://localhost:3000
-# Optional admin/reset token:
-# PCP_ADMIN_TOKEN=local-admin-token-with-32-plus-chars
-```
+For local OIDC testing, set `DATABASE_URL` to an isolated development
+database and configure the same variables listed above in `.env.local`.
+Use the local origin and register the matching callback. Plain HTTP for
+OIDC URLs is allowed only on loopback. Start the app with `npm run dev`
+and open Server status to run setup.
 
 ## Verify
+
+Run checks against a disposable database. The build can initialize the
+database and rotate a deploy-generated credential.
 
 ```bash
 npm run typecheck
@@ -123,30 +145,26 @@ npm run test:run
 npm run build
 ```
 
-Health check:
-
-```bash
-curl https://<your-app>.vercel.app/api/v1/health
-```
-
-Expected response:
-
-```json
-{
-  "status": "ok",
-  "version": "0.1.15",
-  "database": "pending"
-}
-```
+Check `GET /api/v1/health` for `status` equal to `ok` and the expected
+release version. The `database` field reports `pending` because this
+route checks the process. Verify setup separately on `/server-status`,
+then sign in and confirm the administrator can open **Profile → Security**.
 
 ## Troubleshooting
 
-- Build does not print a generated token: verify `DATABASE_URL` is set for the Vercel environment and redeploy. If the database already has an admin credential, the existing credential is preserved and no new token is printed.
-- Login reports `SETUP_REQUIRED`: deploy initialization did not run. The login page will offer initialization as a fallback; prefer fixing `DATABASE_URL` and redeploying so the token appears in build logs.
-- Login reports `ADMIN_CREDENTIAL_NOT_INITIALIZED`: `PCP_ADMIN_TOKEN` is configured but the credential was not stored. Verify `DATABASE_URL` and redeploy.
-- Setup or login reports `INVALID_ADMIN_TOKEN`: update `PCP_ADMIN_TOKEN` to at least 32 characters, or remove it and let PCP generate the first-login token.
-- Build fails: run `npm run typecheck` and `npm run build` locally.
-- UI token is lost: set `PCP_ADMIN_TOKEN` in Vercel, redeploy, and log in with that value.
+- **Setup status unavailable.** Check that the deployment can reach the
+  database and create or update its schema. A configured `PCP_ADMIN_TOKEN`
+  must contain at least 32 characters. Correct the environment and redeploy.
+- **Provider sign-in unavailable.** Check all six OIDC variables, matching
+  callback origin, installed migrations and instance secret. A personal
+  recovery token needs a readable local configuration even while the
+  remote provider is unavailable.
+- **Group required.** Check the verified ID token's `groups` claim for an
+  exact match with the active required group. Administrators need both
+  groups.
+- **No generated token in the logs.** A configured environment token or
+  Settings-managed token suppresses generation. If initialization was
+  skipped, check that the build received the intended `DATABASE_URL`.
 
 ## Alternative local Jenkins target
 

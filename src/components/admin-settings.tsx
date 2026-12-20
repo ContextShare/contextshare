@@ -9,13 +9,13 @@ import { components } from './component-navigation';
 import { group, muted, SettingRow, sub } from './setting-row';
 
 type Deployment = { signIn:boolean; group:string|null; recovery:boolean; managedToken:boolean; rules:string;
-  search:boolean; smtp:boolean; components:string[] };
+  search:boolean; smtp:boolean; components:string[]; debug:{enabled:boolean;revision:number} };
 const visibleIntervals = intervalKeys.filter(key => key !== 'approvalsSeconds' || components.length);
 const url = '/api/v1/admin/settings';
 const input = 'rounded-lg border border-slate-200 bg-slate-50 p-2 text-right text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950';
 const save = 'rounded-xl bg-primary-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 dark:bg-primary-300 dark:text-slate-950';
 
-export function AdminSettings({page}:{page:string}) {
+export function AdminSettings({page,readOnly=false}:{page:string;readOnly?:boolean}) {
   const [data,setData] = useState<Deployment>();
   const [draft,setDraft] = useState<SiteSettings>(defaults);
   const [busy,setBusy] = useState(false);
@@ -56,7 +56,8 @@ export function AdminSettings({page}:{page:string}) {
   const alert = error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}{' '}
     <button type="button" className="underline" onClick={()=>setReload(x=>x+1)}>Reload settings</button></p>;
   if (!data) return alert || <p role="status">Loading site settings…</p>;
-  if (page==='deployment') return <DeploymentPanel data={data}/>;
+  if (page==='deployment') return <DeploymentPanel data={data} readOnly={readOnly} onChange={debug=>setData({...data,debug})}
+    onReload={()=>setReload(x=>x+1)} />;
   function numberRow(k:IntervalKey) {
     const {label,help,min,max} = intervals[k];
     return <SettingRow key={k} label={label} help={help+' Choose '+min+'–'+max+' seconds.'}>
@@ -68,7 +69,8 @@ export function AdminSettings({page}:{page:string}) {
   return <form onSubmit={e=>{e.preventDefault();void submit();}}>
     <h1 className="text-xl font-semibold">{colors?'Site colors':'Live sessions & refresh'}</h1>
     <p className={muted+' mt-1'}>Applies to everyone. Other open pages pick up changes on reload.</p>
-    <fieldset disabled={busy}>
+    {readOnly && <p className={muted}>Sign in with your identity provider to change site settings.</p>}
+    <fieldset disabled={busy || readOnly}>
       {colors ? <>
         <h2 className={sub}>Appearance</h2>
         <div className={group}>{(['primary','secondary'] as const).map(k=>{
@@ -101,7 +103,25 @@ export function AdminSettings({page}:{page:string}) {
   </form>;
 }
 
-function DeploymentPanel({data:d}:{data:Deployment}) {
+function DeploymentPanel({data:d,onChange,onReload,readOnly}:{
+  data:Deployment;onChange:(debug:Deployment['debug'])=>void;onReload:()=>void;readOnly:boolean;
+}) {
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const [notice,setNotice] = useState('');
+  async function toggleDebug() {
+    setBusy(true);
+    setNotice('');
+    try {
+      const r = await fetch(url,{method:'PUT',headers:{...uiAuthHeaders(),'Content-Type':'application/json'},
+        body:JSON.stringify({debugEnabled:!d.debug.enabled, revision:d.debug.revision})});
+      const result = await r.json();
+      if (!r.ok) { setError(result.error || 'Unable to save debug mode. Check administrator access.'); return; }
+      onChange(result.debug);
+      setNotice(result.debug.enabled ? 'Debug mode is on.' : 'Debug mode is off.');
+    } catch { setError('The server did not confirm the debug setting. Reload to check it.'); }
+    finally { setBusy(false); }
+  }
   const rows = [
     ['Casdoor',d.signIn?'Configured':'Off','Identity provider and sign-in policy.'],
     ['Administrator group',d.group || 'Unavailable','Membership at sign-in grants site administration.'],
@@ -115,8 +135,26 @@ function DeploymentPanel({data:d}:{data:Deployment}) {
   ];
   return <section>
     <h1 className="text-xl font-semibold">Deployment</h1>
-    <p className={muted+' mt-1'}>Read-only server policy. Changes require a deployment.</p>
+    <h2 className={sub}>Service diagnostics</h2>
+    <div className={group}>
+      <SettingRow label="Debug mode" help="Turns off automatically at the first administrator sign-in. Later sign-ins preserve your choice.">
+        <button type="button" role="switch" aria-label="Debug mode" aria-checked={d.debug.enabled}
+          aria-describedby="debug-help" className={save} disabled={busy || !!error || readOnly} onClick={()=>void toggleDebug()}>
+          {busy ? 'Saving…' : d.debug.enabled ? 'On' : 'Off'}
+        </button>
+      </SettingRow>
+      <p className={muted+' py-3'} id="debug-help">
+        Turning this on shows setup checks on the public <a className="underline" href="/server-status">server status page</a>
+        {' '}and detailed <a className="underline" href="#diagnostics">diagnostics</a> to administrators.
+        Turn it off when you finish troubleshooting.
+        {readOnly && ' Sign in with your identity provider to change this setting.'}
+      </p>
+    </div>
+    {error && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{error}{' '}
+      <button type="button" className="underline" onClick={onReload}>Reload settings</button></p>}
+    <p role="status" className={muted}>{notice}</p>
     <h2 className={sub}>Access and services</h2>
+    <p className={muted+' mb-2'}>These server policies are read-only here.</p>
     <div className={group}>{rows.map(([label,value,help])=><SettingRow key={label} label={label} help={help}>{value}</SettingRow>)}</div>
     {components.length > 0 && <>
     <h2 className={sub}>Components</h2>

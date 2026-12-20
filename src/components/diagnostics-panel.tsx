@@ -53,8 +53,10 @@ type EventRow = {
 const CARD = 'rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900';
 const LABEL = 'text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400';
 
-export function DiagnosticsPanel({ enabled }: { enabled: boolean }) {
+export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: boolean }) {
   const [data, setData] = useState<Diagnostics | null>(null);
+  const [version, setVersion] = useState('');
+  const probe = useRef<AbortController | null>(null);
   const [events, setEvents] = useState<EventRow[] | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -111,34 +113,52 @@ export function DiagnosticsPanel({ enabled }: { enabled: boolean }) {
 
   const load = useCallback(async () => {
     if (!enabled) return;
+    probe.current?.abort();
+    const controller = new AbortController();
+    probe.current = controller;
+    setData(null);
+    setVersion('');
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/v1/diagnostics', { headers: uiAuthHeaders(), cache: 'no-store' });
+      const response = await fetch('/api/v1/diagnostics', {
+        headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal,
+      });
       const diag = await readJsonResponse(response, {
         consequence: 'Unable to read diagnostics',
         moduleProcess: 'settings / diagnostics request',
         fallbackCause: 'the diagnostics endpoint did not return JSON',
       });
+      if (controller.signal.aborted) return;
       if (!response.ok || diag.error) {
         setError(response.status === 404
           ? 'This deployment does not serve /api/v1/diagnostics, so it was built before this panel existed.'
           : diag.error || 'Unable to read diagnostics.');
         return;
       }
-      setData(diag as Diagnostics);
+      setVersion(diag.build.version);
+      if (admin && diag.debug_enabled === true) setData(diag as Diagnostics);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(diagnosticMessage({
         consequence: 'Unable to read diagnostics',
         moduleProcess: 'settings / diagnostics request',
         cause: `browser could not reach the diagnostics endpoint; ${errorCause(err)}`,
       }));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [enabled]);
+  }, [enabled, admin]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const recheck = () => { if (!document.hidden) void load(); };
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      probe.current?.abort();
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [load]);
 
   function refreshAll() {
     void load();
@@ -157,7 +177,7 @@ export function DiagnosticsPanel({ enabled }: { enabled: boolean }) {
           </div>
           <div className="flex-1">
             <p className={LABEL}>Settings</p>
-            <h2 className="text-xl font-semibold text-slate-950 dark:text-white">Diagnostics</h2>
+            <h2 className="text-xl font-semibold text-slate-950 dark:text-white">{admin && data ? 'Diagnostics' : 'Installed version'}</h2>
           </div>
           <button
             className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -175,7 +195,11 @@ export function DiagnosticsPanel({ enabled }: { enabled: boolean }) {
           </div>
         )}
 
-        {data && (
+        {version && !data && <p className="text-sm">ContextShare {version}</p>}
+        {admin && version && !data && <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+          Debug mode is off. Enable it in <a className="underline" href="#deployment">Admin Settings → Deployment</a> to view diagnostics.
+        </p>}
+        {admin && data && (
           <>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <Stat label="Version" value={data.build.version} />
