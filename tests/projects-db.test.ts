@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 /**
  * Projects, workspaces, the sync conflict policy, merge tasks and their
  * authorization against real PostgreSQL, starting from a v0.2.1 database.
@@ -12,6 +13,10 @@ import postgres from 'postgres';
 import { execFileSync } from 'child_process';
 import { createRequire } from 'module';
 import path from 'path';
+import { standalone } from '../src/lib/component-mode';
+
+const suggestionRoutes = import.meta.glob('../src/app/api/v1/search/suggestions/route.ts');
+const categoryCounts = standalone ? {messaging:0} : {approvals:0,rules:0,stats:0,messaging:0,artifacts:0};
 
 const BASE_DB = process.env.PCP_TEST_DATABASE_URL || '';
 const enabled = Boolean(BASE_DB) && /test/i.test(new URL(BASE_DB || 'postgres://x/none').pathname);
@@ -102,9 +107,10 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
     const b = await createWebSession('usr_alice');
     aliceBrowser = { session: b.sessionValue, csrf: b.csrfValue };
 
+    expect(Object.keys(suggestionRoutes)).toHaveLength(standalone ? 0 : 1);
     routes = {
       search: await import('../src/app/api/v1/search/route'),
-      suggest: await import('../src/app/api/v1/search/suggestions/route'),
+      suggest: standalone ? undefined : await Object.values(suggestionRoutes)[0](),
       board: await import('../src/app/api/v1/tasks/route'),
       task: await import('../src/app/api/v1/tasks/[id]/route'),
       link: await import('../src/app/api/v1/tasks/[id]/sessions/route'),
@@ -472,23 +478,25 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       expect(status).toBe(200);
       expect(body.projects).toEqual([{ id: 'prj_search', title: 'Example', snippet: 'name:cipher-tag' }]);
       expect(body.tasks).toEqual([]);
-      expect(body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:1,tasks:0,sessions:1,all:2});
+      expect(body.counts).toEqual({...categoryCounts,projects:1,tasks:0,sessions:1,all:2});
       expect(body.results).toHaveLength(1);
       expect(body.results[0]).toMatchObject({ id: 'ses_search', snippet: expect.stringMatching(/CIPHER transcript$/) });
       expect(body.results[0].snippet.length).toBeLessThanOrEqual(240);
-      expect(upstream).toHaveBeenCalledTimes(1); // keyword mode doesn't call the embedder
+      expect(upstream).toHaveBeenCalledTimes(standalone ? 0 : 1); // keyword mode doesn't call the embedder
       upstream.mockClear();
       expect((await search('tasks')).body.tasks).toEqual([]);
       const admin = (await search('tasks', adminBrowser)).body;
       expect(admin.tasks).toEqual([{ id: 'tsk_search', title: 'Cipher launch' }]);
-      expect(admin.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:2,tasks:1,sessions:2,all:5});
+      expect(admin.counts).toEqual({...categoryCounts,projects:2,tasks:1,sessions:standalone ? 1 : 2,all:standalone ? 4 : 5});
       expect(admin.results).toBeUndefined();
       expect((await search('projects', adminBrowser, '%')).body.projects).toEqual([]);
       upstream.mockClear();
       expect((await search('invalid')).status).toBe(400);
       expect(upstream).not.toHaveBeenCalled();
       await raw`update messages set content='redacted' where id='msg_search'`;
-      expect((await search('sessions')).body.results[0].snippet).toBeNull();
+      const afterEdit = (await search('sessions')).body.results;
+      if (standalone) expect(afterEdit).toEqual([]);
+      else expect(afterEdit[0].snippet).toBeNull();
       await raw`insert into compactions(id,session_id,summary) values ('cmp_search','ses_search','Cipher summary')`;
       expect((await search('sessions')).body.results[0].snippet).toBe('Cipher summary');
       upstream.mockRejectedValue(new Error('offline'));
@@ -496,7 +504,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       for (const scope of ['all', 'projects', 'sessions']) {
         const offline = await search(scope);
         expect(offline.status).toBe(200);
-        expect(offline.body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:1,tasks:0,sessions:1,all:2});
+        expect(offline.body.counts).toEqual({...categoryCounts,projects:1,tasks:0,sessions:1,all:2});
         if (scope === 'projects') expect(offline.body.results).toBeUndefined();
         else expect(offline.body.results[0].snippet).toBe('Cipher summary');
       }
@@ -520,7 +528,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       for (const scope of ['all', 'projects', 'tasks', 'sessions', undefined]) {
         const { status, body } = await call('search', 'POST', {browser:adminBrowser, body:scope ? {q,scope,mode:'keyword'} : {q}});
         expect(status).toBe(200);
-        expect(body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:23,tasks:27,sessions:38,all:88});
+        expect(body.counts).toEqual({...categoryCounts,projects:23,tasks:27,sessions:38,all:88});
         for (const [category, key] of [['projects','projects'],['tasks','tasks'],['sessions','results']]) {
           if (scope === 'all' || !scope || scope === category) expect(body[key]).toHaveLength(20);
           else expect(body[key]).toBeUndefined();
@@ -537,7 +545,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       for (const scope of ['tasks', 'projects']) {
         const {status,body} = await call('search', 'POST', {browser:adminBrowser,body:{q:'no-such-record',scope,mode:'keyword'}});
         expect(status).toBe(scope === 'projects' ? 503 : 200);
-        expect(body.counts).toEqual({approvals:0,rules:0,stats:0,messaging:0,artifacts:0,projects:null,tasks:0,sessions:0,all:null});
+        expect(body.counts).toEqual({...categoryCounts,projects:null,tasks:0,sessions:0,all:null});
         expect(body.categoryErrors).toEqual({projects:expect.any(String)});
       }
     } finally { failure.mockRestore(); upstream.mockRestore(); }
@@ -589,13 +597,15 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       expect((await search('project:p_filter','tasks')).body.counts.tasks).toBe(2);
       expect((await search('device:lap_2')).body.counts.all).toBe(0);
       expect((await search('device:%')).body.counts.all).toBe(0);
-      expect(await suggest('project:quartz')).toEqual([{filter:'project',value:'Quartz Client',text:'project:"Quartz Client"'}]);
-      expect(await suggest('device:lap')).toEqual([{filter:'device',value:'lap_1',text:'device:"lap_1"'}]);
-      expect(await suggest('project:p_filter device:lap task:qua')).toHaveLength(1);
-      expect(await suggest('project:p_filter device:lap qua','tasks')).toEqual([{text:'project:p_filter device:lap quartz',count:1}]);
+      if (!standalone) {
+        expect(await suggest('project:quartz')).toEqual([{filter:'project',value:'Quartz Client',text:'project:"Quartz Client"'}]);
+        expect(await suggest('device:lap')).toEqual([{filter:'device',value:'lap_1',text:'device:"lap_1"'}]);
+        expect(await suggest('project:p_filter device:lap task:qua')).toHaveLength(1);
+        expect(await suggest('project:p_filter device:lap qua','tasks')).toEqual([{text:'project:p_filter device:lap quartz',count:1}]);
+      }
       expect(upstream).not.toHaveBeenCalled();
       expect((await search(`${q} visible`)).body.results).toEqual([expect.objectContaining({id:'s_lap'})]);
-      expect(upstream).toHaveBeenCalledOnce();
+      expect(upstream).toHaveBeenCalledTimes(standalone ? 0 : 1);
     } finally { upstream.mockRestore(); }
   });
 
@@ -609,7 +619,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
     expect(list.body.tasks.map((t: {id:string}) => t.id)).toContain(id);
     expect(list.body.tasks.map((t: {id:string}) => t.id)).not.toContain('tsk_search');
     expect((await call('task','GET',opts,{id})).body.task.title).toBe('Member checklist');
-    expect((await call('suggest','POST',{...opts,body:{q:'checkl',scope:'tasks'}})).body.suggestions).toEqual([{text:'checklist',count:1}]);
+    if (!standalone) expect((await call('suggest','POST',{...opts,body:{q:'checkl',scope:'tasks'}})).body.suggestions).toEqual([{text:'checklist',count:1}]);
     expect((await call('task','PATCH',{...opts,body:{parent_id:id}},{id})).status).toBe(400);
     expect((await call('task','PATCH',{...opts, body:{completed:true}},{id})).status).toBe(200);
     expect((await call('task','GET',opts,{id:'tsk_search'})).status).toBe(404);
@@ -622,7 +632,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
     expect((await call('scopedTokens','POST',{...opts,body:{scope:'session',session_id:'ses_search',name:'mine'}})).status).toBe(200);
   });
 
-  it('completes live words and counts records, without suggesting private or stale text', async () => {
+  if (!standalone) it('completes live words and counts records, without suggesting private or stale text', async () => {
     await raw`insert into projects(id,canonical_key,display_name,owner_user_id) values
       ('prj_sug','name:nebulous','Nebulous','usr_alice'), ('prj_sug_private','name:nebhidden','Nebhidden',null)`;
     await raw`insert into project_aliases(alias_key,project_id) values ('name:nebula','prj_sug')`;

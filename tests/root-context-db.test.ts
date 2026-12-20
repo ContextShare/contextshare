@@ -3,6 +3,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { approvalInstalled } from '@features/approval/metadata';
+import { standalone } from '../src/lib/component-mode';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
 const target = base ? new URL(base) : undefined;
@@ -12,7 +14,7 @@ const safe = target && /test/i.test(target.pathname) && (
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const credential = (id: string) => 'pcpi_' + hash(id);
 const rank = vi.hoisted(() => vi.fn());
-vi.mock('../src/lib/session-search', () => ({ searchSessions: rank }));
+vi.mock('@features/search/engine', () => ({ searchSessions: rank }));
 
 describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
   const name = 'pcp_test_root_' + randomUUID().replaceAll('-', '');
@@ -27,7 +29,6 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
   let detail: typeof import('../src/app/api/v1/agent/context/tasks/[id]/route');
   let history: typeof import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   let search: typeof import('../src/app/api/v1/agent/context/search/route');
-  let links: typeof import('../src/app/api/v1/task-bridges/route');
 
   beforeAll(async () => {
     if (!safe || !target || !base) throw Error('A disposable PostgreSQL test server is required');
@@ -39,6 +40,8 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     target.pathname = '/' + name;
     vi.stubEnv('DATABASE_URL', target.href);
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+    vi.stubEnv('PCP_SEARCH_URL', 'http://index.test');
+    vi.stubEnv('PCP_SEARCH_ENABLED', 'true');
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
     vi.stubEnv('PCP_ADMIN_TOKEN', randomBytes(32).toString('hex'));
     vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
@@ -54,7 +57,6 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     detail = await import('../src/app/api/v1/agent/context/tasks/[id]/route');
     history = await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
     search = await import('../src/app/api/v1/agent/context/search/route');
-    links = await import('../src/app/api/v1/task-bridges/route');
   }, 30_000);
 
   afterAll(async () => {
@@ -140,6 +142,9 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
   const task = (bearer: string, id: string, offset = 0) => detail.GET(request(bearer,'/tasks/'+id+'?offset='+offset),{params:{id}});
   const find = (bearer: string, q: string) => search.GET(request(bearer, '?q=' + encodeURIComponent(q)));
   async function bridge(body: object) {
+    const links = await vi.importActual<{ POST(request: NextRequest): Promise<Response> }>(
+      '../src/app/api/v1/task-bridges/route',
+    );
     const result = await links.POST(new NextRequest('https://pcp.test/api/v1/task-bridges', {
       method: 'POST', headers: { 'content-type': 'application/json', cookie: '__Host-pcp_session=' + browser.sessionValue,
         'x-pcp-csrf': browser.csrfValue }, body: JSON.stringify(body),
@@ -156,8 +161,10 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
 
   it('keeps L1 narrow, lists immediate L2 peers and exact approved shortcuts, including empty tasks', async () => {
     await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES ('empty','No sessions','left','owner')`;
-    await pair('home','remote');
-    await pair('remote','third');
+    if (approvalInstalled) {
+      await pair('home','remote');
+      await pair('remote','third');
+    }
     const access = await token();
     const minimal = await read(index.GET(request(access,'?level=L1')));
     expect(minimal.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['home']);
@@ -167,7 +174,7 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect(peers).toEqual({level:'L2',home_session_id:'s-home',task_id:'home',next_offset:null,tasks:[
       {id:'empty',title:'No sessions',relation:'sibling',session_count:0},
       {id:'left',title:'Left',relation:'parent',session_count:1},
-      {id:'remote',title:'Remote task',relation:'bridge',session_count:1},
+      ...(approvalInstalled ? [{id:'remote',title:'Remote task',relation:'bridge',session_count:1}] : []),
       {id:'sibling',title:'Sibling',relation:'sibling',session_count:1},
     ]});
     expect((await read(task(access,'empty'))).sessions).toEqual([]);
@@ -409,6 +416,19 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     await sql`UPDATE task_context_policies SET enabled=false,revision=revision+1 WHERE task_id='left'`;
     expect((await task(access,'remote')).status).toBe(403);
     expect(await issue()).toEqual({enabled:false});
+  });
+
+  it('honors the search preference for agent queries and keeps granted keyword results offline', async () => {
+    const access = await token();
+    await sql`UPDATE users SET component_preferences='{"contextsearch":false}' WHERE id='owner'`;
+    try {
+      expect(await read(find(access,'needle'))).toEqual({
+        semantic:false, matches:[expect.objectContaining({session_id:'s-deep'})],
+      });
+      expect(rank).not.toHaveBeenCalled();
+    } finally {
+      await sql`UPDATE users SET component_preferences='{}' WHERE id='owner'`;
+    }
   });
 
   it('keeps system and tool output and search hits out of drift even on unrestricted history', async () => {
@@ -738,7 +758,8 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     const next = await read(page(access,'s-deep','?after=2&snapshot='+first.snapshot));
     expect(next.messages.map((m:{role:string})=>m.role)).toEqual(['assistant','correction']);
     expect((await read(find(access,'needle'))).matches).toEqual([expect.objectContaining({session_id:'s-deep'})]);
-    expect(rank.mock.calls[0][1].sort()).toEqual(['s-home','s-left','s-root','s-sibling','scoped'].sort());
+    if (standalone) expect(rank).not.toHaveBeenCalled();
+    else expect(rank.mock.calls[0][1].sort()).toEqual(['s-home','s-left','s-root','s-sibling','scoped'].sort());
     for (const q of ['Private','Hidden summary','Other assignment','%']) expect((await read(find(access,q))).matches).toEqual([]);
     for (const id of ['archived','group','other-user','import','s-gap','s-private','s-hidden','s-pinned','s-remote','s-foreign']) {
       expect((await page(access,id)).status).toBe(404);
@@ -868,7 +889,30 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect((await page(fresh,'s-left')).status).toBe(404);
   });
 
-  it('requires the exact approved pair for implicit cross-root reads and rechecks permission after search', async () => {
+  if (!approvalInstalled) it('ignores restored task links and still reports plugin releases without Approvals', async () => {
+    const links = await sql`INSERT INTO task_bridges
+      (owner_id,id,reader_task_id,source_task_id,state,revision,boundary_hash,lineage)
+      SELECT 'owner',gen_random_uuid(),'home','remote','approved',2,
+        encode(sha256(convert_to(jsonb_build_array(to_jsonb(r),to_jsonb(s))::text,'UTF8')),'hex'),
+        r.path_ids||s.path_ids
+      FROM pcp_bridge_endpoint('owner','home') r CROSS JOIN pcp_bridge_endpoint('owner','remote') s
+      RETURNING id`;
+    expect(links).toHaveLength(1);
+    const access = await token();
+    expect((await page(access,'s-remote')).status).toBe(404);
+    expect((await read(list(access,'L2'))).tasks.some((task:{id:string}) => task.id === 'remote')).toBe(false);
+    const { GET } = await import('../src/app/api/v1/plugin/capabilities/route');
+    const response = await GET(request(credential('reader')));
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.json()).toMatchObject({
+      instance_id: 'reader', device_id: 'work',
+      approval: {id:'contextapproval',contract:'decision.wait.v1',enabled:false},
+      release: {protocol:1,version:expect.any(String)},
+    });
+    expect((await GET(request(credential('unknown')))).status).toBe(401);
+  });
+
+  if (approvalInstalled) it('requires the exact approved pair for implicit cross-root reads and rechecks permission after search', async () => {
     const access = await token();
     const id = randomUUID();
     const pending = await bridge({ action:'request', id, reader_task_id:'home', source_task_id:'remote' });
@@ -902,7 +946,7 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     expect((await page(await token(),'s-remote')).status).toBe(404);
   });
 
-  it('never uses an approved link to override source device policy or a scoped connection', async () => {
+  if (approvalInstalled) it('never uses an approved link to override source device policy or a scoped connection', async () => {
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('remote','owner',true,'["different"]'), ('home','owner',true,'["reader","manual"]')`;
     await pair('home','remote');

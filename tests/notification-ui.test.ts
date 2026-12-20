@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { approvalInstalled } from '@features/approval/metadata';
 import { decisionStatus, deliverySource, selectedEvents, sourceLink, unreadBadge, unreadText, upgradeVersion } from '../src/components/notifications/model';
 
 describe('notification UI', () => {
   it('links only to recognized internal sources with a single encoded identifier', () => {
-    for (const href of ['/tasks/tsk_ABC', '/dashboard?session=ses_1', '/approvals?id=choice-2',
+    expect(sourceLink('/approvals?id=choice-2')).toEqual(
+      approvalInstalled ? {href:'/approvals?id=choice-2', label:'Open approval'} : null,
+    );
+    for (const href of ['/tasks/tsk_ABC', '/dashboard?session=ses_1',
       '/settings#installed-plugins', '/tasks/a%20b']) {
       expect(sourceLink(href)?.href).toBe(href);
     }

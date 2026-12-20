@@ -59,7 +59,7 @@ render_fixture() {
   env -u PCP_POSTGRES_DATA_DIR -u PCP_BROKER_SECRETS_DIR -u PCP_BLOB_HOST_DIR \
     -u PCP_TASK_ASSET_HOST_DIR -u PCP_SEARCH_DATA_DIR -u PCP_SEARCH_MODEL_DIR \
     -u PCP_ADAPTER_CONFIG_HOST_DIR -u PCP_ADMIN_TOKEN -u DATABASE_URL COMPOSE_PROJECT_NAME="$ID" "$@" \
-    timeout 30s docker compose --env-file "$SCRATCH/compose.env" -f docker-compose.yml \
+    timeout 30s docker compose --env-file "$SCRATCH/compose.env" -f docker-compose.yml -f deploy/compose.components.yml \
     -f deploy/jenkins/compose.override.yml --profile broker config --format json 2>/dev/null
 }
 resolved=$(render_fixture | python3 deploy/jenkins/resolve_storage.py)

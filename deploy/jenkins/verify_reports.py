@@ -1,8 +1,15 @@
 """Require one complete Vitest run across the unit and PostgreSQL jobs."""
+import json
 from pathlib import Path
 from xml.etree import ElementTree
 
 expected = {path.as_posix() for path in Path("tests").rglob("*.test.ts")}
+for component in json.loads(Path("deploy/component-files.json").read_text()).values():
+    for path in component["host"]:
+        if path.startswith("tests/") and path.endswith(".test.ts"):
+            if path in expected:
+                raise SystemExit(f"Test verification failed: Jenkins / overlapping suite {path}")
+            expected.add(path)
 seen = set()
 total = 0
 for name in ("pcp-junit.xml", "pcp-db-junit.xml"):

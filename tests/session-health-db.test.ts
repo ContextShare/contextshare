@@ -4,6 +4,8 @@ import { NextRequest } from 'next/server';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SessionHealth } from '../src/lib/session-health/contract';
+import { approvalInstalled } from '@features/approval/metadata';
+import { standalone } from '../src/lib/component-mode';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
 const target = base ? new URL(base) : undefined;
@@ -15,6 +17,9 @@ const answer = 'Private \u2603, "quoted", / and \\ \u2028\n[PCP-OUTCOME v1 done]
 const external = (n: number) => 'b'.repeat(64) + ':' + n;
 const round = 'c'.repeat(64);
 const fake = 'f'.repeat(64);
+// Rows from a previous full install do not attest completed turns in plain core.
+const completed = standalone ? 'unknown' : 'turn_complete';
+const suggested = standalone ? null : 'done';
 
 describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => {
   const name = 'pcp_test_health_' + randomUUID().replaceAll('-', '');
@@ -130,8 +135,8 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
         await sql`UPDATE sessions SET task_id='destination' WHERE id='moved'`;
       }
       await importTurn(id,'assistant',earlier);
-      expect(await read(id)).toMatchObject({verified:true,activity:'turn_complete',task_completed:false,
-        agent:id === 'initial' ? 'done' : null,owner:null});
+      expect(await read(id)).toMatchObject({verified:true,activity:completed,task_completed:false,
+        agent:id === 'initial' ? suggested : null,owner:null});
       expect(await sql`SELECT FROM session_outcomes WHERE session_id=${id}`).toHaveLength(0);
     }
     expect((await decide('initial','done')).task_completed).toBe(false);
@@ -180,7 +185,7 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
   it('binds the displayed result, records one concurrent choice, and makes clear a new revision', async () => {
     const hash = await seed('race');
     const initial = await read('race');
-    expect(initial).toMatchObject({verified:true,activity:'turn_complete',agent:'done',owner:null,task_completed:false});
+    expect(initial).toMatchObject({verified:true,activity:completed,agent:suggested,owner:null,task_completed:false});
     expect((await call('race',owner,undefined,'',hash)).status).toBe(200);
     expect((await call('race',owner,undefined,'',fake)).status).toBe(409);
     const pending = (outcome:string) => call('race',owner,{revision:initial.revision,outcome});
@@ -190,10 +195,10 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
     expect(current.revision).not.toBe(initial.revision);
     expect(current.owner).toBe(saves.find(s=>s.status===200)!.data.owner);
     expect(current.owner_at).toMatch(/Z$/);
-    expect(current.agent).toBe('done');
+    expect(current.agent).toBe(suggested);
     expect((await pending('done')).data.code).toBe('HEALTH_CHANGED');
     const cleared = await decide('race',null);
-    expect(cleared).toMatchObject({owner:null,owner_at:null,agent:'done',superseded:false,task_completed:false});
+    expect(cleared).toMatchObject({owner:null,owner_at:null,agent:suggested,superseded:false,task_completed:false});
     expect(cleared.revision).not.toBe(initial.revision);
     expect(cleared.revision).not.toBe(current.revision);
     const log = await sql`SELECT outcome FROM session_outcomes WHERE session_id='race' ORDER BY id`;
@@ -211,13 +216,17 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
     const id = 'late-tool';
     await seed(id);
     const prior = await decide(id,'ready_for_review');
-    expect(prior.agent).toBe('done');
+    expect(prior.agent).toBe(suggested);
     await sql`UPDATE session_stats SET duration_ms=20 WHERE session_id=${id} AND kind='round'`;
     expect((await read(id)).revision).toBe(prior.revision);
 
     await sql`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,round_key,tool)
       VALUES (${id},${fake},${id+'-2'},${external(2)},'tool','complete',3,${round},'other')`;
     const changed = await read(id);
+    if (standalone) {
+      expect(changed).toEqual(prior);
+      return;
+    }
     expect(changed).toMatchObject({activity:'turn_complete',agent:null,owner:'ready_for_review',superseded:false});
     expect(changed.revision).not.toBe(prior.revision);
     expect(await call(id,owner,{revision:prior.revision,outcome:'done'}))
@@ -240,6 +249,12 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
     const prior = await read(id);
     expect(prior).toMatchObject({activity:'unknown',agent:null});
     await sql`UPDATE session_stats SET state='cancelled' WHERE session_id=${id} AND kind='round'`;
+    if (standalone) {
+      expect(await read(id)).toEqual(prior);
+      expect(await call(id,owner,{revision:prior.revision,outcome:'terminated'}))
+        .toMatchObject({status:200,data:{activity:'unknown',owner:'terminated'}});
+      return;
+    }
     expect(await call(id,owner,{revision:prior.revision,outcome:'terminated'}))
       .toMatchObject({status:409,data:{code:'HEALTH_CHANGED'}});
     expect(await read(id)).toMatchObject({activity:'interrupted',agent:null,owner:null});
@@ -249,7 +264,7 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
   it('distinguishes an interrupted round, delayed completion, lost reporter and fresh work', async () => {
     await seed('signal');
     await sql`UPDATE session_stats SET state='cancelled' WHERE kind='round' AND session_id='signal'`;
-    expect(await read('signal')).toMatchObject({activity:'interrupted',agent:null});
+    expect(await read('signal')).toMatchObject({activity:standalone ? 'unknown' : 'interrupted',agent:null});
     await sql`UPDATE session_stats SET state='running' WHERE kind='round' AND session_id='signal'`;
     await sql`INSERT INTO notification_completions(session_id,reporter,completion_id) VALUES ('signal','codex','late')`;
     expect(await read('signal')).toMatchObject({activity:'unknown',agent:null});
@@ -350,6 +365,10 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
         'writer',created_at,'open',true,${fake},'{"title":"question-secret"}'::jsonb,now()+interval '1 hour'
       FROM connection_sessions WHERE session_id='approval'`;
     const activity = async () => (await read('approval')).activity;
+    if (!approvalInstalled) {
+      expect(await activity()).not.toBe('waiting_approval');
+      return;
+    }
     expect(await read('approval')).toMatchObject({activity:'waiting_approval',superseded:true,owner:null,agent:null});
     vi.stubEnv('PCP_APPROVAL_ENABLED','false');
     try { expect(await activity()).not.toBe('waiting_approval'); }
@@ -382,7 +401,7 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
     await sql`UPDATE sync_receipts SET device_id='desk',cursor=1 WHERE session_id='provenance'`;
     expect((await read('provenance')).verified).toBe(false);
     await confirm('provenance');
-    expect((await read('provenance')).agent).toBe('done');
+    expect((await read('provenance')).agent).toBe(suggested);
     await sql`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,round_key,tool)
       VALUES ('provenance',${fake},'provenance-2',${external(2)},'tool','complete',3,${round},'other')`;
     expect((await read('provenance')).agent).toBeNull();
