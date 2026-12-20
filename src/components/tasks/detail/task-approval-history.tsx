@@ -1,5 +1,6 @@
 'use client';
 
+import { Pager } from '@cdk/pager';
 import { useEffect, useState } from 'react';
 import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import type { ApprovalState } from '@/lib/approval/contract';
@@ -79,11 +80,8 @@ function History({taskId}: {taskId: string}) {
           </div>
         </li>)}
       </ol>
-      {(page > 1 || data.has_more) && <nav aria-label="Approval history pages" className="flex flex-wrap items-center justify-between gap-1">
-        <button type="button" className={secondary} disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
-        <span aria-live="polite">Page {page}</span>
-        <button type="button" className={secondary} disabled={!data.has_more} onClick={() => setPage(page + 1)}>Next</button>
-      </nav>}
+      <Pager label="Approval history" page={page} compact={false} hasMore={data.has_more}
+        buttonClassName={secondary} change={setPage} />
     </>}
   </div>;
 }

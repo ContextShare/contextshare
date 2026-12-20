@@ -1,9 +1,8 @@
-export const panel = 'min-w-0 rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900';
+import { control, focus, quiet } from '@cdk/styles';
+
+export { panel, button, primary, focus } from '@cdk/styles';
 export const muted = 'text-sm leading-6 text-slate-600 dark:text-slate-300';
-export const note = 'text-xs leading-5 text-slate-600 dark:text-slate-400';
-export const focus = ' focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500';
-export const button = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:hover:bg-slate-800' + focus;
-export const primary = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md bg-sky-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-800 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300' + focus;
-export const input = 'block min-h-10 w-full min-w-0 max-w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-sm text-slate-950 disabled:opacity-60 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-50' + focus;
+export const note = 'text-xs leading-5 ' + quiet;
+export const input = control + ' block w-full py-2';
 export const codeBlock = 'max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-sm leading-6 [overflow-wrap:anywhere] dark:border-slate-700 dark:bg-slate-950 sm:p-4' + focus;
 export const warning = 'rounded-md bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200';

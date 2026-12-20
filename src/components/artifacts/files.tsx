@@ -1,3 +1,4 @@
+import { Table } from '@cdk/table';
 import { File, FileAudio, FileImage, FileVideo, FolderOpen, Folder, FolderTree, Paperclip, Search } from 'lucide-react';
 import { useState } from 'react';
 import { filePageSize, folderPageSize, type ArtifactListing, type ArtifactSort, type AttachmentFile } from '@/lib/artifacts';
@@ -75,14 +76,14 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
       <p className={'mt-2 ' + subtle}>{data.references ? 'Clear the filter or choose a different folder.' :
         'Media attached to visible session messages will appear here.'}</p>
     </div> : <>
-      <table aria-label="Files" className="w-full table-fixed text-left text-sm">
-        <thead className={'border-y bg-slate-50 text-xs dark:bg-slate-800 ' + divider + ' ' + subtle}>
-          <tr><th scope="col" className="px-4 py-2 font-medium">Name</th>
-            <th scope="col" className="w-[5.75rem] py-2 pr-3 text-right font-medium">Size</th>
-            <th scope="col" className="hidden w-28 py-2 pr-4 text-right font-medium sm:table-cell">Added</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+      <Table label="Files" className="w-full table-fixed text-left text-sm"
+        headClassName={'border-y bg-slate-50 text-xs dark:bg-slate-800 ' + divider + ' ' + subtle}
+        bodyClassName="divide-y divide-slate-100 dark:divide-slate-800"
+        columns={[
+          { key: 'name', header: 'Name', className: 'px-4 py-2 font-medium' },
+          { key: 'size', header: 'Size', className: 'w-[5.75rem] py-2 pr-3 text-right font-medium' },
+          { key: 'added', header: 'Added', className: 'hidden w-28 py-2 pr-4 text-right font-medium sm:table-cell' },
+        ]}>
           {data.files.map(file => {
             const Icon = file.mime.startsWith('image/') ? FileImage : file.mime.startsWith('audio/') ? FileAudio :
               file.mime.startsWith('video/') ? FileVideo : File;
@@ -103,8 +104,7 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
               </td>
             </tr>;
           })}
-        </tbody>
-      </table>
+      </Table>
       {data.total > filePageSize && <div className={'border-t px-4 py-3 ' + divider}>
         <Pager label="files" page={data.page} limit={data.limit} total={data.total} change={page => change({page})} />
       </div>}

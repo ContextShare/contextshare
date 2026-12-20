@@ -1,5 +1,6 @@
 'use client';
 
+import { Table } from '@cdk/table';
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
 
 import { sessionActivityLight } from '@/lib/presence';
@@ -103,22 +104,13 @@ export function SessionsTable({ sessions, onUnlink, onGenerateLink, busy }: {
   if (sessions.length === 0) return <p className="text-sm text-slate-500 dark:text-slate-400">No sessions linked yet.</p>;
   return (
     <div className="overflow-x-auto rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <table className="w-full min-w-[52rem] text-left text-sm">
-        <thead>
-          <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            <th className="px-3 py-2 font-semibold">Health</th>
-            <th className="px-3 py-2 font-semibold">Hosted machine</th>
-            <th className="px-3 py-2 font-semibold">Agent</th>
-            <th className="px-3 py-2 font-semibold">Session id</th>
-            <th className="px-3 py-2 font-semibold">Name</th>
-            <th className="px-3 py-2 font-semibold">Last updated</th>
-            <th className="px-3 py-2 text-right font-semibold">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
+      <Table label="Task sessions" className="w-full min-w-[52rem] text-left text-sm"
+        rowClassName="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400"
+        columns={['Health', 'Hosted machine', 'Agent', 'Session id', 'Name', 'Last updated', 'Actions'].map(header => ({
+          key: header, header, className: 'px-3 py-2 font-semibold' + (header === 'Actions' ? ' text-right' : ''),
+        }))}>
           {sessions.map((s) => <SessionRow key={s.id} session={s} onUnlink={onUnlink} onGenerateLink={onGenerateLink} busy={busy} />)}
-        </tbody>
-      </table>
+      </Table>
     </div>
   );
 }

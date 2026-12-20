@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { Pager } from '@cdk/pager';
+import { button as action } from '@cdk/styles';
 import { RefreshCw } from 'lucide-react';
 import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import type { TaskIndexPage } from '@/lib/task-search-index';
-
-const action = 'inline-flex min-h-9 items-center gap-1.5 rounded-md border border-slate-200 px-2.5 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800';
 
 export function TaskIndex({taskId}: {taskId: string}) {
   return <IndexPage key={taskId} taskId={taskId} />;
@@ -64,11 +64,7 @@ function IndexPage({taskId}: {taskId: string}) {
           </div>
         </li>)}
       </ul>
-      {data.total > data.pageSize && <div className="flex flex-wrap items-center justify-center gap-3">
-        <button type="button" className={action} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-        <span>Page {page} of {Math.ceil(data.total / data.pageSize)}</span>
-        <button type="button" className={action} disabled={page * data.pageSize >= data.total} onClick={() => setPage(page + 1)}>Next</button>
-      </div>}
+      <Pager label="Search index" compact={false} page={page} total={data.total} limit={data.pageSize} change={setPage} />
     </>)}
   </section>;
 }

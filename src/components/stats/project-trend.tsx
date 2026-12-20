@@ -1,3 +1,4 @@
+import { Table } from '@cdk/table';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import type { StatsOverview } from '@/lib/stats-overview';
@@ -178,14 +179,14 @@ export function ProjectTrend({ trend, days, summary }: Pick<StatsOverview, 'tren
           <button type="button" aria-label="Next day" className={control}
             disabled={cursor === dates.length - 1} onClick={() => inspect(cursor + 1)}><ChevronRight size={16} aria-hidden /></button>
         </div>
-        <table className="mt-3 w-full table-fixed text-right text-xs tabular-nums [overflow-wrap:anywhere]">
-          <caption className="sr-only">{measures[measure]} by project for {dates[cursor]} and the selected window</caption>
-          <thead className={quiet}><tr>
-            <th scope="col" className="w-[38%] text-left font-medium">Project</th>
-            <th scope="col" className="font-medium">This day</th>
-            <th scope="col" className="font-medium">{days} days</th>
-          </tr></thead>
-          <tbody>{shown.map((line, i) => <tr key={projectKey(line.id)} className="align-top">
+        <Table label="Project token usage" className="mt-3 w-full table-fixed text-right text-xs tabular-nums [overflow-wrap:anywhere]"
+          caption={measures[measure] + ' by project for ' + dates[cursor] + ' and the selected window'}
+          headClassName={quiet} columns={[
+            { key: 'project', header: 'Project', className: 'w-[38%] text-left font-medium' },
+            { key: 'day', header: 'This day', className: 'font-medium' },
+            { key: 'period', header: days + ' days', className: 'font-medium' },
+          ]}>
+          {shown.map((line, i) => <tr key={projectKey(line.id)} className="align-top">
             <th scope="row" className="pt-3 text-left font-medium">
               <span className="flex items-center gap-1.5">
                 <svg width="18" height="8" aria-hidden className="shrink-0">
@@ -195,8 +196,8 @@ export function ProjectTrend({ trend, days, summary }: Pick<StatsOverview, 'tren
             </th>
             <td className="pl-1 pt-3 font-semibold">{count(line.values[cursor])}</td>
             <td className={'pl-1 pt-3 ' + quiet}>{count(line.total)}</td>
-          </tr>)}</tbody>
-        </table>
+          </tr>)}
+        </Table>
       </div>
     </div>}
   </section>;

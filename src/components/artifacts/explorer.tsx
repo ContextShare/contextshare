@@ -6,7 +6,9 @@ import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { button, bytes, panel, subtle } from './display';
 import { Files, Folders, type Filter } from './files';
-import { Preview } from './preview';
+import { lazyComponent } from '@cdk/lazy';
+
+const Preview = lazyComponent('attachment preview', () => import('./preview').then(m => m.Preview));
 
 const initial: Filter = {folder: null, q: '', order: 'recent', page: 1, folder_page: 1, refresh: 0};
 

@@ -1,5 +1,7 @@
-export const quiet = 'text-slate-600 dark:text-slate-400';
-export const panel = 'min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900';
+import { panel as surface } from '@cdk/styles';
+
+export { quiet } from '@cdk/styles';
+export const panel = surface + ' shadow-sm';
 export const link = 'inline-flex min-h-10 items-center gap-1.5 rounded text-sm font-medium text-sky-700 hover:underline dark:text-sky-300';
 export const count = (value: number | null) => value == null ? 'Unmeasured' : value.toLocaleString();
 
