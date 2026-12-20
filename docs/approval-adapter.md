@@ -1,6 +1,6 @@
 # Wait for an Approval decision in Codex
 
-ContextShare for Codex 0.4.25 checks the enrolled device and account on
+ContextShare for Codex 0.4.25 and later checks the enrolled device and account on
 startup and every prompt. When enabled, the agent uses
 `$contextshare-approval` for input by default, including clarification,
 choices and version-specific update consent. A supported local input tool

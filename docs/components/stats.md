@@ -295,12 +295,34 @@ a diamond a timestamp and a number a group of nearby events.
   the containing turn. Session or turn token totals remain fixed when zooming.
   Tokens are never divided proportionally across a range.
 
+## Inspect individual steps
+
+Open **Event list** to page through 50 events at a time. Filter by
+**Commands**, **Code runners**, **Web search**, **Token reports** or
+**After tool result**. Search for a tool name, command label or public URL.
+Select an entry to see its timestamps, duration, result and linked message.
+Public sources open from the list or event details. A query without a
+recorded URL cannot identify a page. Code runners can launch several tools.
+A long-running command can finish after its wrapper returns.
+
+Each provider report contributes its own input, output, cached and reasoning
+counts when available. The cached and reasoning counts are already part of
+input and output. Use **Token reports for turn** to inspect the reports
+without distributing tokens across commands. An open Codex turn may still
+be waiting for the snapshot associated with its latest response.
+
 ## What a wait means
 
 A subagent wait measures the parent's explicit wait call. A worker running
 in parallel does not by itself imply waiting. Old agent records can combine
 several kinds of activity. A command invocation can return while the process
 continues. Command I/O may include either input or polling.
+
+**After tool result** shows elapsed time from a paired result to the next
+observed response signal. A user message, compaction or unrelated event
+breaks the sequence. The interval can include network and scheduling delay.
+**Response time** measures an observed response interval and can include
+streaming and tools. Neither establishes provider latency on its own.
 
 An explicit turn-to-first-token value includes any preparation before the
 request. Model request wait, streaming, provider retry delays, queued and
