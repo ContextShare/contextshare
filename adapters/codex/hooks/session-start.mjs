@@ -5,13 +5,14 @@ import { register } from './registration.mjs';
 export { register } from './registration.mjs';
 import { pathToFileURL } from 'node:url';
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function main() {
   let payload;
   try {
     let input = '';
     for await (const chunk of process.stdin) input += chunk;
     payload = JSON.parse(input);
-    if (await instanceHook(payload)) process.exit(0);
+    // Let stdout drain, including long prompts with both instructions and L1.
+    if (await instanceHook(payload)) return;
     const { config, token } = await settings();
     if (payload.hook_event_name === 'SessionEnd') await close(payload.session_id, config, token);
     else if (['Stop', 'UserPromptSubmit'].includes(payload.hook_event_name)) await updateActivity(payload, config, token);
@@ -23,7 +24,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         remoteId = await register(payload, config, token);
       } catch (err) {
         if (!(await launch(payload, remoteId, config, token))) throw err;
-        process.exit(0);
+        return;
       }
       await launch(payload, remoteId, config, token);
     }
@@ -38,3 +39,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

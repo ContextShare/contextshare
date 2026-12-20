@@ -152,10 +152,13 @@ release. See [setup and failure handling](session-lifecycle.md).
 
 ## Approval questions
 
-When the user prefers PCP decisions, use the `pcp-approval` skill in the
-Codex 0.4.12 or later plugin for blocking work choices. The reviewer opens
-**Components → Approvals**. Share the board link after the waiter confirms
-an open question. Keep native permission prompts on the local device.
+Before asking for input, use the `contextshare-approval` skill in ContextShare
+for Codex 0.4.25 or later. When the connected account enables Approvals,
+send questions there by default. The reviewer opens **Components → Approvals**.
+Share the board link after the waiter confirms an open question. Keep secrets,
+sign-in and native permission prompts local. Honor explicit local choices.
+Tell the user about an announced plugin update. Get explicit approval for
+that version and device before downloading or installing it.
 
 Follow the [PCP root rules](rules/root.md) during the wait. Continue
 building and testing independent components while the affected step waits.

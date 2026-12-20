@@ -7,7 +7,7 @@ Choose the provider under `adapters/` in the PCP checkout. Preserve the existing
 
 | Provider | Installation |
 |---|---|
-| Codex | Register the PCP repository as the plugin marketplace and install `pcp@personal-context-protocol`. The marketplace points at `adapters/codex`. Trust its registration hooks on the target host. |
+| Codex | Install `contextshare@personal-context-protocol` from the marketplace in this repository. The release installer migrates the old `pcp` entry. Restart Codex and review the ContextShare hooks in **Settings → Hooks** or `/hooks`. See [approval routing](approval-adapter.md). |
 | Claude Code | Run `claude --plugin-dir /absolute/path/to/pcp/adapters/claude-code`. Configure `~/.config/pcp/claude-code.json`. |
 | OpenCode | Use the Session Manager in the updated tooling release. For presence, export `PcpPresence` from the checkout's `adapters/opencode/pcp-presence.mjs` in the OpenCode plugin directory. |
 | OpenClaw / AstrBot | Use the existing `deploy/plugins/` sync scripts. Source paths moved; installed IDs, credentials and queue locations are unchanged. |

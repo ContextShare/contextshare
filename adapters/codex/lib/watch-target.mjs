@@ -18,14 +18,14 @@ async function marketplaceVersion(list) {
   if (entries.length !== 1 || !isAbsolute(entries[0].root)) return;
   const root = entries[0].root;
   const market = await json(join(root,'.agents','plugins','marketplace.json'));
-  const sources = market.plugins.filter(entry => entry.name === 'pcp');
+  const sources = market.plugins.filter(entry => entry.name === 'contextshare');
   if (market.name !== entries[0].name || sources.length !== 1 ||
       sources[0].source?.source !== 'local' || sources[0].source?.path !== './adapters/codex') return;
   const plugin = await json(join(root,'adapters','codex','.codex-plugin','plugin.json'));
-  if (plugin.name === 'pcp') return plugin.version;
+  if (plugin.name === 'contextshare') return plugin.version;
 }
 
-function isUpgrade(version, prior) {
+export function isUpgrade(version, prior) {
   if (![version,prior].every(v => typeof v === 'string' && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(v))) return false;
   const next = version.split('.').map(Number), current = prior.split('.').map(Number);
   for (let i=0; i<3; i++) if (next[i] !== current[i]) return next[i] > current[i];

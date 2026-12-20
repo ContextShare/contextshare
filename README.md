@@ -2,10 +2,12 @@
 
 Vercel + Neon Postgres web app for scoped AI session recording.
 
-The [Approval pilot](docs/components/approval.md) lets an active Codex
-writer ask its owner for one decision. The inbox and adapter use separate
-authenticated APIs. See [waiting in Codex](docs/approval-adapter.md).
-PostgreSQL stores revision history and delivery receipts.
+The [ContextShare plugin for Codex](adapters/codex/README.md) checks the
+connected account at startup and on each prompt. With Approvals enabled,
+the agent asks for input on the [decision board](docs/components/approval.md)
+and continues independent work. It requests permission before installing a
+new release. Review the plugin hooks in Codex after upgrading from PCP.
+See [waiting in Codex](docs/approval-adapter.md) for setup and recovery.
 
 The [AstrBot relay](docs/broker.md) preserves group speaker IDs in recalled
 history. Historical private context can be backfilled into its linked PCP session

@@ -6,6 +6,9 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 const root=fileURLToPath(new URL('.',import.meta.url));
+const marketplace='personal-context-protocol';
+const pluginId='contextshare@'+marketplace;
+const codex=(...args)=>JSON.parse(execFileSync('codex',['plugin',...args,'--json'],{encoding:'utf8',timeout:60000,windowsHide:true}));
 try {
   const manifest=JSON.parse(await readFile(join(root,'release.json')));
   const actual=[];
@@ -17,27 +20,34 @@ try {
     if(createHash('sha256').update(await readFile(join(root,name))).digest('hex')!==hash)throw Error('checksum mismatch');
   }
   const plugin=JSON.parse(await readFile(join(root,'adapters/codex/.codex-plugin/plugin.json')));
-  if(plugin.version!==manifest.version||manifest.protocol!==1)throw Error('version mismatch');
-  if(process.argv.includes('--verify-only')) {console.info(`Verified Codex plugin ${manifest.version}; source ${manifest.source_sha}`);process.exit(0);}
+  const catalog=JSON.parse(await readFile(join(root,'.agents/plugins/marketplace.json')));
+  if(plugin.name!=='contextshare'||plugin.version!==manifest.version||manifest.protocol!==1||
+     catalog.name!==marketplace||catalog.plugins.length!==1||catalog.plugins[0].name!==plugin.name||
+     catalog.plugins[0].source?.path!=='./adapters/codex'||catalog.plugins[0].source.source!=='local')throw Error('package identity mismatch');
+  if(process.argv.includes('--verify-only')) {console.info(`Verified ContextShare for Codex ${manifest.version} from ${manifest.source_sha}`);process.exit(0);}
   const codexHome=process.env.CODEX_HOME||join(homedir(),'.codex');
   await mkdir(join(codexHome,'pcp-backups'),{recursive:true,mode:0o700});
   await copyFile(join(codexHome,'config.toml'),join(codexHome,'pcp-backups',`config-${Date.now()}.toml`)).catch(e=>{if(e.code!=='ENOENT')throw e;});
-  const listed=JSON.parse(execFileSync('codex',['plugin','marketplace','list','--json'],{encoding:'utf8',timeout:60000}));
-  const prior=listed.marketplaces?.find(entry=>entry.name==='personal-context-protocol');
+  const prior=codex('marketplace','list').marketplaces?.find(entry=>entry.name===marketplace);
   const previousSource=prior?.marketplaceSource?.source || prior?.root;
   const changing=prior && resolve(prior.root)!==resolve(root);
   if(changing) {
     if(!previousSource)throw Error('Cannot recover prior marketplace source');
     await writeFile(join(codexHome,'pcp-backups',`marketplace-${Date.now()}.json`),JSON.stringify(prior),{mode:0o600,flag:'wx'});
-    execFileSync('codex',['plugin','marketplace','remove','personal-context-protocol','--json'],{stdio:'inherit',timeout:60000});
+    codex('marketplace','remove',marketplace);
   }
   try {
-    execFileSync('codex',['plugin','marketplace','add',resolve(root),'--json'],{stdio:'inherit',timeout:60000});
-    execFileSync('codex',['plugin','add','pcp@personal-context-protocol','--json'],{stdio:'inherit',timeout:60000});
+    codex('marketplace','add',resolve(root));
+    codex('add',pluginId);
+    const installed=codex('list','-m',marketplace).installed.find(entry=>entry.pluginId===pluginId);
+    if(!installed?.enabled || !installed.installed || installed.version!==manifest.version)throw Error('wrong installed version');
+    // Removing a marketplace leaves its cached plugins enabled in Codex.
+    // Retire only our old ID, after the replacement has been verified.
+    if(prior)codex('remove','pcp@'+marketplace);
   } catch(error) {
     if(changing) {
-      try {execFileSync('codex',['plugin','marketplace','remove','personal-context-protocol','--json'],{stdio:'pipe',timeout:60000});}catch{}
-      execFileSync('codex',['plugin','marketplace','add',previousSource,...(prior.marketplaceSource?.ref?['--ref',prior.marketplaceSource.ref]:[]),'--json'],{stdio:'inherit',timeout:60000});
+      try {codex('marketplace','remove',marketplace);}catch{}
+      codex('marketplace','add',previousSource,...(prior.marketplaceSource?.ref?['--ref',prior.marketplaceSource.ref]:[]));
     }
     throw error;
   }
@@ -60,7 +70,7 @@ try {
   if (!cfg && process.env.PCP_AUTO_BIND !== '0' && (base || process.stdin.isTTY)) {
     execFileSync(process.execPath,[join(root,'adapters/codex/bin/pcp-instance.mjs'),'bind',...(base?['--base',base]:[])],{stdio:'inherit',timeout:660000});
   }
-  if(!process.exitCode)console.info(`Installed Codex plugin ${manifest.version}. Restart Codex so its hooks load this version. Existing enrollment and sync receipts are preserved.`);
+  if(!process.exitCode)console.info(`Installed ContextShare for Codex ${manifest.version}. Restart Codex and review the hooks in Settings > Hooks or /hooks. Existing enrollment and sync receipts are preserved.`);
 } catch {
   console.error('Plugin installation or connection incomplete: local installer / package, Codex, or browser approval failed. Verify the release checksum and inspect the local Codex installation.');process.exitCode=1;
 }

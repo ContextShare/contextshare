@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { waitForApproval } from '../lib/approval.mjs';
 import { ApprovalError } from '../lib/approval-input.mjs';
+import { approvalStatus } from '../lib/approval-status.mjs';
 
 try {
-  const result = await waitForApproval(process.argv.slice(2), {
+  const args = process.argv.slice(2);
+  const result = ['status','prepare'].includes(args[0]) ? await approvalStatus(args) : await waitForApproval(args, {
     progress: status => console.error(JSON.stringify(status)),
   });
   console.log(JSON.stringify(result));

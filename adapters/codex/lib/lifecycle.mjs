@@ -129,6 +129,9 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
   return withLifecycleLock(cfg,id,starting && !poll && !recover,async()=>{
     const file=lifecycleFile(cfg,id);
     let state=await json(file,null);
+    // An explicit first registration after a missed hook may never reopen
+    // an existing writer or change the thread's connection.
+    if (options.firstRegistration && state) throw Error('EXISTING_LIFECYCLE');
     const pending=endFile(cfg,id,state);
     const intent=requested || (poll && pending && await json(pending,null));
     const close=pending && matchesEnd(state,intent);

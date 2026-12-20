@@ -1,8 +1,8 @@
 {
   "name": "personal-context-protocol",
-  "interface": { "displayName": "Personal Context Protocol" },
+  "interface": { "displayName": "ContextShare" },
   "plugins": [{
-    "name": "pcp",
+    "name": "contextshare",
     "source": { "source": "local", "path": "./adapters/codex" },
     "category": "Productivity"
   }]

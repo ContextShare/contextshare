@@ -1,8 +1,12 @@
 # Wait for an Approval decision in Codex
 
-When you want PCP to receive decisions first, tell the agent to use
-`$pcp-approval` for blocking choices. This skill ships with the Codex 0.4.12
-plugin. The command below also works directly from a checkout.
+ContextShare for Codex 0.4.25 checks the enrolled device and account on
+startup and every prompt. When enabled, the agent uses
+`$contextshare-approval` for input by default, including clarification,
+choices and version-specific update consent. A supported local input tool
+call is redirected to the skill without uploading its raw arguments.
+For free-form input, the reviewer can put a value in **Reason** on the
+appropriate option. Keep sign-in, secrets and native tool permissions local.
 Use the original coding thread. A signed-in owner can choose
 **Components → Approvals** on a second device to open the
 [Approval board](components/approval.md). The adapter returns a single JSON
@@ -12,7 +16,20 @@ native permission prompt.
 
 ## Requirements
 
-- Run `adapters/codex/bin/pcp-approval.mjs` from a checkout or a
+- Install `contextshare@personal-context-protocol`, restart Codex and
+  review the hooks in **Settings → Hooks** or `/hooks`. Codex adds the
+  hook's `additionalContext` as developer instructions on local threads.
+  Cloud orchestration can skip plugin hooks. The skill also works manually
+  when hooks did not run.
+- Run `node bin/pcp-approval.mjs status` from the installed adapter in
+  the original thread. On core 0.4.48 or later look for `approvals: enabled`
+  and `writer: ready`. The check has no side effects. On an unregistered
+  thread use `node bin/pcp-approval.mjs prepare "Describe the current task"`
+  with your own short title. It can only register a fresh thread, with
+  no transcript. A starting thread needs the naming command from its hook.
+  If the check fails or the owner disables Approvals, use local input.
+
+- The original wait command also works from a checkout or a
   [0.4.12](releases/codex-0.4.12.md) or newer plugin package containing
   this command and its sibling libraries.
 - Use the existing enrolled Codex upload connection with sync enabled, a

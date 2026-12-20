@@ -17,7 +17,7 @@ const knownErrors = new Set(['SESSION_LOCK_REQUIRED', 'SESSION_RUN_ENDED', 'WAIT
   'INSTANCE_CREDENTIAL_REJECTED', 'LOCAL_ACTION_REQUIRED', 'NOT_BOUND_TO_WAITER', 'REQUEST_ID_REUSED',
   'CANNOT_CLARIFY', 'INVALID_EXPIRY', 'ALREADY_HANDLED', 'REVISION_NOT_REQUESTED', 'DECISION_MISMATCH']);
 
-async function binding(cfg, native) {
+export async function approvalBinding(cfg, native) {
   requireValue(uuid(native), 'CODEX_THREAD_ID_REQUIRED');
   const settings = await json(join(cfg.stateDir, 'settings.json'));
   const state = await json(lifecycleFile(cfg, native));
@@ -48,7 +48,7 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
     requireValue(process.ppid === parent && parent > 0, 'CALLER_CLOSED');
     try { process.kill(parent, 0); } catch { throw new ApprovalError('CALLER_CLOSED'); }
     const fresh = await load(cfg.configFile);
-    requireValue(fresh.stateDir === cfg.stateDir && hash(await binding(fresh, native)) === hash(bound), 'BINDING_CHANGED');
+    requireValue(fresh.stateDir === cfg.stateDir && hash(await approvalBinding(fresh, native)) === hash(bound), 'BINDING_CHANGED');
     requireValue(now() < deadline, 'QUESTION_EXPIRED');
     requireValue(now() < leaseExpires, 'WRITER_LEASE_EXPIRED');
     return fresh;
@@ -262,7 +262,7 @@ export async function waitForApproval(args, { native = process.env.CODEX_THREAD_
   request = fetch, now = Date.now, sleep = delay, progress = () => {}, platform = process.platform } = {}) {
   const input = await command(args);
   const cfg = await load(configFile);
-  const bound = await binding(cfg, native);
+  const bound = await approvalBinding(cfg, native);
   const path = join(cfg.stateDir, 'approvals', input.id + '.json');
   const result = await locked(path + '.lock', () =>
     transact(path, cfg, bound, input, { native, request, now, sleep, progress, platform }));

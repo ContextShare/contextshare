@@ -33,6 +33,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:functions\\.)?request_user_input(?:_async)?$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/before-input.mjs\"",
+            "timeout": 6
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

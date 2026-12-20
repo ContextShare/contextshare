@@ -1,8 +1,37 @@
-# PCP for Codex
+# ContextShare for Codex
 
-From the PCP checkout, run `codex plugin marketplace add "$PWD"` then
-`codex plugin add pcp@personal-context-protocol`. Enable/trust the SessionStart
-hook in Codex if prompted. Configure `~/.config/pcp/codex.json` with `baseUrl`
+For a new checkout installation, run `codex plugin marketplace add "$PWD"`
+then `codex plugin add contextshare@personal-context-protocol`. For upgrades
+from PCP use the verified release's `node install.mjs`. It installs the new
+ID before retiring `pcp@personal-context-protocol`. Keep the existing device
+enrollment. Restart Codex and review the five hooks in **Settings → Hooks**
+or `/hooks`. Changed plugin scripts can require a new review.
+
+Use `node bin/pcp-instance.mjs bind --base https://pcp.example.com` with
+your own server to connect a new device.
+
+## Questions and updates
+
+At session start and on each prompt the plugin checks the connected
+account's effective Approvals setting. It uses the configured server and
+does not forward the prompt to the discovery endpoint. With core 0.4.48
+or later, enabled Approvals and sync, the agent asks through the board by
+default. Even a new chat that still needs a title receives the routing
+instruction. Where Codex supports the input hook, it redirects local
+`request_user_input` calls to the skill. Secrets, sign-in and native
+permission prompts stay local. After a missed hook use
+`$contextshare-approval` and [check the writer](../../docs/approval-adapter.md).
+
+The first main prompt after the server recommends a newer compatible
+release tells the agent to notify you and request approval for this device.
+The notice appears once per device and version. The plugin never downloads
+or installs a release by itself. Run `node bin/pcp-approval.mjs status` to
+check availability again. A missing, unreachable or incompatible discovery
+endpoint leaves input local.
+
+## Legacy manager registration
+
+Configure `~/.config/pcp/codex.json` with `baseUrl`
 (the HTTPS origin of your PCP), `deviceId` (the same ID as your session importer),
 and optionally `tokenFile` (defaults to `~/.config/pcp-operator/session-import.token`).
 Use a private scoped token with `read_all` and `create_sessions` permissions.
@@ -27,7 +56,7 @@ same cutoff after its first heartbeat response. A long silent turn without
 fresh evidence can go inactive until work is observed again. Transcript sync
 is verified independently from presence using the corresponding receipt.
 
-The `pcp-resume` skill loads recorded history from an explicitly selected source key. For exact native continuation on the source host see [the adapter guide](../../docs/adapter-install.md).
+The `contextshare-resume` skill loads recorded history from an explicitly selected source key. For exact native continuation on the source host see [the adapter guide](../../docs/adapter-install.md).
 
 ## Remote sync settings and verified transcript sync (0.4.4)
 
@@ -130,7 +159,7 @@ brief. If blocked, check the issues in the manifest and the Rules preview.
 
 ## Approval confidence
 
-The [Approval skill](skills/pcp-approval/SKILL.md) requires a model estimate
+The [Approval skill](skills/contextshare-approval/SKILL.md) requires a model estimate
 for every option on both new and revised questions. Each `confidence` must
 be a finite JSON number between 0 and 1 inclusive. The values must total 1
 within 0.001. The plugin rejects incomplete or invalid estimates before any

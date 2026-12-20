@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '0.4.24';
+export const VERSION = '0.4.25';
 export const CAPABILITIES = ['settings.pull.v1', 'session.merge.v1', 'sync.receipt.v1', 'diagnostics.codes.v1'];
 export const defaultConfig = process.env.PCP_INSTANCE_CONFIG || join(homedir(), '.config/pcp/instance.json');
 export async function atomic(file, value) {
@@ -53,6 +53,12 @@ export async function locked(file, operation) {
   let handle;
   try { handle = await open(file, 'wx', 0o600); }
   catch (e) {
+    // Windows can report a pending delete as EPERM during a prompt/watcher
+    // handoff. Retry only when the prior lock is gone, never on an ACL error.
+    if (process.platform === 'win32' && e.code === 'EPERM') {
+      try { await stat(file); }
+      catch (error) { if (error.code === 'ENOENT') return; }
+    }
     if (e.code !== 'EEXIST') throw e;
     const pid = Number(await readFile(file, 'utf8').catch(() => ''));
     // Empty lock may be a writer between create and write. Never steal it immediately.
