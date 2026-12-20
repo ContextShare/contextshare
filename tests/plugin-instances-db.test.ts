@@ -146,19 +146,55 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     execFileSync('node',['scripts/deploy-init.js'],{env:{...process.env,PCP_ADMIN_TOKEN:'x'.repeat(40)},stdio:'pipe'});
     expect((await raw`SELECT * FROM plugin_instances WHERE id=${instanceId}`)[0]).toEqual(after);
   });
-  it('lists instances by last activity, with never-seen devices last and stable ties',async()=>{
+  it('sorts by latest confirmed sync, then contact, creation and ID, with never-synced devices last',async()=>{
     const ids:string[]=[];
-    for(const device of ['recent','older','unseen','tie']) {
+    for(const device of ['recent','older','unseen','tie','synced','oldsync','synctwin']) {
       ids.push((await pair(device)).id);
     }
     await raw`UPDATE plugin_instances SET last_seen_at='2026-12-04T12:00:00Z',created_at='2026-12-01T12:00:00Z' WHERE id=${ids[0]}`;
     await raw`UPDATE plugin_instances SET last_seen_at='2026-12-03T12:00:00Z',created_at='2026-12-02T12:00:00Z' WHERE id=${ids[1]}`;
     await raw`UPDATE plugin_instances SET last_seen_at=null,created_at='2026-12-04T12:00:00Z' WHERE id=${ids[2]}`;
     await raw`UPDATE plugin_instances SET last_seen_at='2026-12-04T12:00:00Z',created_at='2026-12-02T12:00:00Z' WHERE id=${ids[3]}`;
+    await raw`UPDATE plugin_instances SET last_confirmed_sync_at='2026-12-03T12:00:00Z',last_seen_at='2026-12-03T12:00:00Z',
+      created_at='2026-12-01T12:00:00Z' WHERE id IN (${ids[4]},${ids[6]})`;
+    await raw`UPDATE plugin_instances SET last_confirmed_sync_at='2026-12-01T12:00:00Z',last_seen_at='2026-12-10T12:00:00Z' WHERE id=${ids[5]}`;
     const list=await (await instances.GET(req(undefined,browser,'GET'))).json();
-    expect(list.instances.map((row:{id:string})=>row.id).filter((id:string)=>ids.includes(id))).toEqual([ids[3],ids[0],ids[1],ids[2]]);
+    expect(list.instances.map((row:{id:string})=>row.id).filter((id:string)=>ids.includes(id)))
+      .toEqual([...[ids[4],ids[6]].sort().reverse(),ids[5],ids[3],ids[0],ids[1],ids[2]]);
     const otherList=await (await instances.GET(req(undefined,other,'GET'))).json();
     expect(otherList.instances.some((row:{id:string})=>ids.includes(row.id))).toBe(false);
+  });
+  it('renames only an owned display label without changing device identity, reports, sync, credentials or grants', async () => {
+    const {id,token} = await pair('rename');
+    const patch = (body: object, who: typeof browser | string = browser) =>
+      instances.PATCH(req({ id, revision: 1, ...body }, who, 'PATCH'));
+    const rename = {label: '  Office Raspberry Pi  '};
+    expect((await patch(rename, token)).status).toBe(401);
+    expect((await patch(rename, {...browser, csrfValue: 'wrong'})).status).toBe(403);
+    expect((await patch(rename, other)).status).toBe(409);
+    for (const bad of [
+      {}, {label: ''}, {label: '   '}, {label: 'x'.repeat(81)}, {label: 'unsafe\nname'}, {label: 'a\u202eb'},
+      {label: false}, {...rename, config}, {...rename, revoke:true}, {...rename, device_id:'new'},
+      {...rename, instance_id:'new'}, {...rename, session_id:'other'}, {...rename, owner_user_id:'usr_other'},
+    ]) expect((await patch(bad)).status).toBe(400);
+    const native_id = crypto.randomUUID();
+    const response = await sync.POST(req({native_id,title:'Verify an upload before renaming',fingerprint,
+      messages:[{external_id:'one',role:'user',content:'hello',provider:'codex'}]},token));
+    expect(response.status).toBe(200);
+    const [before] = await raw`SELECT * FROM plugin_instances WHERE id=${id}`;
+    const bindings = await raw`SELECT * FROM connection_sessions WHERE instance_id=${id}`;
+    expect(bindings).toHaveLength(1);
+    expect(await (await patch(rename)).json()).toEqual({ok:true,revision:2});
+    expect((await patch({label:'Stale'})).status).toBe(409);
+    expect((await patch({revoke:true})).status).toBe(409);
+    const [after] = await raw`SELECT * FROM plugin_instances WHERE id=${id}`;
+    expect(after).toEqual({...before,label:'Office Raspberry Pi',revision:2,updated_at:after.updated_at});
+    expect(await raw`SELECT * FROM connection_sessions WHERE instance_id=${id}`).toEqual(bindings);
+    const changes = await raw`SELECT details_json FROM events WHERE action='plugin.renamed' AND details_json->>'instance_id'=${id}`;
+    expect(changes).toHaveLength(1);
+    expect(changes[0].details_json).toEqual({instance_id:id,revision:2,by:'usr_plugin'});
+    expect((await patch({revoke:true,revision:2})).status).toBe(200);
+    expect((await patch({label:'Revoked',revision:3})).status).toBe(409);
   });
   it('manual purposes enforce owner, resource and operation scope with explicit expiry',async()=>{
     const {POST:authorize}=await import('../src/app/api/v1/connections/authorize/route');
