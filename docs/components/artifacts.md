@@ -10,8 +10,10 @@ draft. Review it before saving.
 
 1. Sign in with your personal account. The list and title search show only
    tasks you own with at least one visible message attachment. A subtask can
-   appear even when its parent has no attachments. To create or edit a private
-   file on any task you own, open a link such as `/artifacts?task_id=tsk_example`.
+   appear even when its parent has no attachments. To create or edit private
+   files without an attachment, open your task or its board drawer and choose
+   **View task files**. This opens the folder in another tab. The direct link
+   `/artifacts?task_id=tsk_example` works for the same owner.
 2. Choose **New file**, then type your text or use **Import document** to load
    a UTF-8 document from your repository. Use a name ending
    in `.txt`, `.md` or `.json`. Names begin with a letter or number and can

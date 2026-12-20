@@ -17,8 +17,8 @@ records stay available.
    Trance-0/AGENTS.md, apply the [root migration rule](../rules/root.md#keep-development-documents-in-the-repository-and-artifacts)
    when generating or migrating development documentation. Remove secrets,
    private logs, credentials and unrelated conversation material.
-2. Open the matching task in Artifacts. Use the direct task folder link
-   `/artifacts?task_id=TASK_ID` if the task has no message attachments.
+2. Choose **View task files** on the task or its board drawer. The folder
+   opens in another tab. You can also use `/artifacts?task_id=TASK_ID`.
    Private documents do not add empty folders to the attachment listing.
 3. Choose a stable filename from the repository and relative path, for
    example `contextshare.docs.components.version-history.md`. Check for an

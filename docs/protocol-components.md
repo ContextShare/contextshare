@@ -331,6 +331,12 @@ Successful changes and their audit event commit together.
 
 Task detail loads widgets on expansion and only for enabled components.
 
+The private, uncached `GET /api/v1/tasks/:id` response includes
+`viewer_is_owner`. It is true only for the task owner's personal browser
+session. The task page and drawer use it to offer links such as **View task
+files** when that component is enabled. The link does not preload filenames
+or grant access. Artifacts checks the signed-in owner on each request.
+
 * `GET /api/v1/tasks/:id/approvals?page=1` returns the owner's visible
   requests and decisions in pages of five.
 * `GET /api/v1/search/task-index?task_id=…&page=1` reports visible session
