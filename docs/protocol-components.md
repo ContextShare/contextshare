@@ -136,6 +136,19 @@ For site admins only, a zero count also returns `binding` with the total
 exact task source key matches a session bound to another task. This hint
 includes no source key or destination ID. It cannot prove a duplicate.
 
+`POST /api/v1/stats/forest/{id}/bindings` requires an active admin browser
+session, CSRF and enabled Stats. Send `action: preview` and an optional
+`query` for a title substring or exact session ID. A directly bound task
+returns excluded recordings. An empty one suggests matches and unattached
+sessions. The response includes up to 50 candidates with session ID,
+title, provider, message count, mirror and source hints, current task,
+revision and available action. Use `more` to prompt a narrower search.
+
+To apply one choice, send the offered `action` (`claim`, `restore` or
+`move`), `confirmed: true`, `session_id`, nullable `source_id` and
+`revision`. Refresh the preview after a conflict. Successful responses
+return `success: true`. Changes are audited. See [security](security.md).
+
 Each task also includes `round_count` and `health`. PCP counts round
 records with valid message anchors in the task’s own unlocked, visible
 sessions. Missing counts are null. A fresh working report takes priority.

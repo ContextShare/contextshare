@@ -3,6 +3,17 @@
 PCP limits what an AI session token can do, and (since v0.2.0) which human
 can see which session.
 
+## Repairing Stats bindings
+
+Only a signed-in site admin with Stats enabled can preview or confirm a
+repair. The server rechecks the browser session and locks the reviewed
+rows before applying a change. The review excludes other accounts'
+sessions and tasks. Group, identity-bound unowned, locked and actively
+recording sessions cannot be claimed here. An admin can claim an
+unattributed, unarchived recording with no principal for their own account.
+This leaves platform identities, task ownership and transcripts unchanged.
+Session moves and restores are separately confirmed and audited.
+
 ## Discovering task history
 
 [Retrieval levels](task-context.md#retrieval-levels) control the size and
