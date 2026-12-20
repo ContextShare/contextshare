@@ -11,7 +11,9 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/../.."
 GW=${OPENCLAW_GATEWAY_CONTAINER:-openclaw-openclaw-gateway-1}
 DEST=${OPENCLAW_PCP_PLUGIN_DIR:-/home/node/.openclaw/extensions/openclaw-pcp}
-SRC=adapters/openclaw
+SRC=$(mktemp -d)
+trap 'rm -rf -- "$SRC"' EXIT
+bash deploy/plugins/stage_openclaw.sh "$SRC"
 BACKUPS=${PCP_PLUGIN_BACKUP_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/plugin-backups}
 REQUIRED_CHANNELS=${OPENCLAW_REQUIRED_CHANNELS:-telegram openclaw-weixin}
 
@@ -23,7 +25,7 @@ mapfile -t FILES < <(cd "$SRC" && find . -type f ! -path './test/*' ! -name '*.t
 LOCAL=$(cd "$SRC" && sha256sum "${FILES[@]}")
 REMOTE=$(docker exec -w "$DEST" "$GW" sha256sum "${FILES[@]}" 2>/dev/null || true)
 if [[ "$LOCAL" == "$REMOTE" ]]; then
-  say "Plugin current: PCP.Plugins/openclaw-pcp — installed copy matches $SRC; gateway not restarted."
+  say "Plugin current: PCP.Plugins/openclaw-pcp — installed copy matches the staged ContextShare bundle; gateway not restarted."
   exit 0
 fi
 
@@ -46,28 +48,54 @@ sys.exit(0 if ok else 1)' "$ch" <<<"$out" 2>/dev/null \
       || docker exec "$GW" node dist/index.js channels status 2>/dev/null | grep -qiE "^- ${ch}[^:]*:.*running" || return 1
   done
 }
-install_from() { # install_from <dir with plugin files>
-  tar -C "$1" -cf - "${FILES[@]}" | docker exec -i "$GW" sh -c "mkdir -p '$DEST' && tar -xf - -C '$DEST'"
+install_bundle() {
+  tar -C "$SRC" -cf - "${FILES[@]}" | docker exec -i "$GW" sh -c 'mkdir -p "$1" && tar -xf - -C "$1"' sh "$DEST" || return 1
+  local installed
+  installed=$(docker exec -w "$DEST" "$GW" sha256sum "${FILES[@]}") || return 1
+  [[ $installed == "$LOCAL" ]]
 }
 
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-BACKUP="$BACKUPS/openclaw-pcp-$STAMP"
-mkdir -p "$BACKUP"
-chmod 700 "$BACKUPS" "$BACKUP" 2>/dev/null || true
-docker cp "$GW:$DEST/." "$BACKUP/" 2>/dev/null || say "Plugin backup note: PCP.Plugins/openclaw-pcp — nothing installed yet."
-say "Plugin backup saved: PCP.Plugins/openclaw-pcp — previous copy in $BACKUP."
+(umask 077; mkdir -p "$BACKUPS")
+BACKUP=$(mktemp -d "$BACKUPS/openclaw-pcp-$STAMP-XXXXXXXX")
+FIRST_INSTALL=0
+if docker exec "$GW" test ! -e "$DEST"; then
+  FIRST_INSTALL=1
+  say "Plugin backup note: PCP.Plugins/openclaw-pcp — nothing installed yet."
+else
+  docker cp "$GW:$DEST/." "$BACKUP/" || fail "cannot back up the installed extension; no files changed"
+  chmod 700 "$BACKUP"
+  [[ ! -L "$BACKUP/lib" ]] || fail "the installed lib directory is a symbolic link; no files changed"
+  say "Plugin backup saved: PCP.Plugins/openclaw-pcp — previous copy in $BACKUP."
+fi
+# An overlay alone leaves new modules behind after a rollback. Limit cleanup
+# to staged files that were absent before the update. Preserve unrelated files.
+ADDED=()
+for file in "${FILES[@]}"; do
+  [[ -e "$BACKUP/$file" || -L "$BACKUP/$file" ]] || ADDED+=("$file")
+done
 timeout 120 docker exec "$GW" node dist/index.js config validate >/dev/null || fail "gateway config does not validate; refusing to restart"
 
-install_from "$SRC"
-say "Plugin installed: PCP.Plugins/openclaw-pcp — restarting $GW."
-docker restart "$GW" >/dev/null
-if wait_healthy && channels_ok && docker logs --since 5m "$GW" 2>&1 | grep -q 'openclaw-pcp ready'; then
-  say "Plugin updated: PCP.Plugins/openclaw-pcp — gateway healthy, plugin loaded, channels running: $REQUIRED_CHANNELS."
-  exit 0
+if install_bundle; then
+  say "Plugin installed: PCP.Plugins/openclaw-pcp — restarting $GW."
+  SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if docker restart "$GW" >/dev/null && wait_healthy && channels_ok &&
+      docker logs --since "$SINCE" "$GW" 2>&1 | grep -F 'openclaw-pcp ready' >/dev/null; then
+    say "Plugin updated: PCP.Plugins/openclaw-pcp — gateway healthy, plugin loaded, channels running: $REQUIRED_CHANNELS."
+    exit 0
+  fi
 fi
 echo "Plugin update unhealthy: PCP.Plugins/openclaw-pcp — restoring $BACKUP." >&2
-if [[ -n "$(ls -A "$BACKUP" 2>/dev/null)" ]]; then
-  tar -C "$BACKUP" -cf - . | docker exec -i "$GW" tar -xf - -C "$DEST"
+if (( ${#ADDED[@]} )); then
+  docker exec -w "$DEST" "$GW" rm -f -- "${ADDED[@]}" || fail "cannot remove new modules during rollback; backup in $BACKUP"
+fi
+if [[ ! -d "$BACKUP/lib" ]]; then
+  docker exec "$GW" rmdir "$DEST/lib" 2>/dev/null || true
+fi
+if (( FIRST_INSTALL )); then
+  docker exec "$GW" rmdir "$DEST" 2>/dev/null || true
+else
+  tar -C "$BACKUP" -cf - . | docker exec -i "$GW" tar -xf - -C "$DEST" || fail "cannot restore the backup in $BACKUP"
 fi
 docker restart "$GW" >/dev/null
 wait_healthy && channels_ok && fail "new plugin failed checks; previous copy restored and healthy"
