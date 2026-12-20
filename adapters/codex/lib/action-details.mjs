@@ -70,17 +70,26 @@ function executable(word) {
   return word.split(/[\\/]/).pop().replace(/\.(exe|cmd|bat|ps1)$/i, '').replace(/^python3\.\d+$/i, 'python3');
 }
 
-function commandNames(value) {
+function commandNames(value, native = false) {
   const commands = new Set();
-  function command(argv, depth) {
+  let shellLabel, writesFile = false;
+  function command(argv, depth, literalFileAt) {
     let i = 0;
     while (i < argv.length && (/^[A-Za-z_]\w*=/.test(argv[i]) || ['env', 'sudo', 'command', 'time'].includes(argv[i]))) i++;
     if (argv[i]?.startsWith('$') && argv[i + 1] === '=') i += 2;
     if (i >= argv.length) return;
+    // PowerShell can write a file without invoking an executable. Only
+    // recognize the method at the command position, never its arguments.
+    if (i === literalFileAt && /^\[(?:System\.)?IO\.File\]::(?:WriteAll(?:Text|Bytes|Lines)|AppendAll(?:Text|Lines))\(/i.test(argv[i])) {
+      writesFile = true;
+    }
     const program = executable(argv[i++]);
     if (depth < 2 && /^(?:sh|bash|zsh|pwsh|powershell|cmd)$/i.test(program)) {
       const option = argv.findIndex((v, n) => n >= i && /^(?:-l?c|-command|\/c)$/i.test(v));
-      if (option >= 0 && argv[option + 1]) return shell(argv[option + 1], depth + 1);
+      if (option >= 0 && argv[option + 1]) {
+        shellLabel ??= commandLabel(program);
+        return shell(argv[option + 1], depth + 1);
+      }
     }
     if (/^(?:git|npm|pnpm|yarn)$/i.test(program)) {
       while (i < argv.length && argv[i].startsWith('-')) {
@@ -95,17 +104,18 @@ function commandNames(value) {
   function shell(text, depth) {
     if (!bounded(text)) return;
     const argv = [];
-    let word = '', quote = '', redirect = false;
+    let word = '', quote = '', redirect = false, literalFileAt;
     function flush() {
       if (word && argv.length < 32) argv.push(word);
       word = '';
     }
     function run() {
       flush();
-      command(argv, depth);
+      command(argv, depth, literalFileAt);
       if (redirect && commands.size < 6) commands.add('file_write');
       argv.length = 0;
       redirect = false;
+      literalFileAt = undefined;
     }
     for (let i = 0; i < text.length && commands.size < 6; i++) {
       const ch = text[i], next = text[i + 1];
@@ -131,13 +141,19 @@ function commandNames(value) {
       else if (ch === '>') { flush(); redirect = true; }
       else if (/[&|;\n]/.test(ch)) run();
       else if (/\s/.test(ch)) flush();
-      else word += ch;
+      else {
+        if (!word && ch === '[' && literalFileAt === undefined) literalFileAt = argv.length;
+        word += ch;
+      }
     }
     if (!quote) run();
   }
   if (Array.isArray(value) && value.length <= 128 && Array.from(value).every(v => bounded(v) || v === '') &&
       value.reduce((total, arg) => total + arg.length, 0) <= 32768) command(value, 0);
   else shell(value, 0);
+  // Previously uploaded labels are immutable. Fill only empty native
+  // records, preserving existing arrays and direct wrapper projections.
+  if (native && !commands.size && (writesFile || shellLabel)) return [writesFile ? 'file_write' : shellLabel];
   return [...commands];
 }
 
@@ -183,7 +199,8 @@ export function actionDetails(payload) {
   } else if (shellTools.has(name) || name === 'functions.exec') {
     const args = argumentsObject(p);
     const commands = name === 'functions.exec' ? wrapper(p.input)
-      : commandNames(p.command ?? args?.cmd ?? args?.command ?? (p.type === 'custom_tool_call' ? p.input : undefined));
+      : commandNames(p.command ?? args?.cmd ?? args?.command ?? (p.type === 'custom_tool_call' ? p.input : undefined),
+        p.type === 'CommandExecution');
     if (commands.length) detail.commands = commands;
   }
   return detail;
