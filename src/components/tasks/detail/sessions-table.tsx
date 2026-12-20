@@ -30,7 +30,17 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
   const lights = useLights();
   const activity = sessionActivityLight(lights, session.id);
   const warning = lights.sessions[session.id] === 'problem' && lights.connection[session.id] !== 'lost';
-  const sync = lights.sync[session.id] ?? { state: session.sync_state, cursor: session.sync_cursor, confirmedAt: session.sync_confirmed_at ? Date.parse(session.sync_confirmed_at) : null, attemptedAt: session.sync_attempted_at ? Date.parse(session.sync_attempted_at) : null, lastError: session.sync_last_error };
+  const sync = lights.sync[session.id] ?? {
+    state: session.sync_state,
+    confirmedAt: session.sync_confirmed_at ? Date.parse(session.sync_confirmed_at) : null,
+    lastError: session.sync_last_error,
+  };
+  // The task snapshot includes a message time. The lightweight presence
+  // poll can advance activity and verified transcript delivery independently.
+  const seenAt = lights.sessionSeenAt[session.id];
+  const lastActive = Number.isFinite(seenAt) ? new Date(seenAt).toISOString() : null;
+  const lastSync = sync.confirmedAt !== null && Number.isFinite(sync.confirmedAt)
+    ? new Date(sync.confirmedAt).toISOString() : null;
 
   return (
     <tr
@@ -54,7 +64,12 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
       <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-slate-500 dark:text-slate-400" title={session.id}>{session.id}</td>
       <td className="max-w-[16rem] truncate px-3 py-2 text-sm text-slate-800 dark:text-slate-200" title={session.context_title || session.title}>{session.context_title || session.title}</td>
       <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
-        <LiveTime value={session.last_updated} fallback="—" />
+        <dl className="grid grid-cols-[auto_auto] gap-x-3">
+          <dt>{lastActive ? 'Last active' : 'Last message'}</dt>
+          <dd className="text-right"><LiveTime value={lastActive ?? session.last_updated} fallback="—" /></dd>
+          <dt title="Latest confirmed transcript sync">Last sync</dt>
+          <dd className="text-right"><LiveTime value={lastSync} fallback="—" /></dd>
+        </dl>
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-right" onClick={e => e.stopPropagation()}>
         <div className="inline-flex items-center gap-1">
@@ -106,7 +121,7 @@ export function SessionsTable({ sessions, onUnlink, onGenerateLink, busy }: {
     <div className="overflow-x-auto rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <Table label="Task sessions" className="w-full min-w-[52rem] text-left text-sm"
         rowClassName="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400"
-        columns={['Health', 'Hosted machine', 'Agent', 'Session id', 'Name', 'Last updated', 'Actions'].map(header => ({
+        columns={['Health', 'Hosted machine', 'Agent', 'Session id', 'Name', 'Activity and sync', 'Actions'].map(header => ({
           key: header, header, className: 'px-3 py-2 font-semibold' + (header === 'Actions' ? ' text-right' : ''),
         }))}>
           {sessions.map((s) => <SessionRow key={s.id} session={s} onUnlink={onUnlink} onGenerateLink={onGenerateLink} busy={busy} />)}
