@@ -11,7 +11,7 @@ import { findThreadWriter, writerIsLive } from './local-activity.mjs';
 import { windowsWriterEvent } from './windows-presence.mjs';
 import { redactSecrets } from './redact.mjs';
 import { taskTitle, threadTitle } from './task-title.mjs';
-import { repositoryKey } from './launch.mjs';
+import { repositoryKey, workspaceEvidence, workspaceKeys } from './launch.mjs';
 
 const validId=id=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '');
 export const lifecycleFile=(cfg,id)=>join(cfg.stateDir,'lifecycle',`${id}.json`);
@@ -168,6 +168,11 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
     if(starting && !poll)state.writerRevision=randomUUID();
     if(starting && !state.remoteId){
       state.projectKey ??= recover?.projectKey ?? await repositoryKey(hook.cwd,git);
+      // SessionStart may precede the title. Keep only matching advertised
+      // keys for that retry, never a raw cwd or an unadvertised ancestor.
+      if (['resume','reconnect','compact'].includes(hook.source)) state.reconnecting=true;
+      if (!state.resume && !state.reopenId && !state.reconnecting && hook.cwd!==undefined)
+        state.workspaceEvidence=await workspaceEvidence(cfg,hook.cwd);
       const parent=hook.parent_session_id || hook.parent_thread_id;
       if(validId(parent) && parent!==id)state.parentNativeId=parent;
     }
@@ -254,16 +259,33 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
           ((state.remoteId || state.reopenId) && state.resume?.source!==submitted.source)))throw Error('FRESH_SESSION_REQUIRED');
       if(marker && !state.remoteId && !state.reopenId && !state.resume){
         state.resume=marker;
+        delete state.workspaceEvidence;
         await save();
       }
       // Do not publish an empty thread to older servers that accept placeholders.
-      if (!meta.title && !state.remoteId && !state.resume) {
+      let reconnect=Boolean(state.reconnecting || state.reopenId);
+      if (!state.remoteId && !state.resume && (!meta.title || state.workspaceEvidence)) {
         const receipt=await json(join(cfg.stateDir,'receipts',`${id}.json`),null);
-        if (receipt?.instance_id!==cfg.instanceId || receipt?.baseUrl!==cfg.baseUrl) return {...state,needsTitle:true};
+        const prior=receipt?.instance_id===cfg.instanceId && receipt?.baseUrl===cfg.baseUrl;
+        if (!prior && !meta.title) return {...state,needsTitle:true};
+        reconnect ||= prior;
       }
       const scope=state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
+      const keys=!state.remoteId && !state.resume && !reconnect ? await workspaceKeys(cfg,state.workspaceEvidence) : undefined;
       if(retried)await checkBinding();
-      const result=await call(cfg,'lifecycle',{native_id:id,run_id:state.runId,action:'start',...scope,...meta},request);
+      const start={native_id:id,run_id:state.runId,action:'start',...scope,...meta};
+      let result;
+      try {
+        result=await call(cfg,'lifecycle',{...start,workspace_keys:keys},request);
+      } catch (error) {
+        // A rolling downgrade may leave an older strict schema behind the
+        // check-in. Only a pre-registration validation refusal is replayable.
+        if (keys===undefined || error.status!==400 || error.code!=='INVALID_LIFECYCLE_REQUEST') throw error;
+        await checkBinding(true);
+        hookSignal(cfg)?.throwIfAborted();
+        delete state.workspaceEvidence;
+        result=await call(cfg,'lifecycle',start,request);
+      }
       if((state.remoteId && result.session_id!==state.remoteId) ||
           (state.reopenId && result.session_id!==state.reopenId)) {
         // A lifecycle rebind is terminal for this attempt. Report the precise
@@ -271,6 +293,8 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
         throw Object.assign(Error('REMOTE_TRANSCRIPT_MISMATCH'), {code:'REMOTE_TRANSCRIPT_MISMATCH'});
       }
       delete state.reopenId;
+      delete state.workspaceEvidence;
+      delete state.reconnecting;
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
       if(state.status!=='closing')state.status='active';
       await save();
