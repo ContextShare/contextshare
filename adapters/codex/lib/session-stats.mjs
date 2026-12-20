@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { nativeStats } from './native-stats.mjs';
 
 export const statsHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const maxStatsEvents = 50_000;
@@ -108,7 +109,7 @@ const copyId = value => Buffer.from(value, 'utf16le').toString('utf16le');
 
 // Visibility and stable external IDs come from the transcript parser itself.
 // Record ordinals are local to the rollout and never used as message IDs.
-export function sessionEventCollector(id, timing) {
+export function sessionEventCollector(id, timing, details = false) {
   const events = [];
   const calls = new Map(), messages = new Map(), measuredResponses = new Set();
   let round, turn, anchor, cumulative, startedAt;
@@ -121,18 +122,22 @@ export function sessionEventCollector(id, timing) {
     if (!timing || !messageKey || !times || timing.extra.length >= maxStatsEvents) return;
     const row = event('model', sequence, [action, sequence, round.key], messageKey);
     timing.extra.push({...row, state: 'complete', action, ...times});
+    return timing.extra.at(-1);
   }
+  const native = details && nativeStats({ id, event, timestamp, validTime, validDuration, scalar, usage,
+    copyId, maxStatsEvents, calls, measuredResponses });
   // Multiple response IDs can target the same message without creating
   // new rows. Bound that set separately and withhold incomplete projections.
   const overLimit = () => events.length > maxStatsEvents || measuredResponses.size > maxStatsEvents;
   function add(record, sequence, visibleId) {
     if (overLimit()) return;
     const p = record.payload;
-    if (!p || p.channel === 'analysis') return;
+    if (!p || p.channel === 'analysis' || (p.thread_id != null && p.thread_id !== id)) return;
     const marker = record.type === 'event_msg';
     const item = record.type === 'response_item';
     if (marker && ['turn_started', 'task_started'].includes(p.type)) {
       if (round && turn && turn === p.turn_id) return;
+      if (native) native.close();
       turn = scalar(p.turn_id) ? copyId(p.turn_id) : undefined;
       round = event('round', sequence, [sequence, turn]);
       startedAt = Number.isInteger(p.started_at) ? p.started_at : undefined;
@@ -146,6 +151,7 @@ export function sessionEventCollector(id, timing) {
     if (turn && p.turn_id != null && turn !== p.turn_id) return;
     if (marker && ['task_complete', 'turn_complete', 'turn_completed', 'turn_aborted'].includes(p.type)) {
       if (round) {
+        if (native) native.close();
         finish(round, record, p.type === 'turn_aborted' ? 'cancelled' : 'complete');
         if (timing && turn && p.turn_id === turn && p.type !== 'turn_aborted') {
           timingEvent('turn_ttft', sequence, round.message_key, firstTokenInterval(round, p, startedAt));
@@ -156,6 +162,11 @@ export function sessionEventCollector(id, timing) {
       messages.clear();
       measuredResponses.clear();
       return;
+    }
+    if (native && round && anchor && turn) native.observe(record, sequence, anchor, round, turn);
+    if (native && round && anchor && turn && p.turn_id === turn && p.thread_id === id) {
+      if (marker && p.type === 'item_completed') native.item(p, sequence, anchor, round);
+      if (record.type === 'token_usage_record') native.report(record, sequence, anchor, round);
     }
     if (visibleId) {
       if (round && !round.message_key) {
@@ -193,11 +204,13 @@ export function sessionEventCollector(id, timing) {
       const linked = messages.get(ref);
       if (linked) {
         linked.usage ??= last;
+        if (native) native.pair(linked, response, last, total);
       } else {
         const row = event('model', sequence, sequence, anchor);
         finish(row, record);
         row.usage = last;
         events.push(row);
+        if (native) native.pair(row, response, last, total);
       }
       return;
     }
@@ -206,7 +219,10 @@ export function sessionEventCollector(id, timing) {
     // legacy context_compacted notification can refer to the same operation.
     if (record.type === 'compacted') {
       const end = timestamp(record);
-      if (end !== undefined) timingEvent('compaction', sequence, anchor, {end_ms: end});
+      if (end !== undefined) {
+        const point = timingEvent('compaction', sequence, anchor, {end_ms: end});
+        if (native) native.compaction(point);
+      }
       return;
     }
     const target = messages.get(p.message_id)?.message_key ?? anchor;
@@ -215,6 +231,7 @@ export function sessionEventCollector(id, timing) {
       row.tool = 'web';
       if (p.status === 'in_progress') begin(row, record);
       else finish(row, record);
+      if (native) native.tool(row, p);
       events.push(row);
       return;
     }
@@ -225,6 +242,7 @@ export function sessionEventCollector(id, timing) {
       const row = event('tool', sequence, [sequence, p.call_id], target);
       row.tool = nativeTool || toolName(p.name);
       begin(row, record);
+      if (native) native.tool(row, p);
       if (timing && item && p.type === 'function_call') {
         const action = toolAction(p);
         if (action && (action.action !== 'sleep' || row.start_ms !== undefined)) timing.actions.set(row.key, action);
@@ -236,6 +254,7 @@ export function sessionEventCollector(id, timing) {
       const row = calls.get(p.call_id);
       if (row?.state === 'running') {
         finish(row, record);
+        if (native && item && row.end_ms !== undefined) native.result(row, sequence);
         // A requested sleep may be interrupted. Use only a paired return
         // from this call, never the requested duration or the output text.
         if (timing?.actions.get(row.key)?.action === 'sleep' &&
@@ -245,7 +264,7 @@ export function sessionEventCollector(id, timing) {
       }
     }
   }
-  return { add, finish: () => overLimit() ? undefined : events };
+  return { add, finish: () => overLimit() ? undefined : events, detailed: native && native.project };
 }
 
 export function sessionEvents(id, records, visible, from, timing) {

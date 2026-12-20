@@ -55,6 +55,13 @@ Fresh, thread-specific work records allow recovery beyond the most recent
 MiB, even while Windows holds the file timestamp at its launch value.
 This does not start a session, renew its writer, or scan unrelated history.
 
+The separate writer check runs every 20 seconds. During a delayed transcript
+poll, the Windows watcher can renew its existing 65-second lease with new
+native work from the exact thread and turn. It checks the enrolled device,
+registered file, active run and server confirmation. Each event must be
+less than 30 seconds old and can renew the writer once. Compaction preserves
+the current turn. A stale event, pending end or expired writer cannot renew it.
+
 Stop, abort and SessionEnd clear activity. PCP expires a silent reporter
 after the site inactivity cutoff (30 seconds by default). Windows uses the
 same cutoff after its first heartbeat response. A long silent turn without
@@ -183,9 +190,17 @@ node bin/pcp-instance.mjs stats off
 ```
 
 Turning stats on allows the current verified rollout of an active session,
-including earlier turns in that rollout, to supply timings, tool categories and
-provider-reported token counts. Unlinked model usage stays on a separate row.
-Tool arguments, outputs and message text stay out of stats. Unknown values
+including earlier turns in that rollout, to supply timings, tool categories,
+provider token counts, command labels and sanitized public source URLs. A
+compatible upgrade rechecks the active recording once. Each response is
+counted once, including when a second snapshot arrives after a tool returns.
+The first observed response item and usage timestamp can establish elapsed
+time. Only an explicit first-token measurement establishes model wait.
+
+Up to six recognized command labels and four structured public URLs can
+identify a tool operation. Query strings and fragments are dropped. A
+source path may still reveal the subject of a search. Raw commands, tool
+arguments, outputs and message text stay out of Stats. Unknown values
 remain unavailable. Normal transcript sync continues if stats are unsupported
 or unavailable. Turning stats off stops further uploads and keeps previously
 stored measurements. The local choice is separate from the account setting.

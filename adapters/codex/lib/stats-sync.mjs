@@ -42,6 +42,13 @@ export async function configureStats(cfg, mode) {
   return enabled;
 }
 
+export async function statsEnrollment(cfg) {
+  const target = await enrollment(cfg);
+  if (target?.settings.config?.sync_enabled !== true) return;
+  const local = await consent(target.flag);
+  if (local) return {settings: target.settings, revision: local.revision};
+}
+
 export async function statsScope(cfg, id, lease) {
   if (!lease || !['active', 'closing'].includes(lease.status) ||
       !uuid(id) || !uuid(lease.runId) || !(Date.parse(lease.expiresAt) > Date.now()) ||
@@ -56,7 +63,7 @@ export async function statsScope(cfg, id, lease) {
   return { directory: target.directory,
     // An opted-in installation upgrading from plain v1 must negotiate once,
     // even if the transcript and device settings have not changed.
-    revision: statsHash([target.directory, target.settings.revision, local.revision, 'stats_timing_v1']) };
+    revision: statsHash([target.directory, target.settings.revision, local.revision, 'stats_detail_v1']) };
 }
 
 const batchSize = 200;
@@ -77,12 +84,13 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
     throw error;
   });
   const timing = receipt.stats_timing_version === 1;
+  const details = timing && receipt.stats_detail_version === 1;
   if (prior?.complete === true && prior.fingerprint === receipt.fingerprint &&
-      (!timing || prior.stats_timing_version === 1)) return;
+      (!timing || prior.stats_timing_version === 1) && (!details || prior.stats_detail_version === 1)) return;
 
   const rollout = await collect();
   if (!rollout || Date.now() >= deadline) return;
-  const events = timing && rollout.timedEvents ? rollout.timedEvents : rollout.events;
+  const events = (details && rollout.detailedEvents) || (timing && rollout.timedEvents) || rollout.events;
   if (!events || events.length > maxStatsEvents) return;
   const accepted = new Set(Array.isArray(prior?.accepted) ? prior.accepted : []);
   const hashes = events.map(statsHash);
@@ -94,14 +102,23 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
   // Bound work per hook and persist partial progress. A subsequent hook or
   // watcher poll sends only new rows and operations that have since finished.
   try {
-    for (let start = 0; start < pending.length; start += batchSize) {
+    for (let start = 0; start < pending.length;) {
       if ((await statsScope(cfg, id, lease))?.revision !== scope.revision) break;
       const timeout = Math.min(deadline - Date.now(), 6000, Date.parse(lease.expiresAt) - Date.now());
       if (timeout <= 0) break;
-      const indices = pending.slice(start, start + batchSize);
       const body = { native_id: id, run_id: lease.runId, fingerprint: receipt.fingerprint,
-        events: indices.map(index => events[index]) };
-      if (Buffer.byteLength(JSON.stringify(body)) > 256 * 1024) break;
+        events: [] };
+      let bytes = Buffer.byteLength(JSON.stringify(body));
+      const indices = [];
+      while (indices.length < batchSize && start < pending.length) {
+        const index = pending[start];
+        bytes += Buffer.byteLength(JSON.stringify(events[index])) + (indices.length ? 1 : 0);
+        if (bytes > 256 * 1024) break;
+        body.events.push(events[index]);
+        indices.push(index);
+        start++;
+      }
+      if (!indices.length) break;
       const reply = await call(cfg, 'session-stats', body, request, timeout);
       if (reply?.accepted !== indices.length) break;
       for (const index of indices) accepted.add(hashes[index]);
@@ -110,6 +127,6 @@ export async function uploadSessionStats(cfg, id, lease, receipt, collect, reque
     const saved = hashes.filter(hash => accepted.has(hash));
     await checkReceipt?.();
     await atomic(file, JSON.stringify({ fingerprint: receipt.fingerprint, complete: saved.length === hashes.length,
-      ...(timing && {stats_timing_version: 1}), accepted: saved }));
+      ...(timing && {stats_timing_version: 1}), ...(details && {stats_detail_version: 1}), accepted: saved }));
   }
 }

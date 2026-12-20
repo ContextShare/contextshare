@@ -1,9 +1,9 @@
-import { readFile, writeFile, mkdir, rename, open, unlink, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, open, unlink, stat, lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export const VERSION = '0.4.25';
+export const VERSION = '0.4.26';
 export const CAPABILITIES = ['settings.pull.v1', 'session.merge.v1', 'sync.receipt.v1', 'diagnostics.codes.v1'];
 export const defaultConfig = process.env.PCP_INSTANCE_CONFIG || join(homedir(), '.config/pcp/instance.json');
 export async function atomic(file, value) {
@@ -50,6 +50,12 @@ export async function publicCall(baseUrl, route, body, request = fetch) {
 }
 export async function locked(file, operation) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  // On Windows an exclusive create can follow a dangling link and
+  // create its target. Treat the link as contention before opening it.
+  if (process.platform === 'win32') {
+    try { if ((await lstat(file)).isSymbolicLink()) return; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   let handle;
   try { handle = await open(file, 'wx', 0o600); }
   catch (e) {

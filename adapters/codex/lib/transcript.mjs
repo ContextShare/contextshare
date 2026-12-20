@@ -77,7 +77,7 @@ function parser(id, stats, header) {
     pendingStart = !!p.source?.subagent || fork;
     const nickname = p.agent_nickname || p.source?.subagent?.thread_spawn?.agent_nickname;
     meta = { parent: spawnParent(p), nickname: typeof nickname === 'string' ? nickname.slice(0, 256) : undefined };
-    if (stats) events = sessionEventCollector(id, timing);
+    if (stats) events = sessionEventCollector(id, timing, true);
   }
   if (header) initialize(header);
 
@@ -144,6 +144,8 @@ function parser(id, stats, header) {
         rollout.events = events.finish();
         const enhanced = timedEvents(rollout.events, timing);
         if (enhanced !== rollout.events) rollout.timedEvents = enhanced;
+        const detailed = events.detailed(enhanced);
+        if (detailed && detailed !== enhanced) rollout.detailedEvents = detailed;
       } catch { /* Optional telemetry must not block transcript verification. */ }
     }
     return rollout;
@@ -214,7 +216,10 @@ async function verifySnapshot(cfg, base, lease, snapshot, request, scope, timeou
     session_id: checked.session_id, turns: messages.length, verified_at: Date.now(),
     ...(lease && { run_id: lease.runId }), ...(scope && { stats_revision: scope.revision }),
     ...(checked.stats_version === 1 && { stats_version: 1 }),
-    ...(scope && checked.stats_version === 1 && checked.stats_timing_version === 1 && { stats_timing_version: 1 }) };
+    ...(scope && checked.stats_version === 1 && checked.stats_timing_version === 1 && {
+      stats_timing_version: 1,
+      ...(checked.stats_detail_version === 1 && { stats_detail_version: 1 }),
+    }) };
 }
 
 // Optional Stats replies may arrive after the writer or its local proof has
@@ -235,7 +240,8 @@ async function reportStats(cfg, id, lease, receipt, collect, request, deadline, 
     // verified base report on the next retry, without resending any messages.
     if (receipt.stats_timing_version === 1 && error?.code === 'INVALID_SESSION_STATS') {
       try { await current(); } catch { return; }
-      delete receipt.stats_timing_version;
+      if (receipt.stats_detail_version === 1) delete receipt.stats_detail_version;
+      else delete receipt.stats_timing_version;
       await atomic(receiptPath(cfg, id), JSON.stringify(receipt)).catch(() => {});
       return;
     }
@@ -245,6 +251,7 @@ async function reportStats(cfg, id, lease, receipt, collect, request, deadline, 
     try { await current(); } catch { return; }
     delete receipt.stats_version;
     delete receipt.stats_timing_version;
+    delete receipt.stats_detail_version;
     if (error.code === 'STATS_UNVERIFIED') delete receipt.stats_revision;
     await atomic(receiptPath(cfg, id), JSON.stringify(receipt)).catch(() => {});
   }
