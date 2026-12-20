@@ -1,6 +1,7 @@
 'use client';
 
 import { RulesLink } from '@features/rules/link';
+import { OwnerTaskLinks } from '@/components/component-navigation';
 import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronUp, Circle } from 'lucide-react';
 import { TaskDescriptionHistory } from './task-description-history';
@@ -22,12 +23,13 @@ const action = 'inline-flex min-h-10 items-center gap-1.5 rounded px-1.5 text-sm
 type Draft = { original: string; text: string; fromHistory?: boolean; conflict?: { current: string; attempted: string } };
 type Props = {
   id: string;
+  owned?: boolean;
   stored: string;
   onSave: (text: string, original: string) => Promise<boolean | { current: string }>;
   onDraftChange?: (busy: boolean) => void;
 };
 
-export function TaskDescription({id,stored,onSave,onDraftChange}: Props) {
+export function TaskDescription({id,owned,stored,onSave,onDraftChange}: Props) {
   const [draft,setDraft] = useState<Draft>();
   const [saving,setSaving] = useState(false);
   const headers = useTaskHistoryHeaders();
@@ -115,6 +117,7 @@ export function TaskDescription({id,stored,onSave,onDraftChange}: Props) {
           <Toggle size={15} aria-hidden />{expanded ? 'Collapse description' : 'Expand description'}
         </button>}
         <RulesLink id={id} className={action} />
+        {owned && <OwnerTaskLinks id={id} className={action} />}
       </div>
     </div>
     {open+finished>0 && <p id={summary} role="status" aria-label="Action items" aria-atomic="true"

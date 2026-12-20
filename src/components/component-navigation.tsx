@@ -11,6 +11,7 @@ type ComponentEntry = {
   description: string;
   href: string;
   personal?: boolean;
+  ownerTaskLink?: string;
 };
 
 // Keep the catalog in docs/components/index.md in sync with this registration.
@@ -22,10 +23,26 @@ export const components: readonly ComponentEntry[] = standalone ? [] : [
   { id: 'contextsearch', label: 'Search', icon: Search, href: '/search',
     description: 'Explore the OpenSearch index and find sessions' },
   { id: 'contextartifacts', label: 'Artifacts', icon: FolderOpen, href: '/artifacts',
+    ownerTaskLink: 'View task files',
     description: 'Edit task notes and browse session attachments' },
   { id: 'contextrules', label: 'Conditional Rules', icon: ListFilter, href: '/rules',
     description: 'Manage project rules and inspect task prompts' },
 ];
+
+// A direct link keeps private notes reachable even when a folder has no
+// message attachments. Never preload private files or abandon a task draft.
+export function OwnerTaskLinks({id, className}: {id: string; className: string}) {
+  const { settings } = useComponentSettingsState();
+  if (!settings?.editable) return null;
+  return <>{components.map(entry => {
+    if (!entry.ownerTaskLink || !settings.components.some(c => c.id === entry.id && c.enabled)) return null;
+    const Icon = entry.icon;
+    return <a key={entry.id} className={className} target="_blank" rel="noopener noreferrer"
+      href={entry.href+'?task_id='+encodeURIComponent(id)} title="Opens in a new tab">
+      <Icon size={15} aria-hidden />{entry.ownerTaskLink}
+    </a>;
+  })}</>;
+}
 
 function isCurrent(entry: ComponentEntry, pathname: string) {
   return pathname === entry.href || pathname.startsWith(entry.href + '/');

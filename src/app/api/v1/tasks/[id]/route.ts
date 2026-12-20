@@ -17,7 +17,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     if ('error' in auth) return authErrorResponse(auth);
     const detail = await taskDetail(auth.actor, params.id);
     if (!detail) return NextResponse.json({ error: `${consequence}: task administration / task lookup - task not found`, code: 'NOT_FOUND' }, { status: 404 });
-    return NextResponse.json(detail);
+    return NextResponse.json(detail, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     logError({ consequence, moduleProcess: 'task administration / load task', cause: 'task query failed', error });
     return NextResponse.json({ error: `${consequence}: task administration / load task - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });

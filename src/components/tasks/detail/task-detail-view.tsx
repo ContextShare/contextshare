@@ -318,7 +318,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
                 />
               </label>
               <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''} onSave={saveDescription}
-                onDraftChange={setDescriptionDraft} />
+                owned={task.id===id && detail.viewer_is_owner} onDraftChange={setDescriptionDraft} />
             </div>
             {task.id===id && <TaskVersionHistory key={id} taskId={id} updatedAt={task.updated_at}
               disabled={busy || editingTitle || descriptionDraft} onSaved={async ()=>{

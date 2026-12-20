@@ -357,7 +357,8 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
     created_at: r.createdAt.toISOString(),
   }));
 
-  return { task, categories, projects: projectResult.list, sessions: sessionsOut, resources, ...(includeVersions ? {versions} : {}) };
+  const viewer_is_owner = actor.kind === 'user' && actor.userId === row.ownerUserId;
+  return { viewer_is_owner, task, categories, projects: projectResult.list, sessions: sessionsOut, resources, ...(includeVersions ? {versions} : {}) };
 }
 
 async function projectNameFor(projectId: string): Promise<string | null> {

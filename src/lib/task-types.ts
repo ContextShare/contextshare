@@ -107,6 +107,7 @@ export interface TaskVersion {
 }
 
 export interface TaskDetail {
+  viewer_is_owner: boolean;
   task: TaskItem;
   categories: TaskCategory[];
   projects: TaskProjectRef[];
