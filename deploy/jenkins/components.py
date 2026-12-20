@@ -59,12 +59,14 @@ def inspect_archive(name, data, commit, files, contract, repository):
             contents[entry.name] = package.extractfile(entry).read()
     meta = json.loads(contents['package/component.json'])
     npm = json.loads(contents['package/package.json'])
+    # Stats 0.5.1 needs the core action validator and migration 055.
+    minimum = 53 if name == 'contextstats' else 52
     require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'
             and re.fullmatch(r'0\.4\.\d+', Path('VERSION').read_text().strip())
-            and int(Path('VERSION').read_text().split('.')[-1]) >= 52
-            and meta.get('integration') == dict(contract=integration, core='>=0.4.52 <0.5.0'),
+            and int(Path('VERSION').read_text().split('.')[-1]) >= minimum
+            and meta.get('integration') == dict(contract=integration, core=f'>=0.4.{minimum} <0.5.0'),
             name + ' contract')
     require({k[12:] for k in contents if k.startswith('package/src/host/')} ==
             {k for k in files if k.startswith('host/')}, name + ' integration paths')

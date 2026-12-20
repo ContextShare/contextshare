@@ -419,3 +419,12 @@ Replaying the migration preserves existing decisions. The runtime gate
 checks the checksum, columns, endpoint function and four enabled triggers.
 A rollback can retain the table. Older application versions ignore it.
 Context usage goes to the existing core event log.
+
+## 055 — Session action details
+
+Deploy migration 055 before advertising the Stats detail capability.
+It adds a nullable JSONB field to `session_stats` and permits measured
+response and post-tool intervals. Existing rows retain their keys and
+usage. The startup check verifies both constraints. Keep the schema
+during rollback. An older Stats reader may reject new action labels.
+Disable the Stats component for a rollback to a reader that lacks them.

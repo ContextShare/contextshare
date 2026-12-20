@@ -603,6 +603,7 @@ export const sessionStats = pgTable('session_stats', {
   durationMs: bigint('duration_ms', {mode: 'number'}),
   tool: text('tool'),
   action: text('action'),
+  detail: jsonb('detail'),
   inputTokens: integer('input_tokens'),
   outputTokens: integer('output_tokens'),
   cachedTokens: integer('cached_tokens'),

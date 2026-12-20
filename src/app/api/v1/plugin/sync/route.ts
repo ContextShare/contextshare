@@ -50,8 +50,9 @@ export async function POST(request: NextRequest) {
   const b = parsed.data;
   if (!instance.scopeSessionId && !b.native_id) return pluginError('NATIVE_ID_REQUIRED', 400);
   if (b.session_id && b.session_id !== instance.scopeSessionId) return pluginError('SESSION_OUTSIDE_CONNECTION_SCOPE', 403);
+  const provider = b.adapter ?? 'codex';
   const allowStats = !!b.expected_ids && !!b.run_id && accountDevice(instance) &&
-    (b.adapter ?? 'codex') === 'codex' && await statsEnabled(instance.ownerUserId);
+    (provider === 'codex' || provider === 'opencode') && await statsEnabled(instance.ownerUserId);
   try { return await db.transaction(async (tx) => {
     const session = await recordingSession(tx, instance, b, true);
     await verifySessionWriterLock(tx, session.id, b.run_id, `plugin:${instance.id}`);
@@ -94,7 +95,7 @@ export async function POST(request: NextRequest) {
     }
     const snapshotHash = verified ? syncSnapshotHash(recorded) : null;
     const mismatch = Boolean(b.expected_ids && !verified);
-    const statsWriter = allowStats && verified && b.run_id && !session.archived && session.agentName === 'codex'
+    const statsWriter = allowStats && verified && b.run_id && !session.archived && session.agentName === provider
       ? {instanceId: instance.id, runId: b.run_id} : undefined;
     const receipt = await upsertSyncReceipt({ sessionId: session.id, sourceKey: key, provider:b.adapter ?? 'codex', deviceId: instance.deviceId,
       sourceFingerprint: b.fingerprint, snapshotHash, statsWriter, cursor: await lastImportOrdinal(tx, session.id),
@@ -102,7 +103,7 @@ export async function POST(request: NextRequest) {
     if (mismatch) return pluginError('REMOTE_TRANSCRIPT_MISMATCH', 409);
     if (verified) await tx.update(pluginInstances).set({ lastConfirmedSyncAt: new Date() }).where(eq(pluginInstances.id, instance.id));
     return NextResponse.json({ session_id: session.id, external_key: key, verified, appended: merged.appended, sync: syncReceiptJson(receipt),
-      ...(statsWriter ? {stats_version: 1, stats_timing_version: 1} : {}) }, {headers: {'Cache-Control': 'private, no-store'}});
+      ...(statsWriter ? {stats_version: 1, stats_timing_version: 1, stats_detail_version: 1} : {}) }, {headers: {'Cache-Control': 'private, no-store'}});
   }); } catch (error) {
     if (error instanceof LifecycleError) return pluginError(error.code,error.status);
     throw error;

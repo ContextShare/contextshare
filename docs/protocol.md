@@ -972,6 +972,8 @@ have distinct roles.
 
 ## Component data and owner changes
 
+See [session measurements](plugin-protocol.md#session-measurements) for
+the opt-in Codex and OpenCode event upload and capability negotiation.
 See the [component API reference](protocol-components.md) for the
 private project and task rule library, path previews, publication,
 task files, Settings-only storage maps and session outcome checks. Git mirrors remain separate

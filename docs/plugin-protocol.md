@@ -2,7 +2,7 @@
 
 ## Session measurements
 
-The optional Codex extension is independent of protocol 1 recording.
+The optional Codex and OpenCode extension is independent of protocol 1 recording.
 After verifying the ordered message identities and snapshot for the active
 run, `POST /api/v1/plugin/sync` may advertise `stats_version: 1`. With device
 consent the same writer can then `POST /api/v1/plugin/session-stats` with
@@ -18,6 +18,15 @@ token counters. The server rejects extra properties. Losing a lease,
 changing the transcript or disabling Stats stops further writes. A metrics
 failure never changes the recording receipt. Other adapters may omit this
 extension completely.
+
+OpenCode sends `adapter: "opencode"` with a native `ses_` ID on both the
+transcript verification and the event upload. Codex uses a UUID and can omit
+the adapter. Server checks include the device, native key, provider, current
+writer, snapshot hash, fingerprint, event anchors and account preference.
+A verified receipt also advertises supported timing and detail versions.
+See [event fields](protocol-components.md#components-and-session-timing).
+A detail downgrade can retry timing-only events using the same keys.
+It never authorizes a replay of transcript content.
 
 ## Device connections
 

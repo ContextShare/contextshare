@@ -12,6 +12,11 @@ async function runtimeDatabaseReady(sql, version) {
       AND EXISTS (SELECT FROM public.ui_auth WHERE id='ui_1')
       AND EXISTS (SELECT FROM public.schema_migrations
         WHERE version='048_session_stats_timing' AND checksum='session_stats_timing_v1')
+      AND EXISTS (SELECT FROM public.schema_migrations
+        WHERE version='055_session_stats_details' AND checksum='session_stats_details_v1')
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute
+        WHERE attrelid=to_regclass('public.session_stats') AND attname='detail' AND NOT attisdropped
+          AND atttypid='jsonb'::regtype)
       AND (SELECT count(*) FROM public.schema_migrations WHERE (version,checksum) IN (
         ('049_session_health','session_health_v1'),('050_task_assets','task_assets_v1'),
         ('051_conditional_rules','conditional_rules_v1'),('052_notification_providers','notification_providers_v1'),

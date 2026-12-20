@@ -40,6 +40,23 @@ and no usage counters. Include both timestamps or one timestamp with
 `duration_ms`. A completed compaction may have just `end_ms` as a marker.
 Never infer a model action from a gap in the transcript.
 
+With both capabilities above and `stats_detail_version: 1`, a tool can
+include `detail` with a recognized `name`, an optional `commands` array
+of up to six distinct approved labels and, for web actions only, up to four
+distinct public HTTP(S) `sources` of at most 300 characters. The client
+strips fragments and queries and rejects embedded credentials, ports,
+private addresses and sensitive paths. The server independently verifies
+the vocabulary and URL form. A restored operation can lack a former source.
+The original detail survives and a conflicting name or list is rejected.
+
+Two more model actions require explicit start and end times.
+`response_elapsed` may include the exact counters for one response.
+`tool_to_response` measures the interval between a returned tool result
+and the next recorded response signal, with no usage. It requires the
+matched snapshot for the returned call and an uninterrupted same-turn
+sequence. It does not establish provider latency. The dashboard counts
+overlap once. Callers without the detail capability omit both actions.
+
 ## Task prompts and conditional rules
 
 `GET /api/v1/rules/tasks` lists the signed-in owner’s task IDs, titles,

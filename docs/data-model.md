@@ -736,15 +736,19 @@ message or a session cascades to its measurements. A partial unique index
 allows only one message measurement per anchor. The time fields are UTC epoch
 milliseconds and elapsed milliseconds. Token counts can be partial. Cached
 input and reasoning output remain subsets of input and output respectively.
-Null means unreported. No column accepts a command, tool argument, response,
-file name or URL. `sync_receipts.stats_instance_id` and `stats_run_id` bind a
+Null means unreported. The optional `detail` JSONB object on a tool event
+accepts a controlled name, command labels and sanitized public source links
+for web actions. Raw command lines, arguments, file names and results stay
+out of the measurement. `sync_receipts.stats_instance_id` and `stats_run_id` bind a
 writer to the snapshot it verified.
 
 The nullable `session_stats.action` records a closed set of explicit timing
 labels. A check constraint pairs each label with its tool or model event.
-Model timing rows cannot carry usage. Replays can add missing detail and
-must preserve an existing action. The two legacy generic tool labels for
-agent and human waits can be refined to their specific tool and action.
+Only the elapsed response itself can carry counters among model timing
+rows. Replays can add missing detail, refine known generic tool labels and
+preserve an earlier response interval over a delayed token timestamp when
+the recorded counters agree. Identity, message anchors and terminal states
+remain stable.
 Core derives closed Approval waits at read time from the owner's visible
 board revisions. It stores no additional decision history in Stats.
 
