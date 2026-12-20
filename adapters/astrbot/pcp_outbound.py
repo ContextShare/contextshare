@@ -1,4 +1,4 @@
-"""Convert validated PCP attachments into AstrBot media, retaining send evidence."""
+"""Convert validated ContextShare attachments into AstrBot media, retaining send evidence."""
 from __future__ import annotations
 import asyncio
 import base64
@@ -21,7 +21,7 @@ MAX_BYTES = 6 * 1024 * 1024
 
 def reply_chain(text, media):
     if len(media) > 4:
-        raise ValueError('Reply not sent: PCP relay/media validation — more than four attachments')
+        raise ValueError('Reply not sent: ContextShare relay/media validation — more than four attachments')
     chain = MessageChain()
     if text:
         chain.chain.append(Plain(text))
@@ -30,11 +30,11 @@ def reply_chain(text, media):
         data = base64.b64decode(item['data'], validate=True)
         total += len(data)
         if total > MAX_BYTES or hashlib.sha256(data).hexdigest() != item.get('sha256'):
-            raise ValueError('Reply not sent: PCP relay/media validation — invalid checksum or size limit exceeded')
+            raise ValueError('Reply not sent: ContextShare relay/media validation — invalid checksum or size limit exceeded')
         mime = item.get('mime_type', '')
         factory = Image if mime.startswith('image/') else Record if mime.startswith('audio/') else Video if mime.startswith('video/') else None
         if factory is None:
-            raise ValueError('Reply not sent: PCP relay/media validation — unsupported attachment type')
+            raise ValueError('Reply not sent: ContextShare relay/media validation — unsupported attachment type')
         chain.chain.append(factory.fromBase64(item['data']))
     chain.use_t2i_ = False
     return chain
@@ -50,7 +50,7 @@ def receipt(broker_url, creds, turn_id, status, count):
         with urllib.request.urlopen(request, timeout=8) as response:
             if response.status != 200: raise OSError('receipt refused')
     except (OSError, ValueError):
-        logger.warning('Delivery evidence not recorded: PCP relay/receipt — broker unavailable or receipt refused; platform send result is unchanged.')
+        logger.warning('Delivery evidence not recorded: ContextShare relay/receipt — broker unavailable or receipt refused. Platform send result is unchanged.')
 
 
 def track_delivery(event, broker_url, creds, turn_id):
@@ -67,7 +67,7 @@ def track_delivery(event, broker_url, creds, turn_id):
             raise
         if count:
             await asyncio.to_thread(receipt, broker_url, creds, turn_id, 'adapter_accepted', count)
-            logger.info(f'Media handed to platform: PCP relay/delivery — {count} attachment(s), turn {turn_id}; adapter accepted, recipient display is not asserted.')
+            logger.info(f'Media handed to platform: ContextShare relay/delivery — {count} attachment(s), turn {turn_id}. The adapter accepted the send. Recipient display is unconfirmed.')
         return result
 
     event.send = send

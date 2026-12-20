@@ -1,12 +1,12 @@
-"""astrbot_plugin_pcp_relay: AstrBot -> PCP broker -> OpenClaw, identity-stamped.
+"""ContextShare for AstrBot relays identity-stamped messages to OpenClaw.
 
 - `on_llm_request` builds the identity stamp from the platform event
   (platform, private/group, group id, sender id, message id, time) and keeps
   it, with the latest message text, for this request only.
 - The `pcp_relay` provider adapter HMAC-signs the stamp and sends it with the
-  latest message to the loopback PCP broker. The broker (not AstrBot) holds
-  the OpenClaw gateway token; PCP picks the agent and the readable context.
-- Fail closed: no stamp, PCP or broker down, or any refusal -> no reply
+  latest message to the loopback ContextShare broker. The broker holds
+  the OpenClaw gateway token. ContextShare picks the agent and readable context.
+- Fail closed: no stamp, ContextShare or broker down, or any refusal -> no reply
   (logged). An OpenClaw failure behind a verified turn -> AstrBot's normal
   failure message. Calls without a platform session (other plugins' own LLM
   tasks) get an error response and never touch the pending turn.
@@ -29,10 +29,12 @@ from astrbot.core.provider.register import provider_cls_map, register_provider_a
 try:
     from .pcp_audio import collect_audio
     from .pcp_media import collect_images
+    from .pcp_messages import platform_message
     from .pcp_relay_core import DEFAULT_BROKER_URL, DEFAULT_TIMEOUT_S, attributed_text, broker_url_ok, build_stamp, encode_body, load_credentials, outcome, post_turn
 except ImportError:  # loaded as a top-level module (tests)
     from pcp_audio import collect_audio
     from pcp_media import collect_images
+    from pcp_messages import platform_message
     from pcp_relay_core import DEFAULT_BROKER_URL, DEFAULT_TIMEOUT_S, attributed_text, broker_url_ok, build_stamp, encode_body, load_credentials, outcome, post_turn
 
 PROVIDER_TYPE = "pcp_relay"
@@ -92,7 +94,7 @@ def stamp_from_event(event: AstrMessageEvent) -> dict | None:
 
 
 class PcpRelayProvider(Provider):
-    """Chat provider that only talks to the PCP broker."""
+    """Chat provider that only talks to the ContextShare broker."""
 
     def __init__(self, provider_config: dict, provider_settings: dict) -> None:
         super().__init__(provider_config, provider_settings)
@@ -111,7 +113,7 @@ class PcpRelayProvider(Provider):
         return ["broker"]
 
     def _silent(self, turn: PendingTurn | None, reason: str) -> LLMResponse:
-        logger.warning(f"No reply sent: PCP relay / ingress — {reason}.")
+        logger.warning(f"No reply sent: ContextShare relay / ingress — {reason}.")
         event = getattr(turn, "event", None)
         if event is not None and hasattr(event, "stop_event"):
             event.stop_event()
@@ -122,7 +124,7 @@ class PcpRelayProvider(Provider):
             # Plugin utility calls (summaries, analyses) carry no platform
             # message: never a broker turn. Leave the pending stamp and the
             # event alone so the real reply is unaffected.
-            reason = "Plugin task cannot run: PCP relay / request — no platform session; configure another provider for plugin tasks."
+            reason = "Plugin task cannot run: ContextShare relay / request — no platform session. Configure another provider for plugin tasks."
             logger.warning(reason)
             return LLMResponse(role="err", completion_text=reason)
         turn = _take(session_id)
@@ -146,13 +148,13 @@ class PcpRelayProvider(Provider):
                 track_delivery(turn.event, self.broker_url, creds, result.turn_id)
                 return LLMResponse(role="assistant", result_chain=chain)
             except (ValueError, KeyError, TypeError):
-                reason = "Attachment not sent: PCP relay/media response — invalid media payload; inspect the broker delivery record."
+                reason = "Attachment not sent: ContextShare relay/media response — invalid media payload. Inspect the broker delivery record."
                 logger.warning(reason)
                 return LLMResponse(role="err", completion_text=reason)
         if verdict == "reply":
             return LLMResponse(role="assistant", completion_text=result.reply)
         if verdict == "error":
-            reason = f"Assistant cannot reply: PCP relay / OpenClaw request — broker returned HTTP {result.status}, code {result.code or 'OPENCLAW_ERROR'}."
+            reason = f"Assistant cannot reply: ContextShare relay / OpenClaw request — broker returned HTTP {result.status}, code {result.code or 'OPENCLAW_ERROR'}."
             logger.warning(reason)
             return LLMResponse(role="err", completion_text=reason)
         return self._silent(turn, f"broker answered {result.status or 'unreachable'} {result.code}".strip())
@@ -163,7 +165,7 @@ class PcpRelayProvider(Provider):
     async def test(self, timeout: float = 45.0) -> None:
         # No stamp outside a real platform event: verify configuration only.
         if not broker_url_ok(self.broker_url) or load_credentials(self.credentials_file) is None:
-            raise RuntimeError("Provider cannot connect: PCP relay / configuration — broker_url or ingress credentials file is not usable")
+            raise RuntimeError("Provider cannot connect: ContextShare relay / configuration — broker_url or ingress credentials file is not usable")
 
 
 # Re-registration on plugin hot reload must not raise.
@@ -172,7 +174,7 @@ if PROVIDER_TYPE in provider_cls_map:
 else:
     register_provider_adapter(
         PROVIDER_TYPE,
-        "PCP broker relay: identity-stamped, fail-closed (adapters/astrbot)",
+        "ContextShare for AstrBot relays signed platform messages to OpenClaw.",
         provider_type=ProviderType.CHAT_COMPLETION,
         default_config_tmpl={
             "id": "pcp_relay",
@@ -184,7 +186,7 @@ else:
             "credentials_file": DEFAULT_CREDENTIALS_FILE,
             "timeout": DEFAULT_TIMEOUT_S,
         },
-        provider_display_name="PCP relay",
+        provider_display_name="ContextShare relay",
     )(PcpRelayProvider)
 
 
@@ -207,17 +209,21 @@ class PcpRelayPlugin(Star):
     @filter.on_llm_request()
     async def stamp_request(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
         """Attach the platform identity to this LLM request (pcp_relay reads it)."""
-        text = (event.get_message_str() or "").strip() or str(getattr(req, "prompt", "") or "").strip()
         stamp = stamp_from_event(event)
-        segments = event.get_messages() if hasattr(event, "get_messages") else []
+        if stamp is None:
+            _remember(PendingTurn(umo=str(event.unified_msg_origin), stamp=None, text="", event=event))
+            return
+        text, segments = platform_message(event)
         media, notes = await asyncio.to_thread(collect_images, segments)
         used = sum(len(item['data']) * 3 // 4 for item in media)
         audio, audio_notes = await asyncio.to_thread(collect_audio, event, segments, used)
-        media = (media + audio)[:4]
+        if audio and len(media) >= 4:
+            notes.append("[voice attachment omitted: four-attachment limit]")
+        else:
+            media.extend(audio)
         notes.extend(audio_notes)
-        if audio:
-            # Native AstrBot preprocessing appends Whisper's text to message_str.
-            text = text or "[voice attachment; transcription unavailable]"
+        if audio and not text:
+            text = "[voice attachment, transcription unavailable]"
         if notes:
             text += "\n" + "\n".join(notes)
         _remember(PendingTurn(umo=str(event.unified_msg_origin), stamp=stamp, text=attributed_text(stamp, text), event=event, media=media))

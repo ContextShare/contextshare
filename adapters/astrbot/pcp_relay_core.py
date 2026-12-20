@@ -2,7 +2,7 @@
 
 The identity stamp is built from the platform event (never from message
 text), signed with HMAC-SHA256 and sent with the latest message to the
-loopback PCP broker. PCP verifies the ingress credential, the signature, the
+loopback ContextShare broker. ContextShare verifies the ingress credential, signature,
 replay window and the nonce, then decides everything else.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ MAX_TEXT_CHARS = 8000
 DEFAULT_BROKER_URL = "http://127.0.0.1:3101"
 DEFAULT_TIMEOUT_S = 240.0
 
-# AstrBot adapter type -> PCP principal platform token (astrbot:<token>:<id>).
+# AstrBot adapter type -> ContextShare principal platform token (astrbot:<token>:<id>).
 PLATFORM_TOKENS = {
     "aiocqhttp": "qq",
     "qq_official": "qqofficial",
@@ -100,7 +100,11 @@ def attributed_text(stamp: dict | None, text: str) -> str:
 
 def encode_body(stamp: dict, text: str, media=None) -> bytes:
     """Canonical compact JSON; the HMAC covers exactly these bytes."""
-    clean = (text or "").strip()[:MAX_TEXT_CHARS] or "[non-text message]"
+    # The TypeScript receiver counts UTF-16 code units. Dropping a final
+    # incomplete pair keeps long non-BMP messages inside that same limit.
+    raw = (text or "").strip()[:MAX_TEXT_CHARS].replace("\x00", "\ufffd")
+    bounded = raw.encode("utf-16-le", errors="replace")[: MAX_TEXT_CHARS * 2]
+    clean = bounded.decode("utf-16-le", errors="ignore") or "[non-text message]"
     return json.dumps({"stamp": stamp, "message": {"text": clean, **({"media": media} if media else {})}}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -187,4 +191,4 @@ def outcome(result: BrokerResult) -> str:
         return "reply"
     if result.status == 502:
         return "error"  # OpenClaw failed behind a verified, recorded turn
-    return "silent"  # PCP/broker down, unauthenticated, replayed, refused
+    return "silent"  # ContextShare/broker down, unauthenticated, replayed, refused

@@ -1,7 +1,7 @@
 name: astrbot_plugin_pcp_relay
-display_name: PCP relay
-desc: Identity-stamped, fail-closed relay to OpenClaw through the Personal Context Protocol broker (provider type pcp_relay).
+display_name: ContextShare for AstrBot
+desc: Relay signed AstrBot messages, images and voice to OpenClaw through ContextShare.
 help: See README.md. Configure a provider of type pcp_relay and select it in the profile.
-version: v0.3.1
+version: v0.4.0
 author: Nesbitt-bot
-repo: https://github.com/Nesbitt-bot/personal-context-protocol
+repo: https://github.com/ContextShare/contextshare

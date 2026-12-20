@@ -43,5 +43,5 @@ class WorkUpdates:
                     self.save()
             except asyncio.CancelledError: raise
             except Exception:
-                logger.warning('Coding update delayed: PCP relay/progress poll — delivery or PCP unavailable; cursor retained.')
+                logger.warning('Coding update delayed: ContextShare relay/progress poll — delivery or ContextShare unavailable. Cursor retained.')
             await asyncio.sleep(15)

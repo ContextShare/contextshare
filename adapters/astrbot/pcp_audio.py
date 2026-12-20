@@ -8,8 +8,10 @@ import tempfile
 
 try:
     from .pcp_media import LOCAL_ROOT, MAX_BYTES, read_image
+    from .pcp_messages import component_type
 except ImportError:
     from pcp_media import LOCAL_ROOT, MAX_BYTES, read_image
+    from pcp_messages import component_type
 
 
 def normalize_voice(data):
@@ -37,7 +39,10 @@ def collect_audio(event, segments, used_bytes=0):
             sources.append(getattr(segment, 'path', '') or getattr(segment, 'file', '') or getattr(segment, 'url', ''))
     # AstrBot 4.29's preprocessing owns these files until the event completes.
     # Successful STT replaces Record with Plain, but retains the normalized WAV.
-    sources.extend(p for p in getattr(event, '_temporary_local_files', []) if str(p).lower().endswith('.wav'))
+    # Reply audio is normalized into the same temp list, with no provenance
+    # left after STT. Only a top-level Record is safe in a reply.
+    if not any(component_type(s) in ('reply', 'forward', 'node', 'nodes') for s in segments):
+        sources.extend(p for p in getattr(event, '_temporary_local_files', []) if str(p).lower().endswith('.wav'))
     media, notes, hashes = [], [], set()
     for source in dict.fromkeys(str(p) for p in sources if p):
         if len(media) >= 1:
