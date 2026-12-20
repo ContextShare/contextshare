@@ -438,6 +438,44 @@ async function verify(browser,sql) {
   assert.deepEqual(errorNames,[]);
 }
 
+async function checkLiveDrawer(browser,phone) {
+  const page = await open(browser,phone);
+  let live = true;
+  await page.route(host+'/api/v1/presence',route=>{
+    const at = Date.now();
+    return route.fulfill({json:{
+      asOf:at, sessions:{}, connection:{}, sync:{}, leases:[], sessionSeenAt:{},
+      tasks:live ? {[id]:'live'} : {}, taskSeenAt:live ? {[id]:at} : {},
+      cutoffSeconds:30, refreshSeconds:1,
+    }});
+  });
+  await page.goto(host+'/projects');
+  await button(page,'Live activity '+name).click();
+  const drawer = role(page,'complementary','Task detail panel');
+  await field(drawer).waitFor();
+  for (const [scheme,expected] of [['dark','rgb(6, 78, 59)'],['light','rgb(209, 250, 229)']]) {
+    phase = 'live drawer background, '+scheme+(phone?' phone':' desktop');
+    await page.emulateMedia({colorScheme:scheme});
+    await page.waitForFunction(dark=>document.documentElement.classList.contains('dark')===dark,scheme==='dark');
+    // The live attribute alone can't catch a later dark background utility.
+    const fills = await drawer.evaluate(el=>{
+      const rect = el.getBoundingClientRect();
+      return [0.03,0.5,0.95].map(fraction=>{
+        let layer = document.elementFromPoint(rect.left+6,rect.top+fraction*rect.height);
+        while (layer && layer!==el && getComputedStyle(layer).backgroundColor==='rgba(0, 0, 0, 0)') {
+          layer = layer.parentElement;
+        }
+        return layer && getComputedStyle(layer).backgroundColor;
+      });
+    });
+    assert.deepEqual(fills,[expected,expected,expected]);
+  }
+  live = false;
+  await page.locator('aside[aria-label="Task detail panel"]:not([data-presence])').waitFor();
+  assert.equal(await drawer.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(248, 250, 252)');
+  await page.context().close();
+}
+
 async function main() {
   assert.match(database ?? '', /^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
   assert.ok(session && csrf && GIT_COMMIT && PCP_UI_BASE===host);
@@ -457,6 +495,8 @@ async function main() {
     });
     seeded = true;
     browser = await chromium.launch({headless:true});
+    await checkLiveDrawer(browser,false);
+    await checkLiveDrawer(browser,true);
     await verify(browser,sql);
     console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
   } finally {
