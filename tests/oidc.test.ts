@@ -90,6 +90,7 @@ describe('authorization request', () => {
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
     expect(url.searchParams.get('code_challenge')).toBe(pkceChallenge(a.codeVerifier));
     expect(url.searchParams.get('scope')).toContain('openid');
+    expect(url.searchParams.get('prompt')).toBe('login');
     expect(a.state).not.toBe(b.state);
     expect(a.nonce).not.toBe(b.nonce);
     expect(a.codeVerifier.length).toBeGreaterThanOrEqual(43);

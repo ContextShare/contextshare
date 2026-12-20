@@ -35,7 +35,7 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
   let privateKey: KeyLike;
   let jwks: unknown;
   // What the fake IdP puts in the next ID token.
-  let nextIdentity: { sub: string; name: string; groups: string[]; nonce?: string } = { sub: '', name: '', groups: [] };
+  let nextIdentity: { sub: string; name: string; groups: string[]; nonce?: string; auth_time?: number } = { sub: '', name: '', groups: [] };
   let routes: Record<string, Record<string, Handler>> = {};
   let lib: {
     db: typeof import('../src/lib/db')['db'];
@@ -77,8 +77,16 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
     return match ? decodeURIComponent(match.slice(name.length + 1).split(';')[0]) : undefined;
   }
 
-  async function signIn(identity: { sub: string; name: string; groups: string[] }, existing?: Browser) {
-    const start = await routes.login.GET(request('/auth/login?next=/dashboard'), { params: {} });
+  function loginForm(body: string, origin = ORIGIN) {
+    return routes.login.POST(new NextRequest(ORIGIN + '/auth/login', {
+      method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' }, body,
+    }), { params: {} });
+  }
+
+  async function signIn(identity: typeof nextIdentity, existing?: Browser, rememberHours?: number) {
+    const start = rememberHours === undefined
+      ? await routes.login.GET(request('/auth/login?next=/dashboard'), { params: {} })
+      : await loginForm('next=/profile&remember_hours=' + rememberHours);
     expect(start.status).toBe(303);
     const authorize = new URL(start.headers.get('location')!);
     const stateCookie = cookieValue(start, '__Host-pcp_oidc')!;
@@ -86,7 +94,7 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
     const cookies: Record<string, string> = { '__Host-pcp_oidc': stateCookie };
     if (existing) cookies['__Host-pcp_session'] = existing.session;
     const callback = await routes.callback.GET(
-      request(`/auth/callback?code=code-1&state=${authorize.searchParams.get('state')}`, { cookies }),
+      request(`/auth/callback?code=code-1&state=${authorize.searchParams.get('state')}&remember_hours=72`, { cookies }),
       { params: {} },
     );
     return { callback, authorize, stateCookie, browser: { session: cookieValue(callback, '__Host-pcp_session') || '', csrf: cookieValue(callback, '__Host-pcp_csrf') || '' } };
@@ -111,7 +119,8 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
       if (url === `${ISSUER}/token`) {
         const form = new URLSearchParams(String(init?.body));
         if (!form.get('code_verifier')) return json({ error: 'invalid_request' });
-        const idToken = await new SignJWT({ nonce: nextIdentity.nonce, name: nextIdentity.name, groups: nextIdentity.groups })
+        const idToken = await new SignJWT({ nonce: nextIdentity.nonce, name: nextIdentity.name, groups: nextIdentity.groups,
+          auth_time: nextIdentity.auth_time })
           .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
           .setSubject(nextIdentity.sub).setIssuer(ISSUER).setAudience('pcp-client').setIssuedAt().setExpirationTime('5m')
           .sign(privateKey);
@@ -219,6 +228,7 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
     expect(sessionCookie).toMatch(/Secure/i);
     expect(sessionCookie).toMatch(/SameSite=lax/i);
     expect(sessionCookie).toMatch(/Path=\//i);
+    expect(sessionCookie).toMatch(/Max-Age=43200\b/i);
     alice = a.browser;
     bob = (await signIn({ sub: 'sub-bob', name: 'bob', groups: ['trance-0/app-pcp'] })).browser;
     admin = (await signIn({ sub: 'sub-admin', name: 'ncadmin', groups: ['trance-0/app-pcp', 'trance-0/admin-pcp'] })).browser;
@@ -226,6 +236,38 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
     const me = await call('me', 'GET', '/api/v1/auth/me', { browser: alice });
     expect(me.body).toMatchObject({ display_name: 'alice', is_admin: false, method: 'oidc' });
     expect((await call('me', 'GET', '/api/v1/auth/me', { browser: admin })).body.is_admin).toBe(true);
+  });
+
+  it('uses the explicit same-origin idle period bound to the OIDC state, never the callback query', async () => {
+    const authTime = Math.floor(Date.now() / 1000) - 15;
+    const result = await signIn({ sub: 'sub-remember', name: 'Remember', groups: ['trance-0/app-pcp'],
+      auth_time: authTime }, undefined, 48);
+    expect(result.callback.headers.get('location')).toBe(ORIGIN + '/profile');
+    expect(result.authorize.searchParams.get('prompt')).toBe('login');
+    expect(result.authorize.searchParams.has('remember_hours')).toBe(false);
+    const cookies = (result.callback.headers as Headers & { getSetCookie: () => string[] }).getSetCookie();
+    for (const name of ['__Host-pcp_session', '__Host-pcp_csrf']) {
+      expect(cookies.find(cookie => cookie.startsWith(name + '='))).toMatch(/Max-Age=172800\b/i);
+    }
+    const me = await call('me', 'GET', '/api/v1/auth/me', { browser: result.browser });
+    expect(me.body).toMatchObject({ remember_hours: 48, device_id: expect.any(String) });
+    const { lookupWebSession } = await import('../src/lib/web-session');
+    expect(await lookupWebSession(result.browser.session)).toMatchObject({ createdAt: new Date(authTime * 1000) });
+  });
+
+  it('rejects malformed, duplicate and cross-origin remembered sign-ins before starting OIDC', async () => {
+    for (const response of [await loginForm('remember_hours=72', 'https://other.example.test'),
+      await loginForm('remember_hours=73'), await loginForm('remember_hours=12&remember_hours=48')]) {
+      expect(response.headers.get('location')).toContain('auth_error=LOGIN_START_FAILED');
+      expect(cookieValue(response, '__Host-pcp_oidc')).toBeUndefined();
+    }
+  });
+
+  it('rejects an earlier SSO authentication when the provider supplies auth_time', async () => {
+    const result = await signIn({ sub: 'sub-stale', name: 'Stale', groups: ['trance-0/app-pcp'],
+      auth_time: Math.floor(Date.now() / 1000) - 3600 }, undefined, 72);
+    expect(result.callback.headers.get('location')).toContain('auth_error=OIDC_ID_TOKEN_INVALID');
+    expect(result.browser.session).toBe('');
   });
 
   it('regenerates the session on login (old session id stops working)', async () => {

@@ -486,6 +486,22 @@ describe.skipIf(!enabled)('Personal notification providers (PostgreSQL)', () => 
     expect((await events()).unread).toBe(1);
   });
 
+  it('uses the active provider membership policy when queuing startup notifications', async () => {
+    await web(['pcp.upgraded']);
+    await db`UPDATE users SET groups_json='["members"]' WHERE id='owner'`;
+    await db`UPDATE oidc_provider_settings SET required_group='replacement',encrypted_config='test'`;
+    try {
+      expect(await boot('1.0.0','members')).toBe(false);
+      expect(await boot('1.0.1','members')).toBe(true);
+      expect(await db`SELECT FROM notification_inbox`).toHaveLength(0);
+      await db`UPDATE users SET groups_json='["replacement"]' WHERE id='owner'`;
+      expect(await boot('1.0.2','members')).toBe(true);
+      expect(await db`SELECT object_id FROM notification_inbox`).toEqual([{object_id:'1.0.2'}]);
+    } finally {
+      await db`UPDATE oidc_provider_settings SET required_group=NULL,encrypted_config=NULL`;
+    }
+  });
+
   it('reserves the installed upgrade for npm start even after a separate build or preflight', async () => {
     const version = readFileSync('VERSION','utf8').trim();
     const scripts = JSON.parse(readFileSync('package.json','utf8')).scripts;
