@@ -1,4 +1,4 @@
-# Sphinx configuration for Personal Context Protocol documentation
+# Sphinx configuration for ContextShare documentation
 
 import os
 import sys
@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.abspath('..'))
 
-project = 'Personal Context Protocol'
+project = 'ContextShare'
 copyright = '2026, Nesbitt-bot'
 author = 'Nesbitt-bot'
 release = (Path(__file__).resolve().parent.parent / 'VERSION').read_text().strip()
