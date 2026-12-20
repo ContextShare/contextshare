@@ -42,3 +42,17 @@ context on a first request in a temporary Codex profile. Checked the
 local question redirect, update notice and owner opt-out on fixtures.
 On Linux all 208 adapter checks passed. The Windows release selection
 plus waiter tests passed 111 checks.
+
+## ContextShare 0.4.26
+
+- Replay the same opted-in recording against base, timing and detail
+  capabilities. Check both replay directions in PostgreSQL and verify
+  that an unchanged step retains its key and message anchor.
+- Check that a delayed counter snapshot preserves one provider report
+  and that a response spanning several tools never charges each tool.
+  Exercise the 200-event and 256 KiB limits with long public URLs.
+- Exercise the event inspector on desktop and mobile, including paging,
+  source links, command search, overlapping intervals and missing evidence.
+- On Windows, use a registered long turn across a sync gap longer than
+  the lease. Verify activity independently of the last message. Confirm
+  that expired evidence and unrelated threads cannot renew the writer.

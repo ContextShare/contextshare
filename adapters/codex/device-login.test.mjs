@@ -24,7 +24,10 @@ test('standalone OAuth login retries offline and slow polling without invoking C
     };
     await deviceLogin('https://pcp.test',file,{request,announce:x=>announcements.push(x),openBrowser:false,now:()=>time,wait:async ms=>{time+=ms;delays.push(ms);}});
     assert.equal(JSON.parse(await readFile(file,'utf8')).token,token);
-    assert.equal((await stat(file)).mode & 0o777,0o600);
+    const saved = await stat(file);
+    assert.ok(saved.isFile());
+    // Windows stat exposes read-only attributes, not NTFS permission bits.
+    if (process.platform !== 'win32') assert.equal(saved.mode & 0o777,0o600);
     assert.equal(announcements.join('\n').includes(token),false);
     assert.deepEqual(delays,[5000,10000,5000,10000]);
   } finally { await rm(root,{recursive:true,force:true}); }

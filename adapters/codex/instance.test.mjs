@@ -27,6 +27,7 @@ test('a vanished lock returns contention while operation ENOENT still propagates
   await symlink(missing,file);
   assert.equal(await locked(file,()=>assert.fail('contended operation ran')),undefined);
   assert.equal(await readlink(file),missing);
+  await assert.rejects(readFile(missing),{code:'ENOENT'});
   await unlink(file);
   await assert.rejects(locked(file,()=>readFile(missing)),{code:'ENOENT',path:missing});
   assert.equal(await locked(file,()=>42),42);

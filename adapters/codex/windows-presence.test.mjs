@@ -5,6 +5,7 @@ import { appendFile, mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic, json } from './lib/instance.mjs';
+import { heartbeatLifecycles, lifecycleFile } from './lib/lifecycle.mjs';
 import { refreshActivity, refreshAllActivity, trackActivity } from './lib/bound-presence.mjs';
 import { track } from './lib/transcript.mjs';
 import { windowsWaitReporter } from './lib/windows-presence.mjs';
@@ -394,4 +395,125 @@ test('a remote activity report cannot skip a stop or invent a turn start beyond 
   await f.append(work);
   assert.equal(await f.refresh(), undefined);
   assert.equal(f.reports.length, 0);
+});
+
+async function writerFixture(t) {
+  const f = await fixture(t);
+  Object.assign(f.cfg, { deviceId: f.settings.device_id, instanceId: f.settings.instance_id });
+  f.runtime = { platform, now: () => f.now };
+  f.calls = [];
+  f.read = () => json(lifecycleFile(f.cfg, f.id));
+  f.event = (turn = 'turn-one', thread = f.id) => f.append({
+    type: 'item_completed', thread_id: thread, turn_id: turn,
+    item: { type: 'CommandExecution', command: 'fixture-secret' },
+  });
+  f.beat = (response = async () => Response.json({
+    session_id: f.state.remoteId, external_key: f.state.externalKey,
+    lease: { run_id: f.state.runId, expires_at: new Date(f.now + 65_000) },
+  })) => heartbeatLifecycles(f.cfg, (url, options) => {
+    f.calls.push({ url, body: JSON.parse(options.body) });
+    return response();
+  }, undefined, f.runtime);
+  return f;
+}
+
+test('native Windows work keeps the same writer through a 107 second sync delay and compaction', async t => {
+  const f = await writerFixture(t);
+  const start = new Date(f.now - 2 * 60 * 60_000);
+  await f.append({ type: 'task_started', turn_id: 'turn-one' }, 'event_msg', start);
+  await f.event();
+  const first = await f.refresh();
+  for (let i = 1; i <= 5; i++) {
+    f.now += 20_000;
+    if (i === 3) {
+      await trackActivity(f.cfg, { session_id: f.id, hook_event_name: 'SessionStart', source: 'compact' },
+        f.file, undefined, f.runtime);
+      await f.append({ thread_id: f.id, turn_id: 'turn-one', type: 'item_completed', item: { type: 'ContextCompaction' } });
+    } else if (i === 4) {
+      await f.append({ thread_id: f.id, turn_id: 'turn-one', usage: { total_tokens: 12 } }, 'token_usage_record');
+    } else await f.event();
+    await utimes(f.file, start, start);
+    await f.beat();
+    await f.beat(); // Identical evidence must not renew twice.
+    assert.equal(f.calls.length, i);
+    assert.deepEqual(f.calls.at(-1), { url: f.cfg.baseUrl + '/api/v1/plugin/lifecycle',
+      body: { native_id: f.id, run_id: f.state.runId, action: 'heartbeat' } });
+    assert.deepEqual(await f.read(), { ...f.state, expiresAt: new Date(f.now + 65_000).toISOString(), writerEventAt: f.now });
+    assert.deepEqual(await f.refresh(), { ...first, start: false });
+  }
+  f.now += 7000;
+  assert.deepEqual(await f.refresh(), { ...first, start: false });
+  f.now += 23_000;
+  await f.beat();
+  assert.equal(f.calls.length, 5);
+  assert.equal((await f.refresh()).state, 'closed');
+});
+
+test('the Windows watcher cannot renew on a prompt, presence, wait, foreign work or stale event', async t => {
+  const f = await writerFixture(t);
+  await f.notify('UserPromptSubmit');
+  await f.refresh();
+  const wait = await windowsWaitReporter(f.cfg, { native_id: f.id, device_id: 'd', instance_id: 'i',
+    run_id: f.state.runId, session_id: f.state.remoteId });
+  await f.beat();
+  await f.event();
+  f.now += 30_000;
+  await wait(f.now, f.now + 65_000);
+  await f.event('another-turn');
+  await f.event('turn-one', randomUUID());
+  await f.append({ type: 'token_count' });
+  await f.append({ type: 'custom_tool_call' }, 'response_item');
+  await f.append({ type: 'item_completed', thread_id: f.id, turn_id: 'turn-one', item: { type: 'UserMessage' } });
+  assert.equal((await f.refresh()).activity, 'working');
+  await f.beat();
+  assert.equal(f.calls.length, 0);
+  await f.event();
+  await f.beat();
+  assert.equal(f.calls.length, 1);
+  f.now += 2000;
+  await f.append({ type: 'turn_completed', turn_id: 'turn-one' });
+  await f.event();
+  await f.beat();
+  assert.equal(f.calls.length, 1);
+});
+
+test('a Windows heartbeat cannot resuscitate expired, closing, rejected or changed writers', async t => {
+  for (const reason of ['expired', 'ended', 'pending', 'disabled', 'moved', 'replacement', 'rejected', 'different account']) {
+    const f = await writerFixture(t);
+    await f.notify('UserPromptSubmit');
+    f.accepted = reason !== 'rejected';
+    await f.refresh();
+    f.now += 20_000;
+    if (reason === 'expired') f.now += 45_000;
+    if (reason === 'ended') await f.notify('SessionEnd');
+    if (reason === 'pending') await atomic(join(f.cfg.stateDir, 'pending-ends', f.id + '-' + f.state.runId + '.json'),
+      JSON.stringify(f.state));
+    if (reason === 'disabled') await atomic(join(f.cfg.stateDir, 'settings.json'),
+      JSON.stringify({ ...f.settings, config: { sync_enabled: false } }));
+    if (reason === 'moved') await f.write('sessions', { session_id: f.id, transcript_path: f.file + '.other' });
+    if (reason === 'replacement') await f.write('lifecycle', { ...f.state, runId: randomUUID() });
+    if (reason === 'different account') f.cfg.instanceId = 'different';
+    await f.event();
+    await f.beat();
+    assert.deepEqual(f.calls, [], reason);
+  }
+});
+
+test('a failed or mismatched Windows heartbeat cannot extend local authority or overwrite a newer registration', async t => {
+  const f = await writerFixture(t);
+  await f.notify('UserPromptSubmit');
+  f.now += 20_000;
+  await f.event();
+  await f.beat(() => Response.json({ code: 'SESSION_LOCK_REQUIRED' }, { status: 409 }));
+  await f.beat(() => Response.json({ session_id: f.state.remoteId, external_key: f.state.externalKey,
+    lease: { run_id: randomUUID(), expires_at: new Date(f.now + 65_000) } }));
+  assert.deepEqual(await f.read(), f.state);
+  const newer = { ...f.state, runId: randomUUID() };
+  await f.beat(async () => {
+    await f.write('lifecycle', newer);
+    return Response.json({ session_id: f.state.remoteId, external_key: f.state.externalKey,
+      lease: { run_id: f.state.runId, expires_at: new Date(f.now + 65_000) } });
+  });
+  assert.deepEqual(await f.read(), newer);
+  assert.equal(f.calls.length, 3);
 });

@@ -22,6 +22,9 @@ docker run --rm --network none --memory=1g --cpus=2 --user "$(id -u):$(id -g)" \
     test -s adapters/codex/lib/rollout-reader.mjs
     test -s adapters/codex/lib/session-stats.mjs
     test -s adapters/codex/lib/stats-sync.mjs
+    test -s adapters/codex/lib/native-stats.mjs
+    test -s adapters/codex/lib/action-details.mjs
+    test -s adapters/codex/lib/action-detail-contract.mjs
     test -s adapters/codex/lib/windows-presence.mjs
     test -s adapters/codex/lib/watch-target.mjs
     test -s adapters/codex/skills/contextshare-approval/SKILL.md

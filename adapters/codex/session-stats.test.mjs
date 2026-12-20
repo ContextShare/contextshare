@@ -289,6 +289,7 @@ async function fixture(t, rows = base) {
     if (route === 'lifecycle') return Response.json({});
     return Response.json({ session_id: lease.remoteId, external_key: lease.externalKey,
       verified: server.verified && !!body.expected_ids, stats_version: server.version, stats_timing_version: server.timing,
+      stats_detail_version: server.detail,
       sync: { state: 'synced', source_fingerprint: body.fingerprint } });
   };
   const sync = () => syncTranscript(cfg, hook, request, lease);
@@ -600,4 +601,67 @@ test('slow stats batches resume at the first unaccepted event on the next hook',
   assert.deepEqual(calls.map(row => row.route), ['session-stats']);
   assert.equal(batches.at(-1).events.length, 6);
   assert.equal(new Set(batches.flatMap(batch => batch.events.map(event => event.key))).size, 606);
+});
+
+test('requires a verified detail capability, reuses the same IDs and downgrades without replaying messages', async t => {
+  const rows = [...base, item('function_call',3,{name:'exec_command',call_id:'a',arguments:{cmd:'ls private-file'}}),
+    item('function_call_output',5,{call_id:'a'}),marker('task_complete',10,{time_to_first_token_ms:1})];
+  const {cfg,batches,calls,sync,server,lease} = await fixture(t,rows);
+  await configureStats(cfg,'on');
+  server.timing=1;
+  server.detail='1';
+  assert.equal((await sync()).stats_detail_version,undefined);
+  assert.deepEqual(batches[0].events,rollout(rows).timedEvents);
+  server.detail=1;
+  lease.runId='7b3ac99d-b4f3-45ae-abc2-ef1234567890';
+  calls.length=0;
+  const updated=await sync();
+  assert.equal(updated.stats_detail_version,1);
+  assert.deepEqual(calls.map(c=>c.route),['sync','session-stats']);
+  assert.deepEqual(calls[0].body.messages,[]);
+  assert.equal(batches[1].events.length,1);
+  assert.deepEqual(batches[1].events[0].detail,{name:'exec_command',commands:['ls']});
+  assert.equal(batches[1].events[0].key,batches[0].events[2].key);
+  await sync();
+  assert.equal(batches.length,2);
+  const second=await fixture(t,rows);
+  await configureStats(second.cfg,'on');
+  second.server.timing=second.server.detail=1;
+  second.server.respond=()=>Response.json({code:'INVALID_SESSION_STATS'},{status:400});
+  const fallback=await second.sync();
+  assert.equal(fallback.stats_detail_version,undefined);
+  assert.equal(fallback.stats_timing_version,1);
+  second.server.respond=null;
+  second.calls.length=0;
+  await second.sync();
+  assert.deepEqual(second.calls.map(c=>c.route),['session-stats']);
+  assert.deepEqual(second.batches[1].events,rollout(rows).timedEvents);
+  assert.equal(await configureStats(second.cfg,'status'),true);
+});
+
+test('web-heavy uploads stay within both limits and resume from the last accepted batch',async t=>{
+  const path = 'safe/'.repeat(52);
+  const sources = [1,2,3,4].map(i=>({url:'https://example.org/'+path+i+'?omit=private-content'}));
+  const rows=[...base,...Array.from({length:203},(_,i)=>item('web_search_call',i+5,{
+    id:'web'+i,action:{type:'search',sources},
+  }))];
+  const {cfg,server,batches,sync,calls}=await fixture(t,rows);
+  await configureStats(cfg,'on');
+  server.detail=server.timing=1;
+  server.respond=body=>batches.length===2?Response.json({code:'RETRY'},{status:503})
+    :Response.json({accepted:body.events.length});
+  await sync();
+  assert.equal(batches.length,2);
+  assert.ok(batches[0].events.length<200);
+  assert.equal(batches[0].events.at(-1).detail.sources.length,4);
+  calls.length=0;
+  await sync();
+  assert.deepEqual(calls.map(c=>c.route),['session-stats']);
+  assert.deepEqual(batches[2],batches[1]);
+  assert.deepEqual([...batches[0].events,...batches[2].events],rollout(rows).detailedEvents);
+  for(const body of batches) {
+    assert.ok(Buffer.byteLength(JSON.stringify(body))<=256*1024);
+    assert.ok(body.events.length<=200);
+    assert.doesNotMatch(JSON.stringify(body),/private-/);
+  }
 });

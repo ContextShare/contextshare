@@ -43,11 +43,18 @@ const usage = { input_tokens: 30, cached_input_tokens: 12, output_tokens: 8, rea
 const record = (type, ms, payload) => ({ type, timestamp: new Date(Date.UTC(2026, 2, 3) + ms).toISOString(), payload });
 const item = (ms, type, extra) => record('response_item', ms, { type, ...extra });
 const marker = (ms, type, extra) => record('event_msg', ms, { type, turn_id: 'omit-turn-' + (ms < 5000 ? 1 : 2), ...extra });
+const source = 'https://docs.example.org/guide/working-with-tools/command-execution';
+const commands = ['cd', 'ls', 'python -m pytest', 'npm run dev'];
+// A busy turn puts the source on the second page of the event list.
+// These are point events. They must not extend the recorded tool intervals.
+const searches = Array.from({ length: 48 }, (_, i) =>
+  item(5460 + i, 'web_search_call', { action: { type: 'search', query: 'omit-query-' + i } }));
 const rows = [
   { type: 'session_meta', payload: { id: native_id } },
   marker(0, 'task_started'),
   item(10, 'message', { role: 'user', content: 'Show the first result.' }),
-  item(100, 'function_call', { name: 'exec_command', call_id: 'omit-call', arguments: 'omit-arguments' }),
+  item(100, 'function_call', { name: 'exec_command', call_id: 'omit-call',
+    arguments: JSON.stringify({ cmd: 'cd /omit-path && ls -a && python -m pytest omit-test.py && npm run dev' }) }),
   item(850, 'function_call_output', { call_id: 'omit-call', output: 'omit-private-output' }),
   item(900, 'message', { role: 'assistant', content: 'Here is the first result.', usage }),
   marker(1000, 'task_complete', {time_to_first_token_ms: 80}),
@@ -57,7 +64,14 @@ const rows = [
   item(5110, 'custom_tool_call_output', { call_id: 'omit-edit', output: 'omit-output', status: 'failed' }),
   item(5200, 'function_call', { name: 'wait_agent', namespace: 'multi_agent_v1', call_id: 'omit-wait', arguments: 'omit-worker' }),
   item(5450, 'function_call_output', { call_id: 'omit-wait', output: 'omit-results' }),
-  marker(5500, 'token_count', { info: { last_token_usage: usage, total_token_usage: { total_tokens: 76 } } }),
+  ...searches,
+  item(5550, 'web_search_call', { action: { type: 'open_page', url: source + '?token=omit-secret#omit-fragment' } }),
+  // The first-token wait sits inside the wait for the other agent. These
+  // clocks overlap, and token_count describes the same response again.
+  record('token_usage_record', 5590, { thread_id: native_id, turn_id: 'omit-turn-2', response_id: 'omit-response',
+    request_started_at_ms: Date.UTC(2026, 2, 3) + 5200, first_token_at_ms: Date.UTC(2026, 2, 3) + 5240, usage }),
+  marker(5600, 'token_count', { response_id: 'omit-response',
+    info: { last_token_usage: usage, total_token_usage: { total_tokens: 76 } } }),
   item(5900, 'message', { role: 'assistant', content: 'Here is the second result.' }),
   marker(6000, 'task_complete'),
 ];
@@ -88,16 +102,26 @@ assert.equal((await sync()).stats_version, 1);
 assert.equal(uploads, 0);
 assert.deepEqual((await read(owner)).events, []);
 cli('on');
-await sync();
+const caps = await sync();
+for (const key of ['stats_version', 'stats_timing_version', 'stats_detail_version']) assert.equal(caps[key], 1, key);
 await sync();
 assert.equal(uploads, 1, 'Opting in on the active fixture should deliver one idempotent batch');
 const { events, next } = await read(owner);
 assert.equal(next, null);
-assert.equal(events.length, 11);
+assert.equal(events.length, 13 + searches.length);
+const response = events.find(e => e.action === 'response_elapsed');
+assert.equal(response.end_ms - response.start_ms, 390);
+assert.equal(response.usage.total, 38);
+const modelWait = events.find(e => e.action === 'model_wait');
+assert.equal(modelWait.end_ms - modelWait.start_ms, 40);
+assert.equal(modelWait.usage, undefined);
+assert.equal(events.filter(e => e.detail?.name === 'web.search' && !e.detail.sources).length, searches.length);
+assert.deepEqual(events.find(e => e.detail?.name === 'web.open_page')?.detail, { name: 'web.open_page', sources: [source] });
 assert.equal(events.find(e => e.action === 'agent_wait')?.tool, 'agent');
 const initialWait = events.find(e => e.action === 'turn_ttft');
 assert.equal(initialWait.end_ms - initialWait.start_ms, 80);
 const command = events.find(e => e.tool === 'exec_command');
+assert.deepEqual(command.detail, { name: 'exec_command', commands });
 assert.equal(command.end_ms - command.start_ms, 750);
 assert.equal(events.find(e => e.tool === 'apply_patch').state, 'failed');
 assert.equal(events.filter(e => e.kind === 'round').length, 2);
@@ -130,6 +154,100 @@ async function newPage(phone) {
   page.setDefaultTimeout(12000);
   page.on('pageerror', err => errors.push(err.name));
   return page;
+}
+
+async function inspectSteps(panel, phone) {
+  const activate = control => phone ? control.tap() : control.press('Enter');
+  const kind = role(panel, 'combobox', 'Event kind');
+  const turn = role(panel, 'combobox', 'Turn');
+  const query = role(panel, 'searchbox', 'Filter session stats');
+  const list = role(panel, 'region', 'Events in view');
+  const pager = role(list, 'navigation', 'event list pages');
+  const detail = role(panel, 'region', 'Event details');
+  const items = list.getByRole('listitem');
+  const inspect = async name => {
+    await activate(list.getByRole('button', { name }));
+    await detail.waitFor();
+  };
+  const showList = async () => {
+    await activate(button(panel, 'Event list'));
+    await list.waitFor();
+  };
+  const fits = async section => {
+    assert.ok(await section.evaluate(el => {
+      const aside = el.closest('aside');
+      const bounds = aside.getBoundingClientRect();
+      return bounds.left >= -1 && bounds.right <= innerWidth + 1 && aside.scrollWidth <= aside.clientWidth + 1;
+    }), 'Event names, sources and paging must fit the inspector');
+  };
+
+  await showList();
+  await fits(list);
+  assert.equal(await items.count(), 50);
+  assert.match(await pager.innerText(), /1 of 2/);
+  assert.ok(await button(pager, 'Previous event list').isDisabled());
+  await activate(button(pager, 'Next event list'));
+  await pager.getByText('2 of 2').waitFor();
+  assert.equal(await items.count(), events.filter(e => e.kind !== 'round').length - 50);
+  assert.ok(await button(pager, 'Next event list').isDisabled());
+  const link = parent => role(parent, 'link', source);
+  assert.equal(await link(list).getAttribute('href'), source);
+  await inspect(/web\.open_page/);
+  await fits(detail);
+  assert.match(await detail.innerText(), /Timestamp only/);
+  assert.equal(await link(detail).getAttribute('href'), source);
+  assert.equal(await link(detail).getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(await link(detail).getAttribute('referrerpolicy'), 'no-referrer');
+  await activate(button(detail, 'Previous event'));
+  await detail.getByText('No public source URL was recorded for this lookup.').waitFor();
+  assert.equal(await detail.getByRole('link').count(), 0);
+  await activate(button(detail, 'Next event'));
+  await link(detail).waitFor();
+  await activate(button(panel, 'Back to list'));
+  await pager.getByText('2 of 2').waitFor();
+  await activate(button(list, 'First'));
+  await pager.getByText('1 of 2').waitFor();
+  await activate(button(list, 'Last'));
+  await pager.getByText('2 of 2').waitFor();
+  await activate(button(pager, 'Previous event list'));
+  await pager.getByText('1 of 2').waitFor();
+
+  await kind.selectOption('web');
+  await query.fill('docs.example.org');
+  await showList();
+  assert.equal(await items.count(), 1);
+  await inspect(/web\.open_page/);
+  await activate(button(detail, 'Token reports for turn 2'));
+  await list.waitFor();
+  assert.equal(await kind.inputValue(), 'tokens');
+  assert.equal(await turn.inputValue(), '2');
+  assert.equal(await query.inputValue(), '');
+  assert.equal(await items.count(), 1);
+  await inspect(/38 tokens/);
+  await role(detail, 'heading', 'Response time').waitFor();
+  assert.match(await detail.innerText(), /390 ms/);
+  assert.match(await detail.innerText(), /Tokens reported for this response/);
+  assert.match(await detail.innerText(), /Cached\s*12/);
+  assert.match(await detail.innerText(), /Reasoning\s*3/);
+
+  await turn.selectOption('0');
+  await showList();
+  assert.equal(await items.count(), 2, 'The two reports must exclude aggregate turns and individual tools');
+  await activate(items.first().getByRole('button'));
+  await role(detail, 'heading', 'Messages').waitFor();
+  assert.match(await detail.innerText(), /Timestamp only/);
+  assert.match(await detail.innerText(), /Total\s*38/);
+  await kind.selectOption('command');
+  await query.fill('npm run dev');
+  await showList();
+  assert.equal(await items.count(), 1);
+  await inspect(/exec_command/);
+  await fits(detail);
+  const text = await detail.innerText();
+  assert.ok(text.includes(commands.join(' → ')));
+  assert.match(text, /no separate token count/);
+  assert.doesNotMatch(text, /omit-|38 tokens/);
+  await activate(button(panel, 'Reset stats filters'));
 }
 
 async function timeline(page, phone) {
@@ -166,18 +284,25 @@ async function timeline(page, phone) {
   assert.ok(await chart.locator('[data-timing=point]').count() >= 1);
   assert.match(await lane('agent_wait').innerText(), /250 ms/);
   assert.match(await lane('turn_ttft').innerText(), /80 ms/);
-  assert.match(await lane('unmeasured').innerText(), /4\.88 s/);
+  assert.match(await lane('unmeasured').innerText(), /4\.74 s/);
   assert.equal(await lane('idle').count(), 0);
   const summary = panel.locator('summary');
   assert.match(await summary.innerText(), /Tokens\s*76/);
   assert.match(await summary.innerText(), /2 turns/);
-  assert.match(await summary.innerText(), /Timed\s*1\.12 s/);
+  assert.match(await summary.innerText(), /Timed\s*1\.26 s/);
   assert.match(await summary.innerText(), /Elapsed\s*6 s/);
   await summary.click();
   assert.match(await panel.locator('details').innerText(), /Cached\s*24/);
   assert.match(await panel.locator('details').innerText(), /Reasoning\s*6/);
   assert.match(await panel.locator('details').innerText(), /Turn time\s*2 s/);
+  assert.match(await panel.locator('details').innerText(), /All recorded waits\s*330 ms/);
+  assert.match(await panel.locator('details').innerText(), /Response time\s*390 ms/);
+  assert.match(await panel.locator('details').innerText(), /Model wait\s*40 ms/);
   await summary.click();
+  const beforeInspection = reads;
+  await inspectSteps(panel, phone);
+  await onChart();
+  assert.equal(reads, beforeInspection, 'Looking up a recorded step must not refetch the timeline');
   await fit();
   const handle = role(panel, 'separator', 'Resize session stats');
   const old = await handle.getAttribute('aria-valuenow');
@@ -257,7 +382,9 @@ async function timeline(page, phone) {
     await button(panel,'Clear').click();
   }
   await role(panel, 'combobox', 'Event kind').selectOption('tool');
-  assert.equal(await chart.locator('button[data-stats-kind=tool]').count(),3);
+  for (const name of ['command', 'edit', 'agent_wait']) assert.equal(await lane(name).locator('button[data-stats-kind=tool]').count(), 1);
+  assert.equal(await chart.locator('button[data-stats-kind=model]').count(), 0);
+  await lane('web').locator('button[data-stats-kind=cluster]').first().waitFor();
   await role(panel, 'combobox', 'Turn').selectOption('1');
   assert.equal(await length(),1000);
   const query = role(panel, 'searchbox', 'Filter session stats');
@@ -299,7 +426,7 @@ async function timeline(page, phone) {
   await panel.waitFor({ state: 'hidden' });
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.doesNotMatch(await page.locator('body').innerText(), /omit-/);
-  console.log('Verified ' + (phone?'dark phone':'desktop') + ' action rows, unmeasured time, drag, scoped event list, back, zoom, tokens, refresh and both navigation directions.');
+  console.log('Verified ' + (phone?'dark phone':'desktop') + ' action rows, waits, drag, event pages, source links, commands, turn reports, zoom, refresh and both navigation directions.');
 }
 
 // Run after the independent Approval fixture checks. Only the disposable

@@ -22,7 +22,10 @@ test('browser approval activates a device-only secret, preserves local provider 
   try{
     await bind('https://pcp.test',file,{request,openBrowser:false,wait:async()=>{},announce:text=>output.push(text)});
     const local=JSON.parse(await readFile(file));assert.match(local.token,/^pcpi_[a-f0-9]{64}$/);assert.equal(output.join('').includes(local.token),false);
-    assert.equal((await stat(file)).mode&0o777,0o600);
+    const saved = await stat(file);
+    assert.ok(saved.isFile());
+    // Windows stat exposes read-only attributes, not NTFS permission bits.
+    if (process.platform !== 'win32') assert.equal(saved.mode & 0o777,0o600);
     assert.ok((await readFile(join(process.env.CODEX_HOME,'config.toml'),'utf8')).includes('model_provider = "local"'));
     await assert.rejects(()=>readFile(`${file}.pending`));
     assert.equal(polls,2);
