@@ -1,1 +1,1 @@
-export const standalone = false;
+export { standalone } from '@features/installed';

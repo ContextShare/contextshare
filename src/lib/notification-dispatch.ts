@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { db } from './db';
 import { decryptBarkKey, sendBark } from './bark';
 import { isPluginOutdated, releaseInfo } from './plugin-contract';
-import { rows, item } from './approval/store';
+import { approvalNotification } from '@features/approval/server';
 import type { NotificationDeliveryStatus } from './notification-types';
 import { eventBody, labels, safeText, visibleEvent } from './notifications/events';
 import { accountAddress, decryptConnection, matchesProof, proof, smtpHosts } from './notifications/smtp-config';
@@ -57,15 +57,8 @@ export async function expireSessionConnections() {
 async function deliveryBody(delivery: Delivery) {
   if (delivery.kind === 'pcp.upgraded') return eventBody(delivery.kind, delivery.object_id);
   if (delivery.kind === 'approval.requested') {
-    // A revision replaces the earlier prompt. A retry for an old revision
-    // cannot alert on its replacement. Pre-migration entries were all v1.
-    const [question] = await db.transaction(tx => rows(tx, delivery.user_id,
-      sql`q.id::text=${delivery.object_id} AND q.revision=${delivery.object_revision ?? 1}`));
-    if (!question || item(question).state !== 'open') return null;
-    const message = 'Review a pending question in PCP.';
-    const origin = process.env.PCP_APP_URL;
-    if (!origin || !URL.canParse(origin) || new URL(origin).protocol !== 'https:') return message;
-    return message + '\n' + new URL('/approvals?id=' + question.id, new URL(origin).origin).href;
+    // Before notification revisions were recorded, all deliveries used v1.
+    return approvalNotification(delivery.user_id, delivery.object_id, delivery.object_revision ?? 1);
   }
   if (delivery.kind === 'plugin.outdated') {
     const release = releaseInfo();

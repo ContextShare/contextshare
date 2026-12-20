@@ -3,7 +3,7 @@ import { db } from './db';
 import { compactions, messages, projectAliases, projects, sessions, tasks } from './schema';
 import { literalLike, aliasMatch, catalogText, projectTagMatch, taskNameMatch, type SearchFilters } from './search-filters';
 import type { SearchQuery } from './search-query';
-import { searchSessions } from './session-search';
+import { searchSessions } from '@features/search/engine';
 import { keywordPattern, type SearchMode } from './search-options';
 
 const limit = 20;

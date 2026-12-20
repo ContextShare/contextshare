@@ -1,6 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { approvalComponent } from '../approval/component';
-import { ownedQuestions } from '../approval/store';
+import { visibleApproval } from '@features/approval/server';
 import { redactSecrets } from '../ingest-export';
 import { notificationEvents } from '../notification-types';
 
@@ -22,9 +21,7 @@ export function visibleEvent() {
     WHEN n.kind='plugin.outdated' THEN EXISTS (
       SELECT 1 FROM plugin_instances p WHERE p.id=n.object_id AND p.owner_user_id=n.user_id
         AND NOT p.revoked AND p.client_type<>'manual')
-    WHEN n.kind='approval.requested' AND ${approvalComponent().enabled} THEN EXISTS (
-      SELECT 1 ${ownedQuestions()} WHERE q.owner_id=n.user_id AND q.id::text=n.object_id
-        AND u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb)
+    WHEN n.kind='approval.requested' THEN ${visibleApproval()}
     ELSE false END`;
 }
 

@@ -11,7 +11,7 @@ import { lastImportOrdinal } from '@/lib/import-receipts';
 import { mergeMessagesSchema } from '@/lib/project-validations';
 import { verifySessionWriterLock, LifecycleError } from '@/lib/session-writer-lock';
 import { syncSnapshotHash, upsertSyncReceipt, syncReceiptJson } from '@/lib/sync-receipts';
-import { statsEnabled } from '@/lib/session-stats/enabled';
+import { statsEnabled } from '@features/stats/sync';
 
 export const dynamic = 'force-dynamic';
 import { adapter, nativeId } from '@/lib/launch-parent';

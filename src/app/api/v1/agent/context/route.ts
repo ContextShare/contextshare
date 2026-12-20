@@ -1,11 +1,11 @@
 import { NextRequest } from 'next/server';
 import { contextHash, resolveContextGrant, contextManifest } from '@/lib/task-context';
 import { levelOne, measureLegacy, taskChanges } from '@/lib/context-bootstrap';
-import { deliveredRules } from '@/lib/rules/delivery';
+import { deliveredRules } from '@features/rules/delivery';
 import { contextJson, contextError } from '@/lib/context-response';
 import { LifecycleError } from '@/lib/session-writer-lock';
 import { contextOffset } from '@/lib/context-tasks';
-import { validFile } from '@/lib/rules/guard.mjs';
+import { validFile } from '@/lib/repository-path.mjs';
 export const dynamic='force-dynamic';
 export async function GET(request: NextRequest) {
   try {

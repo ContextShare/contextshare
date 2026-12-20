@@ -7,7 +7,7 @@ import { resumePreview } from './session-continuation';
 import { LifecycleError } from './session-writer-lock';
 import { createId } from './auth';
 import { pluginConfigSchema } from './plugin-contract';
-import { activeTaskBridges } from './task-bridges';
+import { activeTaskBridges } from '@features/approval/server';
 export const contextHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ContextPolicy = {task_id:string;owner_user_id:string;instance_ids:string[];enabled:boolean;revision:number;launch_key:string|null};
 

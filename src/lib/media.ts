@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { canonicalVoice } from './audio-media';
+import { canonicalVoice } from '@features/artifacts/voice';
 import { promises as fs } from 'fs';
 import path from 'path';
 import sharp from 'sharp';
@@ -40,6 +40,7 @@ export async function normalizeMedia(inputs: MediaInput[]): Promise<StoredMedia[
     if (bytes.toString('base64') !== input.data || total > 6 * 1024 * 1024) throw new MediaError(413, 'MEDIA_LIMIT', 'invalid encoding or images exceed six MiB per turn');
     try {
       if (input.kind === 'audio') {
+        if (!canonicalVoice) throw new MediaError(503, 'VOICE_UNAVAILABLE', 'voice normalization requires Artifacts');
         const output = canonicalVoice(bytes);
         normalizedBytes += output.length;
         if (normalizedBytes > 6 * 1024 * 1024) throw new MediaError(413, 'MEDIA_LIMIT', 'combined media exceeds six MiB');

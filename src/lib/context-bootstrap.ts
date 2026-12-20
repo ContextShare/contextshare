@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db';
 import { contextHash, type contextManifest, type resolveContextGrant } from './task-context';
-import type { DeliveredRules } from './rules/delivery';
+import type { DeliveredRules } from './rule-contract';
 import { recordContextUsage } from './context-usage';
 
 type Scope = Awaited<ReturnType<typeof resolveContextGrant>>;

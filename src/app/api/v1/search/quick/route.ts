@@ -6,7 +6,7 @@ import { searchFilters } from '@/lib/search-filters';
 import { searchResources } from '@/lib/search-resources';
 import { resources, type SearchHit } from '@/lib/search-options';
 import { searchProjectTags, searchTaskNames, searchSessionContent } from '@/lib/search-catalog';
-import { quickSearch } from '@/lib/search-index';
+import { quickSearch } from '@features/search/engine';
 
 export const dynamic = 'force-dynamic';
 

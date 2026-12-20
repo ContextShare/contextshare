@@ -1,0 +1,11 @@
+export type Home = { id: string; ownerUserId: string | null; taskId: string | null; projectId: string | null };
+export type RuleReader = {
+  owner: string; tokenHash: string; scopeHash: string; policy: { id: string; revision: number } | null;
+};
+export type DeliveredRules = {
+  status: 'ready' | 'paths_required' | 'blocked';
+  digest: string;
+  conditional: boolean;
+  text: string | null;
+  issues: string[];
+};

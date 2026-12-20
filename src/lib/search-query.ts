@@ -16,7 +16,7 @@ export interface SearchQuery {
 
 const qualifier = /^(-?)(project|task|device):/i;
 const quoted = /^"((?:[^"\\]|\\.)*)"(?=\s|$)/u;
-const unescapeValue = (value: string) => value.replace(/\\(["\\])/g, '$1');
+export const unescapeValue = (value: string) => value.replace(/\\(["\\])/g, '$1');
 
 /** Only recognize qualifiers at token boundaries. URLs, code and unknown keys stay searchable. */
 export function parseSearch(q: string): SearchQuery {
@@ -43,16 +43,4 @@ export function parseSearch(q: string): SearchQuery {
   if (filters.length + phrases.length > 16) throw new Error('Unable to search: use at most 16 filters and quoted phrases.');
   const keywords = filters.length || phrases.length ? words.join(' ') : q.trim();
   return { filters, phrases, keywords, text: [keywords, ...phrases].filter(Boolean).join(' ') };
-}
-
-/** During completion the last filter may still have an open quote or no value. */
-export function pendingFilter(q: string) {
-  const match = /(?:^|\s)(-?)(project|task|device):("(?:[^"\\]|\\.)*|[^\s"]*)$/iu.exec(q);
-  if (!match) return null;
-  const key = match[2].toLowerCase() as FilterKey;
-  const stem = q.slice(0, match.index).trimEnd();
-  const prefix = unescapeValue(match[3].replace(/^"/, ''));
-  return { key, prefix, stem, complete(value: string) {
-    return `${stem ? stem + ' ' : ''}${match[1]}${key}:"${value.replace(/["\\]/g, '\\$&')}"`;
-  } };
 }

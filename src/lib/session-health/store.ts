@@ -1,6 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { approvalComponent } from '../approval/component';
-import { rows as approvalRows } from '../approval/store';
+import { actionable } from '@features/approval/server';
 import { componentAvailable } from '../component-settings';
 import { db } from '../db';
 import { LifecycleError, type LifecycleTx } from '../session-writer-lock';
@@ -28,15 +27,6 @@ async function account(tx: LifecycleTx, browser: Browser, write: boolean) {
   if (!current.allowed) throw new LifecycleError('GROUP_REQUIRED', 403);
   if (write && !csrfMatches(browser.csrf, current.csrf_hash)) throw new LifecycleError('CSRF_REJECTED', 403);
   return current;
-}
-
-async function actionable(tx: LifecycleTx, actor: Owner, ids: string[], enabled: boolean) {
-  if (!enabled || !approvalComponent().enabled || !ids.length) return new Set<string>();
-  const rows = await approvalRows(tx, actor.userId, sql`q.state='open' AND q.decision IS NULL
-    AND q.session_id IN (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`, actor);
-  // Same live lease, device, task, grant and revision checks as an open
-  // item in the owner inbox. Never return question content or identifiers.
-  return new Set(rows.filter(q => q.authorized && q.online && !q.expired).map(q => q.session_id));
 }
 
 export async function readHealth(browser: Browser, ids: string[], displayed?: string | null) {

@@ -37,7 +37,7 @@ function deployment() {
     recovery: breakGlassEnabled(),
     managedToken: !!configuredAdminToken(),
     rules: mode === 'true' ? 'Enabled' : mode?.startsWith('owner-sha256:') ? 'Limited rollout' : 'Off',
-    search: !!process.env.PCP_SEARCH_URL?.trim(),
+    search: componentAvailable('contextsearch') && !!process.env.PCP_SEARCH_URL?.trim(),
     smtp: !!process.env.PCP_SMTP_ALLOWED_HOSTS?.trim(),
     components: componentIds.filter(componentAvailable),
   };

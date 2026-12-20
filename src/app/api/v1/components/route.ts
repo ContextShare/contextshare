@@ -5,7 +5,7 @@ import { db } from '@/lib/db';
 import { boundedText } from '@/lib/bounded-body';
 import { componentIds } from '@/lib/component-contract';
 import { componentAvailable, componentSettings } from '@/lib/component-settings';
-import { localizePendingApprovals } from '@/lib/approval/preference';
+import { localizePendingApprovals } from '@features/approval/server';
 import { authenticateUi } from '@/lib/ui-auth';
 import { csrfMatches, CSRF_HEADER, SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 
