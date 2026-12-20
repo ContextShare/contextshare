@@ -23,7 +23,17 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
-The Compose switches `PCP_APPROVAL_ENABLED`, `PCP_ARTIFACTS_ENABLED`,
+A clean checkout builds standalone by default. Initialize the pinned `lib`
+submodule first. Jenkins checks the plain image for missing feature routes,
+workers and compiled UI code. It also exercises the standalone permission
+checks, restored data and keyword search on disposable PostgreSQL.
+For the full build, `deploy/component-files.json` lists the only allowed
+destinations. Jenkins verifies each host package against that list, including
+its integration tests. The builder checks each digest again before adding
+files. It rejects existing destinations. The report check requires the
+combined set of core and component test suites.
+
+With `deploy/compose.components.yml` the Compose switches `PCP_APPROVAL_ENABLED`, `PCP_ARTIFACTS_ENABLED`,
 `PCP_RULES_ENABLED`, `PCP_SEARCH_ENABLED` and `PCP_STATS_ENABLED` default
 to `true`. Set a switch to `false` to override account preferences across
 the deployment. [Component settings](components/index.md) describes each

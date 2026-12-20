@@ -23,7 +23,10 @@ Bash:
 export PCP_VERSION="$(cat VERSION)"
 ```
 
-The default Compose image is `personal-context-protocol:0.3.1`. When `VERSION` changes, set `PCP_VERSION` to the new value before building so each release gets a distinct image tag.
+Initialize the shared UI library with `git submodule update --init --checkout -- lib`.
+Use `PCP_VERSION` to give each release a distinct image tag. By default Compose
+starts the core application, PostgreSQL and the notification worker. It needs
+no component publication, search service or private task file mount.
 
 ## Start Locally
 
@@ -130,11 +133,14 @@ preserves data while image tags include both software version and Jenkins build.
 
 ### Private session search
 
-Before `docker compose up -d --build`, create the two bind directories selected by
+For a verified full build, [Jenkins](deployment-jenkins.md) stages the five
+packages and adds `-f deploy/compose.components.yml` after `-f docker-compose.yml`.
+The override enables the published build and mounts private task files.
+Before starting these services, create the two bind directories selected by
 `PCP_SEARCH_DATA_DIR` and `PCP_SEARCH_MODEL_DIR` (defaults next to the PCP blob
 store). Give the former to OpenSearch uid 1000 and restrict both to mode 0700.
 OpenSearch requires host `vm.max_map_count` of at least 262144. For NVIDIA hosts
-append `-f deploy/search-gpu.compose.yml` after `-f docker-compose.yml` (Jenkins:
+append `-f deploy/search-gpu.compose.yml` after `-f deploy/compose.components.yml` (Jenkins:
 set `PCP_SEARCH_GPU=1` in the deploy shell). CPU inference is supported but slower.
 Neither service publishes a port. Do not attach untrusted containers to the search
 or model-download networks. Only model download needs outbound internet.

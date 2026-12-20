@@ -7,8 +7,10 @@ availability needs, not just because the code has its own repository.
 The [Approval pilot](approval.md) implements the first in-process contract.
 Core advertises `decision.wait.v1` on the authenticated inbox endpoint.
 Set `PCP_APPROVAL_ENABLED=false` to use local decisions. Recording does
-not depend on an Approval service. [Stats](stats.md) and Conditional Rules use pinned libraries with their
-own Jenkins builds. The browser uses [component preferences](index.md) to
+not depend on an Approval service. The [published build](../deployment-jenkins.md) compiles the feature
+implementations from each repository. Core owns authentication, migrations
+and the integration interfaces. The standalone adapters grant no feature
+access and supply no optional UI. The browser uses [component preferences](index.md) to
 expose the enabled tools in one dropdown.
 
 ## Core notifications
@@ -192,9 +194,10 @@ Do not require an event bus for synchronous reads.
   An authorized operator can set `GH_TOKEN` locally and run the same command
   with `--apply`. New repositories start private with a README. Never change
   existing visibility or publish historical data as part of provisioning.
-- Keep implementations in their current paths until parity is demonstrated.
-  For each move, pin the source revision, inventory stored IDs, mounts and
-  secrets, preserve relevant Git history and document one authoritative writer.
+- Edit the host implementation in the owning package under `src/host`.
+  When adding a path, review the destination in core's
+  `deploy/component-files.json`. The build accepts exactly the reviewed set.
+  Keep storage mounts and historical migration IDs stable across releases.
 - Use [Jenkins Pipeline from SCM](../deployment-jenkins.md) per deployable
   repository with its own webhook, tests, build identity and restricted
   credentials. Check push cause and exact SHA. Package-only components publish

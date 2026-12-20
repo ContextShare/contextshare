@@ -5,7 +5,15 @@
 The application and Messaging live in
 [ContextShare/contextshare](https://github.com/ContextShare/contextshare).
 All five optional components have separate repositories and Jenkins jobs.
-The application integrates selected libraries in-process.
+Each package owns its feature pages, API handlers, tests and any workers in
+`src/host`. The [shared CDK](https://github.com/ContextShare/contextsharecdk)
+provides styles, tables, paging, widgets and lazy loading through the pinned
+`lib` submodule. Initialize it with `git submodule update --init --checkout -- lib`.
+
+A clean checkout builds the standalone application. Its optional routes return
+404. The [published build](../deployment-jenkins.md) integrates all five
+packages. Operators and users can disable individual installed features.
+Both builds retain the database schema so restored records remain intact.
 Use lowercase `context` followed by the short component name, without a
 separator, for repositories under [ContextShare](https://github.com/ContextShare).
 
@@ -29,7 +37,7 @@ worker, but it is maintained in the core repository.
 
 ## Optional components
 
-Open **Components** to the left of search on desktop or tap its grid icon
+In a full installation, open **Components** to the left of search on desktop or tap its grid icon
 on a phone. **Approvals** is first. Signed-in owners can answer questions,
 review prior decisions and follow **Latest message** to the linked session.
 **Stats** opens the task forest and personal analytics. For a timeline open a session and choose
@@ -58,10 +66,10 @@ access checks.
 
 | Component | Repository | Today and intended function |
 | --- | --- | --- |
-| [Approval](approval.md) | `contextapproval` | In-process pilot in core. Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
+| [Approval](approval.md) | `contextapproval` | Collect questions and return decisions to the original waiting agent. Separate from device enrollment. |
 | [Stats](stats.md) | `contextstats` | Stateless comparisons of session times, waits and token use, a grouped timeline and a task forest model. PCP core owns the records. |
 | [Conditional Rules](rules.md) | `contextrules` | Review project and task rules, preview path matches and publish additions. |
-| [Search](../scoped-search.md) | `contextsearch` | Find text on a page, check index coverage and search authorized sessions, tasks and projects. |
+| [Search](../scoped-search.md) | `contextsearch` | Check index coverage and search authorized sessions, tasks and projects. |
 | [Artifacts](artifacts.md) | `contextartifacts` | Edit private task notes, browse attachments and inspect storage mappings. Core retains references, hashes and access checks. |
 
 See [session health](../session-health.md) for the evidence behind activity,

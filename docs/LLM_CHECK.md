@@ -982,3 +982,16 @@ Append what this round actually did below:
   After release, verify the public build, worker readiness and mounts.
 
 See [Codex verification records](verification-codex.md) for later plugin checks.
+
+### December 20, 2026 — Standalone and published builds (0.4.52)
+
+- The five Jenkins package jobs published Approval `fa07c5d`, Artifacts
+  `1c4837c`, Rules `6fc7143`, Search `3e2ebe4` and Stats `2cf7607`.
+  The application and each component pin the CDK at `20d5d1a`.
+- Verified 210 host paths, the library checksums and the clean build outputs.
+  The standalone route manifest had 158 routes. All 29 additional routes
+  appeared only in the full build. Verify runtime workers and client code
+  too. The resolved manifest alone missed the previous bundling issue.
+- Node 22 on Linux with disposable PostgreSQL passed 720 standalone and
+  1,030 published checks without skips. Run the Jenkins browser and restore
+  checks before rollout, then compare the public health revision to main.

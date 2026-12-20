@@ -13,7 +13,12 @@ The [AstrBot relay](docs/broker.md) preserves group speaker IDs in recalled
 history. Historical private context can be backfilled into its linked PCP session
 for OpenClaw recall across the owner's connected channels.
 
-Open **Components** to the left of search for [Approvals](docs/components/approval.md),
+A clean checkout builds standalone. Run `git submodule update --init --checkout -- lib`
+for the shared [UI library](https://github.com/ContextShare/contextsharecdk).
+The [published application](docs/deployment-jenkins.md) adds five separately
+maintained packages with their own pages, routes and workers.
+
+In the published application, open **Components** to the left of search for [Approvals](docs/components/approval.md),
 [Stats](docs/components/stats.md), [Search](docs/scoped-search.md),
 [Artifacts](docs/components/artifacts.md) and [Conditional Rules](docs/components/rules.md).
 The Stats forest puts unfinished branches above their roots, completed

@@ -190,12 +190,12 @@ path for every worker with the local-docker label. The core Jenkinsfile
 subscribes to successful component builds. A failed publication cannot promote
 a newer branch. Rebuild the missing component job to recover its package.
 
-A core change first builds Docker with `--build-arg PCP_COMPONENT_MODE=standalone`.
-This variant can run with PostgreSQL alone. The optional packages, vendored
-Rules preview and Stats algorithms are absent. Disabled routes still exist
-and refuse access. Messaging remains in core. The default developer build
-retains the bundled fallbacks. Jenkins assembles the full product in published
-mode and records each selected package digest in `/app/components.json`.
+The default developer, Vercel and Docker builds are standalone. They run with
+PostgreSQL and include Messaging, page find and local keyword search. The
+optional pages, API handlers and workers are absent. Their URLs return 404.
+Jenkins checks the compiled routes and the runtime image, then builds a
+separate published image with all five components. It records each package
+revision and digest in `/app/components.json`.
 
 For an already verified core SHA, component triggers run type checks, contract
 integration, isolated restore and browser workflows. The full application,
