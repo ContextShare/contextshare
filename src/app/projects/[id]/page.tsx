@@ -8,6 +8,7 @@ import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { WorkspaceList } from '@/components/projects/workspace-list';
+import { DefinitionEditor } from '@/components/projects/definition-editor';
 import { ConflictList } from '@/components/projects/conflict-list';
 import { CopyBlock } from '@/components/projects/copy-block';
 import { formatWhen, ProjectDetail } from '@/components/projects/types';
@@ -22,12 +23,22 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch(`/api/v1/projects/${encodeURIComponent(params.id)}`, { headers: uiAuthHeaders(), cache: 'no-store' });
+      const headers = uiAuthHeaders();
+      const res = await fetch(`/api/v1/projects/${encodeURIComponent(params.id)}`, { headers, cache: 'no-store', redirect:'error' });
       const data = await readJsonResponse(res, { consequence: 'Unable to load project', moduleProcess: 'project page / detail request', fallbackCause: 'project endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to load project: project page / detail request - request was rejected'); return; }
+      const current = uiAuthHeaders();
+      if (current.Authorization !== headers.Authorization || current['X-PCP-CSRF'] !== headers['X-PCP-CSRF']) {
+        setDetail(null);
+        setError('Your sign-in changed. Reload the page to continue.');
+        return false;
+      }
+      if (!res.ok || data.error) { setError(data.error || 'Unable to load project: project page / detail request - request was rejected'); return false; }
+      setError('');
       setDetail(data as ProjectDetail);
+      return true;
     } catch (err) {
       setError(diagnosticMessage({ consequence: 'Unable to load project', moduleProcess: 'project page / detail request', cause: errorCause(err) }));
+      return false;
     }
   }, [params.id]);
 
@@ -82,10 +93,12 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
               {project.description && <p className="mt-2 text-sm text-slate-700 dark:text-slate-300">{project.description}</p>}
             </header>
 
+            {user && <DefinitionEditor key={project.id} detail={detail} user={user} reload={load} />}
+
             <section>
               <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Git remotes</h2>
               {project.git_remotes.length === 0 ? (
-                <p className="text-sm text-slate-500 dark:text-slate-400">No remote known; this project is identified by name{project.aliases.length ? ` (aliases: ${project.aliases.join(', ')})` : ''}.</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">No Git remotes listed.</p>
               ) : (
                 <ul className="space-y-2">
                   {project.git_remotes.map((r) => (
@@ -99,10 +112,10 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
               {project.aliases.length > 0 && project.git_remotes.length > 0 && <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Aliases: {project.aliases.join(', ')}</p>}
             </section>
 
-            <section>
-              <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Workspaces by machine</h2>
-              <WorkspaceList workspaces={detail.workspaces} remote={remote} />
-            </section>
+            {project.editable && <section>
+              <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Allowed working directories by instance</h2>
+              <WorkspaceList workspaces={detail.workspaces} remote={remote} curated={detail.curated_workspaces} />
+            </section>}
 
             <section>
               <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions ({detail.sessions.length})</h2>

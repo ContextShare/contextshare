@@ -1,5 +1,8 @@
 export interface ProjectSummary {
   id: string;
+  editable: boolean;
+  owner_user_id: string | null;
+  archived: boolean;
   canonical_key: string;
   display_name: string;
   description: string | null;
@@ -45,6 +48,10 @@ export interface Conflict {
 
 export interface ProjectDetail {
   project: ProjectSummary & { aliases: string[] };
+  revision?: string;
+  instances?: {device_id:string; label:string}[];
+  curated_remotes?: boolean;
+  curated_workspaces?: boolean;
   workspaces: Workspace[];
   sessions: ProjectSession[];
   conflicts: Conflict[];

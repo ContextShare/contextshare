@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { TASK_SORT_KEYS } from '@/lib/task-types';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import { ProjectAssignments } from '@/components/projects/project-assignments';
+import { ProjectDefinitions } from '@/components/projects/project-definitions';
 import { SiteNav } from '@/components/site-nav';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -307,6 +309,8 @@ export default function ProjectsPage() {
           </p>
         ) : (
           <>
+            <ProjectDefinitions />
+            <ProjectAssignments onChanged={() => void load(sort, dir)} />
             {error && (
               <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>
             )}

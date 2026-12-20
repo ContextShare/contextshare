@@ -8,11 +8,11 @@ import { formatWhen, KIND_LABEL, Workspace } from './types';
 const ICON: Record<string, typeof Monitor> = { windows: Monitor, linux: Server, 'linux-remote': Server, macos: Laptop, 'openclaw-container': Container };
 
 /** Workspaces per machine with a "how to start dev here" snippet each. */
-export function WorkspaceList({ workspaces, remote }: { workspaces: Workspace[]; remote: string | null }) {
-  const suggestion = workspaces.some((w) => w.device_kind === 'openclaw-container') ? null : openclawSuggestion(remote);
+export function WorkspaceList({ workspaces, remote, curated }: { workspaces: Workspace[]; remote: string | null; curated?:boolean }) {
+  const suggestion = curated || workspaces.some((w) => w.device_kind === 'openclaw-container') ? null : openclawSuggestion(remote);
   return (
     <div className="space-y-3">
-      {workspaces.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">No workspace registered yet. Plugins register one when they see a checkout of this project.</p>}
+      {workspaces.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">{curated ? 'No allowed directories. Edit this project to add one.' : 'No directories yet. Plugins can register a checkout of this project.'}</p>}
       {workspaces.map((ws) => {
         const Icon = ICON[ws.device_kind] || Server;
         return (
