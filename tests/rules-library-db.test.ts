@@ -341,4 +341,41 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
       expect(await read()).toBeUndefined();
     } finally { await sql`UPDATE users SET component_preferences='{}' WHERE id='owner'`; }
   });
+
+  it('requires an explicit private link for projectless children even when the launch policy selects the project', async () => {
+    const { deliveredRules } = await import('../src/lib/rules/delivery');
+    const root = { projectId:'p2', taskId:'policy-root' };
+    const home = { id:'policy-home', ownerUserId:'owner', projectId:null, taskId:'policy-child' };
+    const reader = { owner:'owner', tokenHash:ruleHash('policy-reader'), scopeHash:ruleHash('policy-grant'),
+      policy:{ id:root.taskId, revision:1 } };
+    await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
+      (${root.taskId},'Root','owner',NULL),(${home.taskId},'Subtask','owner',${root.taskId})`;
+    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
+      VALUES ('policy-reader','owner','policy-device','Reader',${ruleHash('policy-connection')},
+        '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour')`;
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
+      SELECT ${root.taskId},'owner',true,'["policy-reader"]',canonical_key FROM projects WHERE id=${root.projectId}`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
+      VALUES (${home.id},'Worker','owner',${home.taskId},NULL)`;
+    await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+      VALUES(${home.id},'policy-writer','plugin:policy-reader',now()+interval '1 hour')`;
+    await sql`INSERT INTO task_context_grants(token_hash,scope_hash,session_id,run_id,instance_id,policy_task_id,expires_at)
+      VALUES(${reader.tokenHash},${reader.scopeHash},${home.id},'policy-writer','policy-reader',${root.taskId},now()+interval '1 hour')`;
+    const read = () => deliveredRules(home, reader, [root.taskId,home.taskId], null);
+    const catalog = () => http(owner,'GET',200,undefined,'?task_id=' + root.taskId);
+    const { id } = await http(owner,'PUT',200,{...draft,...root});
+    await http(owner,'PUT',200,{...root,action:'publish',id,revision:1,rationale:'Approved for children'});
+
+    const implicit = { selected:root.projectId, projects:[{ boundBy:root.taskId, removable:false }] };
+    expect(await catalog()).toMatchObject(implicit);
+    expect((await http(owner,'POST',200,{...root,taskId:home.taskId,paths:[]})).text).toBe(draft.text);
+    expect(await read()).toBeUndefined();
+
+    await http(owner,'PUT',200,{...root,action:'bind'});
+    expect(await catalog()).toMatchObject({ projects:[{ boundBy:root.taskId, removable:true }] });
+    expect(await read()).toMatchObject({ status:'ready', text:draft.text });
+    await http(owner,'PUT',200,{...root,action:'unbind'});
+    expect(await catalog()).toMatchObject(implicit);
+    expect(await read()).toBeUndefined();
+  });
 });
