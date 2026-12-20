@@ -184,7 +184,15 @@ try {
 
   phase = 'administrator refresh settings';
   await link(admin,'Live sessions & refresh').click();
-  await btn(panel(admin),'About Inactivity cutoff').focus();
+  const cutoffHelp = btn(panel(admin),'About Inactivity cutoff');
+  await cutoffHelp.focus();
+  // A second navigation event may arrive after keyboard focus has already
+  // entered the new panel. Let the scheduled navigation frame finish.
+  assert.ok(await cutoffHelp.evaluate(async control => {
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.activeElement === control;
+  }), 'Refresh navigation took focus away from the inactivity help button');
   await panel(admin).getByRole('tooltip').filter({hasText:'working heartbeat'}).waitFor();
   await admin.keyboard.press('Escape');
   await panel(admin).getByRole('tooltip').waitFor({state:'hidden'});

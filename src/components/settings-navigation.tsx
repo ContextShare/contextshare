@@ -62,14 +62,20 @@ export function SettingsLayout({ personal, admin, children }: {
   const entries = groups.flatMap(group => group.items);
   const selected = entries.find(item => item.key === sectionKey(hash)) ?? entries.find(item => item.key === fallback)!;
   useEffect(() => {
+    let frame: number | undefined;
     const change = (value: string) => {
       setHash(value);
       setExpanded(false);
-      requestAnimationFrame(() => {
-        if (value && !value.startsWith('#plugin-')) {
-          main.current?.focus({ preventScroll: true });
-          window.scrollTo({top:0,behavior:'instant'});
-        }
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (!value || value.startsWith('#plugin-')) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        // Click, popstate and hashchange may describe the same navigation.
+        // Keep focus on any control the user has already reached in the panel.
+        const panel = main.current;
+        if (!panel || panel.contains(document.activeElement)) return;
+        panel.focus({ preventScroll: true });
+        window.scrollTo({top:0,behavior:'instant'});
       });
     };
     const changed = () => change(window.location.hash);
@@ -87,6 +93,7 @@ export function SettingsLayout({ personal, admin, children }: {
     window.addEventListener('popstate',changed);
     document.addEventListener('click',follow,true);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       window.removeEventListener('hashchange',changed);
       window.removeEventListener('popstate',changed);
       document.removeEventListener('click',follow,true);
