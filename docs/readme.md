@@ -293,6 +293,12 @@ click **Save device**. The next outdated check-in creates one alert per instance
 and release, shared across subscribed devices. Publishing a GitHub tag alone
 does not change the version advertised by the server.
 
+Core 0.4.50 recommends [ContextShare for Codex 0.4.25](releases/codex-0.4.25.md).
+After installing it, review the five hooks on each device. The first main
+prompt after a newer compatible release is recommended tells the agent to
+notify you and ask for approval. Downloads and installation require your
+explicit permission. An active sync watcher alone cannot confirm hook trust.
+
 Updates are manual. Follow the download link, verify and install the package,
 then restart Codex or the helper. The badge clears after the updated instance
 checks in. For example, a connection reporting 0.4.4 will show **Download 0.4.5**

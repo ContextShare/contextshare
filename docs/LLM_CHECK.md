@@ -57,6 +57,13 @@ Run this checklist before declaring any modification round complete.
 
 Append what this round actually did below:
 
+- 2026-12-20 UTC - Core 0.4.50 recommends ContextShare for Codex 0.4.25.
+  The published archive matched the Jenkins build and release checksum.
+  Verified private Rules delivery in nine isolated tests and in the
+  authenticated L1 and startup context of a projectless child session.
+  Windows and Linux kept their enrollments and sync receipts and checked
+  in with 0.4.25. Native hook review is a separate user step.
+
 - 2026-12-20 UTC - ContextShare for Codex 0.4.25 and core 0.4.49.
   Tested fresh prompt delivery, migration, update consent, account opt-out
   and delivery once on disposable PostgreSQL. Build and types passed.
