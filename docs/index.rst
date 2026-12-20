@@ -8,6 +8,7 @@
    components/index
    plans/minimal-core-roadmap
    components/service-structure
+   components/version-history
    components/approval
    components/stats
 

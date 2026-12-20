@@ -3,7 +3,8 @@
 Open **Components → Artifacts** or go to `/artifacts`. Keep project files in
 Git and sync them to your remote. Use **Task files** for short private text
 that belongs to one task. Existing message attachments stay in their
-original store. The page cannot browse your computer or upload a file.
+original store. Only a file you select with **Import document** enters the
+draft. Review it before saving.
 
 ## Private task files
 
@@ -11,7 +12,8 @@ original store. The page cannot browse your computer or upload a file.
    tasks you own with at least one visible message attachment. A subtask can
    appear even when its parent has no attachments. To create or edit a private
    file on any task you own, open a link such as `/artifacts?task_id=tsk_example`.
-2. Choose **New file**, enter a name and type your text. Use a name ending
+2. Choose **New file**, then type your text or use **Import document** to load
+   a UTF-8 document from your repository. Use a name ending
    in `.txt`, `.md` or `.json`. Names begin with a letter or number and can
    include letters, digits, spaces, periods, underscores and hyphens.
 3. Choose **Save file**. Unsaved text stays in the tab. Save before leaving
@@ -22,9 +24,21 @@ original store. The page cannot browse your computer or upload a file.
 
 Each task allows 32 private files, 64 KiB of UTF-8 text per file, 8 MiB of
 cumulative writes and 1,024 changed saves including creation. Saving unchanged
-text does not count. The editor shows the current version only. Previous
-versions can remain in private storage and backups. Keep credentials out of
-task files.
+text does not count. Keep credentials out of task files.
+
+### Document history
+
+Open a saved file or choose **Open editor** from its preview. Expand
+**Document history** to see the newest revisions first. Open a revision
+to read its text and verify its SHA-256 digest. **Edit version** loads
+a local draft. **Restore version** requires confirmation and appends a new
+version. Each restore counts against the task limits. Save or discard
+a draft before loading a different version.
+
+For an existing file, the first available revision is the version recorded
+at migration 056. Earlier bytes without a reliable reference cannot be
+attributed to a version. The [development guide](version-history.md)
+describes keeping repository and Artifact copies together.
 
 **Task attachments** lists read-only media, including AstrBot messages,
 when you own both the task and its active private session and the attachment
@@ -53,7 +67,9 @@ Responses are private and uncached.
 | `GET /{task_id}?attachment_page=1` | List private file metadata and up to 20 verified message attachments. |
 | `POST /{task_id}` | Create a file from `{name, content}`. |
 | `GET /{task_id}/{id}` | Read `{file, content}` or add `?download=1` to download it. |
-| `PATCH /{task_id}/{id}` | Save `{version, content}` against the exact current version. |
+| `GET /{task_id}/{id}?history=1` | List up to 20 revision records. Pass `before` from the previous page’s `next` value. |
+| `GET /{task_id}/{id}?version=N` | Read one verified revision within this owner, task and file. |
+| `PATCH /{task_id}/{id}` | Save `{version, content}` or restore `{version, restore_version}` against the exact current version. |
 | `GET /{task_id}/attachments/{attachment_id}` | Download a read-only attachment after verifying its current binding, size and digest. |
 
 A duplicate name or stale version returns 409. Oversized text returns 413.

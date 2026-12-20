@@ -293,7 +293,7 @@ click **Save device**. The next outdated check-in creates one alert per instance
 and release, shared across subscribed devices. Publishing a GitHub tag alone
 does not change the version advertised by the server.
 
-Core 0.4.53 recommends [ContextShare for Codex 0.4.26](releases/codex-0.4.26.md).
+Core 0.4.54 recommends [ContextShare for Codex 0.4.26](releases/codex-0.4.26.md).
 After installing it, review the five hooks on each device. The first main
 prompt after a newer compatible release is recommended tells the agent to
 notify you and ask for approval. Downloads and installation require your

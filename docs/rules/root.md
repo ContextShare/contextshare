@@ -42,3 +42,22 @@ Check for the decision at natural checkpoints. Apply a verified answer
 once to its stated scope. A missing answer, cancellation or expired request
 grants no permission. Wait only when every useful remaining step needs the
 decision or another outstanding dependency.
+
+## Keep development documents in the repository and Artifacts
+
+When a service uses Trance-0/AGENTS.md, keep generated or revised development
+documents at their normal repository paths. Also upload each document to the
+matching ContextShare task in Artifacts for future agent reference and working
+notes. Do this for new work and when migrating existing development docs.
+
+Use a stable name derived from the repository and relative path. Record the
+source path and commit or content digest on the task. Check for an existing
+copy first. Skip identical content. When a copy changes, review any independent
+Artifact edits and save a new version against the reviewed head. Keep both
+copies and verify the uploaded content. Never overwrite a newer scratchpad
+edit silently.
+
+Use only authorized task access. Exclude secrets, private transcripts and
+build output. If Artifacts or upload access is unavailable, keep the repository
+copy, record the pending upload and continue other work. Route any decision
+through Approvals when enabled. Retry when access is available.

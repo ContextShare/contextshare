@@ -309,8 +309,16 @@ delivery. Path filters cannot authorize a reader. Import only reviewed,
 secret-free Markdown and preserve the original Git checkout.
 
 The [Artifacts](components/artifacts.md) editor accepts small private text
-files on a dedicated bind. Git stays the main repository. Device access,
-arbitrary host paths and edits to existing attachment blobs are unavailable.
+files on a dedicated bind. Importing a selected document fills the local
+draft. Only an explicit save sends text. Historical reads and restores
+require the current file owner and task, even after task transfer. A
+restore accepts a version number and verifies its stored bytes. Git stays
+the main repository. Device tokens, arbitrary host paths and edits to
+existing attachment blobs remain unavailable.
+
+Task version edits require a reviewed row revision and current owner or
+administrator access. They apply only the fields shown in the editor.
+Links, ownership, placement, session bindings and permissions stay intact.
 Session health suggestions carry no authority to close a task.
 
 ## Notifications and storage settings

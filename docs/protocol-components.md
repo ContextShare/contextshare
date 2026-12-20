@@ -276,7 +276,9 @@ for paged folders. Only owned tasks with visible message attachments
 appear in the results and total. GET or POST on `/api/v1/artifacts/tasks/:task`
 lists or creates private files even on tasks without attachments.
 GET or PATCH `/api/v1/artifacts/tasks/:task/:file`
-to read or update an individual file. Saves use a version check. Append
+to read or update an individual file. Saves use a version check. Read
+`?history=1` for a page of revisions and `?version=N` for one revision.
+PATCH with `{version,restore_version}` to append a verified copy. Append
 `?download=1` for a download. The read-only attachment route
 `GET /api/v1/artifacts/tasks/:task/attachments/:id` rechecks private
 session and task ownership. No device file API is exposed.

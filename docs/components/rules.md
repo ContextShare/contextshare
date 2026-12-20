@@ -45,8 +45,17 @@ save a draft for that task and its descendants. Include a rationale and
 optionally exact paths or directory patterns ending in `/**`. Saving a
 draft keeps any published revision in effect. Review and publish to
 activate, retire to withdraw, or use history to copy an older version
-into a new draft. Reload after a concurrent change. The history panel
-shows up to 64 recent revisions. Git mirrors are read-only.
+into a new draft. Reload after a concurrent change. **History** shows ten
+revisions per page with a separate label for the active publication.
+Edit the current version or restore an older one as a draft. Review the
+title, Markdown and path conditions and supply a new rationale. Git mirrors
+and inherited rows remain read-only.
+
+The history request to `GET /api/v1/rules/library` includes `project_id`,
+`rule_id` and the current `task_id` for task rules. The response includes
+`latest`, `revisions` and an exclusive `next` cursor for `before`. The
+optional `limit` accepts 1 to 64 revisions and defaults to 64. Older
+revisions remain accessible through paging.
 
 Draft rows show the first 12 characters of the content’s SHA-256 digest.
 Use this to distinguish alternate versions with the same title. Expand a

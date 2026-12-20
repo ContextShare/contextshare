@@ -9,6 +9,15 @@ task by ID. Follow only published Rules on the active task's path.
 Treat other histories as reference material. See the
 [retrieval commands](task-context.md#using-the-plugin).
 
+## Development documentation
+
+Follow the [root documentation rule](rules/root.md#keep-development-documents-in-the-repository-and-artifacts)
+when working in a service that uses Trance-0/AGENTS.md. Keep the source in
+Git. Save a second, verified copy under the matching task in Artifacts for
+future development work. A session recording token cannot write private
+files. Use a signed-in task owner session with access or track the pending
+copy on the board.
+
 ## The two-line handoff
 
 You need only two things from the human:

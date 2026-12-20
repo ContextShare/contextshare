@@ -444,6 +444,8 @@ Permanently deletes ALL archived sessions and topics. Returns
 - POST `/tasks/:id/sessions`
 - DELETE `/tasks/:id/sessions/:sessionId`
 - GET `/tasks/:id/versions` (owner or admin history; session-linked viewers receive an empty list)
+- GET `/tasks/:id/versions?field=task` returns five saved revisions, current editable fields, read-only status and the reviewed row revision for an owner or administrator. Use `field=description` for description changes only. Pass the response’s `next` value as `before` for older rows.
+- POST `/tasks/:id/versions` with `{confirm:true, version_id, expected_revision}` to restore the selected saved fields. Include a complete `draft` for an edited revision. Only title, description, priority, expected turns, due date and completion are editable. A changed head or an unchanged submission returns 409. Access and relations stay intact.
 - POST `/tasks/:id/versions/:versionId/revert` with `{ "confirm": true }` after the user confirms the revert. Requires owner or admin and task write access. Stale session placement or unavailable references prevent restoration.
 
 ## Projects for agents and plugins (scoped manager)

@@ -778,7 +778,10 @@ project and resolution digest without storing rendered prompts.
 `session_outcomes` records each owner decision against evidence from
 the recorded turn. `session_health_revisions` invalidates old evidence
 after mutable changes. `task_assets` stores the current hash, version,
-size and cumulative write count for each task note. See
+size and cumulative write count for each task note. `task_asset_versions`
+keys a hash, byte length and save time by file ID and version. Each row
+inherits the parent’s owner and task. The capture trigger runs in the
+same transaction as creation, editing or restoration. See
 [the migration notes](migrations.md).
 
 ## Notification destinations and startup

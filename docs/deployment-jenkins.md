@@ -262,7 +262,9 @@ an existing deployment at a new empty directory.
 
 For recovery, verify the release bundle first. Restore the matching database
 and file archives into isolated directories with the original permissions.
-Preserve the owner/task/hash layout in `task-assets.tar`. Recover message
+Preserve the owner/task/hash layout in `task-assets.tar`. From migration 056
+the restore check verifies all referenced document versions, including
+the current pointer, against their saved sizes and hashes. Recover message
 attachments separately from `blobs.tar`. Validate the restored application
 and its file downloads in isolation before switching any live bind.
 

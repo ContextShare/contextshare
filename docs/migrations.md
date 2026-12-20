@@ -428,3 +428,17 @@ response and post-tool intervals. Existing rows retain their keys and
 usage. The startup check verifies both constraints. Keep the schema
 during rollback. An older Stats reader may reject new action labels.
 Disable the Stats component for a rollback to a reader that lacks them.
+
+## 056 — Private document revisions
+
+Run migration 056 before enabling document history in Artifacts 0.3.0.
+It creates `task_asset_versions` and a trigger that captures each new
+version alongside the current pointer. Replaying the migration preserves
+existing rows and versions. Each pre-migration file starts at its actual
+current version. Orphaned objects cannot be assigned to an earlier
+revision safely.
+
+Keep both the table and capture trigger during rollback. Older application
+writes still create history. Restore the database and matching private
+task storage together. The restore check verifies current and historical
+objects against their stored digests and lengths.
