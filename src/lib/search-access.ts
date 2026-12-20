@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from './component-settings';
@@ -11,13 +12,12 @@ async function access(request: NextRequest, actor: UiActor) {
   const available = componentAvailable('contextsearch');
   if (actor.kind === 'break_glass') return available;
   const cookie = request.cookies.get(SESSION_COOKIE)?.value;
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
   const [row] = await db.execute<{enabled: boolean}>(sql`
     SELECT u.component_preferences->'contextsearch' IS DISTINCT FROM 'false'::jsonb AS enabled
     FROM users u JOIN web_sessions w ON w.user_id=u.id
     WHERE w.id_hash=${sha256Hex(cookie ?? '')} AND w.expires_at>clock_timestamp()
       AND u.id=${actor.userId} AND u.is_admin=${actor.isAdmin}
-      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`}`);
+      AND ${oidcMember()}`);
   if (!row) return NextResponse.json({code: 'SEARCH_FORBIDDEN', error: 'Search access changed. Sign in again.'}, {status: 403});
   return available && row.enabled;
 }

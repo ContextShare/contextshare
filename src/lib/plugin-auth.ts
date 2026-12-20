@@ -1,5 +1,6 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { createHash } from 'crypto';
-import { and, eq, gt, or, isNull } from 'drizzle-orm';
+import { and, eq, gt, or, sql, isNull } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from './db';
 import { pluginInstances, users, sessions, connectionSessions } from './schema';
@@ -13,12 +14,11 @@ export type Connection = typeof pluginInstances.$inferSelect;
 export async function authenticatePlugin(request: NextRequest): Promise<Connection | null> {
   const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
   if (!/^pcpi_[a-f0-9]{64}$/.test(token)) return null;
-  const [row] = await db.select({ instance: pluginInstances, groups: users.groupsJson, admin: users.isAdmin }).from(pluginInstances)
+  const [row] = await db.select({ instance: pluginInstances }).from(pluginInstances)
     .innerJoin(users, eq(users.id, pluginInstances.ownerUserId))
-    .where(and(eq(pluginInstances.tokenHash, instanceTokenHash(token)), eq(pluginInstances.revoked, false), gt(pluginInstances.credentialExpiresAt, new Date()))).limit(1);
+    .where(and(eq(pluginInstances.tokenHash, instanceTokenHash(token)), eq(pluginInstances.revoked, false), gt(pluginInstances.credentialExpiresAt, new Date()),
+      oidcMember({admin:sql`${users.isAdmin}`, groups:sql`${users.groupsJson}`}))).limit(1);
   if (!row) return null;
-  const required = process.env.PCP_OIDC_REQUIRED_GROUP;
-  if (required && !row.admin && !(Array.isArray(row.groups) && row.groups.includes(required))) return null;
   return row.instance;
 }
 

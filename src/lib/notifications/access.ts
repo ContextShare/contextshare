@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -39,12 +40,11 @@ export async function personal(request: NextRequest, handle: Action) {
       } catch { return invalid(); }
     }
     const id = auth.userId;
-    const group = process.env.PCP_OIDC_REQUIRED_GROUP?.trim();
     const result = await db.transaction(async tx => {
       const [account] = await tx.execute<{email:string|null;csrf_hash:string;member:boolean}>(sql`
         WITH held AS MATERIALIZED (
           SELECT w.csrf_hash,w.expires_at,u.email,
-            ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS member
+            ${oidcMember()} AS member
           FROM users u JOIN web_sessions w ON w.user_id=u.id
           WHERE u.id=${id} AND w.id_hash=${sha256Hex(cookie)} FOR SHARE OF u,w
         ) SELECT * FROM held WHERE expires_at>clock_timestamp()`);

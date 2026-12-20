@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { createHash, randomBytes } from 'crypto';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from './db';
@@ -190,8 +191,8 @@ export async function resolveContextGrant(token: string, view: ScopeView = 'all'
   if(!grant) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
   const [instance]=await db.select().from(pluginInstances).where(and(eq(pluginInstances.id,grant.instance_id),eq(pluginInstances.revoked,false),sql`${pluginInstances.credentialExpiresAt} > clock_timestamp()`));
   if(!instance) throw new LifecycleError('CONTEXT_TOKEN_REJECTED',401);
-  const [account]=await db.execute<{is_admin:boolean;groups_json:string[]}>(sql`SELECT is_admin,groups_json FROM users WHERE id=${instance.ownerUserId}`);
-  if(!account || (process.env.PCP_OIDC_REQUIRED_GROUP && !account.is_admin && !(Array.isArray(account.groups_json) && account.groups_json.includes(process.env.PCP_OIDC_REQUIRED_GROUP)))) throw new LifecycleError('CONTEXT_ACCOUNT_REJECTED',403);
+  const [account]=await db.execute(sql`SELECT FROM users u WHERE u.id=${instance.ownerUserId} AND ${oidcMember()}`);
+  if(!account) throw new LifecycleError('CONTEXT_ACCOUNT_REJECTED',403);
   const scope=await contextScope(instance,grant.session_id,grant.run_id,view);
   const tokenHash = contextHash(token);
   async function invalidate(): Promise<never> {

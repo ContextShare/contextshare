@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { actionable } from '@features/approval/server';
 import { componentAvailable } from '../component-settings';
@@ -11,11 +12,10 @@ import { projectHealth, type Verdict } from './model';
 type Browser = {actor: Owner; cookieHash: string; csrf: string | null};
 
 async function account(tx: LifecycleTx, browser: Browser, write: boolean) {
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
   const [current] = await tx.execute<{allowed:boolean; csrf_hash:string; stats:boolean; approval:boolean}>(sql`
     WITH held AS MATERIALIZED (
       SELECT w.expires_at,w.csrf_hash,
-        ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS allowed,
+        ${oidcMember()} AS allowed,
         u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS stats,
         u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb AS approval
       FROM users u JOIN web_sessions w ON w.user_id=u.id

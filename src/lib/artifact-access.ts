@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from './component-settings';
@@ -22,13 +23,12 @@ export async function artifactAccessCurrent(request: NextRequest, actor: UiActor
   if (actor.kind === 'break_glass') return true;
   const cookie = request.cookies.get(SESSION_COOKIE)?.value;
   if (!cookie) return false;
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
   const [row] = await db.execute(sql`
     SELECT 1 FROM users u JOIN web_sessions w ON w.user_id=u.id
     WHERE u.id=${actor.userId} AND w.id_hash=${sha256Hex(cookie)} AND w.expires_at>clock_timestamp()
       AND u.is_admin=${actor.isAdmin}
       ${explorer ? sql`AND u.component_preferences->'contextartifacts' IS DISTINCT FROM 'false'::jsonb` : sql``}
-      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`}
+      AND ${oidcMember()}
       ${sessionId === undefined ? sql`` : sql`AND EXISTS (
         SELECT 1 FROM sessions WHERE sessions.id=${sessionId} AND (${visibleSessionsFilter(actor) ?? sql`true`})
         ${explorer ? sql`AND NOT sessions.archived` : sql``}

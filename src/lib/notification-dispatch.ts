@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { db } from './db';
 import { decryptBarkKey, sendBark } from './bark';
@@ -119,7 +120,6 @@ export async function dispatchNotifications(bark: BarkSender = sendBark, smtp: t
     FROM due WHERE d.id = due.id
     RETURNING d.id::text, d.user_id, d.kind, d.object_id, d.object_revision, d.fields, d.attempts, d.device_id,
       d.device_nickname, d.event_id::text, d.created_at::text AS event_at`);
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP?.trim();
   await Promise.all(deliveries.map(async delivery => {
     const label = labels.get(delivery.kind);
     const message = label ? await deliveryBody(delivery) : null;
@@ -131,7 +131,7 @@ export async function dispatchNotifications(bark: BarkSender = sendBark, smtp: t
       JOIN users u ON u.id=n.user_id
       WHERE n.id=${delivery.id} AND n.user_id=${delivery.user_id} AND n.attempts=${delivery.attempts}
         AND p.enabled AND p.provider IN ('bark','smtp') AND n.kind=ANY(p.subscriptions)
-        ${group ? sql`AND (u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql``}
+        AND ${oidcMember()}
         AND (${visibleEvent()})`);
     const title = 'PCP · ' + (label ?? 'Notification');
     const body = recipient && message !== null && label ? message : '';

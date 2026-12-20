@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { NextResponse, type NextRequest } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -34,14 +35,13 @@ async function handle(request: NextRequest, write: boolean) {
     ) : null;
     if (change && !change.success) return failure('INVALID_COMPONENT_PREFERENCE', 400);
     const patch = change?.data;
-    const required = process.env.PCP_OIDC_REQUIRED_GROUP;
     return await db.transaction(async tx => {
       // A session may be revoked while receiving a body or waiting for an
       // earlier edit. Check the clock after acquiring both locks on writes.
       const [owner] = await tx.execute<{ csrf_hash: string; allowed: boolean; component_preferences: unknown }>(sql`
         WITH held AS MATERIALIZED (
           SELECT w.csrf_hash, w.expires_at, u.component_preferences,
-            ${required ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([required])}::jsonb)` : sql`true`} AS allowed
+            ${oidcMember()} AS allowed
           FROM users u JOIN web_sessions w ON w.user_id = u.id
           WHERE u.id = ${auth.userId} AND w.id_hash = ${sha256Hex(cookie)}
           ${patch ? sql`FOR UPDATE OF u FOR SHARE OF w` : sql``}
