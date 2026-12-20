@@ -60,11 +60,13 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
   const action = unlink ? 'unbind' : 'bind';
   return <div className="space-y-2">
     <p className={muted}>{!bound ? 'Link this project to preview its rules for this task.'
-      : direct ? 'Linked to this task.' : 'Inherited from ' + (source?.title || 'an ancestor task') + '.'}</p>
-    {(!direct || unlink) && (!confirm ?
+      : unlink ? 'This task has a private Rules link.'
+      : direct ? 'The project is already in the preview. Add a private Rules link to include eligible sessions without a project.'
+      : 'Inherited from ' + (source?.title || 'an ancestor task') + '.'}</p>
+    {!confirm ?
       <button className={button} type="button" onClick={() => {writer.clear(); setConfirm(true);}}>
         {unlink ? <Unlink size={15} aria-hidden /> : <Link2 size={15} aria-hidden />}
-        {unlink ? 'Unlink project' : bound ? 'Link directly' : 'Link project'}
+        {unlink ? 'Unlink project' : direct ? 'Add private Rules link' : bound ? 'Link directly' : 'Link project'}
       </button> : <div className={warning + ' space-y-2'}>
         <p>{unlink ? 'Remove this direct Rules link? Inherited links may still apply.' :
           'Apply this project’s rules to this task and eligible descendants? A direct link supersedes higher-level project links on this branch.'}
@@ -78,7 +80,7 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
             onClick={() => {writer.clear(); setConfirm(false);}}>Cancel</button>
         </div>
         {writer.error && <p role="alert">{writer.error}</p>}
-      </div>)}
+      </div>}
   </div>;
 }
 

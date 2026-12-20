@@ -64,6 +64,13 @@ entry restores the applicable ancestor links. A repository restriction
 in the effective sharing policy still applies. Private links leave board
 metadata and connection permissions unchanged.
 
+A launch policy or board tag can make the project appear in the preview
+even when the session has no project identity. Choose **Add private Rules
+link** on that task and confirm to include those sessions. A private link
+on the root also covers eligible subtasks that inherit it. Removing it
+leaves the launch policy and tags in place. Delivery still requires an
+enabled account, a current writer and an authorized context grant.
+
 ## Read a task prompt
 
 Expand a branch and select **This task’s prompt** to inspect the parent’s

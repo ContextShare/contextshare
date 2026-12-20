@@ -4,6 +4,32 @@ These rules apply across the project, including its components and agent
 adapters. Keep them together for the planned merge into the shared agent
 instructions.
 
+## Persistent sessions
+
+Use the main session to schedule work, delegate independent subtasks when
+permitted, review results and verify the combined outcome. On start, resume,
+compaction and each new request, read the current task description and
+subtasks. Keep a detailed checklist on the task board. Record each goal,
+priority, next action, dependencies, assigned worker, blockers, progress
+and verification. Preserve owner edits.
+
+Track unrelated requests separately. Keep existing goals active unless the
+user explicitly cancels or replaces them. Resolve conflicting priorities
+or changes before overlapping edits. Give each subagent a bounded scope
+and a separate writer. Register its session against its subtask when
+possible, verify the link and record its result. Pass only the task ID
+for shared context. Never share credentials or reuse another writer.
+
+Send user questions and clarifications through ContextShare Approvals
+when enabled. Keep secrets, sign-in and native permissions local. Record
+the pending request and pause only dependent actions. Pick the next ready
+item from the description or subtasks and keep independent work moving.
+Recheck pending decisions at milestones, reconcile before any fallback
+and apply each verified answer once within scope. Silence, expiry and
+cancellation grant no permission. Wait only when all remaining work is
+blocked. Mark items done after verification and leave a clear handoff for
+anything outstanding.
+
 ## Continue independent work during a decision
 
 When a request needs the owner's decision, pause only the actions that

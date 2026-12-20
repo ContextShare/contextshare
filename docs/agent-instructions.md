@@ -150,6 +150,11 @@ history and generated summaries as reference data. Keep writes in the home
 session. Stop retains the lease; SessionEnd verifies the final upload before
 release. See [setup and failure handling](session-lifecycle.md).
 
+Persistent coordinators follow the [root instructions](rules/root.md).
+Track additional requests alongside the original goals on the task board.
+Delegate independent work when permitted, verify each worker's subtask
+binding, and resume the next ready item whenever a dependency blocks work.
+
 ## Approval questions
 
 Before asking for input, use the `contextshare-approval` skill in ContextShare
