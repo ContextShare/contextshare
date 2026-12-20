@@ -43,14 +43,16 @@ export interface SignedInUser {
   display_name: string;
   picture_url?: string | null;
   is_admin: boolean;
-  method: 'oidc' | 'break_glass';
+  method: 'oidc' | 'recovery' | 'break_glass';
+  remember_hours?: number;
+  device_id?: string;
   session_expires_at: string | null;
   server_time: string;
 }
 
 /** Map the server's remaining duration onto the browser clock just once. */
 export function sessionDeadline(user: SignedInUser, now = Date.now()): number | null {
-  if (user.method !== 'oidc' || !user.session_expires_at) return null;
+  if (user.method === 'break_glass' || !user.session_expires_at) return null;
   const remaining = Date.parse(user.session_expires_at) - Date.parse(user.server_time);
   return Number.isFinite(remaining) ? now + remaining : null;
 }
