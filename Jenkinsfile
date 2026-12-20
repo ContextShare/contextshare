@@ -29,6 +29,7 @@ pipeline {
           if (!isUnix()) { error('ContextShare builds require the Linux Jenkins worker.') }
           def revision = checkout scm
           env.GIT_COMMIT = revision.GIT_COMMIT
+          sh 'git submodule update --init --checkout -- lib && bash lib/ci/check-pin.sh'
           echo "SCM revision ${env.GIT_COMMIT}, GitHub push causes: ${currentBuild.getBuildCauses('com.cloudbees.jenkins.GitHubPushCause').size()}"
           def upstream = currentBuild.getBuildCauses('hudson.model.Cause$UpstreamCause')
           env.INTEGRATION_ONLY = (upstream.size() > 0 && sh(script: 'test -f "/var/lib/jenkins/pcp-verified/$GIT_COMMIT"', returnStatus: true) == 0) ? 'true' : 'false'

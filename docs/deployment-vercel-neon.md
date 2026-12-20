@@ -92,7 +92,13 @@ Docker Compose deployment is documented in [deployment-docker-compose.md](deploy
 
 ## Local Development
 
+Initialize the pinned [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
+before building, including for a standalone core or Docker build. For a
+hosted build, enable Git submodule checkout or run the first command in
+the checkout step. The app compiles the CDK with its own React and Tailwind.
+
 ```bash
+git submodule update --init --checkout -- lib
 npm install
 cp .env.example .env.local
 npm run db:migrate

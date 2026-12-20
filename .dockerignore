@@ -7,6 +7,10 @@
 .tmp-user
 .tmp-docker
 node_modules
+lib/.git
+lib/node_modules
+lib/dist
+lib/test
 docs/_build
 coverage
 *.log

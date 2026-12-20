@@ -1,3 +1,6 @@
 [submodule "AGENTS.md"]
 	path = AGENTS.md
 	url = https://github.com/Trance-0/AGENTS.md
+[submodule "lib"]
+	path = lib
+	url = https://github.com/ContextShare/contextsharecdk.git

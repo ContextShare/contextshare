@@ -10,6 +10,9 @@ blocked() {
 head=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || blocked 'the checkout cannot be verified'
 [[ $head == "$GIT_COMMIT" ]] || blocked 'the checked-out revision changed during the build'
 git diff --quiet --ignore-submodules=all HEAD -- 2>/dev/null || blocked 'tracked files changed after checkout'
+if git cat-file -e HEAD:lib 2>/dev/null; then
+  bash lib/ci/check-pin.sh || blocked 'the shared CDK differs from the tested revision'
+fi
 export GIT_TERMINAL_PROMPT=0
 for attempt in 1 2 3; do
   if remote=$(timeout 15s git ls-remote --exit-code --refs origin refs/heads/main 2>/dev/null); then

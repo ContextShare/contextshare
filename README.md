@@ -157,7 +157,12 @@ If you entered the wrong password: find the current token in your **most recent*
 
 ## Local Development
 
+The [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
+provides shared React controls and build checks. Initialize the pinned
+`lib/` submodule after cloning and after pulling a CDK update.
+
 ```bash
+git submodule update --init --checkout -- lib
 npm install
 cp .env.example .env.local
 npm run db:migrate
