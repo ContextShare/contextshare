@@ -10,7 +10,7 @@ export function TaskFolders({data, q, search, open}: {
   const [value, setValue] = useState(q);
   return <section aria-label="Task folders" className={panel}>
     <header className="flex flex-wrap items-center justify-between gap-3 p-4">
-      <h3 className="font-semibold">My tasks <span className={'text-sm font-normal ' + subtle}>({data.total})</span></h3>
+      <h3 className="font-semibold">Tasks with attachments <span className={'text-sm font-normal ' + subtle}>({data.total})</span></h3>
       <form role="search" aria-label="Filter task folders" className="flex min-w-0 flex-wrap gap-2"
         onSubmit={event => { event.preventDefault(); search(value.trim(),1); }}>
         <div className="flex min-w-0 flex-1 gap-2">
@@ -22,7 +22,7 @@ export function TaskFolders({data, q, search, open}: {
       </form>
     </header>
     {!data.tasks.length && <p className={'px-4 pb-5 text-sm ' + subtle}>
-      {q ? 'No matching tasks.' : 'Your tasks will appear here. Create a task on the board to get started.'}</p>}
+      {q ? 'No matching tasks with attachments.' : 'No tasks with attachments yet.'}</p>}
     <ul>{data.tasks.map(task => <li key={task.id} className={'border-t ' + divider}>
       <button type="button" aria-label={'Open task ' + task.title} onClick={() => open(task.id)}
         className={'flex w-full min-w-0 items-start gap-3 px-4 py-3 text-left text-sm ' + hover}>
