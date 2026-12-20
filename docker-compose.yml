@@ -1,29 +1,20 @@
 services:
   app:
-    container_name: personal-context-protocol-app-v${PCP_VERSION:-0.4.51}
+    container_name: personal-context-protocol-app-v${PCP_VERSION:-0.4.52}
     mem_limit: 1g
-    image: personal-context-protocol:${PCP_VERSION:-0.4.51}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.52}
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: "${PCP_VERSION:-0.4.51}"
+        APP_VERSION: "${PCP_VERSION:-0.4.52}"
     depends_on:
       db:
         condition: service_healthy
     environment:
-      PCP_SEARCH_URL: http://opensearch:9200
-      PCP_SEARCH_DASHBOARDS_URL: ${PCP_SEARCH_DASHBOARDS_URL:-}
-      PCP_EMBED_URL: http://embedder:11434
       DATABASE_URL: ${DATABASE_URL:-postgresql://pcp:${POSTGRES_PASSWORD:-pcp_local_password}@db:5432/pcp?sslmode=disable}
       PCP_INSTANCE_SECRET: ${PCP_INSTANCE_SECRET:-local-compose-secret-change-me-32chars}
       PCP_APP_URL: ${PCP_APP_URL:-http://localhost:3000}
-      PCP_APPROVAL_ENABLED: ${PCP_APPROVAL_ENABLED:-true}
-      PCP_STATS_ENABLED: ${PCP_STATS_ENABLED:-true}
-      PCP_SEARCH_ENABLED: ${PCP_SEARCH_ENABLED:-true}
-      PCP_ARTIFACTS_ENABLED: ${PCP_ARTIFACTS_ENABLED:-true}
-      PCP_RULES_ENABLED: ${PCP_RULES_ENABLED:-true}
-      PCP_RULES_DELIVERY: ${PCP_RULES_DELIVERY:-false}
       PCP_SMTP_ALLOWED_HOSTS: ${PCP_SMTP_ALLOWED_HOSTS:-}
       PCP_ADMIN_TOKEN: ${PCP_ADMIN_TOKEN:-}
       # Casdoor OIDC sign-in. Login stays disabled until all six are set.
@@ -36,8 +27,6 @@ services:
       # Legacy admin-token UI login; disabled unless explicitly set to 1.
       PCP_BREAK_GLASS_ADMIN_LOGIN: ${PCP_BREAK_GLASS_ADMIN_LOGIN:-}
       PCP_BLOB_DIR: /app/blobs
-      PCP_TASK_ASSET_DIR: /app/task-assets
-      PCP_TASK_ASSET_HOST_DIR: ${PCP_TASK_ASSET_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/task-assets}
       PCP_BLOB_HOST_DIR: ${PCP_BLOB_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/blobs}
       PCP_EXECUTION_POLICY_FILE: /run/pcp-adapters/execution-policy.json
       NODE_ENV: production
@@ -48,22 +37,16 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${PCP_TASK_ASSET_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/task-assets}
-        target: /app/task-assets
-        bind:
-          create_host_path: false
-      - type: bind
         source: ${PCP_ADAPTER_CONFIG_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/adapters}
         target: /run/pcp-adapters
         read_only: true
         bind:
           create_host_path: false
-    networks: [default, search]
     ports:
       # Loopback by default; put a TLS reverse proxy in front for remote use.
       - "${PCP_PORT:-127.0.0.1:3000}:3000"
     labels:
-      org.opencontainers.image.version: ${PCP_VERSION:-0.4.51}
+      org.opencontainers.image.version: ${PCP_VERSION:-0.4.52}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -73,7 +56,7 @@ services:
       start_period: 30s
 
   notification-worker:
-    image: personal-context-protocol:${PCP_VERSION:-0.4.51}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.52}
     command: ["node", "scripts/notification-worker.js", "--compose"]
     depends_on:
       app:
@@ -89,56 +72,6 @@ services:
       retries: 3
       start_period: 45s
 
-  # Session transcripts and vectors never need a published host port.
-  opensearch:
-    image: opensearchproject/opensearch:3.6.0
-    mem_limit: 2g
-    environment:
-      discovery.type: single-node
-      DISABLE_INSTALL_DEMO_CONFIG: "true"
-      DISABLE_SECURITY_PLUGIN: "true"
-      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
-    networks: [search]
-    volumes:
-      - type: bind
-        source: ${PCP_SEARCH_DATA_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/opensearch}
-        target: /usr/share/opensearch/data
-        bind: { create_host_path: false }
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' >/dev/null"]
-      interval: 15s
-      timeout: 5s
-      retries: 12
-  embedder:
-    image: ollama/ollama:0.40.16
-    networks: [search, model-download]
-    mem_limit: 4g
-    cpus: 4
-    environment:
-      OLLAMA_NO_CLOUD: "1"
-      OLLAMA_CONTEXT_LENGTH: "4096"
-    volumes:
-      - type: bind
-        source: ${PCP_SEARCH_MODEL_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/search-models}
-        target: /root/.ollama
-        bind: { create_host_path: false }
-    restart: unless-stopped
-  search-indexer:
-    image: personal-context-protocol:${PCP_VERSION:-0.4.51}
-    command: ["node", "search/indexer.js"]
-    networks: [default, search]
-    mem_limit: 512m
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://pcp:${POSTGRES_PASSWORD:-pcp_local_password}@db:5432/pcp?sslmode=disable}
-      PCP_SEARCH_URL: http://opensearch:9200
-      PCP_EMBED_URL: http://embedder:11434
-    depends_on:
-      db: { condition: service_healthy }
-      opensearch: { condition: service_healthy }
-      embedder: { condition: service_started }
-    restart: unless-stopped
-
   # PCP broker (AstrBot -> PCP -> OpenClaw). Same image, separate process.
   # Host networking because the OpenClaw gateway listens on host loopback;
   # the broker itself binds 127.0.0.1 only and refuses anything else. Never
@@ -146,8 +79,8 @@ services:
   # profile (deploy.sh enables it when the secrets directory exists).
   broker:
     profiles: ["broker"]
-    container_name: personal-context-protocol-broker-v${PCP_VERSION:-0.4.51}
-    image: personal-context-protocol:${PCP_VERSION:-0.4.51}
+    container_name: personal-context-protocol-broker-v${PCP_VERSION:-0.4.52}
+    image: personal-context-protocol:${PCP_VERSION:-0.4.52}
     command: ["node", "broker/server.js"]
     network_mode: host
     mem_limit: 128m
@@ -170,7 +103,7 @@ services:
         bind:
           create_host_path: false
     labels:
-      org.opencontainers.image.version: ${PCP_VERSION:-0.4.51}
+      org.opencontainers.image.version: ${PCP_VERSION:-0.4.52}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:'+(process.env.PCP_BROKER_PORT||3101)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -180,7 +113,7 @@ services:
       start_period: 10s
 
   db:
-    container_name: personal-context-protocol-db-v${PCP_VERSION:-0.4.51}
+    container_name: personal-context-protocol-db-v${PCP_VERSION:-0.4.52}
     mem_limit: 512m
     image: postgres:16-alpine
     environment:
@@ -205,10 +138,5 @@ services:
       retries: 10
       start_period: 10s
     labels:
-      org.opencontainers.image.version: ${PCP_VERSION:-0.4.51}
+      org.opencontainers.image.version: ${PCP_VERSION:-0.4.52}
     restart: unless-stopped
-
-networks:
-  search:
-    internal: true
-  model-download: {}

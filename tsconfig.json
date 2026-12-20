@@ -20,9 +20,10 @@
     ],
     "paths": {
       "@/*": ["./src/*"],
+      "@features/*": ["./src/extensions/*", "./src/fallbacks/*"],
       "@cdk/*": ["./lib/ui/*"]
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules", "adapters", "thirdparty"]
+  "exclude": ["node_modules", "adapters", "thirdparty", ".pcp-components", ".pcp-runtime"]
 }

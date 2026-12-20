@@ -11,14 +11,8 @@ import tarfile
 
 registry = Path('/var/lib/jenkins/pcp-packages')
 stage = Path('.pcp-components')
-contracts = {
-    'contextapproval': ('decision.preview.v1', ['index.mjs']),
-    'contextartifacts': ('artifact.voice.pcm.v1', ['index.mjs']),
-    'contextsearch': ('search.fusion.v1', ['index.mjs']),
-    'contextrules': ('rules.preview.v1', ['index.mjs', 'inputs.mjs', 'selection.mjs']),
-    'contextstats': ('stats.forest.v1', ['activity.d.mts', 'activity.mjs', 'branches.d.mts',
-                                        'branches.mjs', 'forest.mjs', 'timeline.d.mts', 'timeline.mjs']),
-}
+contracts = json.loads(Path('deploy/component-files.json').read_text())
+integration = 'contextshare.host.v1'
 
 
 def require(valid, cause):
@@ -31,7 +25,8 @@ def digest(data):
 
 
 def resolve(name):
-    contract, files = contracts[name]
+    contract = contracts[name]['contract']
+    files = list(contracts[name]['library']) + ['host/' + f for f in contracts[name]['host']]
     repo = 'ContextShare/' + name
     url = 'https://github.com/' + repo + '.git'
     ref = subprocess.check_output(['git', 'ls-remote', '--exit-code', '--refs', url,
@@ -46,13 +41,15 @@ def resolve(name):
     data = (folder / archive).read_bytes()
     checks = [digest(data) + '  ' + archive, digest(source) + '  source.json']
     require((folder / 'SHA256SUMS').read_text().splitlines() == checks, name + ' checksum')
+    return inspect_archive(name, data, commit, files, contract, url[:-4])
+
+
+def inspect_archive(name, data, commit, files, contract, repository):
     contents = {}
     # No tar paths are extracted. Only the reviewed module names enter the build.
     expanded = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as package:
         for entry in package:
-            # New packages also carry the integration sources. Only the
-            # explicitly selected library files below enter this release.
             expanded += entry.size
             require(entry.isfile() and 0 <= entry.size <= 1_000_000 and len(contents) < 256 and
                     expanded <= 8_000_000 and entry.name not in contents and
@@ -66,9 +63,14 @@ def resolve(name):
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'
             and re.fullmatch(r'0\.4\.\d+', Path('VERSION').read_text().strip())
-            and int(Path('VERSION').read_text().split('.')[-1]) >= 34, name + ' contract')
+            and int(Path('VERSION').read_text().split('.')[-1]) >= 52
+            and meta.get('integration') == dict(contract=integration, core='>=0.4.52 <0.5.0'),
+            name + ' contract')
+    require({k[12:] for k in contents if k.startswith('package/src/host/')} ==
+            {k for k in files if k.startswith('host/')}, name + ' integration paths')
+    require(all('package/src/' + file in contents for file in files), name + ' incomplete package')
     modules = {file: contents['package/src/' + file] for file in files}
-    record = dict(repository=url[:-4], version=meta['version'], commit=commit, contract=contract,
+    record = dict(repository=repository, integration=integration, version=meta['version'], commit=commit, contract=contract,
                   archive=digest(data), directory='src', sha256={k: digest(v) for k, v in modules.items()})
     print('Verified', name, commit, record['archive'], flush=True)
     return name, record, modules
@@ -90,7 +92,10 @@ def main(mode):
     for name, _, files in releases:
         (stage / name).mkdir()
         for file, data in files.items():
-            (stage / name / file).write_bytes(data)
+            path = stage / name / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('xb') as output:
+                output.write(data)
     manifest.write_text(json.dumps(lock, sort_keys=True, indent=2) + '\n')
 
 

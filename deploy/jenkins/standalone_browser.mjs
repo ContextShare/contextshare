@@ -88,14 +88,13 @@ async function checkDisabled() {
     const blocked = await request('components', 409, {id, enabled: true}, account, 'PATCH');
     assert.equal(blocked.code, 'COMPONENT_DISABLED');
   }
-  const approvals = await request('approvals', 200);
-  assert.equal(approvals.component.enabled, false);
-  assert.deepEqual(approvals.items, []);
-  assert.equal((await request('approvals', 503, {})).code, 'LOCAL_ACTION_REQUIRED');
-  assert.deepEqual(await request('stats', 200), {disabled: true});
-  assert.equal((await request('artifacts', 403)).code, 'ARTIFACTS_DISABLED');
-  assert.equal((await request('rules/tasks', 409)).code, 'COMPONENT_DISABLED');
-  assert.equal((await request('search/status', 503)).code, 'SEARCH_DISABLED');
+  for (const route of ['/approvals', '/artifacts', '/rules', '/stats', '/search', '/api/v1/task-bridges',
+    '/api/v1/approvals', '/api/v1/plugin/approvals', '/api/v1/stats', '/api/v1/plugin/session-stats',
+    '/api/v1/artifacts', '/api/v1/rules/tasks', '/api/v1/search/status']) {
+    const response = await fetch(base + route, {headers:account, redirect:'manual'});
+    assert.equal(response.status, 404, route);
+    await response.body?.cancel();
+  }
   const core = await request('search', 200, {q: 'probe'});
   assert.equal(core.enhanced, false);
   assert.equal(core.counts.approvals, undefined);
@@ -156,7 +155,7 @@ try {
   assert.equal((await request(path, 200)).task.description, description);
   console.log('Verifying core Messaging, replay protection and grant closure');
   await messaging();
-  console.log('Verifying deployment switches block all optional components');
+  console.log('Verifying the plain build contains no optional pages or endpoints');
   await checkDisabled();
   console.log('Verifying desktop and phone navigation and page find without OpenSearch');
   const browser = await chromium.launch({args: ['--no-sandbox']});

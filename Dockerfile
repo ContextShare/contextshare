@@ -12,15 +12,15 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM base AS builder
-ARG APP_VERSION=0.4.51
+ARG APP_VERSION=0.4.52
 ENV PCP_VERSION=$APP_VERSION
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ARG PCP_COMPONENT_MODE=bundled
+ARG PCP_COMPONENT_MODE=standalone
 RUN node scripts/component-build.mjs "$PCP_COMPONENT_MODE" && npm run build
 
 FROM base AS runner
-ARG APP_VERSION=0.4.51
+ARG APP_VERSION=0.4.52
 ARG GIT_COMMIT=""
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -36,16 +36,15 @@ LABEL org.opencontainers.image.title="personal-context-protocol" \
 COPY package.json package-lock.json VERSION ./
 COPY scripts/project-version.js scripts/runtime-check.js scripts/deploy-init.js scripts/notification-worker.js ./scripts/
 COPY drizzle/*.sql ./drizzle/
-COPY scripts/import-rules.mjs scripts/import-rule-drafts.mjs ./scripts/
-COPY src/lib/rules/guard.mjs ./src/lib/rules/
 # Fail the image build if a startup migration is absent from the runtime stage.
 RUN node -e "const fs = require('node:fs'); for (const file of fs.readFileSync('scripts/deploy-init.js', 'utf8').match(/drizzle\/[\w.-]+\.sql/g) || []) fs.accessSync(file)"
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/components.json ./components.json
 COPY --from=builder /app/.next ./.next
-COPY deploy/jenkins/verify_runtime.js ./deploy/jenkins/verify_runtime.js
+COPY deploy/jenkins/verify_runtime.js deploy/jenkins/check_component_output.mjs ./deploy/jenkins/
+COPY deploy/component-files.json ./deploy/
 # The loopback PCP broker (docker-compose.yml service "broker"), no dependencies.
-COPY search ./search
+COPY --from=builder /app/.pcp-runtime/ ./
 COPY broker/server.js ./broker/server.js
 
 EXPOSE 3000

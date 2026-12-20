@@ -3,7 +3,6 @@ services:
     image: ${PCP_IMAGE:?Run prepare_env.py before deployment}
     build:
       args:
-        PCP_COMPONENT_MODE: published
         GIT_COMMIT: ${PCP_BUILD_COMMIT:-}
     environment:
       PCP_BUILD_COMMIT: ${PCP_BUILD_COMMIT:-}

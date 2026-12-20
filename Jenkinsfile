@@ -45,7 +45,7 @@ pipeline {
     }
     stage('Resolve verified component publications') {
       steps {
-        sh 'python3 deploy/jenkins/components.py stage'
+        sh 'python3 -B deploy/jenkins/test_components.py && python3 -B deploy/jenkins/components.py stage'
         archiveArtifacts artifacts: '.pcp-components/components.json', fingerprint: true
       }
     }

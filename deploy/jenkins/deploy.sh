@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ENV_FILE=${1:?Private prepared env path required}
-COMPOSE=(docker compose --env-file "$ENV_FILE" -f docker-compose.yml -f deploy/jenkins/compose.override.yml)
+COMPOSE=(docker compose --env-file "$ENV_FILE" -f docker-compose.yml -f deploy/compose.components.yml -f deploy/jenkins/compose.override.yml)
 # Use the optional local GPU only when the operator has enabled it.
 if [[ ${PCP_SEARCH_GPU:-0} == 1 ]]; then COMPOSE+=(-f deploy/search-gpu.compose.yml); fi
 # Check the effective runtime settings, including worker environment overrides.

@@ -43,11 +43,12 @@ if [[ ${TEST_ONLY:-} == true ]]; then
   : > "$ENV_FILE"
   export PCP_VERSION="$VERSION" PCP_IMAGE="pcp-test-runner:$TAG" PCP_BUILD_COMMIT="${GIT_COMMIT:?}"
 fi
-timeout 20m docker compose --env-file "$ENV_FILE" -f docker-compose.yml \
+timeout 20m docker compose --env-file "$ENV_FILE" -f docker-compose.yml -f deploy/compose.components.yml \
   -f deploy/jenkins/compose.override.yml build app
 
 image="personal-context-protocol:$TAG"
 if [[ $TEST_ONLY == true ]]; then image="pcp-test-runner:$TAG"; fi
+docker run --rm --network none "$image" node deploy/jenkins/check_component_output.mjs published
 docker run -i --rm --network none "$image" node -e '
  const assert = require("node:assert/strict");
  const live = require("./components.json");

@@ -1,0 +1,80 @@
+# Use with a verified package stage and the base docker-compose.yml.
+services:
+  app:
+    build:
+      args:
+        PCP_COMPONENT_MODE: published
+    networks: [default, search]
+    environment:
+      PCP_SEARCH_URL: http://opensearch:9200
+      PCP_SEARCH_DASHBOARDS_URL: ${PCP_SEARCH_DASHBOARDS_URL:-}
+      PCP_EMBED_URL: http://embedder:11434
+      PCP_APPROVAL_ENABLED: ${PCP_APPROVAL_ENABLED:-true}
+      PCP_STATS_ENABLED: ${PCP_STATS_ENABLED:-true}
+      PCP_SEARCH_ENABLED: ${PCP_SEARCH_ENABLED:-true}
+      PCP_ARTIFACTS_ENABLED: ${PCP_ARTIFACTS_ENABLED:-true}
+      PCP_RULES_ENABLED: ${PCP_RULES_ENABLED:-true}
+      PCP_RULES_DELIVERY: ${PCP_RULES_DELIVERY:-false}
+      PCP_TASK_ASSET_DIR: /app/task-assets
+      PCP_TASK_ASSET_HOST_DIR: ${PCP_TASK_ASSET_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/task-assets}
+    volumes:
+      - type: bind
+        source: ${PCP_TASK_ASSET_HOST_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/task-assets}
+        target: /app/task-assets
+        bind:
+          create_host_path: false
+
+  # Session transcripts and vectors never need a published host port.
+  opensearch:
+    image: opensearchproject/opensearch:3.6.0
+    mem_limit: 2g
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    networks: [search]
+    volumes:
+      - type: bind
+        source: ${PCP_SEARCH_DATA_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/opensearch}
+        target: /usr/share/opensearch/data
+        bind: { create_host_path: false }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+  embedder:
+    image: ollama/ollama:0.40.16
+    networks: [search, model-download]
+    mem_limit: 4g
+    cpus: 4
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_CONTEXT_LENGTH: "4096"
+    volumes:
+      - type: bind
+        source: ${PCP_SEARCH_MODEL_DIR:-/home/motuariki/Documents/DockerVolumes/pcp/search-models}
+        target: /root/.ollama
+        bind: { create_host_path: false }
+    restart: unless-stopped
+  search-indexer:
+    image: personal-context-protocol:${PCP_VERSION:-0.4.52}
+    command: ["node", "search/indexer.js"]
+    networks: [default, search]
+    mem_limit: 512m
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://pcp:${POSTGRES_PASSWORD:-pcp_local_password}@db:5432/pcp?sslmode=disable}
+      PCP_SEARCH_URL: http://opensearch:9200
+      PCP_EMBED_URL: http://embedder:11434
+    depends_on:
+      db: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+      embedder: { condition: service_started }
+    restart: unless-stopped
+
+networks:
+  search:
+    internal: true
+  model-download: {}

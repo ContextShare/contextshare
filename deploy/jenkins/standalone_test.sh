@@ -42,6 +42,13 @@ for _ in {1..45}; do
   sleep 1
 done
 docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test
+# Run the core-only branches of the permission and restored-data tests on
+# loopback. Their safety checks accept only a local or disposable test server.
+export PCP_TEST_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/pcp_test"
+docker run --rm --network "container:$DB" --memory=2g --cpus=2 -e PCP_TEST_DATABASE_URL \
+  "${STANDALONE_TEST_IMAGE:?}" ./node_modules/.bin/vitest run --minWorkers=1 --maxWorkers=2 \
+  --hookTimeout=30000 tests/component-sources.test.ts tests/core-search.test.ts \
+  tests/root-context-db.test.ts tests/projects-db.test.ts tests/session-health-db.test.ts
 docker run -d --name "$APP" --network "$ID" --memory=1536m --cpus=2 \
   -e DATABASE_URL -e PCP_INSTANCE_SECRET -e PCP_BUILD_TARGET=jenkins-ci \
   -e PCP_APP_URL=http://127.0.0.1:3000 \
