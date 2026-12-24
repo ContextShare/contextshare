@@ -71,6 +71,29 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
   },30000);
   afterAll(async()=>{await raw?.end();});
 
+  it('deduplicates device identity with one private all-drives default and stronger project evidence wins',async()=>{
+    const [device]=await raw`SELECT id FROM projects WHERE owner_user_id='u1' AND maintenance_device_id='win-one'`;
+    expect(device).toBeDefined();
+    await raw`UPDATE plugin_instances SET revoked=false WHERE id='pin_p'`;
+    expect(await raw`SELECT id FROM projects WHERE maintenance_device_id='win-one'`).toEqual([device]);
+    const title='Optimize Windows system and manage disk storage',disk=key('<local-disk>');
+    const local=await register({title,workspace_keys:[disk]});
+    expect(local.project_id).toBe(device.id);
+    expect(await raw`SELECT project_id,is_primary FROM task_projects WHERE task_id=${local.task_id}`)
+      .toEqual([{project_id:device.id,is_primary:true}]);
+    expect((await register({title:'Plan a birthday party',workspace_keys:[disk]})).project_id).toBeNull();
+    expect((await register({title,workspace_keys:[root]})).project_id).toBe('p1');
+    expect((await register({title,workspace_keys:[disk],project_key:'git:repo.test/team/a'})).project_id).toBe('p1');
+    expect((await register({title,workspace_keys:[disk],project_key:'git:other.test/private/work'})).project_id).toBeNull();
+    expect((await register({title,workspace_keys:[key('<local-disk>','pin_other')]})).project_id).toBeNull();
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('foreign','Device check','u2')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,device_id) VALUES ('foreign-device','Work','u1','another-device')`;
+    await expect(raw`UPDATE sessions SET project_id=${device.id} WHERE id='foreign-device'`).rejects.toMatchObject({code:'23514'});
+    await expect(raw`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:maintenance',${device.id})`).rejects.toMatchObject({code:'23514'});
+    const {setTaskProjects}=await import('../src/lib/task-store');
+    await setTaskProjects(local.task_id,[device.id],device.id,'human:u1');
+    await expect(setTaskProjects('foreign',[device.id],device.id,'human:u2')).rejects.toThrow(/own device/);
+  });
   it('resolves a second origin, refuses ties and uses only this device’s longest directory',async()=>{
     expect((await register({project_key:'git:repo.test/team/alt'})).project_id).toBe('p1');
     expect((await register({project_key:'git:repo.test/team/shared'})).project_id).toBeNull();
@@ -91,7 +114,7 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
     const report={protocol:1,plugin_version:'0.4.28',agent_version:'v1',platform:'win32',capabilities:[],
       applied_revision:0,config_state:'pending',effective_model:null,diagnostics:[]};
     const data=await (await POST(req(token,report))).json();
-    expect(data.workspace_roots).toEqual({version:1,keys:[root,nested].sort()});
+    expect(data.workspace_roots).toEqual({version:1,keys:[root,nested,key('<local-disk>')].sort()});
     expect(JSON.stringify(data)).not.toMatch(/C:|unrelated|secret|repo\/nested/i);
     for (const workspace_keys of [[root,root],['abc'],Array.from({length:65},(_,i)=>key('p'+i))]) {
       const result=await lifecycle.POST(req(token,{workspace_keys,action:'start',native_id:randomUUID(),
@@ -129,6 +152,49 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
     await raw`DELETE FROM task_projects WHERE task_id=${child.task_id}`;
     expect((await taskDetail(actor,child.task_id))?.task.project).toBeNull();
   });
+  it('assigns unbound tasks once and protects explicit and inferred projects during review',async()=>{
+    const {PATCH}=await import('../src/app/api/v1/tasks/[id]/projects/route');
+    const {listBoard,taskDetail}=await import('../src/lib/task-views');
+    const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
+    const assign=(id:string,project:string,condition:unknown=true) => PATCH(new NextRequest(
+      'https://pcp.test/api/v1/tasks/'+id+'/projects',{
+        method:'PATCH',headers:{cookie:'__Host-pcp_session='+browser.sessionValue,'x-pcp-csrf':browser.csrfValue,
+          'content-type':'application/json'},
+        body:JSON.stringify({project_ids:[project],primary_project_id:project,only_if_unassigned:condition}),
+      }),{params:{id}});
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES
+      ('empty','No sessions','u1'),('mixed','Several devices','u1'),('hidden','Other account','u2')`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,device_id) VALUES
+      ('mx1','One','mixed','u1','win-one'),('mx2','Two','mixed','u1','linux-two')`;
+    const inferred=await register({workspace_keys:[root]});
+    const board=await listBoard(actor);
+    const local=board.projects.find(p=>p.maintenance_device_id==='win-one')!;
+    expect(board.tasks.find(t=>t.id==='mixed')).toMatchObject({maintenance_device_id:null,maintenance_project_ids:[],session_count:2});
+    expect(board.tasks.find(t=>t.id==='empty')?.maintenance_project_ids).toEqual([local.id]);
+    await raw`UPDATE sessions SET project_id=${local.id} WHERE id='mx1'`;
+    expect((await taskDetail(actor,'mixed'))?.task.project_ids).toEqual([]);
+    await raw`UPDATE sessions SET archived=true WHERE id='mx2'`;
+    expect((await taskDetail(actor,'mixed'))?.task).toMatchObject({
+      maintenance_device_id:'win-one',maintenance_project_ids:[local.id],project_ids:[local.id],
+    });
+    await raw`UPDATE sessions SET archived=false,owner_user_id='u2',device_id='win-one' WHERE id='mx2'`;
+    expect((await taskDetail({...actor,isAdmin:true},'mixed'))?.task).toMatchObject({
+      maintenance_device_id:'win-one',maintenance_project_ids:[],project_ids:[],
+    });
+    expect(board.tasks.find(t=>t.id===inferred.task_id)).toMatchObject({maintenance_device_id:'win-one',project_ids:['p1']});
+    expect(board.projects.some(p=>p.maintenance_device_id==='win-one')).toBe(true);
+    expect((await assign('hidden','p1')).status).toBe(404);
+    expect((await assign('empty','p3')).status).toBe(403);
+    expect((await assign('empty','p1','true')).status).toBe(400);
+    expect((await assign(inferred.task_id,'p2')).status).toBe(409);
+    expect(await raw`SELECT FROM task_projects WHERE task_id=${inferred.task_id}`).toHaveLength(0);
+    const responses=await Promise.all([assign('empty','p1'),assign('empty','p2')]);
+    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    const winner=(await responses.find(r=>r.ok)!.json()).project_ids[0];
+    expect(await raw`SELECT project_id,is_primary FROM task_projects WHERE task_id='empty'`)
+      .toEqual([{project_id:winner,is_primary:true}]);
+    expect((await assign('empty',winner)).status).toBe(409);
+  });
   it('uses only authorized task evidence, rejects mismatched choices and skips previously assigned rows',async()=>{
     await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
       ('t1','Primary','u1',NULL),('t2','Child','u1','t1'),('t3','Other','u2',NULL),('t4','Multiple','u1',NULL)`;
@@ -137,7 +203,9 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES
       ('s1','Child','u1','t2'),('s2','Private','u2','t3'),('s3','Tie','u1','t4'),('s4','Legacy',NULL,NULL)`;
     const page=await list();
-    expect(page.projects.map(p=>p.id).sort()).toEqual(['p1','p2']);
+    expect(page.projects).toHaveLength(3);
+    expect(page.projects).toContainEqual(expect.objectContaining({maintenance_device_id:'win-one'}));
+    expect(page.projects.map(p=>p.id)).toEqual(expect.arrayContaining(['p1','p2']));
     expect(page.sessions.some(s=>['s2','s4'].includes(s.id))).toBe(false);
     const row=page.sessions.find(s=>s.id==='s1')!,tie=page.sessions.find(s=>s.id==='s3')!;
     expect(row.project_id).toBe('p1');expect(tie.project_id).toBeNull();

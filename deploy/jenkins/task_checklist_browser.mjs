@@ -393,7 +393,6 @@ async function verify(browser,sql) {
   await widgets.waitFor();
   for (const [label,expected] of [
     ['Approval history','No approvals for this task.'],
-    ['Search index','No linked sessions are visible for this task.'],
     ['Inherited rules','No rules project is linked to this task or its parents.'],
   ]) {
     const control = widgets.locator('summary').filter({hasText:label});
@@ -401,6 +400,17 @@ async function verify(browser,sql) {
     await widgets.getByText(expected,{exact:true}).waitFor();
     await control.tap();
   }
+  phase = 'task index opens in Health and diagnostics';
+  const indexLink = role(widgets,'link','Check task index in Settings');
+  assert.equal(await indexLink.getAttribute('href'),'/settings?task_id='+id+'#diagnostics');
+  assert.equal(await role(widgets,'region','Task search index').count(),0);
+  const diagnosticsTab = historyPage.context().waitForEvent('page',{timeout:12000});
+  await indexLink.tap();
+  const diagnostics = await diagnosticsTab;
+  await diagnostics.waitForURL(host+'/settings?task_id='+id+'#diagnostics');
+  await role(diagnostics,'region','Task search index').getByText('No linked sessions are visible for this task.',{exact:true}).waitFor();
+  await diagnostics.close();
+  await historyPage.bringToFront();
   phase = 'another sign-in cannot act on an earlier task review';
   await latest.locator('summary').tap();
   await button(latest,'Edit task version').tap();

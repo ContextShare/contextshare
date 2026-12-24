@@ -1,0 +1,71 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
+import { ProjectSettings } from '../src/components/projects/project-settings';
+import { UnassignedWarning } from '../src/components/projects/unassigned-warning';
+import { BoardGroups } from '../src/components/tasks/board/board-groups';
+import { buildForest } from '../src/components/tasks/board/forest';
+import type { RowContext } from '../src/components/tasks/board/types';
+import type { TaskItem } from '../src/lib/task-types';
+
+beforeEach(() => { vi.stubGlobal('React', React); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
+function row(id:string, project_ids:string[], parent_id:string|null=null): TaskItem {
+  return {id, title:id, project_ids, parent_id, project:null, topic_id:null, topic_title:null, description:null,
+    completed:false, completed_at:null, priority:null, expected_turns:null, due_at:null, position:1,
+    created_at:'2026-12-19', updated_at:'2026-12-19', last_activity_at:null, subtask_count:0,
+    session_count:0, current_turns:0, progress:null};
+}
+
+describe('Project settings', () => {
+  it('separates task review from definitions and unassigned recordings', () => {
+    const html=renderToStaticMarkup(React.createElement(ProjectSettings,{readOnly:false}));
+    expect(html).toContain('Project definitions');
+    expect(html).toContain('Unassigned sessions');
+    expect(html).toContain('Search unassigned tasks');
+    expect(html).not.toContain('Search unassigned sessions');
+  });
+
+  it('warns only about tasks missing all project links, independent of category and primary', () => {
+    const loose={...row('loose',[]),topic_id:'top'};
+    const multi=row('multi',['p1','p2']);
+    const warn=(tasks:TaskItem[]) => renderToStaticMarkup(React.createElement(UnassignedWarning,{tasks}));
+    expect(unassignedTasks([loose,multi])).toEqual([loose]);
+    expect(warn([multi])).toBe('');
+    expect(warn([loose,multi])).toContain('1 task has');
+    expect(warn([loose])).toContain('href="/settings#projects"');
+  });
+
+  it('groups assigned children under each matching project with a gear only in project view', () => {
+    const tasks=[row('No assignment',[]),row('Tagged child',['p1','p2'],'No assignment')];
+    const projects=['p1','p2'].map(id=>({id,canonical_key:id,display_name:id}));
+    const render=(view:'category'|'project') => renderToStaticMarkup(React.createElement(BoardGroups,{
+      view, forest:buildForest(tasks), allTasks:tasks, categories:[], selectedId:null, selectedKey:null,
+      collapsedMap:{}, ctx:{projects} as RowContext, onSelectCategory:vi.fn(),onRenameCategory:vi.fn(),onDropCategory:vi.fn(),
+    }));
+    const project=render('project');
+    expect(project.match(/>Tagged child</g)).toHaveLength(2);
+    expect(project).not.toContain('No assignment');
+    for(const id of ['p1','p2']) expect(project).toContain('href="/projects/'+id+'#definition"');
+    const category=render('category');
+    expect(category).not.toContain('#definition');
+    expect(category).toContain('No assignment');
+  });
+
+  it('limits maintenance choices to the reviewed project even if different accounts share a device name', () => {
+    const local={id:'p1',maintenance_device_id:'win-one'};
+    const session={device_id:'win-one',maintenance_project_id:local.id};
+    expect(projectScope(local)).toBe('win-one · Local only · All local drives');
+    expect(sessionAcceptsProject(session,local)).toBe(true);
+    expect(sessionAcceptsProject({...session,device_id:null},local)).toBe(false);
+    expect(sessionAcceptsProject({...session,device_id:'linux-two'},local)).toBe(false);
+    expect(sessionAcceptsProject({...session,maintenance_project_id:'p2'},local)).toBe(false);
+    expect(taskAcceptsProject({maintenance_project_ids:['p1']},local)).toBe(true);
+    expect(taskAcceptsProject({maintenance_project_ids:['p2']},local)).toBe(false);
+    expect(taskAcceptsProject({},local)).toBe(false);
+    expect(taskAcceptsProject({}, {id:'p2'})).toBe(true);
+    expect(taskAcceptsProject({}, {id:'p2',archived:true})).toBe(false);
+  });
+});

@@ -16,6 +16,7 @@ const title = part => 'Rule check ' + part + ' ' + suffix.slice(0, 8);
 const root = key('root'), branch = key('branch'), leaf = key('leaf'), blocked = key('private'), foreign = key('other');
 const goal = 'Use the sandbox for purchases.';
 const project = 'rules-test-' + suffix, mirror = randomUUID();
+const recording='ses_rules_'+suffix, writer=randomUUID();
 const repository = 'git:example.test/owner/' + project;
 const mirrorText = 'Use the local checkout fixture ' + suffix + '.';
 const mirrorHash = createHash('sha256').update(mirrorText, 'utf8').digest('hex');
@@ -59,21 +60,21 @@ async function seed(sql) {
     await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${mirrorHash},${mirrorText}),
       ('reviewer',${sharedHash},${sharedText}), ('reviewer',${defaultHash},${defaultText})`;
     const commit = 'a'.repeat(40);
-    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale)
+    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale,applicability)
       VALUES ('reviewer',${mirror},1,${title('mirror')},'mirror',${mirrorHash},'[]',
-        ${tx.json({repository,commit,path:'AGENTS.md',parentCommit:commit})},'Isolated source'),
+        ${tx.json({repository,commit,path:'AGENTS.md',parentCommit:commit})},'Isolated source','When editing the repository.'),
         ('reviewer',${shared},1,${title('shared')},'mirror',${sharedHash},'[]',
           ${tx.json({repository:'git:example.test/common/standards',commit:'b'.repeat(40),path:'AGENTS.md',parentCommit:commit})},
-          'Shared source'),
-        ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default')`;
+          'Shared source','When using the shared conventions.'),
+        ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default','When working on this project.')`;
     // Two staged files can have the exact same title, base and rationale.
     for (const { text, digest } of alternatives) {
       const id = randomUUID();
       await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
         VALUES(${id},'reviewer',${project},${repository},'addition')`;
       await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${digest},${text})`;
-      await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
-        VALUES('reviewer',${id},1,${importedTitle},'draft',${digest},'["docs/**"]',${importedRationale})`;
+      await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+        VALUES('reviewer',${id},1,${importedTitle},'draft',${digest},'["docs/**"]',${importedRationale},'When writing documentation.')`;
     }
     await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,description,generated_description) VALUES
       (${root},${title('root')},NULL,'reviewer','Replaced root description',NULL),
@@ -179,6 +180,8 @@ async function addRule(page, task) {
   await text.fill(task ? taskText : projectText);
   assert.ok(await save.isDisabled());
   await role(dialog, 'textbox', 'Rationale').fill('Review the synthetic rule.');
+  assert.ok(await save.isDisabled());
+  await role(dialog, 'textbox', 'Applies when').fill('When the task updates this project.');
   if (!task) {
     await role(dialog, 'textbox', 'Path conditions').fill('src/**');
     await text.fill('token = ' + 'x'.repeat(20));
@@ -354,6 +357,7 @@ async function stalePrompt(page, sql) {
   await role(dialog, 'textbox', 'Rule title').fill(title('stale-draft'));
   await role(dialog, 'textbox', 'Markdown').fill('An obsolete draft.');
   await role(dialog, 'textbox', 'Rationale').fill('This change must be rejected.');
+  await role(dialog, 'textbox', 'Applies when').fill('When editing this task.');
   await sql`UPDATE tasks SET description='Replacement task instructions.' WHERE id=${leaf}`;
   await change(page, button(dialog, 'Save draft'), 409);
   await checkBlocked();
@@ -364,6 +368,44 @@ async function stalePrompt(page, sql) {
   await sql`UPDATE tasks SET description=${details} WHERE id=${leaf}`;
   await button(page, 'Refresh tasks and prompt').click();
   await prompt(page).getByText('Last line.', {exact: false}).first().waitFor();
+}
+
+async function checkSessionException(page,sql) {
+  phase='agent task decision and owner approval for one session';
+  await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,class,device_id,agent_name)
+    VALUES(${recording},'Test exception','reviewer',${leaf},'trusted','ci-desktop','codex')`;
+  await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
+    VALUES('fixture',${recording},'upload')`;
+  await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+    VALUES(${recording},${writer},'plugin:fixture',now()+interval '15 minutes')`;
+  const response=await fetch(library,{method:'POST',headers:{
+    'Content-Type':'application/json',cookie:'__Host-pcp_session='+owner,'X-PCP-CSRF':process.env.PCP_UI_CSRF},
+    body:JSON.stringify({projectId:project,taskId:leaf,paths:[]})});
+  assert.equal(response.status,200);
+  const report=await response.json();
+  const {assessment}=report.rules.find(row=>row.active?.title===title('addition'));
+  assert.equal(assessment.applies,null);
+  const submitted=await fetch(host+'/api/v1/plugin/rules',{method:'POST',headers:{
+    'Content-Type':'application/json',authorization:'Bearer '+process.env.PCP_TEST_PLUGIN},
+    body:JSON.stringify({session_id:recording,task_id:leaf,run_id:writer,key:assessment.key,applies:true})});
+  assert.equal(submitted.status,200);
+  await button(page,'Refresh library').click();
+  const row=await expand(page,'addition');
+  await row.getByText('Applies to this task',{exact:true}).waitFor();
+  await row.getByText('Temporary session exception',{exact:true}).click();
+  await role(row,'combobox','Session').selectOption(recording);
+  const approve=button(row,'Approve skipping for this session');
+  assert.ok(await approve.isDisabled());
+  await role(row,'textbox','Reason for the exception').fill('Isolated browser exception');
+  await change(page,approve);
+  const decision=await expand(page,'addition');
+  await decision.getByText(/Isolated browser exception/).waitFor();
+  await change(page,button(decision,'Revoke exception'));
+  await (await expand(page,'addition')).getByText('Applies to this task',{exact:true}).waitFor();
+  const [evidence]=await sql`SELECT revoked_at IS NOT NULL AS ended,approved_by,applies
+    FROM rule_session_overrides WHERE session_id=${recording}`;
+  assert.deepEqual(evidence,{ended:true,approved_by:'reviewer',applies:false});
+  console.log('Verified an agent decision, required owner review, temporary exception and revocation.');
 }
 
 async function linkedPrompt(page, original, sql) {
@@ -377,6 +419,7 @@ async function linkedPrompt(page, original, sql) {
   await promptFor(page, 'leaf').click();
   await page.getByText('Inherited from ' + title('root') + '.', {exact: true}).waitFor();
   await addRule(page, true);
+  await checkSessionException(page,sql);
   await paths(page, 'unknown');
   await page.getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await button(page, 'Copy prompt').count(), 0);
@@ -463,7 +506,7 @@ async function revisionChecks(page, active) {
     headers: {cookie: '__Host-pcp_session=' + process.env.PCP_PHONE_SESSION,
       'X-PCP-CSRF': process.env.PCP_PHONE_CSRF, 'Content-Type': 'application/json'},
     body: JSON.stringify({action: 'save', projectId: project, taskId: null, revision: 4, id: active.id,
-      title: title('cart'), text: 'Concurrent changes retained.', paths: [], rationale: 'Separate browser session.'}),
+      title: title('cart'), text: 'Concurrent changes retained.', condition: 'When reviewing concurrent work.', paths: [], rationale: 'Separate browser session.'}),
   });
   assert.equal(newer.status, 200);
   assert.equal((await newer.json()).revision, 5);
@@ -638,6 +681,7 @@ async function main() {
   } finally {
     try {
       await browser?.close();
+      await sql`DELETE FROM sessions WHERE id=${recording} AND owner_user_id='reviewer'`;
       await sql`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
       await sql`DELETE FROM rule_bodies b WHERE owner_id='reviewer'
         AND digest IN (${mirrorHash},${sharedHash},${defaultHash},${alternatives[0].digest},${alternatives[1].digest})

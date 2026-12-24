@@ -2,7 +2,7 @@
 // release for registration, sync and presence, and the shipped UI and server.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -79,7 +79,6 @@ try {
   const header = page.locator('header').filter({ hasText: title });
   const row = page.locator('aside button[aria-current=true]').filter({ hasText: title });
   const indicator = container => container.getByRole('img', { name: 'Live activity', exact: true });
-  // The independent Session health panel can show the same label.
   const connection = header.getByRole('heading', { level: 2 });
   await connection.getByText('Working', { exact: true }).waitFor();
   if (!await row.isVisible()) await page.getByRole('button', { name: /^Uncategorized/ }).click();
@@ -99,6 +98,23 @@ try {
   }
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await connection.getByText('Working', { exact: true }).waitFor();
+  // The open transcript must follow real uploads, including the final one
+  // before Stop. Losing one read must not clear a draft or require a reload.
+  const first = page.getByRole('article', { name: 'Message #1', exact: true });
+  await first.getByText('Check the activity indicator.', { exact: true }).waitFor();
+  await first.getByRole('button', { name: 'Edit message' }).click();
+  const draft = first.getByRole('textbox');
+  await draft.fill('Unsaved local edit');
+  const updates = [];
+  await page.route('**/sessions/' + run.remoteId + '/review?*', route => {
+    const url = new URL(route.request().url());
+    updates.push(url.searchParams.get('after'));
+    return updates.length === 1 ? route.fulfill({ status: 503, json: {} }) : route.continue();
+  });
+  await appendFile(prompt.transcript_path, JSON.stringify({
+    timestamp: new Date().toISOString(), type: 'response_item',
+    payload: { type: 'message', role: 'assistant', content: 'Windows response synced while open.' },
+  }) + '\n');
   const stopped = await report({ ...prompt, hook_event_name: 'Stop' });
   assert.equal(stopped.runId, run.runId);
   const idle = await lights(process.env.PCP_UI_SESSION);
@@ -106,13 +122,47 @@ try {
   assert.ok(!idle.tasks[run.taskId] && !idle.sessionSeenAt[run.remoteId]);
   // Leave the same browser open. The ordinary presence poll must clear it.
   await connection.getByText('Idle', { exact: true }).waitFor();
+  await page.getByText('Windows response synced while open.', { exact: true }).waitFor();
+  assert.deepEqual(updates, ['1', '1']);
+  assert.equal(await draft.inputValue(), 'Unsaved local edit');
+  assert.equal(await page.getByRole('article', { name: 'Message #2', exact: true }).count(), 1);
   for (const container of [header, row]) {
     assert.equal(await indicator(container).count(), 0);
     assert.equal(await container.getAttribute('data-presence'), null);
   }
   assert.equal((await report({ ...prompt, hook_event_name: 'SessionEnd' })).status, 'closed');
   assert.equal((await lights(process.env.PCP_UI_SESSION)).connection[run.remoteId], 'closed');
-  console.log('Verified simulated Windows prompt, receipt, task and dashboard highlights, owner isolation, heartbeat expiry, recovery and Stop without page reload.');
+
+  // A session linked by another client need not have a heartbeat. The
+  // drawer and the board's count should catch up without losing a draft.
+  async function account(path, body) {
+    const response = await fetch(api(path), {
+      method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: {
+        cookie: '__Host-pcp_session=' + process.env.PCP_UI_SESSION,
+        'X-PCP-CSRF': process.env.PCP_UI_CSRF, 'Content-Type': 'application/json',
+      },
+      body: body && JSON.stringify(body),
+    });
+    assert.ok(response.ok, path + ' failed with ' + response.status);
+    return response.json();
+  }
+  const { task } = await account('tasks/' + run.taskId);
+  await page.goto(host + '/projects');
+  const taskRow = page.locator('[draggable=true]').filter({
+    has: page.getByRole('button', { name: task.title, exact: true }),
+  });
+  await taskRow.getByRole('button', { name: task.title, exact: true }).click();
+  const drawer = page.getByRole('complementary', { name: 'Task detail panel' });
+  const description = drawer.getByRole('textbox', { name: 'Description', exact: true });
+  await description.fill('Pending task description');
+  await taskRow.getByTitle('1 bound session', { exact: true }).waitFor();
+  const linked = await account('sessions', { title: 'Live board link ' + id });
+  await account('tasks/' + run.taskId + '/sessions', { session_id: linked.id });
+  await drawer.getByText(linked.id, { exact: true }).waitFor();
+  await taskRow.getByTitle('2 bound sessions', { exact: true }).waitFor();
+  assert.equal(await description.inputValue(), 'Pending task description');
+  console.log('Verified simulated Windows upload, incremental review retry, preserved edits, live board and drawer, owner isolation, heartbeat expiry, recovery and Stop without page reload.');
 } finally {
   await browser.close();
 }

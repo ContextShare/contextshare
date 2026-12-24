@@ -45,8 +45,8 @@ async function seed(sql) {
     await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
       VALUES (${node},'reviewer',${project},${repository},'addition')`;
     await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${hash(rule)},${rule})`;
-    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
-      VALUES ('reviewer',${node},1,'Context levels','published',${hash(rule)},'[]','Isolated CI rule')`;
+    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      VALUES ('reviewer',${node},1,'Context levels','published',${hash(rule)},'[]','Isolated CI rule','When the task uses project conventions.')`;
     await tx`INSERT INTO sessions(id,title,task_id,project_id,owner_user_id,class,agent_name,device_id,external_key)
       VALUES (${reader},'Home session',${home},${project},'reviewer','trusted','codex',${deviceId},${externalKey}),
         (${source},'Direct session',${known},NULL,'reviewer','trusted',NULL,NULL,NULL),
@@ -138,12 +138,16 @@ async function verify() {
   assert.equal(first.unchanged,false);
   assert.equal(first.rules_unchanged,false);
   assert.equal(first.rules?.status,'ready');
-  assert.ok(first.rules.text.includes(rule));
+  assert.equal(first.rules.text,'');
+  const [candidate]=first.rules.candidates;
+  assert.equal(candidate.decision,'pending');
+  assert.equal(candidate.condition,'When the task uses project conventions.');
   assert.deepEqual(first.briefs.map(x=>x.task_id),[home]);
   assert.deepEqual(first.sources.map(x=>x.id),[reader]);
   assert.deepEqual(first.siblings,[]);
   const message = hookContext('SessionStart',native,first).hookSpecificOutput.additionalContext;
-  assert.ok(message.includes(rule) && message.includes('Home task description'));
+  assert.ok(message.includes(candidate.condition) && message.includes('Home task description'));
+  assert.ok(!message.includes(rule));
   assert.doesNotMatch(message,/Private|Direct message|Direct task description/);
   assert.deepEqual(headers,[['L1',null,null]]);
 
@@ -298,6 +302,15 @@ async function verify() {
   console.log('Verified three authorized L1 reads with one grant and a stable transcript cursor.');
   console.log('Verified project-only sessions on demand and measured external text without a task.');
   console.log('Verified task version and description reads without a session list or L1 preflight.');
+  phase='task rule decision from the registered writer';
+  assert.equal(cli(['--rule',candidate.key,'apply']).applies,true);
+  const accepted=await refreshContext(cfg,native,request);
+  assert.equal(accepted.unchanged,true);
+  assert.equal(accepted.rules_unchanged,false);
+  assert.equal(accepted.rules.candidates[0].decision,'apply');
+  assert.equal(accepted.rules.text,rule);
+  assert.ok(hookContext('UserPromptSubmit',native,accepted).hookSpecificOutput.additionalContext.includes(rule));
+  console.log('Verified condition-only delivery, a task decision and a Rules-only refresh.');
 }
 
 async function cleanup(sql) {

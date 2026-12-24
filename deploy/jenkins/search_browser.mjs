@@ -95,7 +95,7 @@ async function checkIndexOperations() {
     stage = 'admin index operations on mobile';
     const page = await newPage(true, session, proof);
     await page.bringToFront();
-    await page.goto(host + '/settings#search');
+    await page.goto(host + '/settings#diagnostics');
     const panel = role(page, 'region', 'Index operations');
     await panel.getByText('Green', {exact: true}).waitFor();
     for (const text of ['1 / 1', 'Index storage', 'Deleted documents', 'Shard queries', 'Indexing operations']) {
@@ -184,6 +184,11 @@ try {
   const page = await newPage();
   await page.goto(host + '/settings#search');
   const report = role(page, 'region', 'OpenSearch');
+  const settings = role(page, 'region', 'Selected settings');
+  await role(settings, 'link', 'Check index health').waitFor();
+  assert.equal(await report.count(), 0);
+  await role(settings, 'link', 'Check index health').click();
+  await page.waitForURL(host + '/settings#diagnostics');
   await report.getByText('Unavailable', {exact: true}).waitFor();
   const offline = await newPage(true);
   const ready = offline.waitForResponse(r => r.url() === api('components') && r.ok());
@@ -232,6 +237,7 @@ try {
   let reports = 0;
   const countReports = req => { if (req.url() === api('search/status')) reports++; };
   page.on('request', countReports);
+  await role(role(page, 'navigation', 'Settings'), 'link', 'Search').click();
   await role(page, 'link', 'Open Search').click();
   await page.waitForURL(host + '/search');
   const search = role(page, 'combobox', 'Search PCP');
@@ -293,6 +299,9 @@ try {
   await components.getByRole('checkbox', {name: 'Search', exact: true, checked: false}).waitFor();
   const blocked = await apiRead('search/status', 503);
   assert.equal(blocked.code, 'SEARCH_DISABLED');
+  await page.goto(host + '/settings#diagnostics');
+  await role(settings, 'heading', 'Health & diagnostics').waitFor();
+  assert.equal(await report.count(), 0);
   const core = await apiRead('search', 200, {q: word, scope: 'sessions', mode: 'keyword'});
   assert.equal(core.counts.sessions, full.counts.sessions);
   assert.deepEqual(core.results.map(item => item.id), full.results.map(item => item.id));

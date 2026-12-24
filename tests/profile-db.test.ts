@@ -77,7 +77,9 @@ describe.skipIf(!url || !/test/i.test(new URL(url).pathname))('personal profile'
   const expected = { account_url: 'https://auth.example.org/account', stats: {
     registered_at: '2024-04-01T10:15:05.000Z', last_login_at: '2026-10-02T07:55:00.000Z',
     sessions: 3, archived: 1, messages: 3, tasks: 2, completed_tasks: 1,
-    projects: 1, archived_projects: 1, devices: 1,
+    // The desktop and expired device retain one maintenance project each.
+    // Only the desktop has a currently usable registration.
+    projects: 3, archived_projects: 1, devices: 1,
     storage_bytes: 8125, storage: { messages: 8, summaries: 3, attachments: 8100, descriptions: 5, task_files: 9 },
   } };
 

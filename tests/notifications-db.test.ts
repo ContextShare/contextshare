@@ -150,6 +150,68 @@ describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
     expect((await raw`SELECT id FROM notification_deliveries`).length).toBe(0);
   });
 
+  it('refreshes visible recordings without a heartbeat and invalidates incremental reads on correction', async () => {
+    const { GET: review } = await import('../src/app/api/v1/sessions/[id]/review/route');
+    const { GET: catalog } = await import('../src/app/api/v1/sessions/route');
+    const read = (login: Login, after = 0, cursor = '') => {
+      const query = new URLSearchParams({ after: String(after), cursor });
+      return review(new NextRequest('https://pcp.test/review?' + query, {
+        headers: request('GET', login).headers,
+      }), { params: { id: 'recording' } });
+    };
+    const revisions = async (login: Login) => {
+      const response = await presence.GET(request('GET', login));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      return {
+        sessions: response.headers.get('X-PCP-Sessions-Revision'),
+        tasks: response.headers.get('X-PCP-Tasks-Revision'),
+      };
+    };
+    const start = await revisions(owner);
+    const hidden = await revisions(other);
+    await raw`INSERT INTO tasks (id, title, owner_user_id) VALUES ('live-task', 'Live task', 'owner')`;
+    await raw`INSERT INTO sessions (id, title, task_id, owner_user_id, last_message_at)
+      VALUES ('recording', 'Live recording', 'live-task', 'owner', now())`;
+    await raw`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at)
+      VALUES ('first', 'recording', 1, 'user', 'Input', now())`;
+    const first = await revisions(owner);
+    expect(first.sessions).not.toEqual(start.sessions);
+    expect(first.tasks).not.toEqual(start.tasks);
+    const response = await read(owner);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    const snapshot = await response.json();
+    expect(snapshot).toMatchObject({ append: false, messages: [{ id: 'first' }] });
+    expect(snapshot.cursor).toMatch(/^[a-f0-9]{64}$/);
+    await raw`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at)
+      VALUES ('second', 'recording', 2, 'assistant', 'Response', now())`;
+    await raw`UPDATE sessions SET last_message_at = last_message_at + interval '1 second' WHERE id = 'recording'`;
+    const appended = await revisions(owner);
+    expect(appended.sessions).not.toEqual(first.sessions);
+    expect(await revisions(other)).toEqual(hidden);
+    const next = await (await read(owner, 1, snapshot.cursor)).json();
+    expect(next).toMatchObject({ append: true, messages: [{ id: 'second' }] });
+    expect(await (await read(owner, 2, next.cursor)).json()).toMatchObject({ append: true, messages: [] });
+    expect((await read(other, 2, next.cursor)).status).toBe(403);
+    await raw`INSERT INTO session_presence (session_id, reporter, run_id, state)
+      VALUES ('recording', 'codex', ${randomUUID()}, 'synced')`;
+    expect(await revisions(owner)).toEqual(appended);
+    await raw`UPDATE messages SET content = 'Corrected' WHERE id = 'first'`;
+    const edited = await revisions(owner);
+    expect(edited.sessions).not.toEqual(appended.sessions);
+    const rows = (await (await catalog(request('GET', owner))).json()).sessions;
+    expect(rows.find((row: { id: string }) => row.id === 'recording').review_generation).toBeGreaterThan(0);
+    const replacement = await (await read(owner, 2, next.cursor)).json();
+    expect(replacement).toMatchObject({ append: false, messages: [{ content: 'Corrected' }, { id: 'second' }] });
+    await raw`DELETE FROM messages WHERE id = 'first'`;
+    expect((await revisions(owner)).sessions).not.toEqual(edited.sessions);
+    expect(await (await read(owner, 2, replacement.cursor)).json()).toMatchObject({ append: false, messages: [{ id: 'second' }] });
+    expect(await revisions(other)).toEqual(hidden);
+    await raw`UPDATE sessions SET owner_user_id = 'other' WHERE id = 'recording'`;
+    expect((await read(owner, 2, next.cursor)).status).toBe(403);
+    expect((await revisions(owner)).sessions).toEqual(start.sessions);
+  });
+
   it('marks outdated plugin instances and queues one release notification per version', async () => {
     const devices = await import('../src/app/api/v1/notifications/devices/route');
     const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };

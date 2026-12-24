@@ -234,7 +234,7 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
       ('home','tag'),('home','arch'),('home','foreign'),('home','none')`;
     await sql`UPDATE sessions SET project_id='sensor' WHERE id='s-home'`;
     await sql`INSERT INTO sessions(id,title,owner_user_id,project_id)
-      SELECT 'only-'||id,display_name,'owner',id FROM projects`;
+      SELECT 'only-'||id,display_name,'owner',id FROM projects WHERE maintenance_device_id IS NULL`;
     await sql`INSERT INTO sessions(id,title,owner_user_id,project_id,archived,class,mode) VALUES
       ('inactive','Archive','owner','tag',true,'trusted','wild'),
       ('shared','Group','owner','tag',false,'group','wild'),

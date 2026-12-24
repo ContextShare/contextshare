@@ -120,8 +120,8 @@ try {
     assert.equal(new URL(page.url()).hash,'#'+key);
     if (key==='artifacts') await verifyStorage(page,false);
     else assert.equal(await role(page,'heading','Storage map').count(),0);
-    if (key==='search') await role(panel(page),'region','OpenSearch').waitFor();
-    else assert.equal(await role(panel(page),'region','OpenSearch').count(),0);
+    if (key==='search') assert.equal(await role(panel(page),'link','Check index health').getAttribute('href'),'#diagnostics');
+    assert.equal(await role(panel(page),'region','OpenSearch').count(),0);
     await fits(page);
   }
   phase = 'history and account panels';
@@ -144,9 +144,14 @@ try {
   assert.equal(await btn(dialog,'Global (full access)').count(),0);
   await page.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
-  await link(page,'Version & events').click();
+  assert.ok(!reads.includes('search/status'));
+  await link(page,'Health & diagnostics').click();
+  await role(panel(page),'heading','Health & diagnostics').waitFor();
   await role(panel(page),'heading','Installed version').waitFor();
-  assert.equal(await role(panel(page),'heading','Diagnostics').count(),0);
+  await role(panel(page),'region','Session health').waitFor();
+  await role(panel(page),'region','OpenSearch').waitFor();
+  await role(panel(page),'heading','Event log').waitFor();
+  assert.equal(await role(panel(page),'heading','Deployment diagnostics').count(),0);
   phase = 'member admin route denial';
   await page.goto(host+'/settings#site-colors');
   await role(panel(page),'heading','General').waitFor();
@@ -247,13 +252,13 @@ try {
   assert.equal(await debug.getAttribute('aria-checked'),'false');
   await debug.click();
   await panel(admin).getByText('Debug mode is on.',{exact:true}).waitFor();
-  await link(admin,'Diagnostics & events').click();
-  await role(panel(admin),'heading','Diagnostics').waitFor();
+  await link(admin,'Health & diagnostics').click();
+  await role(panel(admin),'heading','Deployment diagnostics').waitFor();
   await link(admin,'Deployment').click();
   assert.equal(await debug.getAttribute('aria-checked'),'true');
   await debug.click();
   await panel(admin).getByText('Debug mode is off.',{exact:true}).waitFor();
-  await link(admin,'Diagnostics & events').click();
+  await link(admin,'Health & diagnostics').click();
   await role(panel(admin),'heading','Installed version').waitFor();
   await panel(admin).getByText(/Debug mode is off\. Enable it/).waitFor();
   phase = 'README homepage and signed-in server status';
@@ -271,6 +276,12 @@ try {
   await landing.getByText('App initialized',{exact:true}).waitFor();
   await landing.getByText('Signed in as Settings administrator.',{exact:true}).waitFor();
   assert.equal(await role(landing,'link','Open sessions').getAttribute('href'),'/dashboard');
+  assert.equal(await role(landing,'heading','Deployment configuration').count(),0);
+  await role(landing,'link','Health & diagnostics').click();
+  await landing.waitForURL('**/settings#diagnostics');
+  await role(panel(landing),'heading','Health & diagnostics').waitFor();
+  await role(panel(landing),'region','Session health').waitFor();
+  await role(panel(landing),'heading','Event log').waitFor();
   await fits(landing);
   await landing.context().close();
   phase = 'direct admin link, refresh after loss of administrator access';
@@ -328,6 +339,9 @@ try {
   await role(panel(recovery),'checkbox','Artifacts').waitFor();
   assert.equal(await role(panel(recovery),'heading','Storage map').count(),0);
   assert.ok(await role(panel(recovery),'checkbox','Artifacts').isDisabled());
+  await link(recovery,'Health & diagnostics').click();
+  await role(panel(recovery),'heading','Health & diagnostics').waitFor();
+  assert.equal(await role(panel(recovery),'region','Session health').count(),0);
   await recovery.context().close();
   assert.deepEqual(errors,[]);
   console.log('Verified Settings groups, five individual panels, keyboard, history, mobile menu, scopes, storage privacy, admin-only colors and live refresh settings.');

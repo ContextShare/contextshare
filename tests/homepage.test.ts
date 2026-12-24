@@ -7,11 +7,8 @@ import HomePage from '@/app/page';
 import ServerStatusPage from '@/app/server-status/page';
 import { SiteFooter } from '@/components/site-footer';
 import { fetchSetupStatus } from '@/lib/setup-status';
-import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 
 vi.mock('@/components/site-nav', () => ({ SiteNav: () => null }));
-vi.mock('@/lib/setup-schema', () => ({ ensureDatabaseSchema: vi.fn(async () => undefined) }));
-vi.mock('@/lib/service-diagnostics', () => ({ serviceDiagnosticsEnabled: vi.fn(async () => false) }));
 beforeEach(() => { vi.stubGlobal('React', React); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -36,11 +33,10 @@ describe('README homepage', () => {
     }
   });
 
-  it('keeps setup on the separate, footer-linked status page even with diagnostics disabled', async () => {
+  it('keeps setup on the separate, footer-linked status page without a diagnostics panel', () => {
     const footer = renderToStaticMarkup(React.createElement(SiteFooter));
     expect(footer).toContain('href="/server-status"');
-    const html = renderToStaticMarkup(await ServerStatusPage());
-    expect(serviceDiagnosticsEnabled).toHaveBeenCalled();
+    const html = renderToStaticMarkup(ServerStatusPage());
     expect(html).toContain('Server status');
     expect(html).toContain('First run');
     expect(html).toContain('Setup status');
@@ -69,16 +65,14 @@ describe('public setup status', () => {
     expect((await fetchSetupStatus()).state).toBe('unavailable');
   });
 
-  it('withholds configuration and debug errors if either the server or API disables them', async () => {
+  it('keeps configuration details out of public pages even during administrator troubleshooting', async () => {
     const issue = { key: 'CONFIG', problem: 'test diagnostic' };
-    for (const api of [false, true]) {
-      for (const server of [false, true]) {
-        stub({ debug_enabled: api, config_issues: [issue, null, {}, 'invalid'], error: 'details' }, 400);
-        const status = await fetchSetupStatus(server);
-        expect(status.state).toEqual('unavailable');
-        expect(status.issues).toEqual(api && server ? [issue] : []);
-        expect(status.error).toEqual(api && server ? 'details' : undefined);
-      }
+    for (const debug_enabled of [false, true]) {
+      const result = {debug_enabled, config_issues: [issue], initialized:true};
+      stub(result);
+      expect(await fetchSetupStatus()).toEqual({state:'ready'});
+      stub({...result, error: 'details'}, 400);
+      expect(await fetchSetupStatus()).toEqual({state:'unavailable'});
     }
   });
 });

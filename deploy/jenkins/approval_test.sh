@@ -259,7 +259,9 @@ run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF 
   -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
   -e PCP_TEST_BLOB_HASH -e PCP_TEST_BLOB_BYTES -e GIT_COMMIT
 for component in rules forest search task_checklist bridge context_usage context_levels; do
-  run_check "deploy/jenkins/${component}_browser.mjs" -e PCP_UI_SESSION -e PCP_UI_CSRF \
+  extra=()
+  if [[ $component == rules ]]; then extra=(-e PCP_TEST_PLUGIN); fi
+  run_check "deploy/jenkins/${component}_browser.mjs" "${extra[@]}" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
     -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT
 done

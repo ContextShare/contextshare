@@ -575,15 +575,75 @@ async function projects({ page, admin, check, stage, shot }) {
   stage('Projects task board');
   await (await navEntry(page, 'Projects')).click();
   await page.waitForURL('**/projects');
+  const notice = role(page, 'link', 'Review in Settings');
+  await notice.waitFor();
+  const gear = role(page, 'link', 'Project settings for Maintenance · Test laptop');
+  check('board offers a nonblocking review link and omits settings panels',
+    await notice.getAttribute('href') === '/settings#projects' &&
+    await notice.evaluate(el => getComputedStyle(el.closest('[role=status]')).pointerEvents === 'none') &&
+    await gear.count() === 0 && await page.locator('section[aria-label="Project definitions"],section[aria-label^=Unassigned]').count() === 0);
+  await button(page, 'Category').click();
+  check('category view omits project gears', await gear.count() === 0);
   await button(page, 'Project').click();
   await button(page, 'Add task').waitFor();
   check('project board loads', await role(page, 'combobox', 'Sort by').isVisible());
+  await gear.waitFor();
+  check('project view shows bound work while unassigned tasks stay in Settings',
+    await button(page, 'Maintain local drives').isVisible() && await button(page, 'Review offline workspace').count() === 0);
+  check('right-hand gear targets the matching project on narrow and wide boards',
+    await gear.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const header = el.closest('summary').getBoundingClientRect();
+      const edge = Math.min(header.right, el.closest('.overflow-x-auto').getBoundingClientRect().right);
+      return box.left > 0 && edge - box.right >= 0 && edge - box.right <= 16 && box.right <= innerWidth &&
+        el.hash === '#definition' && el.pathname.startsWith('/projects/');
+    }));
+  if (admin && page.viewportSize().width > 768) {
+    await notice.waitFor({state:'detached', timeout:5000});
+    await button(page, 'List').click();
+    await button(page, 'Project').click();
+    check('the warning disappears without blocking the board or repeating on view change', await notice.count() === 0);
+  }
   await shot('projects', { fullPage: true });
-  // The fixture has no tasks, so it must still be discoverable independently
-  // of task-board grouping. Filter before applying any selection.
+  stage('local maintenance project');
+  await gear.click();
+  const localEditor = role(page, 'form', 'Edit project');
+  await localEditor.waitFor();
+  check('a managed device can be renamed but keeps its local drive scope',
+    await localEditor.getByText(/win-ui-check · Local only · All local drives/).isVisible() &&
+    await role(localEditor, 'textbox', 'Project name').inputValue() === 'Maintenance · Test laptop' &&
+    await role(localEditor, 'textbox', 'Description').isEditable() &&
+    await button(localEditor, 'Add remote').count() === 0 && await button(localEditor, 'Add directory').count() === 0);
+  await button(localEditor, 'Cancel').click();
+  stage('user project settings');
+  await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
+  await role(page.locator('#account-options'), 'link', 'Settings').click();
+  if (page.viewportSize().width < 768) await button(page, 'Settings menu').click();
+  await role(role(page, 'navigation', 'Settings'), 'link', 'Projects').click();
+  await page.waitForURL('**/settings#projects');
+  const unassigned = role(page, 'region', 'Unassigned tasks');
+  await role(unassigned, 'searchbox', 'Search unassigned tasks').fill('tsk_ui_unlinked');
+  const task = role(unassigned, 'checkbox', 'Select Review offline workspace');
+  await task.check();
+  const target = role(unassigned, 'combobox', 'Primary project');
+  const maintenance = await target.locator('option').filter({ hasText:'win-ui-check' }).getAttribute('value');
+  await target.selectOption(maintenance);
+  await button(unassigned, 'Assign project').click();
+  await role(unassigned, 'list', 'Tasks to assign').waitFor();
+  check('unassigned task review identifies the task and destination before any write',
+    await unassigned.getByText('tsk_ui_unlinked', {exact:true}).isVisible() &&
+    await button(unassigned, 'Confirm Assign project').isEnabled() && await fits(page));
+  await button(unassigned, 'Cancel').click();
+  await button(page, 'Unassigned sessions').click();
+  const sessions = role(page, 'region', 'Unassigned sessions');
+  await role(sessions, 'searchbox', 'Search unassigned sessions').fill('ses_ui_owned');
+  await role(sessions, 'link', 'Member owned session').waitFor();
+  check('session review excludes maintenance on a different or unknown device',
+    await sessions.locator('option').filter({hasText:'win-ui-check'}).count() === 0 && await fits(page));
+  // Projects without tasks remain discoverable independently of board grouping.
   stage('project definitions and selection');
+  await button(page, 'Project definitions').click();
   const definitions = role(page, 'region', 'Project definitions');
-  await definitions.getByRole('button', { name: /^Project definitions/ }).click();
   await role(definitions, 'searchbox', 'Filter project definitions').fill('prj_ui');
   const table = role(definitions, 'table', 'Project definitions');
   await table.waitFor();

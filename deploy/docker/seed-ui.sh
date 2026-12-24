@@ -29,3 +29,15 @@ ON CONFLICT (id) DO NOTHING;
 UPDATE sessions SET project_id = 'prj_ui', context_title = 'Deploy page via GitHub Actions' WHERE id = 'ses_ui_project';
 SQL
 fi
+if psql_test -Atc "SELECT to_regprocedure('pcp_ensure_maintenance_project(text,text,text)') IS NOT NULL" | grep -qx t; then
+  psql_test <<SQL
+SELECT pcp_ensure_maintenance_project('usr_ui_member','win-ui-check','Test laptop');
+INSERT INTO tasks(id,title,owner_user_id) VALUES
+  ('tsk_ui_unlinked','Review offline workspace','usr_ui_member'),
+  ('tsk_ui_assigned','Maintain local drives','usr_ui_member')
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO task_projects(task_id,project_id,is_primary)
+SELECT 'tsk_ui_assigned',id,true FROM projects
+WHERE maintenance_device_id='win-ui-check' AND owner_user_id='usr_ui_member' ON CONFLICT DO NOTHING;
+SQL
+fi
