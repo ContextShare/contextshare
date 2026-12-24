@@ -50,8 +50,9 @@ configuration before retrying.
 Sign in at `/login` with the OIDC administrator account. The first
 administrator sign-in turns off debug mode. The status page stays
 available. If needed, an administrator can enable **Settings → Admin
-Settings → Deployment → Debug mode**. This reveals public configuration
-hints and allows detailed probes in **Diagnostics & events**. Disable it
+Settings → Deployment → Debug mode**. This allows configuration hints
+in the public setup and login APIs and detailed probes for administrators
+in **Settings → Health & diagnostics**. Disable it
 after troubleshooting. Turning debug back on cannot reopen first-run setup.
 
 ## Account recovery and provider changes

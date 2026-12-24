@@ -72,8 +72,9 @@ ContextShare stores AI conversation context in user-managed topics and sessions.
 - **Projects** group sessions by repository across machines (OpenClaw
   containers, Linux, Windows, macOS): git remotes, a workspace per machine with
   a start-dev snippet, and a sync conflict policy (latest plugin timestamp
-  wins, losing edits kept for review or an AI merge). See
-  [docs/projects.md](docs/projects.md).
+  wins, losing edits kept for review or an AI merge). Open a definition
+  from the gear on its sprint board project group. Use **Settings → Projects**
+  to browse [all definitions and review unassigned tasks and sessions](docs/projects.md).
 - The admin dashboard previews sessions, events, token status, and exports;
   tokens can be revoked from a modal, and a session can be made public for a
   read-only shared view at `/s/<sessionId>`.
@@ -162,6 +163,9 @@ client and group changes here. The deployment controls the issuer and callback.
 
 The homepage renders this file from the installed release. Use **Server status**
 in the footer for initialization, sign-in status and the link to your sessions.
+Open **Settings → Health & diagnostics** for the installed version, personal
+session health, search index coverage and the event log. Administrators can
+inspect deployment checks when debug mode is enabled.
 
 ## Admin Token Recovery
 
