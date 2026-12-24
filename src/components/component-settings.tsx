@@ -5,14 +5,13 @@ import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { SettingHelp } from './setting-row';
 import { components } from './component-navigation';
-import { SearchIndexStatus } from '@features/search/widgets';
 import { StorageSettings } from '@features/artifacts/storage';
 import { refreshComponentSettings, setComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
 
 const labels: Record<ComponentId, [string, string]> = {
   contextapproval: ['Approvals', 'Review questions and send decisions to waiting agents. Turning this off returns unanswered questions to the agent for local review.'],
   contextartifacts: ['Artifacts', 'Edit private task files, browse attachments and see storage mappings.'],
-  contextrules: ['Conditional Rules', 'Manage project and task instructions and preview rules by file path.'],
+  contextrules: ['Conditional Rules', 'Set conditions for agents to evaluate per task and review approved session exceptions.'],
   contextsearch: ['Search', 'Add OpenSearch results to page find and inspect indexing status.'],
   contextstats: ['Stats', 'Browse the task forest and compare sessions, action times and token trends by project.'],
 };
@@ -92,20 +91,18 @@ function ComponentDetails({id, enabled, personal}: {id: ComponentId; enabled: bo
       ? 'The search box finds text on the current page and adds matches from OpenSearch for sessions you can access.'
       : 'The search box finds text on the current page. Enable Search to include results from OpenSearch.'],
     contextstats: ['Session measurements','The timeline uses recorded events from enrolled clients. Missing time is unmeasured. Changing this view leaves the recording preference on each device intact.'],
-    contextrules: ['Prompt sources','Review repository instructions in the project library. Select a task to see the instructions it inherits. File conditions match repository-relative names without opening any files.'],
+    contextrules: ['Prompt sources','Review repository instructions in the project library. Select a task to review the agent’s decisions or approve a temporary session exception. File filters match repository-relative names without opening any files.'],
   };
   const [heading,copy] = details[id];
   const destination = id === 'contextapproval' && personal ? ['#notifications','Choose notification events']
     : id === 'contextstats' && personal ? ['#installed-plugins','Manage connections']
+    : id === 'contextsearch' && enabled ? ['#diagnostics','Check index health']
     : id === 'contextrules' && enabled && personal ? ['/rules','Review project rules'] : null;
-  return <>
-    <section className="space-y-2 text-sm">
-      <h2 className="text-lg font-semibold">{heading}</h2>
-      <p className="max-w-prose leading-6 text-slate-600 dark:text-slate-300">{copy}</p>
-      {destination && <a href={destination[0]} className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-300">
-        {destination[1]}<ChevronRight size={14} aria-hidden />
-      </a>}
-    </section>
-    {id === 'contextsearch' && enabled && <SearchIndexStatus />}
-  </>;
+  return <section className="space-y-2 text-sm">
+    <h2 className="text-lg font-semibold">{heading}</h2>
+    <p className="max-w-prose leading-6 text-slate-600 dark:text-slate-300">{copy}</p>
+    {destination && <a href={destination[0]} className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-300">
+      {destination[1]}<ChevronRight size={14} aria-hidden />
+    </a>}
+  </section>;
 }

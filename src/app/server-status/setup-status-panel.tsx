@@ -9,7 +9,7 @@ import { fetchSetupStatus, type SetupStatus } from '@/lib/setup-status';
 const action = 'inline-flex min-h-10 items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-primary-400 dark:text-slate-950 dark:hover:bg-primary-300';
 const muted = 'text-sm leading-6 text-slate-600 dark:text-slate-300';
 
-export function SetupStatusPanel({ diagnostics }: { diagnostics: boolean }) {
+export function SetupStatusPanel() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [initializing, setInitializing] = useState(false);
@@ -21,10 +21,10 @@ export function SetupStatusPanel({ diagnostics }: { diagnostics: boolean }) {
     const controller = new AbortController();
     const { signal } = controller;
     setStatus(null);
-    fetchSetupStatus(diagnostics, signal).then(result => { if (!signal.aborted) setStatus(result); });
+    fetchSetupStatus(signal).then(result => { if (!signal.aborted) setStatus(result); });
     fetchSignedInUser().then(current => { if (!signal.aborted) setUser(current); });
     return () => controller.abort();
-  }, [diagnostics, refresh]);
+  }, [refresh]);
 
   async function initialize() {
     if (status?.state !== 'first-run' || initializing) return;
@@ -38,7 +38,7 @@ export function SetupStatusPanel({ diagnostics }: { diagnostics: boolean }) {
         // Keep generated secrets in memory only. Admin login validates the token separately.
         if (typeof data.ui_token === 'string' && data.ui_token) setToken(data.ui_token);
         else if (data.env_admin_token_configured !== true) throw new Error('Missing admin credential');
-        setStatus({ state: 'ready', issues: status.issues });
+        setStatus({ state: 'ready' });
         return;
       }
     } catch {
@@ -46,7 +46,7 @@ export function SetupStatusPanel({ diagnostics }: { diagnostics: boolean }) {
     } finally {
       setInitializing(false);
     }
-    setStatus({ state: 'unavailable', issues: [], error: 'Could not confirm initialization. Check the server status again.' });
+    setStatus({ state: 'unavailable', error: 'Could not confirm initialization. Check the server status again.' });
   }
 
   async function copyToken() {
@@ -68,14 +68,6 @@ export function SetupStatusPanel({ diagnostics }: { diagnostics: boolean }) {
         </div>
       </header>
       {!status && <p role="status" className={muted}>Checking setup status…</p>}
-      {diagnostics && !!status?.issues.length && (
-        <div className="rounded-md bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-          <h3 className="font-medium">Deployment configuration</h3>
-          <ul className="mt-2 list-disc space-y-1 pl-5 [overflow-wrap:anywhere]">
-            {status.issues.map(issue => <li key={issue.key}><code>{issue.key}</code> {issue.problem}</li>)}
-          </ul>
-        </div>
-      )}
       {status?.state === 'unavailable' && (
         <>
           <p role="alert" className="text-sm leading-6 text-red-700 [overflow-wrap:anywhere] dark:text-red-300">
@@ -111,9 +103,13 @@ export function SetupStatusPanel({ diagnostics }: { diagnostics: boolean }) {
             </button>
             <p className={muted} role="status">{copyStatus}</p>
           </div>}
-          <Link className={action} href={user ? '/dashboard' : token ? '/login?method=admin' : '/login'}>
-            {user ? 'Open sessions' : 'Sign in'} <ArrowRight size={16} aria-hidden />
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link className={action} href={user ? '/dashboard' : token ? '/login?method=admin' : '/login'}>
+              {user ? 'Open sessions' : 'Sign in'} <ArrowRight size={16} aria-hidden />
+            </Link>
+            {user && <Link className="text-sm text-primary-700 underline dark:text-primary-300"
+              href="/settings#diagnostics">Health &amp; diagnostics</Link>}
+          </div>
         </>
       )}
     </section>

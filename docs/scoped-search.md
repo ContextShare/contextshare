@@ -23,7 +23,12 @@ checks access again.
 
 ## Search dashboard
 
-Open **Settings → Search** for index coverage and health.
+Open **Settings → Health & diagnostics** for index coverage and health.
+The **Search** settings page links to this report when Search is enabled.
+For one task, choose **Check task index in Settings** in its details.
+The report opens in a separate tab and lists only visible sessions linked
+to that task. A missing or unreachable index leaves coverage unknown.
+
 - Indexed sessions compares current visible session IDs with index documents.
 - Indexed messages counts stored message ordinals against recorded messages.
   Edits and deletions can take time to reconcile, so counts may differ.

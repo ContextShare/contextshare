@@ -4,6 +4,13 @@ Start with three separate questions. Is the agent reporting activity? Is
 the recording current? Has someone accepted the result? A session can
 have different answers to all three.
 
+Open **Settings → Health & diagnostics → Session health**. Filter your
+recordings by title, device, agent or ID and select one. From an open
+recording, **Session settings → Health & diagnostics** selects it directly.
+Use **Open recording** to review its messages before marking an outcome.
+The diagnostics view reads one assessment at a time and keeps the
+transcript in Sessions. Live connection indicators stay visible there.
+
 ## Evidence available today
 
 | Signal | What to check | What it establishes |

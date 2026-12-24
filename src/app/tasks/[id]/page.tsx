@@ -9,7 +9,7 @@ export default function TaskDetailPage({ params }: { params: { id: string } }) {
     <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       <section className="px-4 py-8 sm:px-6">
-        <TaskDetailView id={params.id} />
+        <TaskDetailView key={params.id} id={params.id} />
       </section>
     </main>
   );

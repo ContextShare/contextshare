@@ -22,6 +22,7 @@ export interface Session {
   created_at: string;
   updated_at?: string;
   last_message_at: string | null;
+  review_generation?: number | null;
 }
 
 export interface Message {

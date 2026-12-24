@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { ClipboardCheck, RefreshCw } from 'lucide-react';
+import { ClipboardCheck } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import { sessionOutcomes, type SessionHealth, type SessionOutcome } from '@/lib/session-health/contract';
 import type { Message } from '../dashboard/types';
@@ -70,10 +70,13 @@ function option(active:boolean) {
 }
 
 export function SessionOutcomeReview({id,messages,reload}:Props) {
-  const health = useHealth([id],messages);
-  const [open,setOpen] = useState(false);
+  const [review,setReview] = useState<Message[]>();
+  // Keep the reviewed transcript while the dialog is open. A live upload
+  // changes its revision and the server will reject a stale submission.
+  const health = useHealth([id],review ?? messages);
+  const open = !!review;
   const data = health.items?.get(id);
-  useEffect(() => { if (!data) setOpen(false); }, [data]);
+  useEffect(() => { if (!data) setReview(undefined); }, [data]);
   // Let expiring activity and board leases clear. Never replace the version
   // under an open review, even when the transcript remains unchanged.
   useEffect(() => {
@@ -81,24 +84,19 @@ export function SessionOutcomeReview({id,messages,reload}:Props) {
     const timer = window.setTimeout(health.refresh, 30_000);
     return () => window.clearTimeout(timer);
   }, [open,data,health.refresh]);
-  function close() { setOpen(false); health.refresh(); }
+  function close() { setReview(undefined); health.refresh(); }
   function update() { close(); reload(); }
-  if (health.status === 'failed' || health.status === 'changed') return <div className="flex flex-wrap items-center gap-1 text-xs">
-    <span role="status">{health.status === 'changed' ? 'The session changed.' : 'Session health is unavailable.'}</span>
-    <button className={action} type="button" onClick={update}>Refresh session</button>
-  </div>;
+  if (health.status === 'changed' || health.status === 'failed') return <button className={action + ' text-xs'} type="button"
+    title={health.status === 'changed' ? 'The recording changed.' : 'Could not load the current outcome.'} onClick={update}>
+    Refresh session
+  </button>;
   if (!data) return null;
-  return <section aria-label="Session health" className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-xs">
-    <HealthSummary data={data} />
-    <div className="flex items-center gap-1">
-      {data.activity === 'waiting_approval' && <Link href="/approvals" className={action}>Open Approval</Link>}
-      {data.verified && <button type="button" className={action} onClick={() => setOpen(true)}>
-        <ClipboardCheck size={14} aria-hidden />Session outcome
-      </button>}
-      <button type="button" className={action} onClick={update} aria-label="Refresh session health" title="Refresh session health">
-        <RefreshCw size={14} aria-hidden />
-      </button>
-    </div>
+  return <>
+    {data.activity === 'waiting_approval' && <Link href="/approvals" className={action + ' text-xs'}>Open Approval</Link>}
+    {data.verified && <button type="button" className={action + ' text-xs'} onClick={() => setReview(messages)}
+      title="Session outcome" aria-label="Session outcome">
+      <ClipboardCheck size={16} aria-hidden /><span className="hidden lg:inline">Session outcome</span>
+    </button>}
     {open && data.verified && <OutcomeDialog data={data} close={close} reload={update} />}
-  </section>;
+  </>;
 }

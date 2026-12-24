@@ -5,9 +5,36 @@ One project can have several repositories or mirrors and several checkouts
 per instance. Projects can share a repository or have overlapping directories.
 Editing a definition preserves the project ID and existing session links.
 
+## Find and assign work
+
+The sprint board at `/projects` has three views. **List** and **Category**
+include tasks without projects. **Project** shows each task under its
+linked projects. A child with a different project from its parent appears
+in its own group. Use the gear at the right of a project heading to open
+its definition. The gear appears only in **Project** view.
+
+When the board first loads with tasks that have no visible project, a
+warning links to **Settings → Projects**. It fades after three seconds.
+You can keep working or return later through the account menu.
+
+In **Settings → Projects** (`/settings#projects`), choose one of these views.
+
+- **Unassigned tasks** lists open and completed tasks without a visible
+  project link. A task with several projects counts as assigned even if
+  it has no primary project. Search for tasks, select them, choose a
+  primary project and confirm. A concurrent assignment takes precedence.
+  The review refreshes after a save and reports skipped tasks.
+- **Unassigned sessions** lets you check suggestions or choose a project
+  for individual sessions. Assigning a task leaves its sessions unchanged.
+- **Project definitions** includes accessible projects with no tasks.
+
+The board can infer project links from active direct sessions until
+someone explicitly edits the task's project links. A task with a
+deliberately cleared project list stays available for manual review.
+
 ## Edit a project
 
-1. In **Projects**, open **Project definitions**. Search by name, ID or
+1. In **Settings → Projects**, open **Project definitions**. Search by name, ID or
    remote. Select **Edit** next to the project.
 2. Update the display name and description. Enter each remote as an HTTPS
    URL, SSH address or `host/owner/repo`. The first entry supplies the
@@ -39,6 +66,19 @@ The server checks ownership and the revision under a lock. A stale write
 returns HTTP 409 and keeps the draft on screen. Copy any changes to retain
 before discarding the draft and reloading. Ordinary last-seen updates leave
 the revision unchanged.
+
+## Device maintenance
+
+A device maintenance project covers all local drives for its registered
+account and device. Its definition shows the device ID. You can change
+the name and description. The device scope is fixed and has no Git remotes
+or checkout directories. This scope grants no filesystem access.
+
+A task can have one maintenance project. It must belong to the same account.
+Every active session directly attached to the task must belong to that
+account and device. Sessions on different devices can still share an
+ordinary project. The editor checks project IDs so identical device names
+on two accounts stay separate.
 
 ## Stored data
 

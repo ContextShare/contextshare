@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { TASK_SORT_KEYS } from '@/lib/task-types';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
-import { ProjectAssignments } from '@/components/projects/project-assignments';
-import { ProjectDefinitions } from '@/components/projects/project-definitions';
+import { UnassignedWarning } from '@/components/projects/unassigned-warning';
 import { SiteNav } from '@/components/site-nav';
+import { useLiveRefresh } from '@/components/presence';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -56,26 +56,38 @@ export default function ProjectsPage() {
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
 
-  const load = useCallback(async (sortKey: TaskSortKey, dirValue: SortDir) => {
-    const current = ++request.current;
-    setLoading(true);
+  const rows = useRef<HTMLElement>(null);
+  const editing = () => !!rows.current?.querySelector('input:focus,textarea:focus,select:focus,[contenteditable]:focus');
+  const load = useCallback(async (sortKey: TaskSortKey, dirValue: SortDir, signal?: AbortSignal) => {
+    if (signal && editing()) return;
+    const current = signal ? request.current : ++request.current;
+    if (!signal) setLoading(true);
     try {
-      const res = await fetch(`/api/v1/tasks?sort=${encodeURIComponent(sortKey)}&dir=${encodeURIComponent(dirValue)}`, { headers: uiAuthHeaders(), cache: 'no-store' });
+      const res = await fetch(`/api/v1/tasks?sort=${encodeURIComponent(sortKey)}&dir=${encodeURIComponent(dirValue)}`, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
       const data = await readJsonResponse(res, { consequence: 'Unable to load tasks', moduleProcess: 'tasks board / list request', fallbackCause: 'tasks endpoint did not return JSON' });
-      if (current !== request.current) return;
+      if (current !== request.current || signal?.aborted) return;
       if (!res.ok || data.error) {
+        if ([401,403].includes(res.status)) {
+          setBoard(null);
+          setSelection(null);
+        } else if (signal) return;
         setError(data.error || 'Unable to load tasks: tasks board / list request - request was rejected');
         return;
       }
+      // Live sorting can move an inline editor to a different group or page.
+      if (signal && editing()) return;
       setBoard(data as BoardView);
-      setError('');
+      if (!signal) setError('');
+      return true;
     } catch (err) {
-      if (current !== request.current) return;
+      if (signal || current !== request.current) return;
       setError(diagnosticMessage({ consequence: 'Unable to load tasks', moduleProcess: 'tasks board / list request', cause: errorCause(err) }));
     } finally {
-      if (current === request.current) setLoading(false);
+      if (!signal && current === request.current) setLoading(false);
     }
   }, []);
+
+  useLiveRefresh('tasks', !!user && !!board && !loading && !draggedId, signal => load(sort, dir, signal));
 
   useEffect(() => {
     let cancelled = false;
@@ -302,15 +314,14 @@ export default function ProjectsPage() {
     <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       <div className="flex items-start">
-      <section className="min-w-0 flex-1 px-4 py-8 sm:px-6">
+      <section ref={rows} className="min-w-0 flex-1 px-4 py-8 sm:px-6">
         {!user ? (
           <p className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
             <Loader2 size={16} className="animate-spin" /> Loading board...
           </p>
         ) : (
           <>
-            <ProjectDefinitions />
-            <ProjectAssignments onChanged={() => void load(sort, dir)} />
+            {board && <UnassignedWarning tasks={board.tasks} />}
             {error && (
               <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>
             )}
@@ -347,6 +358,7 @@ export default function ProjectsPage() {
                           ) : (
                             <BoardGroups
                               view={view}
+                              chronological={sort === 'started'}
                               forest={activeForest}
                               allTasks={activeTasks}
                               categories={board.categories}
@@ -375,6 +387,7 @@ export default function ProjectsPage() {
                               ) : (
                                 <BoardGroups
                                   view={view}
+                                  chronological={sort === 'started'}
                                   forest={archivedForest}
                                   allTasks={archivedTasks}
                                   categories={board.categories}

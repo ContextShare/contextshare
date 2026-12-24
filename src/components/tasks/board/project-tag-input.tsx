@@ -5,6 +5,7 @@ import { CellMenu } from './board-columns';
 import { useState } from 'react';
 import { GitBranch, Plus, Star, X } from 'lucide-react';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
+import { projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
 import type { CreateProjectInput } from './types';
 
 const DEVICE_KINDS = ['linux', 'linux-remote', 'windows', 'macos', 'openclaw-container'] as const;
@@ -30,6 +31,8 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
   const [form, setForm] = useState({ remote: '', deviceId: '', deviceKind: 'linux', directory: '' });
 
   const nameOf = (id: string) => projects.find((p) => p.id === id)?.display_name ?? id;
+  const localChosen = projects.some(p => p.maintenance_device_id && selected.includes(p.id));
+  const compatible = projects.filter(p => taskAcceptsProject(task, p) && (!p.maintenance_device_id || !localChosen));
 
   function openEditor() {
     setSelected([...task.project_ids]);
@@ -62,9 +65,10 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
   function commitToken(raw: string) {
     const name = raw.trim().replace(/,+$/, '').trim();
     if (!name) return;
-    const match = projects.find((p) => p.display_name.toLowerCase() === name.toLowerCase());
-    if (match) {
-      add(match.id);
+    const matches = projects.filter((p) => p.display_name.toLowerCase() === name.toLowerCase());
+    if (matches.length) {
+      if (matches.length !== 1 || !compatible.includes(matches[0])) { setToken(name); return; }
+      add(matches[0].id);
       setToken('');
       return;
     }
@@ -103,11 +107,12 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
 
   const q = token.trim().toLowerCase();
   const exactMatch = q && projects.some((p) => p.display_name.toLowerCase() === q);
-  const suggestions = projects
+  const suggestions = compatible
     .filter((p) => !selected.includes(p.id) && (!q || p.display_name.toLowerCase().includes(q)))
     .slice(0, 8);
 
-  const label = selected.length ? selected.map(nameOf).join(', ') : 'No project';
+  const displayed = open ? selected : task.project_ids;
+  const label = displayed.length ? displayed.map(nameOf).join(', ') : 'No project';
 
   return (
     <div className="relative shrink-0">
@@ -184,7 +189,7 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
                 {suggestions.map((p) => (
                   <button key={p.id} type="button" onClick={() => { add(p.id); setToken(''); }} className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
                     <span className="truncate">{p.display_name}</span>
-                    <span className="truncate text-xs text-slate-400">{p.canonical_key}</span>
+                    <span className="truncate text-xs text-slate-400">{projectScope(p) ?? p.canonical_key}</span>
                   </button>
                 ))}
                 {!q && suggestions.length === 0 && <p className="px-2 py-1.5 text-xs text-slate-400">No projects yet — type a name to create one.</p>}

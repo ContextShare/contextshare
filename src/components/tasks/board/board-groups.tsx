@@ -2,11 +2,12 @@
 
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { ChevronRight, Folder, GitBranch, Inbox, Pencil } from 'lucide-react';
+import Link from 'next/link';
+import { ChevronRight, Folder, GitBranch, Inbox, Pencil, Settings } from 'lucide-react';
 import type { TaskCategory, TaskItem } from '@/lib/task-types';
 import { activityGroups } from '@/lib/activity-groups';
 import { useLights } from '@/components/presence';
-import { visibleSessionCount, type Forest } from './forest';
+import { buildForest, visibleSessionCount, type Forest } from './forest';
 import { TaskRow } from './task-row';
 import type { RowContext, ViewMode } from './types';
 
@@ -48,7 +49,8 @@ function GroupSummary(props: {
   count: number;
   draggedId: string | null;
   selected: boolean;
-  onSelect: () => void;
+  onSelect?: () => void;
+  projectId?: string;
   onRename?: (title: string) => void;
   categoryId?: string | null;
   onDropCategory?: (draggedId: string, categoryId: string | null) => void;
@@ -67,7 +69,7 @@ function GroupSummary(props: {
   return (
     <summary
       className={`flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 ${props.selected || over ? 'ring-2 ring-inset ring-sky-400' : ''}`}
-      onClick={() => props.onSelect()}
+      onClick={props.onSelect}
       onDragOver={(e) => {
         if (!props.draggedId) return;
         e.preventDefault();
@@ -125,6 +127,15 @@ function GroupSummary(props: {
         {props.count} task{props.count === 1 ? '' : 's'}
       </span>
       {droppable && over && <span className="shrink-0 text-xs text-sky-500">Drop to move</span>}
+      {props.projectId && <Link
+        href={'/projects/' + encodeURIComponent(props.projectId) + '#definition'}
+        prefetch={false}
+        aria-label={'Project settings for ' + props.title}
+        title={'Project settings for ' + props.title}
+        className="sticky right-2 -my-2 ml-auto inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white text-slate-600 hover:bg-sky-100 hover:text-sky-900 focus-visible:ring-2 focus-visible:ring-sky-500 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-sky-900 dark:hover:text-sky-100"
+        onClick={event => event.stopPropagation()}>
+        <Settings size={17} aria-hidden />
+      </Link>}
     </summary>
   );
 }
@@ -141,6 +152,7 @@ function Group(props: {
   selectedKey: string | null;
   ctx: RowContext;
   categoryId?: string | null;
+  projectId?: string;
   onSelectCategory: (categoryId: string | null) => void;
   onRename?: (title: string) => void;
   onDropCategory?: (draggedId: string, categoryId: string | null) => void;
@@ -154,7 +166,8 @@ function Group(props: {
         count={props.count}
         draggedId={ctx.draggedId}
         selected={props.selectedKey === props.groupKey}
-        onSelect={() => props.onSelectCategory(props.categoryId ?? null)}
+        onSelect={props.categoryId === undefined ? undefined : () => props.onSelectCategory(props.categoryId ?? null)}
+        projectId={props.projectId}
         onRename={props.onRename}
         categoryId={props.categoryId}
         onDropCategory={props.onDropCategory}
@@ -172,6 +185,7 @@ function Group(props: {
 /** Grouped (category or project) rendering of the given tasks. */
 export function BoardGroups(props: {
   view: Exclude<ViewMode, 'list'>;
+  chronological?: boolean;
   forest: Forest;
   categories: TaskCategory[];
   allTasks: TaskItem[];
@@ -187,24 +201,32 @@ export function BoardGroups(props: {
 
   const lights = useLights();
   const category = props.view === 'category';
-  const noProject = '__no_project__';
   const definitions = category
     ? [...props.categories, { id: UNASSIGNED_GROUP_KEY, title: 'Unassigned' }]
-    : [...props.ctx.projects.map(p => ({ id: p.id, title: p.display_name })), { id: noProject, title: 'No project' }];
+    : props.ctx.projects.map(p => ({ id: p.id, title: p.display_name }));
   const groups = activityGroups(definitions, props.allTasks,
-    task => category ? [task.topic_id ?? UNASSIGNED_GROUP_KEY] : task.project_ids.length ? task.project_ids : [noProject],
+    task => category ? [task.topic_id ?? UNASSIGNED_GROUP_KEY] : task.project_ids,
     task => Math.max(task.last_activity_at ? Date.parse(task.last_activity_at) : -Infinity, lights.taskSeenAt[task.id] ?? -Infinity));
+  if (!category && !groups.some(group => group.items.length)) {
+    return <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">
+      No tasks in this section have a project.
+    </p>;
+  }
   return (
     <div className="space-y-3">
       {groups.filter(group => category || group.items.length).map(group => {
-        const unassigned = group.id === UNASSIGNED_GROUP_KEY || group.id === noProject;
-        const ids = new Set(group.items.map(item => item.id));
-        const roots = forest.roots.filter(root => ids.has(root.id));
+        const unassigned = category && group.id === UNASSIGNED_GROUP_KEY;
+        // A child with its own project must remain visible when the parent is
+        // unassigned or belongs elsewhere. Preserve the branch within each project.
+        const {roots,children} = category
+          ? {roots:forest.roots.filter(task => (task.topic_id ?? UNASSIGNED_GROUP_KEY) === group.id), children:forest.children}
+          : buildForest(group.items, props.chronological);
         const Icon = unassigned ? Inbox : category ? Folder : GitBranch;
         return <Group key={group.id} groupKey={group.id} title={group.title} icon={<Icon size={14} className="shrink-0 text-slate-400" />}
-          roots={roots} count={roots.length} children={forest.children} collapsedMap={props.collapsedMap}
+          roots={roots} count={roots.length} children={children} collapsedMap={props.collapsedMap}
           selectedId={props.selectedId} selectedKey={props.selectedKey} ctx={props.ctx} onSelectCategory={props.onSelectCategory}
           categoryId={category ? (unassigned ? null : group.id) : undefined}
+          projectId={category ? undefined : group.id}
           onRename={category && !unassigned ? title => props.onRenameCategory(group.id, title) : undefined}
           onDropCategory={category ? props.onDropCategory : undefined} />;
       })}

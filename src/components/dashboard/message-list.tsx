@@ -46,9 +46,8 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   const anchors = useMemo(() => artifactsEnabled && messages.length
     ? JSON.stringify(messages.map(message => message.id)) : '', [artifactsEnabled, messages]);
   useEffect(() => {
-    setMedia({});
     setMediaError('');
-    if (!anchors) return;
+    if (!anchors) { setMedia({}); return; }
     const controller = new AbortController();
     fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/attachments`, {
       headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
@@ -58,17 +57,26 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
         return response.json();
       })
       .then(data => {
-        if (controller.signal.aborted || data.disabled) return;
+        if (controller.signal.aborted) return;
+        if (data.disabled) { setMedia({}); return; }
         const grouped: Record<string, Attachment[]> = Object.create(null);
         for (const item of data.attachments) (grouped[item.messageId] ||= []).push(item);
-        setMedia(grouped);
+        // Reuse unchanged lists so appending a message does not revoke the
+        // object URL and interrupt playback in an earlier message.
+        setMedia(previous => Object.fromEntries(Object.entries(grouped).map(([id, items]) =>
+          [id, JSON.stringify(previous[id]) === JSON.stringify(items) ? previous[id] : items])));
       })
-      .catch(() => { if (!controller.signal.aborted) setMediaError('Session attachments are unavailable.'); });
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setMedia({});
+          setMediaError('Session attachments are unavailable.');
+        }
+      });
     return () => controller.abort();
   }, [sessionId, anchors]);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [lastIndex, setLastIndex] = useState<number | null>(null);
+  const [lastSelected, setLastSelected] = useState<string | null>(null);
   const [editingId, setEditingId] = useState('');
   const [editText, setEditText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -87,10 +95,17 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   // Auto-scroll to latest messages on first load / when messages change and the user IS already at the bottom.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && !spotlight && atBottom && messages.length > 0) {
+    if (el && !spotlight && !editingId && !selectMode && atBottom && messages.length > 0) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages, atBottom, spotlight]);
+  }, [messages, atBottom, spotlight, editingId, selectMode]);
+
+  // Another browser may remove a message during a selection.
+  useEffect(() => {
+    if (!selectMode) return;
+    const ids = new Set(messages.map(message => message.id));
+    setSelected(current => new Set([...current].filter(id => ids.has(id))));
+  }, [selectMode, messages]);
 
   useEffect(() => {
     if (!spotlight) return;
@@ -124,7 +139,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   function exitSelect() {
     setSelectMode(false);
     setSelected(new Set());
-    setLastIndex(null);
+    setLastSelected(null);
   }
 
   const allSelected = messages.length > 0 && selected.size === messages.length;
@@ -134,7 +149,8 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
   }
 
   function onCheckboxClick(index: number, id: string, event: React.MouseEvent) {
-    if (event.shiftKey && lastIndex !== null) {
+    const lastIndex = event.shiftKey ? messages.findIndex(message => message.id === lastSelected) : -1;
+    if (lastIndex >= 0) {
       const [a, b] = [Math.min(lastIndex, index), Math.max(lastIndex, index)];
       setSelected((prev) => {
         const next = new Set(prev);
@@ -149,7 +165,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
         return next;
       });
     }
-    setLastIndex(index);
+    setLastSelected(id);
   }
 
   async function saveEdit(id: string) {

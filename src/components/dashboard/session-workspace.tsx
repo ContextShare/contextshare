@@ -104,7 +104,8 @@ export function SessionWorkspace({
   const [now, setNow] = useState(() => Date.now());
   const source = useReportSource(statsOpen);
   const { messages, report, progress, busy, error: reviewError, refresh, revision, disabled } =
-    useSessionReview(selectedSession?.id, statsEnabled, source, onDenied);
+    useSessionReview(selectedSession?.id, statsEnabled, source, onDenied,
+      [selectedSession?.last_message_at, selectedSession?.review_generation].join('/'));
   useEffect(() => { if (disabled && statsOpen) onStatsChange(false); }, [disabled, statsOpen, onStatsChange]);
   const historyRequest = useRef<AbortController | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -241,8 +242,6 @@ export function SessionWorkspace({
               </div>
 
               <AgentTree sessions={sessions} selected={selectedSession} />
-              {!selectedSession.archived && mode !== 'locked' && !busy && !reviewError &&
-                <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
 
               {/* Row 2: mode toggle + sync status (left), key/clipboard/gear (right). */}
               <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
@@ -261,7 +260,9 @@ export function SessionWorkspace({
                   </span>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!selectedSession.archived && mode !== 'locked' && !busy && !reviewError &&
+                    <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
                   <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Session connection" aria-label="Session connection">
                     <KeyRound size={16} />
                   </button>
@@ -404,6 +405,10 @@ export function SessionWorkspace({
       {settingsOpen && selectedSession && (
         <Modal title="Session settings" onClose={() => setSettingsOpen(false)} widthClass="max-w-lg">
           <div className="space-y-5 px-5 py-4">
+            {!selectedSession.archived && mode !== 'locked' && (
+              <a className="inline-flex min-h-10 items-center text-sm font-medium text-primary-700 underline dark:text-primary-300"
+                href={'/settings?session=' + encodeURIComponent(selectedSession.id) + '#diagnostics'}>Health &amp; diagnostics</a>
+            )}
             <div className="rounded-md border border-slate-200 dark:border-slate-700">
               <p className="border-b border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700 dark:text-slate-400">Session</p>
               <div className="space-y-3 p-3">

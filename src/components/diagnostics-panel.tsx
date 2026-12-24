@@ -17,7 +17,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, ChevronRight, RefreshCw, XCircle } from 'lucide-react';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
+import { useComponentEnabled } from '@/lib/use-component-settings';
+import { SearchIndexStatus, TaskIndex } from '@features/search/widgets';
+import { SessionDiagnostics } from './session-health/diagnostics';
 
 type Feature = {
   id: string;
@@ -53,7 +56,11 @@ type EventRow = {
 const CARD = 'rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900';
 const LABEL = 'text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400';
 
-export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: boolean }) {
+export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
+  const admin = user.is_admin;
+  const searchEnabled = useComponentEnabled('contextsearch');
+  const taskId = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('task_id');
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
   const [data, setData] = useState<Diagnostics | null>(null);
   const [version, setVersion] = useState('');
   const probe = useRef<AbortController | null>(null);
@@ -70,7 +77,12 @@ export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: 
   const eventScroll = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!visible) {
+      setEvents(null);
+      setHighlightedQuery('');
+      setEventHasMore(false);
+      return;
+    }
     const controller = new AbortController();
     setEventLoading(true);
     setEventError('');
@@ -109,10 +121,9 @@ export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: 
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [enabled, eventPage, eventQuery, eventRefresh]);
+  }, [eventPage, eventQuery, eventRefresh, visible]);
 
   const load = useCallback(async () => {
-    if (!enabled) return;
     probe.current?.abort();
     const controller = new AbortController();
     probe.current = controller;
@@ -148,11 +159,17 @@ export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: 
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [enabled, admin]);
+  }, [admin]);
 
   useEffect(() => {
-    void load();
-    const recheck = () => { if (!document.hidden) void load(); };
+    if (!document.hidden) void load();
+    const recheck = () => {
+      setVisible(!document.hidden);
+      if (document.hidden) {
+        probe.current?.abort();
+        setData(null);
+      } else void load();
+    };
     document.addEventListener('visibilitychange', recheck);
     return () => {
       probe.current?.abort();
@@ -166,21 +183,28 @@ export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: 
     setEventRefresh(value => value + 1);
   }
 
-  if (!enabled) return null;
-
   return (
     <div className="min-w-0 space-y-6">
+      <h1 className="text-xl font-semibold">Health &amp; diagnostics</h1>
+      {visible && user.method === 'oidc' && searchEnabled && taskId && /^[\w-]{1,256}$/.test(taskId) && (
+        <section aria-labelledby="task-index-heading" className={CARD}>
+          <h2 id="task-index-heading" className="font-semibold">Task index coverage</h2>
+          <a className="mb-3 inline-block text-sm text-primary-700 underline dark:text-primary-300"
+            href={'/tasks/' + encodeURIComponent(taskId)}>{taskId}</a>
+          <TaskIndex taskId={taskId} />
+        </section>
+      )}
       <div className={CARD}>
-        <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="mb-3 flex flex-wrap items-center gap-3">
           <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
-            <Activity size={22} />
+            <Activity size={22} aria-hidden />
           </div>
           <div className="flex-1">
-            <p className={LABEL}>Settings</p>
-            <h2 className="text-xl font-semibold text-slate-950 dark:text-white">{admin && data ? 'Diagnostics' : 'Installed version'}</h2>
+            <h2 className="text-base font-semibold text-slate-950 dark:text-white">{admin && data ? 'Deployment diagnostics' : 'Installed version'}</h2>
           </div>
           <button
             className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            aria-label="Refresh deployment and events"
             onClick={refreshAll}
             disabled={loading}
             type="button"
@@ -197,7 +221,7 @@ export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: 
 
         {version && !data && <p className="text-sm">ContextShare {version}</p>}
         {admin && version && !data && <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-          Debug mode is off. Enable it in <a className="underline" href="#deployment">Admin Settings → Deployment</a> to view diagnostics.
+          Debug mode is off. Enable it in <a className="underline" href="#deployment">Admin Settings → Deployment</a> to view deployment checks.
         </p>}
         {admin && data && (
           <>
@@ -274,6 +298,8 @@ export function DiagnosticsPanel({ enabled, admin }: { enabled: boolean; admin: 
         )}
       </div>
 
+      {user.method === 'oidc' && <SessionDiagnostics owner={user.user_id} visible={visible} />}
+      {visible && user.method !== 'recovery' && searchEnabled && <SearchIndexStatus />}
       <section className={`${CARD} min-w-0`} aria-labelledby="event-log-heading" aria-busy={eventLoading}>
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <div>

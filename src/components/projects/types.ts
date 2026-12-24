@@ -1,5 +1,6 @@
 export interface ProjectSummary {
   id: string;
+  maintenance_device_id?: string | null;
   editable: boolean;
   owner_user_id: string | null;
   archived: boolean;

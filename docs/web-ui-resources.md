@@ -9,7 +9,8 @@ see [scoped search](scoped-search.md).
 
 Lists the sessions visible to the caller (all of them for admins), including
 uncategorized ones (`topic_id: null`). Each row includes `owner_user_id`,
-`principal` and `class`. Used by the dashboard to group sessions by topic.
+`principal` and `class`. The dashboard groups sessions by topic and checks
+`last_message_at` and `review_generation` for changes to the open recording.
 
 ### POST `/sessions`
 
@@ -95,7 +96,12 @@ Body: `{ "payload": "<pasted text>" }` (or the raw pasted text). Response:
 
 ### GET `/sessions/:id/review`
 
-Returns messages for review.
+Returns `messages` ordered by ordinal, `append: false` and an opaque `cursor`.
+For a subsequent read, pass the last ordinal in `after` and the previous
+`cursor`. A response with `append: true` contains only newer messages. An
+empty list means there are no new messages. If earlier messages changed or
+the cursor is stale, the server returns a full replacement with `append:
+false`. The server checks access on every read. The cursor confers no access.
 
 ### PATCH `/sessions/:id/messages/:messageId`
 
@@ -131,7 +137,9 @@ Projects group sessions by the piece of work they belong to, across machines
 (see [projects.md](projects.md)). Signed-in users only (Casdoor session or
 break-glass admin). Admins see every project; other users see projects they
 own or that contain a session visible to them, and inside a project only those
-sessions. Every write below is admin-only and CSRF-checked.
+sessions. Open **Settings → Projects** to review definitions and unassigned
+work. The gear on a project group opens that project's definition directly.
+Writes require CSRF validation and the applicable project permissions.
 
 ### GET `/projects`
 
@@ -139,7 +147,7 @@ sessions. Every write below is admin-only and CSRF-checked.
 session_count, workspace_count, device_kinds, last_activity_at, ... }],
 unassigned_sessions }`.
 
-### POST `/projects` (admin)
+### POST `/projects`
 
 Same body as `POST /manager/projects`; finds or creates by canonical key.
 
@@ -149,7 +157,7 @@ Same body as `POST /manager/projects`; finds or creates by canonical key.
 sync conflicts of the project and its sessions) is filled for admins only.
 `403` when the project is not visible to the caller, `404` when unknown.
 
-### PATCH `/projects/:id` (admin)
+### PATCH `/projects/:id` (owner or administrator)
 
 `{ display_name?, description?, add_git_remotes?, add_aliases? }`. Name and
 description are applied as a write from device `web` that has seen the current
@@ -157,7 +165,7 @@ values (so they never silently drop a concurrent plugin edit); remotes and
 aliases are only added. An alias owned by another project is reported in
 `extended.alias_conflicts`, never reassigned.
 
-### POST `/projects/:id/workspaces` (admin)
+### POST `/projects/:id/workspaces` (owner or administrator)
 
 Add a workspace by hand; body as `POST /manager/projects/:id/workspaces`.
 
@@ -186,20 +194,19 @@ versions and merge instructions, for an agent to resolve later through
 
 ## Tasks (sprint board)
 
-The Asana-like sprint board (migration 017). A **task** is a unit of work inside
-a **category** (folder/topic); a **project** stays a pure repo tag (see
-[projects.md](projects.md)) linked to tasks many-to-many with at most one
-**primary** project. Sessions attach to one task. Admin-only: every route below
-requires a Casdoor admin session (or break-glass admin) and is CSRF-checked.
+The sprint board groups tasks by category or [project](projects.md).
+A task can have several projects and at most one **primary** project.
+Sessions attach to one task. Signed-in members see the work available to
+their account. Task writes require CSRF validation and edit access.
 
 ### GET|POST `/tasks`
 
 `GET /tasks?sort=&dir=` returns the board: `{ board: { id, name }, categories:
 [{ id, title, open_count, completed_count }], projects: [{ id, display_name,
-canonical_key }], tasks: [{ id, parent_id, topic_id, topic_title, title,
+canonical_key, archived, maintenance_device_id }], tasks: [{ id, parent_id, topic_id, topic_title, title,
 description, completed, completed_at, priority, expected_turns, due_at,
 position, created_at, updated_at, project, project_ids, subtask_count,
-session_count, current_turns, progress }] }`. `sort` is one of `category`,
+session_count, maintenance_device_id, maintenance_project_ids, current_turns, progress }] }`. `sort` is one of `category`,
 `project`, `name`, `priority`, `progress`, `updated`, `created`; `dir` is `asc`
 or `desc` (times default `desc`, the rest `asc`). `current_turns` is the sum of
 messages across the task and its subtasks' sessions; `progress` is
@@ -255,8 +262,17 @@ version again. Closing the editor discards unsaved text.
 
 ### PATCH `/tasks/:id/projects`
 
-`{ project_ids, primary_project_id? (null allowed) }` replaces the task's
-repo-tag projects; the primary must be inside `project_ids`.
+`{ project_ids, primary_project_id? (null allowed), only_if_unassigned?: true }`
+replaces a task's project links. The primary must be in `project_ids`.
+The Settings review sends `only_if_unassigned: true` with a single primary
+project. The server locks the task and rechecks explicit and inferred links
+and project availability. HTTP 409 means the caller must refresh and review
+the task again. The response on success is `{ success: true, project_ids }`.
+The task's sessions keep their individual project links.
+
+For device maintenance, offer only projects in `maintenance_project_ids`.
+The list reflects account and device compatibility at the time of the read.
+The server verifies compatibility again on write.
 
 ### POST `/tasks/:id/resources`
 

@@ -8,6 +8,7 @@ import { AdminSettings } from '@/components/admin-settings';
 import { group, muted, SettingRow, sub } from '@/components/setting-row';
 import Link from 'next/link';
 import { PluginInstances } from '@/components/plugin-instances';
+import { ProjectSettings } from '@/components/projects/project-settings';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, KeyRound } from 'lucide-react';
@@ -36,7 +37,7 @@ export default function SettingsPage() {
       fetchSignedInUser().then(result => {
         if (!current || pending !== generation) return;
         if (result) setUser(result);
-        else router.replace('/login?next=' + encodeURIComponent('/settings' + window.location.hash));
+        else router.replace('/login?next=' + encodeURIComponent('/settings' + window.location.search + window.location.hash));
       });
     }
     function changed() {
@@ -71,7 +72,8 @@ export default function SettingsPage() {
         <SettingsLayout key={user.user_id} personal={personal} admin={user.is_admin} recovery={user.method==='recovery'}>
           {(page, component) => {
             if (component || page === 'components') return <ComponentSettingsPanel selected={component} />;
-            if (page === 'diagnostics') return <DiagnosticsPanel enabled admin={user.is_admin} />;
+            if (page === 'projects') return <ProjectSettings readOnly={user.method === 'recovery'} />;
+            if (page === 'diagnostics') return <DiagnosticsPanel key={user.method + '-' + user.is_admin} user={user} />;
             if (user.is_admin && user.method!=='recovery' && page === 'access') return <AdminAccess />;
             if (user.is_admin && ['deployment','site-colors','refresh'].includes(page)) {
               return <AdminSettings page={page} readOnly={user.method==='recovery'} />;

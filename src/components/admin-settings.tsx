@@ -144,8 +144,8 @@ function DeploymentPanel({data:d,onChange,onReload,readOnly}:{
         </button>
       </SettingRow>
       <p className={muted+' py-3'} id="debug-help">
-        Turning this on shows setup checks on the public <a className="underline" href="/server-status">server status page</a>
-        {' '}and detailed <a className="underline" href="#diagnostics">diagnostics</a> to administrators.
+        Turning this on allows administrators to inspect deployment checks in <a className="underline" href="#diagnostics">Health &amp; diagnostics</a>.
+        The public setup and login APIs can also reveal configuration hints.
         Turn it off when you finish troubleshooting.
         {readOnly && ' Sign in with your identity provider to change this setting.'}
       </p>

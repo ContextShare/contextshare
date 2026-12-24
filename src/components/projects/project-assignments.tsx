@@ -1,18 +1,20 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useId, useState } from 'react';
-import { ChevronDown, FolderInput, RotateCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { RotateCw } from 'lucide-react';
 import { BulkTable } from '@cdk/bulk-table';
 import { button, control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { projectScope, sessionAcceptsProject } from './assignment-options';
 
-type Project = { id:string; name:string; key:string };
+type Project = { id:string; name:string; key:string; maintenance_device_id?:string|null };
 type Session = {
   id:string;
   title:string;
   task_id:string | null;
   device_id:string | null;
+  maintenance_project_id:string | null;
   agent:string | null;
   project_id:string | null;
   reason:string;
@@ -30,12 +32,10 @@ function readable(reason:string) {
 }
 
 function projectLabel(project:Project) {
-  return project.name + ' · ' + project.key;
+  return project.name + ' · ' + (projectScope(project) ?? project.key);
 }
 
-export function ProjectAssignments({onChanged}:{onChanged:()=>void}) {
-  const id = useId();
-  const [open, toggle] = useState(false);
+export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
   const [busy, setBusy] = useState(false);
   const [version, refresh] = useState(0);
   const [data, setData] = useState<Snapshot>();
@@ -46,7 +46,6 @@ export function ProjectAssignments({onChanged}:{onChanged:()=>void}) {
   const [target, choose] = useState('');
 
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     const headers = uiAuthHeaders();
     const current = () => {
@@ -80,7 +79,7 @@ export function ProjectAssignments({onChanged}:{onChanged:()=>void}) {
       window.removeEventListener('focus',check);
       window.removeEventListener('storage',check);
     };
-  },[open,version]);
+  },[version]);
 
   function reload(result?:Notice) {
     setNotice(result);
@@ -91,11 +90,15 @@ export function ProjectAssignments({onChanged}:{onChanged:()=>void}) {
   }
 
   const projects = new Map(data?.projects.map(project=>[project.id,project]));
-  const suggestion = (row:Session) => row.project_id ? projects.get(row.project_id) : undefined;
-  const available = (row:Session) => row.blocked === null && !!row.revision;
+  const compatible = (row:Session, id:string | null) => {
+    const project = id && projects.get(id);
+    return project && sessionAcceptsProject(row, project) ? project : undefined;
+  };
+  const suggestion = (row:Session) => compatible(row,row.project_id);
+  const available = (row:Session) => !readOnly && row.blocked === null && !!row.revision;
   const suggested = (row:Session) => available(row) && !!suggestion(row);
-  const destination = (row:Session, useSuggestion:boolean) => useSuggestion ? suggestion(row) : projects.get(target);
-  const candidates = (row:Session) => row.candidates.map(id=>projects.get(id)).filter((p):p is Project=>!!p);
+  const destination = (row:Session, useSuggestion:boolean) => useSuggestion ? suggestion(row) : compatible(row,target);
+  const candidates = (row:Session) => row.candidates.map(id=>compatible(row,id)).filter((p):p is Project=>!!p);
   const term = query.trim().toLowerCase();
   const matches = data?.sessions.filter(row => {
     if (filter === 'suggested' && !suggested(row)) return false;
@@ -157,84 +160,72 @@ export function ProjectAssignments({onChanged}:{onChanged:()=>void}) {
         setBusy(false);
         const summary = assigned+' assigned'+(skipped ? ', '+skipped+' skipped. Review the remaining sessions.' : '.');
         reload({error:!!problem || !!skipped, message:problem ? (assigned || skipped ? summary+' ' : '')+problem : summary});
-        if (data.current() && (assigned || problem || skipped)) onChanged();
       }
     }
   }
 
-  return <section aria-label="Unassigned sessions" className={panel+' my-3 text-sm'}>
-    <button className="flex min-h-12 w-full items-center gap-2 rounded-xl px-3 py-2 text-left"
-      type="button" aria-expanded={open} aria-controls={id} disabled={busy}
-      onClick={()=>{ reload(); search(''); setFilter('all'); toggle(!open); }}>
-      <FolderInput size={18} aria-hidden className="shrink-0" />
-      <span className="flex flex-1 flex-wrap items-center gap-x-3">
-        <span className="font-semibold">Unassigned sessions{data && ' ('+data.sessions.length+')'}</span>
-        <span className={quiet+' text-xs'}>Review suggested projects or choose a project for several sessions</span>
-      </span>
-      <ChevronDown aria-hidden size={16} className={open ? 'rotate-180' : ''} />
-    </button>
-    <div id={id} hidden={!open} className="space-y-3 px-3 pb-3">
-      {open && <>
-        {notice && <p role={notice.error?'alert':'status'}>{notice.message}</p>}
-        <div className="flex flex-wrap items-center gap-2">
-          <input type="search" className={control+' flex-1 basis-52'} aria-label="Search unassigned sessions"
-            placeholder="Find a session, device or project" value={query} disabled={busy} onChange={e=>search(e.target.value)} />
-          <select className={control} aria-label="Filter unassigned sessions" value={filter} disabled={busy} onChange={e=>setFilter(e.target.value)}>
-            <option value="all">All unassigned</option>
-            <option value="suggested">Suggested</option>
-            <option value="review">Needs review</option>
-          </select>
-          <button type="button" className={button} disabled={busy} onClick={()=>reload()}>
-            <RotateCw aria-hidden size={15}/> Refresh
-          </button>
-        </div>
-        {error ? <p role="alert">{error}</p> : !data || !matches ? <p role="status">Loading unassigned sessions…</p>
-          : !data.sessions.length ? <p role="status">No unassigned sessions.</p> : <>
-            <label className="flex flex-wrap items-center gap-2">Manual destination
-              <select className={control+' flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
-                <option value="">Choose a project</option>
-                {data.projects.map(project=><option key={project.id} value={project.id}>{projectLabel(project)}</option>)}
-              </select>
-            </label>
-            <BulkTable key={JSON.stringify([term,filter])} label="Unassigned sessions" rows={matches}
-              rowId={row=>row.id} rowLabel={row=>row.title || row.id} selectable={available} busy={busy} pageSize={20}
-              className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
-              operations={[
-                {id:'suggestions',label:'Apply suggestions',eligible:suggested,
-                  review:rows=>review(rows,true),run:(rows,signal)=>assign(rows,true,signal)},
-                // Include the destination ID so changing it cancels a pending CDK review,
-                // even when the two projects happen to have the same display name.
-                {id:'manual:'+target,label:'Assign to chosen project',eligible:()=>projects.has(target),
-                  review:rows=>review(rows,false),run:(rows,signal)=>assign(rows,false,signal)},
-              ]}
-              columns={[
-                {key:'session',header:'Session',className:'p-2'},
-                {key:'device',header:'Instance',className:'hidden w-1/5 p-2 md:table-cell'},
-                {key:'suggestion',header:'Project match',className:'p-2'},
-              ]}
-              renderCells={row=>{
-                const project = suggestion(row);
-                const alternatives = candidates(row).filter(p=>p.id!==project?.id);
-                const device = [row.agent,row.device_id].filter(Boolean).join(' · ');
-                return <>
-                  <th scope="row" className="p-2 text-left font-normal">
-                    <Link className={link} href={'/dashboard?session='+encodeURIComponent(row.id)}>{row.title || row.id}</Link>
-                    {row.task_id && <span className={quiet+' block text-xs'}>{row.task_id}</span>}
-                    <span className={quiet+' block text-xs md:hidden'}>{device}</span>
-                  </th>
-                  <td className="hidden p-2 text-xs md:table-cell">{device || 'Unknown'}</td>
-                  <td className="p-2">
-                    {project ? <Link className={link} href={'/projects/'+encodeURIComponent(project.id)}>{project.name}</Link>
-                      : <span>Needs review</span>}
-                    <span className={quiet+' block text-xs'}>{readable(row.reason)}</span>
-                    {!!alternatives.length && <span className="block text-xs">Candidates include {alternatives.map(p=>p.name).join(', ')}</span>}
-                    {row.blocked !== null && <span className="block text-xs text-amber-800 dark:text-amber-300">Blocked · {readable(row.blocked)}</span>}
-                  </td>
-                </>;
-              }}
-            />
-          </>}
-      </>}
+  const localProjects = new Set(matches?.filter(available).map(row=>row.maintenance_project_id));
+  return <section aria-label="Unassigned sessions" className={panel+' space-y-3 p-3 text-sm'}>
+    <p className={quiet}>Review suggested projects or choose a project for several sessions.</p>
+    {notice && <p role={notice.error?'alert':'status'}>{notice.message}</p>}
+    <div className="flex flex-wrap items-center gap-2">
+      <input type="search" className={control+' flex-1 basis-52'} aria-label="Search unassigned sessions"
+        placeholder="Find a session, device or project" value={query} disabled={busy} onChange={e=>{search(e.target.value);choose('');}} />
+      <select className={control} aria-label="Filter unassigned sessions" value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);choose('');}}>
+        <option value="all">All unassigned</option>
+        <option value="suggested">Suggested</option>
+        <option value="review">Needs review</option>
+      </select>
+      <button type="button" className={button} disabled={busy} onClick={()=>reload()}>
+        <RotateCw aria-hidden size={15}/> Refresh
+      </button>
     </div>
+    {error ? <p role="alert">{error}</p> : !data || !matches ? <p role="status">Loading unassigned sessions…</p>
+      : !data.sessions.length ? <p role="status">No unassigned sessions.</p> : <>
+        {!readOnly && <label className="flex flex-wrap items-center gap-2">Manual destination
+          <select className={control+' flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
+            <option value="">Choose a project</option>
+            {data.projects.filter(p=>!p.maintenance_device_id || localProjects.has(p.id))
+              .map(project=><option key={project.id} value={project.id}>{projectLabel(project)}</option>)}
+          </select>
+        </label>}
+        <BulkTable key={JSON.stringify([term,filter])} label="Unassigned sessions" rows={matches}
+          rowId={row=>row.id} rowLabel={row=>row.title || row.id} selectable={available} busy={busy} pageSize={20}
+          className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
+          operations={[
+            {id:'suggestions',label:'Apply suggestions',eligible:suggested,
+              review:rows=>review(rows,true),run:(rows,signal)=>assign(rows,true,signal)},
+            // Include the destination ID so changing it cancels a pending CDK review,
+            // even when the two projects happen to have the same display name.
+            {id:'manual:'+target,label:'Assign to chosen project',eligible:row=>!!destination(row,false),
+              review:rows=>review(rows,false),run:(rows,signal)=>assign(rows,false,signal)},
+          ]}
+          columns={[
+            {key:'session',header:'Session',className:'p-2'},
+            {key:'device',header:'Instance',className:'hidden w-1/5 p-2 md:table-cell'},
+            {key:'suggestion',header:'Project match',className:'p-2'},
+          ]}
+          renderCells={row=>{
+            const project = suggestion(row);
+            const alternatives = candidates(row).filter(p=>p.id!==project?.id);
+            const device = [row.agent,row.device_id].filter(Boolean).join(' · ');
+            return <>
+              <th scope="row" className="p-2 text-left font-normal">
+                <Link className={link} href={'/dashboard?session='+encodeURIComponent(row.id)}>{row.title || row.id}</Link>
+                {row.task_id && <span className={quiet+' block text-xs'}>{row.task_id}</span>}
+                <span className={quiet+' block text-xs md:hidden'}>{device}</span>
+              </th>
+              <td className="hidden p-2 text-xs md:table-cell">{device || 'Unknown'}</td>
+              <td className="p-2">
+                {project ? <Link className={link} href={'/projects/'+encodeURIComponent(project.id)}>{project.name}</Link>
+                  : <span>Needs review</span>}
+                <span className={quiet+' block text-xs'}>{readable(row.reason)}</span>
+                {!!alternatives.length && <span className="block text-xs">Candidates include {alternatives.map(p=>p.name).join(', ')}</span>}
+                {row.blocked !== null && <span className="block text-xs text-amber-800 dark:text-amber-300">Blocked · {readable(row.blocked)}</span>}
+              </td>
+            </>;
+          }}
+        />
+      </>}
   </section>;
 }

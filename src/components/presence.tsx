@@ -1,16 +1,48 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { expireLights, presenceLights, type Connection, type Light, type Lights } from '@/lib/presence';
 
 const empty = presenceLights([], [], 0);
 const Presence = createContext(empty);
+type Revisions = { sessions: string; tasks: string };
+const RevisionsContext = createContext<Revisions | null>(null);
+
+// All three views use the same poll. An unsuccessful read leaves its revision
+// pending for the next poll. Never restart a slow request on every heartbeat.
+export function useLiveRefresh(kind: keyof Revisions, ready: boolean,
+  load: (signal: AbortSignal) => Promise<boolean | undefined>) {
+  const revisions = useContext(RevisionsContext);
+  const seen = useRef(revisions?.[kind]);
+  const pending = useRef<AbortController>();
+  const latest = useRef(load);
+  useEffect(() => { latest.current = load; });
+  useEffect(() => () => {
+    pending.current?.abort();
+    pending.current = undefined;
+  }, [ready]);
+  useEffect(() => {
+    const revision = revisions?.[kind];
+    if (!ready || !revision || seen.current === revision || pending.current || document.hidden) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), 15_000);
+    void latest.current(controller.signal).then(applied => {
+      if (applied && !controller.signal.aborted) seen.current = revision;
+    }).finally(() => {
+      window.clearTimeout(timer);
+      if (pending.current === controller) pending.current = undefined;
+    });
+  }, [revisions, kind, ready]);
+}
 
 /** One lightweight poll per page, independent of task drafts and the transcript. */
 export function PresenceProvider({ children }: { children: ReactNode }) {
   const [lights, setLights] = useState(empty);
+  const [revisions, setRevisions] = useState<Revisions | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const [denied, setDenied] = useState(false);
   useEffect(() => {
     let pending: AbortController | undefined;
     let refreshTimer: number | undefined;
@@ -18,6 +50,14 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
     let snapshot = empty;
     let pollMs = empty.refreshSeconds * 1000;
     let receivedAt = 0;
+    const identity = uiAuthHeaders();
+    function sameIdentity() {
+      const headers = uiAuthHeaders();
+      if (headers.Authorization === identity.Authorization && headers['X-PCP-CSRF'] === identity['X-PCP-CSRF']) return true;
+      setDenied(true);
+      window.location.reload();
+      return false;
+    }
 
     // Use elapsed time from receipt so a skewed desktop clock does not keep a
     // session live. A slow or suspended poll cannot extend the last heartbeat.
@@ -31,7 +71,7 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
       }
     }
     async function refresh() {
-      if (pending) return;
+      if (pending || !sameIdentity()) return;
       clearTimeout(refreshTimer);
       const started = performance.now();
       const controller = new AbortController();
@@ -39,13 +79,23 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
       const timeout = window.setTimeout(() => controller.abort(), 5_000);
       try {
         const res = await fetch('/api/v1/presence', {
-          headers: uiAuthHeaders(),
+          headers: identity,
           cache: 'no-store',
+          redirect: 'error',
           signal: controller.signal,
         });
+        if (pending !== controller || !sameIdentity()) return;
+        if ([401, 403].includes(res.status)) {
+          setDenied(true);
+          window.location.replace('/login?next=' + encodeURIComponent(window.location.pathname + window.location.search));
+          return;
+        }
         if (!res.ok) throw Error('Unavailable');
         const data: Lights = await res.json();
-        if (pending === controller) {
+        if (pending === controller && sameIdentity()) {
+          const sessions = res.headers.get('X-PCP-Sessions-Revision');
+          const tasks = res.headers.get('X-PCP-Tasks-Revision');
+          if (sessions && tasks) setRevisions({ sessions, tasks: sessions + '.' + tasks });
           snapshot = data;
           pollMs = data.refreshSeconds * 1000;
           receivedAt = Date.now();
@@ -84,6 +134,7 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
       pending = undefined;
     };
   }, []);
+  if (denied) return null;
   return (
     <Presence.Provider value={lights}>
       {unavailable && (
@@ -91,7 +142,7 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
           Live activity is unavailable. Retrying automatically.
         </p>
       )}
-      {children}
+      <RevisionsContext.Provider value={revisions}>{children}</RevisionsContext.Provider>
     </Presence.Provider>
   );
 }

@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { SiteNav } from '@/components/site-nav';
+import { useLiveRefresh } from '@/components/presence';
 import { NavSidebar } from '@/components/dashboard/nav-sidebar';
 import { SessionWorkspace } from '@/components/dashboard/session-workspace';
 import { useDashboardStats } from '@features/stats/dashboard';
@@ -178,27 +179,32 @@ function DashboardContent() {
     return uiAuthHeaders();
   }
 
-  async function loadAll() {
-    const request = ++catalog.current;
-    setLoading(true);
+  useLiveRefresh('sessions', hasUiToken && !loading && !identityChanged, loadAll);
+
+  async function loadAll(signal?: AbortSignal) {
+    const request = signal ? catalog.current : ++catalog.current;
+    if (!signal) setLoading(true);
     try {
+      const options = { headers: authHeaders(), cache: 'no-store', redirect: 'error', signal } as const;
       const [topicsRes, sessionsRes] = await Promise.all([
-        fetch('/api/v1/topics', { headers: authHeaders() }),
-        fetch('/api/v1/sessions', { headers: authHeaders() }),
+        fetch('/api/v1/topics', options),
+        fetch('/api/v1/sessions', options),
       ]);
       const topicsData = await readJsonResponse(topicsRes, { consequence: 'Unable to load topics', moduleProcess: 'topic administration / list topics request', fallbackCause: 'topics endpoint did not return JSON' });
       const sessionsData = await readJsonResponse(sessionsRes, { consequence: 'Unable to load sessions', moduleProcess: 'session administration / list sessions request', fallbackCause: 'sessions endpoint did not return JSON' });
-      if (catalog.current !== request) return;
+      if (signal?.aborted || catalog.current !== request) return;
       if ([401, 403].includes(sessionsRes.status)) { denyReview(selectedSessionId, sessionsRes.status); setSessions([]); return; }
+      if (signal && (!topicsRes.ok || topicsData.error || !sessionsRes.ok || sessionsData.error)) return;
       if (!topicsRes.ok || topicsData.error) { setError(topicsData.error || 'Unable to load topics'); return; }
       if (!sessionsRes.ok || sessionsData.error) { setError(sessionsData.error || 'Unable to load sessions'); return; }
       setTopics(topicsData.topics || []);
       setSessions(sessionsData.sessions || []);
-      setError('');
+      if (!signal) setError('');
+      return true;
     } catch (err) {
-      if (catalog.current !== request) return;
+      if (signal || catalog.current !== request) return;
       setError(diagnosticMessage({ consequence: 'Unable to load workspace', moduleProcess: 'dashboard / initial data load', cause: `browser could not reach the topics or sessions endpoint; ${errorCause(err)}` }));
-    } finally { if (catalog.current === request) setLoading(false); }
+    } finally { if (!signal && catalog.current === request) setLoading(false); }
   }
 
   // Open the create dialog (prefilled). The actual POST happens on submit.
@@ -455,7 +461,7 @@ function DashboardContent() {
           onToggleExpand={toggleExpand} onQueryChange={setQuery}
           onShowArchivedChange={setShowArchived}
           onSelectSession={selectSession} onCreateSession={openCreateSession}
-          onCreateTopic={openCreateTopic} onRefresh={loadAll}
+          onCreateTopic={openCreateTopic} onRefresh={() => void loadAll()}
           onRenameTopic={renameTopic} onRemoveTopic={removeTopic}
           onRestoreTopic={restoreTopic} onDeleteTopic={deleteTopic}
           onRemoveSession={removeSession} onRestoreSession={restoreSession}

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Palette, Shield, Timer, Server, Activity, Bell, ChevronDown, KeyRound, LayoutGrid, Plug,
-  Settings2, SlidersHorizontal, type LucideIcon,
+  FolderGit2, Settings2, SlidersHorizontal, type LucideIcon,
 } from 'lucide-react';
 import { components } from './component-navigation';
 import type { ComponentId } from '@/lib/component-contract';
@@ -15,6 +15,7 @@ function sections(personal: boolean, admin: boolean, recovery: boolean): Group[]
   return [
     { label: 'Application Settings', items: [
       {key: 'general', label: 'General', icon: Settings2},
+      {key: 'projects', label: 'Projects', icon: FolderGit2},
       ...personal ? [
         {key: 'notifications', label: 'Notifications', icon: Bell},
         {key: 'installed-plugins', label: 'Connections', icon: Plug},
@@ -26,7 +27,7 @@ function sections(personal: boolean, admin: boolean, recovery: boolean): Group[]
     ]}] : [],
     { label: 'Developer Settings', items: [
       ...personal ? [{key:'credentials', label: 'Integration credentials', icon: KeyRound}] : [],
-      {key: 'diagnostics', label: admin ? 'Diagnostics & events' : 'Version & events', icon: Activity},
+      {key: 'diagnostics', label: 'Health & diagnostics', icon: Activity},
     ]},
     ...admin ? [{ label: 'Admin Settings', items: [
       {key:'site-colors', label:'Site colors', icon:Palette},
@@ -41,7 +42,7 @@ function sections(personal: boolean, admin: boolean, recovery: boolean): Group[]
 const aliases = new Map([
   ['components-heading','components'],['connections','installed-plugins'],['notification','notifications'],
   ['approval','approvals'],['preferences','general'],['event-log-heading','diagnostics'],
-  ['storage','artifacts'],['bark','notifications'],
+  ['storage','artifacts'],['bark','notifications'],['health','diagnostics'],
 ]);
 function sectionKey(hash: string) {
   const key = hash.slice(1);

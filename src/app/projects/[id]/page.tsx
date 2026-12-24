@@ -9,6 +9,7 @@ import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { WorkspaceList } from '@/components/projects/workspace-list';
 import { DefinitionEditor } from '@/components/projects/definition-editor';
+import { projectScope } from '@/components/projects/assignment-options';
 import { ConflictList } from '@/components/projects/conflict-list';
 import { CopyBlock } from '@/components/projects/copy-block';
 import { formatWhen, ProjectDetail } from '@/components/projects/types';
@@ -81,7 +82,10 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
     <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
       <SiteNav />
       <section className="space-y-6 px-4 py-8 sm:px-6">
-        <Link href="/projects" className="inline-flex items-center gap-1 text-sm text-slate-600 hover:underline dark:text-slate-400"><ArrowLeft size={14} /> All projects</Link>
+        <div className="flex flex-wrap items-center gap-4 text-sm text-slate-600 dark:text-slate-400">
+          <Link href="/projects" className="inline-flex items-center gap-1 hover:underline"><ArrowLeft size={14} /> Sprint board</Link>
+          <Link href="/settings#projects" className="hover:underline">Project settings</Link>
+        </div>
         {error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>}
         {status && <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">{status}</div>}
         {!project && !error && <p className="flex items-center gap-2 text-sm text-slate-500"><Loader2 size={16} className="animate-spin" /> Loading project...</p>}
@@ -89,13 +93,13 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
           <>
             <header>
               <h1 className="flex items-center gap-2 break-words text-2xl font-semibold"><FolderGit2 size={22} className="shrink-0" /> {project.display_name}</h1>
-              <p className="mt-1 break-all font-mono text-xs text-slate-500 dark:text-slate-400">{project.canonical_key}</p>
+              <p className="mt-1 break-all text-xs text-slate-500 dark:text-slate-400">{projectScope(project) ?? project.canonical_key}</p>
               {project.description && <p className="mt-2 text-sm text-slate-700 dark:text-slate-300">{project.description}</p>}
             </header>
 
             {user && <DefinitionEditor key={project.id} detail={detail} user={user} reload={load} />}
 
-            <section>
+            {!project.maintenance_device_id && <section>
               <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Git remotes</h2>
               {project.git_remotes.length === 0 ? (
                 <p className="text-sm text-slate-500 dark:text-slate-400">No Git remotes listed.</p>
@@ -110,9 +114,9 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
                 </ul>
               )}
               {project.aliases.length > 0 && project.git_remotes.length > 0 && <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Aliases: {project.aliases.join(', ')}</p>}
-            </section>
+            </section>}
 
-            {project.editable && <section>
+            {!project.maintenance_device_id && project.editable && <section>
               <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Allowed working directories by instance</h2>
               <WorkspaceList workspaces={detail.workspaces} remote={remote} curated={detail.curated_workspaces} />
             </section>}

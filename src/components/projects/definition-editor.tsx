@@ -8,6 +8,7 @@ import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { DEVICE_KINDS, deviceKindFromId, MAX_DEFINITION_REMOTES } from '@/lib/project-identity';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { KIND_LABEL, type ProjectDetail, type Workspace } from './types';
+import { projectScope } from './assignment-options';
 
 type Props = {
   detail: ProjectDetail;
@@ -54,7 +55,7 @@ export function DefinitionEditor({ detail, user, reload }: Props) {
     requestAnimationFrame(() => trigger.current?.focus());
   }
 
-  if (!project.editable || !revision) return null;
+  if (!project.editable || !revision || user.method === 'recovery') return null;
   return <section id="definition" ref={section} className="scroll-mt-20 space-y-3 text-sm" aria-label="Project definition">
     <div className="flex flex-wrap items-center gap-2">
       {!editing && <button className={primary} type="button" ref={trigger} onClick={() => { edit(true); setSaved(false); }}>
@@ -144,6 +145,9 @@ function DefinitionForm({detail, reload, close}: Omit<Props,'user'> & {close:(sa
       <label className="block font-medium">Description
         <textarea className={field+' py-2'} rows={2} maxLength={4000} value={description} onChange={e=>describe(e.target.value)} />
       </label>
+      {project.maintenance_device_id ? <p className={quiet}>
+        {projectScope(project)}. The device and drive scope are fixed. This setting grants no filesystem access.
+      </p> : <>
       <fieldset className="min-w-0 space-y-2">
         <legend className="font-semibold">Git remotes</legend>
         <p className={quiet}>Add repository URLs or SSH paths. The first remote supplies the clone command.</p>
@@ -201,6 +205,7 @@ function DefinitionForm({detail, reload, close}: Omit<Props,'user'> & {close:(sa
         }])}><Plus aria-hidden size={16}/> Add directory</button>
       </fieldset>
       <p className={quiet}>When you change a list, plugins can only refresh entries you keep in that list. Existing sessions stay assigned.</p>
+      </>}
       {error && <div className="space-y-2 text-red-700 dark:text-red-300" role="alert">
         <p>{error}</p>
         {stale && <button className={button} type="button" onClick={()=>window.location.reload()}>Discard draft and reload</button>}

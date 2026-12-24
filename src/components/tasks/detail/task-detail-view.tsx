@@ -1,10 +1,10 @@
 'use client';
 
-import { useLights, PresenceLight } from '@/components/presence';
+import { useLights, useLiveRefresh, PresenceLight } from '@/components/presence';
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Loader2, Trash2 } from 'lucide-react';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -41,18 +41,29 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
   const [titleDraft, setTitleDraft] = useState('');
   const [turnsDraft, setTurnsDraft] = useState('');
 
-  const load = useCallback(async () => {
+  const request = useRef(0);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const current = signal ? request.current : ++request.current;
     try {
-      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { headers: uiAuthHeaders(), cache: 'no-store' });
+      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
       const data = await readJsonResponse(res, { consequence: 'Unable to load task', moduleProcess: 'task detail view / detail request', fallbackCause: 'task endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to load task: task detail view / detail request - request was rejected'); return; }
+      if (current !== request.current || signal?.aborted) return;
+      if (!res.ok || data.error || data.task?.id !== id) {
+        if ([401,403,404].includes(res.status)) setDetail(null);
+        else if (signal) return;
+        setError(data.error || 'Unable to load task: task detail view / detail request - request was rejected');
+        return;
+      }
       setDetail(data as TaskDetail);
-      setError('');
+      if (!signal) setError('');
+      return true;
     } catch (err) {
+      if (signal || current !== request.current) return;
       setError(diagnosticMessage({ consequence: 'Unable to load task', moduleProcess: 'task detail view / detail request', cause: errorCause(err) }));
     }
   }, [id]);
 
+  useLiveRefresh('tasks', detail?.task.id === id && !busy, load);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,13 +72,15 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
       if (!u) { window.location.replace(`/login?next=${encodeURIComponent(`/tasks/${id}`)}`); return; }
       void load();
     });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; request.current++; };
   }, [load, id]);
 
   useEffect(() => {
-    if (!detail) return;
-    setTurnsDraft(detail.task.expected_turns != null ? String(detail.task.expected_turns) : '');
-  }, [detail]);
+    if (detail && !turnsInput.current?.matches(':focus')) {
+      setTurnsDraft(detail.task.expected_turns != null ? String(detail.task.expected_turns) : '');
+    }
+  }, [detail?.task.id, detail?.task.expected_turns]);
+  const turnsInput = useRef<HTMLInputElement>(null);
 
   async function mutate(url: string, method: string, body: unknown, consequence: string, moduleProcess: string, done: string): Promise<boolean> {
     try {
@@ -297,6 +310,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Expected turns</span>
                 <input
+                  ref={turnsInput}
                   type="number"
                   min={0}
                   className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
