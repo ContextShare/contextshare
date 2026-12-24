@@ -1,21 +1,33 @@
 import { visibleTasksFilter } from '@/lib/board-access';
+import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
-import { sessionPresence, sessions, syncReceipts, tasks } from '@/lib/schema';
+import { sessionHealthRevisions, sessionPresence, sessions, syncReceipts, tasks } from '@/lib/schema';
 import { readSiteSettings } from '@/lib/site-settings';
 import { presenceLights } from '@/lib/presence';
 
 export const dynamic = 'force-dynamic';
+
+// A session may upload before its first heartbeat, or after its last one.
+// Fingerprint the visible catalog independently of reporter count and activity.
+function revision(rows: Map<string, readonly unknown[]>) {
+  const ordered = Array.from(rows.keys()).sort().map(id => [id, ...rows.get(id)!]);
+  return createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
+}
+
 export async function GET(request: NextRequest) {
   const auth = await authenticateUi(request);
   if ('error' in auth) return authErrorResponse(auth);
-  const [settings, rows] = await Promise.all([readSiteSettings(), db
+  const [settings, rows, parents] = await Promise.all([readSiteSettings(), db
     .select({
       id: sessions.id,
       taskId: sessions.taskId,
+      updated: sessions.updatedAt,
+      lastMessage: sessions.lastMessageAt,
+      generation: sessionHealthRevisions.generation,
       state: sessionPresence.state,
       activity: sessionPresence.activity,
       seenAt: sessionPresence.seenAt,
@@ -26,14 +38,17 @@ export async function GET(request: NextRequest) {
       syncLastError: syncReceipts.lastError,
     })
     .from(sessions)
-    .innerJoin(sessionPresence, eq(sessions.id, sessionPresence.sessionId))
+    .leftJoin(sessionHealthRevisions, eq(sessions.id, sessionHealthRevisions.sessionId))
+    .leftJoin(sessionPresence, eq(sessions.id, sessionPresence.sessionId))
     .leftJoin(syncReceipts, eq(syncReceipts.sessionId, sessions.id))
-    .where(visibleSessionsFilter(auth.actor))]);
-  const parents =
-    rows.length
-      ? await db.select({ id: tasks.id, parentId: tasks.parentId }).from(tasks).where(visibleTasksFilter(auth.actor))
-      : [];
-  const lights = presenceLights(rows.map(row => ({
+    .where(visibleSessionsFilter(auth.actor)),
+    db.select({ id: tasks.id, parentId: tasks.parentId, updated: tasks.updatedAt }).from(tasks)
+      .where(visibleTasksFilter(auth.actor))]);
+  const sessionRevision = revision(new Map(rows.map(row =>
+    [row.id, [row.taskId, row.updated.getTime(), row.lastMessage?.getTime(), row.generation]])));
+  const taskRevision = revision(new Map(parents.map(task =>
+    [task.id, [task.parentId, task.updated.getTime()]])));
+  const lights = presenceLights(rows.flatMap(row => !row.state || !row.seenAt ? [] : [{
     id: row.id,
     taskId: row.taskId,
     state: row.state,
@@ -46,8 +61,12 @@ export async function GET(request: NextRequest) {
       attemptedAt: row.syncAttemptedAt?.getTime() ?? null,
       lastError: row.syncLastError,
     },
-  })), parents, Date.now(), settings);
+  }]), parents, Date.now(), settings);
   return NextResponse.json(lights, {
-    headers: { 'Cache-Control': 'private, no-store' },
+    headers: {
+      'Cache-Control': 'private, no-store',
+      'X-PCP-Sessions-Revision': sessionRevision,
+      'X-PCP-Tasks-Revision': taskRevision,
+    },
   });
 }

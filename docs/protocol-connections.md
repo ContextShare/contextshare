@@ -57,11 +57,20 @@ Only the task's session table displays the sync warning. The
 dashboard and task ancestors show live activity independently of transcript
 sync.
 
+The same poll returns two opaque response headers, `X-PCP-Sessions-Revision`
+and `X-PCP-Tasks-Revision`. They cover only the caller's visible sessions and
+tasks. Recording a message or changing a task binding advances the session
+revision even if no plugin has reported a heartbeat. Heartbeat renewal alone
+leaves both revisions unchanged. The dashboard uses the session revision to
+refresh its list and the selected recording. The board and task detail view
+check both revisions so new and reassigned sessions appear while the page is
+open. A failed background read is retried without clearing the current view.
+
 ## Notifications
 
 Version 0.4.38 adds a web inbox, SMTP, per-provider controls and server
 upgrade alerts alongside Bark. Check the running version in
-**Settings → Diagnostics** (`/settings#diagnostics`) or read `version`
+**Settings → Health & diagnostics** (`/settings#diagnostics`) or read `version`
 from `GET /api/v1/health`.
 
 Use **Settings → Application Settings → Notifications** (`/settings#notifications`)

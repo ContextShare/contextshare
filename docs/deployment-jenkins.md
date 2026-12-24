@@ -23,6 +23,12 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
+Core 0.4.60 includes migrations 061 and 062. Pair it with Conditional
+Rules 0.4.1 or a compatible successor. Verify the Rules publication and the
+Search test fixture against the combined build. A mixed set of integration
+contracts fails validation before rollout. Confirm the plugin tag, Windows
+job and archive checksum before advertising the update to enrolled devices.
+
 A clean checkout builds standalone by default. Initialize the pinned `lib`
 submodule first. Jenkins checks the plain image for missing feature routes,
 workers and compiled UI code. It also exercises the standalone permission

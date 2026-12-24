@@ -607,12 +607,22 @@ for a project prompt and its version history.
 ### Review unassigned sessions
 
 `GET /projects/assignments` returns a consistent snapshot of available
-`projects` with `id`, `name` and `key`, plus eligible or blocked
+`projects` with `id`, `name`, `key` and `maintenance_device_id`, plus eligible or blocked
 `sessions`. Each row has `id`, `title`, `task_id`, `device_id`, `agent`,
 `blocked`, suggested `project_id`, `reason`, `candidates` and `revision`.
 Only visible, unarchived and unassigned sessions appear. Nonadministrators
 see only their own rows. Group, public, locked and pending-approval
 sessions are blocked.
+
+Each registered account upload device has a default maintenance project
+covering all its local drives. Its identity is the account and device ID.
+Re-enrollment keeps the same project and any custom name or description.
+The project has no Git remotes, aliases or checkout list. An unassigned
+session's `maintenance_project_id` identifies its one compatible default,
+or is null. Explicitly linking a task to this project requires all active
+recordings to belong to that device and account. A continuation from
+another device returns `409 MAINTENANCE_DEVICE_REQUIRED`. Remove the local
+project link first if the task needs to span devices.
 
 Suggestions consider the nearest applicable task projects, preferring a
 primary tag, the parent or continuation source and available remote or
@@ -644,7 +654,9 @@ before retrying.
 - GET|POST `/tasks`
 - GET|PATCH `/tasks/board`
 - GET|PATCH|DELETE `/tasks/:id`
-- PATCH `/tasks/:id/projects`
+- PATCH `/tasks/:id/projects` replaces project links. The Settings review
+  sends `only_if_unassigned: true` to protect existing and newly inferred
+  links. Refresh the task on HTTP 409 before trying again.
 - POST `/tasks/:id/resources`
 - DELETE `/tasks/:id/resources/:resourceId`
 - POST `/tasks/:id/sessions`
@@ -1252,6 +1264,13 @@ catalog before assigning a project. Stale or unrelated roots leave the
 recording available for review. No raw working directory is required
 in this report.
 
+The reserved `<local-disk>` key uses the same instance-specific hash.
+Codex can return it when a local directory has no matching checkout.
+The default applies only to recognizable computer maintenance work, such
+as Windows optimization and storage management. Explicit task links,
+parent evidence and repository matches take priority. UNC shares supply
+no local-drive evidence. This classification grants no filesystem access.
+
 ## Session lifecycle and context reads (0.4.19)
 
 See the [lifecycle, hierarchy and delegated assignment endpoints](protocol-connections.md#session-lifecycle-and-context-reads-0419).
@@ -1272,3 +1291,21 @@ See the [component API reference](protocol-components.md) for the
 private project and task rule library, path previews, publication,
 task files, Settings-only storage maps and session outcome checks. Git mirrors remain separate
 from published additions.
+
+## Decide conditional rules
+
+With Conditional Rules installed and enabled, `POST /api/v1/plugin/rules`
+accepts an authenticated device writer's `session_id`, `run_id`, `task_id`,
+opaque candidate `key` and boolean `applies`. Read the candidate title,
+revision, paths and condition in L1 first. A context token only permits reads.
+The writer must belong to the task and have current upload and sharing access.
+A matching retry is idempotent. A different or stale choice returns 409.
+Refresh L1 after deciding. Only `rules.text` contains selected instructions.
+
+A signed-in owner may use `PUT /api/v1/rules/library` with
+`action=approveOverride`, the rule ID and revision, project ID, task ID,
+candidate key, session ID, a reason in `rationale`, `applies`, and
+`minutes` from 1 to 1,440. Use `action=revokeOverride` with the same
+identity fields and `overrideId` to withdraw one approval. Both actions
+require the owner's web session and CSRF token. Agent tokens cannot approve
+exceptions.

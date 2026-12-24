@@ -50,6 +50,7 @@ export const updateTaskSchema = z
 export const setTaskProjectsSchema = z.object({
   project_ids: z.array(z.string().min(1)).max(50),
   primary_project_id: z.string().min(1).nullable().optional(),
+  only_if_unassigned: z.literal(true).optional(),
 });
 
 export const addTaskResourceSchema = z.object({

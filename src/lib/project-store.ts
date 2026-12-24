@@ -159,6 +159,7 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
     // All writers acquire the project before editing its remotes, aliases or directories.
     [project] = await tx.select().from(projects).where(eq(projects.id,project.id)).for('update');
     if (!project || (input.restrictToOwner && project.ownerUserId !== input.restrictToOwner)) throw new ProjectOwnerConflict();
+    if (project.maintenanceDeviceId && (remotes.length || aliases.length || input.workspace)) throw new ProjectMatchConflict();
     const existing = activeProjectRemotes(project);
     if (actor.startsWith('scoped:') && curatedProjectField(project.syncClockJson,'git_remotes')
         && remotes.some(remote=>!existing.some(current=>current.toLowerCase()===remote.toLowerCase()))) throw new ProjectMatchConflict();
@@ -237,6 +238,7 @@ export async function upsertWorkspace(projectId: string, input: WorkspaceInput, 
 }
 
 async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceInput, actor:string, now:Date) {
+    if (project.maintenanceDeviceId) throw new ProjectMatchConflict();
     const projectId = project.id;
     const seenAt = new Date(Math.min(input.seenAt.getTime(), now.getTime()));
     const key = workspacePath(input.directory,input.deviceKind);
@@ -323,6 +325,7 @@ export function projectJson(row: ProjectRow) {
   return {
     id: row.id,
     canonical_key: row.canonicalKey,
+    maintenance_device_id: row.maintenanceDeviceId,
     display_name: row.displayName,
     description: row.description,
     git_remotes: remotesOf(row),

@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { createId } from './auth';
 import { activeProjectRemotes, curatedProjectField, matchProjectDefinition, type ProjectDefinition } from './project-identity';
-import { eligibleWorkspace, resolveWorkspaceKeys } from './workspace-keys';
+import { eligibleWorkspace, resolveWorkspaceKeys, workspaceRootKey, LOCAL_DISK } from './workspace-keys';
 import { events, sessions } from './schema';
 import { visibleSessionsFilter } from './session-access';
 import type { LifecycleTx } from './session-writer-lock';
 import type { UiActor } from './ui-auth';
 
-type Definition = ProjectDefinition & { name:string; key:string; owner:string|null };
+type Definition = ProjectDefinition & { name:string; key:string; owner:string|null; maintenanceDevice?:string|null };
 type Subject = {
   id:string; owner:string|null; admin:boolean; title:string; task_id:string|null; device_id:string|null;
   agent:string|null; blocked:string|null; cleared:boolean; parent:string|null;
@@ -20,17 +20,17 @@ const digest = (data:unknown) => createHash('sha256').update(JSON.stringify(data
 
 async function definitions(tx:LifecycleTx, userId:string, admin:boolean, lock:boolean) {
   const rows=await tx.execute<{
-    id:string; name:string; key:string; owner:string|null; aliases:string[];
+    id:string; name:string; key:string; owner:string|null; aliases:string[]; maintenance_device_id:string|null;
     remotes:unknown; clocks:unknown; workspaces:ProjectDefinition['workspaces'];
   }>(sql`SELECT p.id,p.display_name AS name,p.canonical_key AS key,p.owner_user_id AS owner,
-      p.git_remotes_json AS remotes,p.sync_clock_json AS clocks,
+      p.maintenance_device_id,p.git_remotes_json AS remotes,p.sync_clock_json AS clocks,
       ARRAY(SELECT alias_key FROM project_aliases WHERE project_id=p.id ORDER BY alias_key) AS aliases,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('directory',directory,'deviceId',device_id,
         'deviceKind',device_kind) ORDER BY id) FROM project_workspaces WHERE project_id=p.id),'[]') AS workspaces
     FROM projects p WHERE NOT p.archived AND (${admin} OR p.owner_user_id=${userId})
     ORDER BY p.id ${lock ? sql`FOR SHARE OF p` : sql``}`);
   return rows.map(row => ({
-    id:row.id, name:row.name, key:row.key, owner:row.owner,
+    id:row.id, name:row.name, key:row.key, owner:row.owner, maintenanceDevice:row.maintenance_device_id,
     remotes:activeProjectRemotes({canonicalKey:row.key,gitRemotesJson:row.remotes,syncClockJson:row.clocks},row.aliases),
     workspaces:row.workspaces,
     curatedRemotes:curatedProjectField(row.clocks,'git_remotes'),
@@ -91,15 +91,30 @@ async function subjects(tx:LifecycleTx, actor:UiActor, ids?:string[]) {
 }
 
 const compatible = (row:Subject, project:Definition) =>
-  project.owner===row.owner || (project.owner===null && row.admin);
+  project.maintenanceDevice
+    ? project.owner!==null && project.owner===row.owner && project.maintenanceDevice===row.device_id
+    : project.owner===row.owner || (project.owner===null && row.admin);
+
+// Only classify an explicit local maintenance intent. A task about cloud
+// storage, a Windows app or a software project's memory use needs review.
+export function isMaintenanceTask(title:string) {
+  const external=/\b(?:s3|azure|gcs|cloud|remote|nas|network share|server|repository|github|api|database|web ?app|app(?:lication)?s?|plugin|codebase|library|algorithm)\b/i;
+  const subject=/\b(?:computers?|devices?|system|pc|laptop|workstation|desktop|windows|linux|macos|ubuntu|disks?|drives?|ssd|storage|volumes?|partitions?|memory|ram|cpu|gpu|drivers?|firmware|os|filesystems?)\b/i;
+  const action=/\b(?:maintenance|maintainance|maintain|o+ptimi[sz]\w*|clean(?:up|ing)?|tidy|manag(?:e|ing|ement)|free(?:ing)?|reclaim\w*|usage|space|health|diagnos\w*|repair\w*|defrag\w*|troubleshoot\w*|upgrad\w*|updat\w*|performance|backup\w*|back up|slow|full|tun(?:e|ing))\b/i;
+  return !external.test(title) && subject.test(title) && action.test(title);
+}
 
 export function suggestProject(row:Subject, catalog:Definition[], hints:Hints={}) {
   const observed=hints.workspace_keys!==undefined;
   let eligible=catalog.filter(p=>compatible(row,p));
+  const maintenance=eligible.find(p=>p.maintenanceDevice);
+  let localDisk=false;
   let directory='';
   if (observed) {
+    const disk=maintenance && hints.instanceId && workspaceRootKey(hints.instanceId,LOCAL_DISK);
+    localDisk=!!disk && hints.workspace_keys!.includes(disk);
     const path=hints.instanceId && row.device_id ?
-      resolveWorkspaceKeys(eligible,hints.instanceId,row.device_id,hints.workspace_keys!) : null;
+      resolveWorkspaceKeys(eligible,hints.instanceId,row.device_id,hints.workspace_keys!.filter(k=>k!==disk)) : null;
     if (path===null) return {project_id:null,reason:'Workspace list changed',candidates:[] as string[]};
     directory=path;
     eligible=eligible.map(p=>({...p,workspaces:p.workspaces.filter(ws=>
@@ -127,6 +142,14 @@ export function suggestProject(row:Subject, catalog:Definition[], hints:Hints={}
   let project_id:string|null=null;
   if (row.cleared) reason='Previously cleared';
   else if ((remote || directory) && !match.id) reason=match.candidates.length ? 'Ambiguous workspace or remote' : 'No matching definition';
+  else if (!sets.length && localDisk && maintenance && !remote && !directory && !row.blocked
+    && isMaintenanceTask(row.title)) {
+    // Full-drive coverage is a last resort. Never guess between checkouts or
+    // turn an unrelated task into computer maintenance based on its CWD.
+    reason='Local device maintenance';
+    project_id=maintenance.id;
+    candidates.push(maintenance.id);
+  }
   else if (!sets.length) reason='No project evidence';
   else if (common.length!==1) reason=common.length ? 'Multiple matches' : 'Conflicting or unavailable project';
   else if (row.tagged.some(id=>!allowed.has(id))) reason='Unavailable task project';
@@ -141,14 +164,16 @@ async function review(tx:LifecycleTx, actor:UiActor, ids?:string[], hints?:Hints
   const items=rows.map(row=>{
     const {id,title,task_id,device_id,agent,blocked}=row;
     const suggestion=suggestProject(row,catalog,hints);
-    return {id,title,task_id,device_id,agent,blocked,...suggestion,revision:digest([actor.userId,version,row,suggestion])};
+    const maintenance_project_id=catalog.find(p=>p.maintenanceDevice && compatible(row,p))?.id ?? null;
+    return {id,title,task_id,device_id,agent,blocked,maintenance_project_id,...suggestion,
+      revision:digest([actor.userId,version,row,suggestion])};
   });
   return {catalog,rows,items};
 }
 
 export async function assignmentReview(tx:LifecycleTx, actor:UiActor) {
   const {catalog,items}=await review(tx,actor);
-  return {projects:catalog.map(({id,name,key})=>({id,name,key})).sort((a,b)=>a.name.localeCompare(b.name)),sessions:items};
+  return {projects:catalog.map(({id,name,key,maintenanceDevice})=>({id,name,key,maintenance_device_id:maintenanceDevice ?? null})).sort((a,b)=>a.name.localeCompare(b.name)),sessions:items};
 }
 
 async function assign(tx:LifecycleTx, row:Subject, projectId:string, actor:string, reason:string) {
@@ -188,5 +213,20 @@ export async function assignNewSession(tx:LifecycleTx,owner:string,instanceId:st
   const actor:UiActor={kind:'user',userId:owner,isAdmin:user.admin,displayName:''};
   const {rows,items}=await review(tx,actor,[id],{...hints,instanceId});
   if (rows[0]?.owner!==owner || !items[0]?.project_id) return;
-  if (await assign(tx,rows[0],items[0].project_id,'plugin:'+instanceId,items[0].reason)) return items[0].project_id;
+  const projectId=items[0].project_id;
+  if (!await assign(tx,rows[0],projectId,'plugin:'+instanceId,items[0].reason)) return;
+  // Pin only an auto-created, paired maintenance task. This makes the
+  // device constraint effective on the next continuation. A resumed task
+  // or a prior human edit must never be reclassified by a new session.
+  if (projectId===items[0].maintenance_project_id && rows[0].task_id) {
+    await tx.execute(sql`INSERT INTO task_projects(task_id,project_id,is_primary)
+      SELECT t.id,${projectId},true FROM tasks t JOIN sessions s ON s.task_id=t.id
+      WHERE t.id=${rows[0].task_id} AND s.id=${id} AND t.external_key=s.external_key
+        AND NOT EXISTS(SELECT FROM sessions other WHERE other.task_id=t.id AND other.id<>s.id)
+        AND NOT EXISTS(SELECT FROM task_projects tp WHERE tp.task_id=t.id)
+        AND NOT EXISTS(SELECT FROM task_versions v WHERE v.task_id=t.id
+          AND v.action IN ('task.project_linked','task.project_unlinked','task.project_updated'))
+      ON CONFLICT DO NOTHING`);
+  }
+  return projectId;
 }

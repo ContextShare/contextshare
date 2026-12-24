@@ -60,7 +60,7 @@ def inspect_archive(name, data, commit, files, contract, repository):
     meta = json.loads(contents['package/component.json'])
     npm = json.loads(contents['package/package.json'])
     # The four account-bound components share the active OIDC group check.
-    minimum = 52 if name == 'contextsearch' else 58
+    minimum = {'contextsearch': 52, 'contextrules': 60}.get(name, 58)
     require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'

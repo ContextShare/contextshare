@@ -14,6 +14,8 @@ export interface TaskProjectRef {
   id: string;
   display_name: string;
   canonical_key: string;
+  maintenance_device_id?: string | null;
+  archived?: boolean;
 }
 
 export interface TaskItem {
@@ -41,6 +43,10 @@ export interface TaskItem {
   subtask_count: number;
   /** Sessions linked directly to this task (not its subtasks). */
   session_count: number;
+  /** The single device shared by all visible active direct sessions, if known. */
+  maintenance_device_id?: string | null;
+  /** Compatible, visible device projects for this task and its active sessions. */
+  maintenance_project_ids?: string[];
   /** Sum of turns across this task and all its subtasks' sessions. */
   current_turns: number;
   /** current_turns / expected_turns, or null when expected_turns is unset. */

@@ -4,6 +4,26 @@ Open **Components → Conditional Rules**. **Project library** lists your
 Git projects and their imported instructions. **Task prompts** shows
 the task tree and the effective prompt for the selected branch.
 
+## Decide which rules apply
+
+Every project prompt and task rule needs an **Applies when** condition.
+For example, use “When the task changes database migrations.” The agent
+compares this condition with the task and records **Apply** or **Skip**.
+Publishing makes the condition available for review. The agent receives
+the instruction body only after an apply decision and any file checks.
+The owner can inspect all candidate instructions in the preview.
+
+Eligible sessions on the same task share each choice. A new revision,
+an edited owner brief or a changed task scope requires a fresh assessment.
+Generated recaps leave the decision in place. Each child task gets its own
+choices for the rules it inherits.
+
+For an exception, open the task prompt and expand a decided rule.
+Under **Temporary session exception**, choose the session, duration
+and reason, then approve. The exception expires within 24 hours. Choose
+**Revoke exception** to restore the task decision earlier. A session move
+withdraws the exception. File restrictions always apply.
+
 ## Review a repository
 
 Filter by project name or by the current or registered Git repository.
@@ -26,7 +46,7 @@ resolution budget.
 
 After previewing **Specific files**, choose **Path diff** to see only
 instructions those paths add compared with **No changed files**. Text
-that already applies unconditionally stays out of the diff, even if a
+that has no path restriction stays out of the diff, even if a
 matching path rule repeats it. The comparison uses the same resolution
 and never fetches a Git diff. Hover or focus either view button for a
 description. **Full prompt** (or **All rules** in the project library)
@@ -41,14 +61,14 @@ access to a repository.
 ## Add or revise instructions
 
 In the project view, save a draft for the project. In a linked task,
-save a draft for that task and its descendants. Include a rationale and
+save a draft for that task and its descendants. Include a condition, rationale and
 optionally exact paths or directory patterns ending in `/**`. Saving a
 draft keeps any published revision in effect. Review and publish to
-activate, retire to withdraw, or use history to copy an older version
+offer the condition to agents, retire to withdraw, or use history to copy an older version
 into a new draft. Reload after a concurrent change. **History** shows ten
 revisions per page with a separate label for the active publication.
 Edit the current version or restore an older one as a draft. Review the
-title, Markdown and path conditions and supply a new rationale. Git mirrors
+title, Markdown, applicability and path conditions and supply a new rationale. Git mirrors
 and inherited rows remain read-only.
 
 The history request to `GET /api/v1/rules/library` includes `project_id`,
@@ -73,11 +93,12 @@ entry restores the applicable ancestor links. A repository restriction
 in the effective sharing policy still applies. Private links leave board
 metadata and connection permissions unchanged.
 
-A launch policy or board tag can make the project appear in the preview
-even when the session has no project identity. Choose **Add private Rules
-link** on that task and confirm to include those sessions. A private link
-on the root also covers eligible subtasks that inherit it. Removing it
-leaves the launch policy and tags in place. Delivery still requires an
+A direct task project assignment or private Rules link establishes the
+project scope. A session label or a launch policy alone cannot do this.
+Choose **Link project** to add a private link. Multiple linked projects
+can contribute rules. A device maintenance project always requires a
+direct assignment to this task on the registered device. Private links and
+ancestor assignments cannot extend that scope. Delivery also requires an
 enabled account, a current writer and an authorized context grant.
 
 ## Read a task prompt
@@ -92,7 +113,7 @@ The adjacent **Agent prompt** panel lists the sources in order, starting
 at the authorized root and ending with the selected task. For a task with
 multiple linked projects, choose one to inspect its matching instructions.
 
-**Full PCP task prompt** separates shared and repository Git instructions,
+**Full ContextShare task prompt** separates shared and repository Git instructions,
 project additions, matching path rules, task additions and each task brief
 into labeled, color-coded sections. Hover, focus or tap a section label to
 see where it came from. Depending on the source, details include the
@@ -228,8 +249,8 @@ environment. The library shows the effective setting for the signed-in
 account. Set `PCP_RULES_DELIVERY=false` and redeploy to stop future
 delivery without changing any drafts, publications or task links.
 
-When enabled, only published additions from the authorized scope enter
-an agent manifest. Git mirrors remain available for comparison. A client
+When enabled, published additions from the authorized scope supply
+conditions for task decisions. Git mirrors remain available for comparison. A client
 can use `--path docs/setup.md` on its context command to resolve a
 condition. Use repository-relative names only. Shell and proxy logs can
 record command arguments or request parameters. No source file is opened.
@@ -255,7 +276,8 @@ the owner. Each draft has the following fields.
 | `origin`, `path` | `local` or `checkout` for a root or nested `AGENTS.md`. Use `copilot` for `.github/copilot-instructions.md` or `.github/instructions/copilot.instructions.md`. Use repository-relative paths up to 400 characters. |
 | `commit` | Full lowercase 40-digit hexadecimal Git commit. For a local edit this identifies only the base checkout. |
 | `text`, `digest` | Original UTF-8 text up to 64 KiB and its lowercase SHA-256 hex digest. Preserve line endings and any byte order mark. |
-| `paths` | Up to 16 exact paths or directory conditions such as `docs/**`. An empty array is unconditional if later published. |
+| `condition` | Required prose describing applicability in 1 to 1,000 characters. |
+| `paths` | Up to 16 exact paths or directory conditions such as `docs/**`. An empty array adds no file restriction. |
 
 Review the exact files and repository identity independently. The
 command validates supplied bytes and metadata without reading Git or

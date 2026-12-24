@@ -285,13 +285,17 @@ administrator cannot read another owner's rule bodies.
 - GET with optional `task_id` lists available repositories and applicable
   bindings. Add `project_id` and `rule_id` for the newest 64 revisions.
 - POST takes `projectId`, nullable `taskId` and `paths`. An empty array
-  previews unconditional rules. Null leaves conditional rules unresolved.
+  previews rules without path filters. Null leaves path filters unresolved.
   Supply up to 256 concrete files to preview matches. The response contains
   the text, byte count, revision and match details, digest and any issues.
 - PUT supports `bind` and `unbind` for private task links, `save` for
   drafts, and `publish` or `retire` for reviewed decisions. Send the
   last revision and a rationale. New drafts start with a null ID and base
-  revision zero. A stale change returns 409. A draft can contain 64 KiB of
+  revision zero. A save needs a nonblank `condition` (1 to 1,000 characters).
+  The owner can use `approveOverride` with the current key, rule ID, revision,
+  project, task, session ID, opposite choice, rationale and duration in
+  minutes (1 to 1,440). Use `revokeOverride` with the matching override ID
+  to end it early. A stale change returns 409. A draft can contain 64 KiB of
   UTF-8 text and up to 16 exact or recursive directory conditions.
 
 Agent delivery defaults to off. For one account set `PCP_RULES_DELIVERY`
@@ -300,7 +304,9 @@ exact UTF-8 user ID. A value of `true` enables the feature for every
 eligible account on the server. All other values disable it. The catalog
 returns only the signed-in account’s effective boolean. This switch grants
 no permissions. An active context grant can resolve only the owner's
-published additions on its authorized project. Repeat `path` on the
+candidate conditions on the task’s authorized projects. An active plugin writer
+records a decision with `POST /api/v1/plugin/rules`. Refresh L1 to receive
+selected bodies. Repeat `path` on the
 context manifest GET for conditional matches. The server rechecks current
 task ownership, project identity, sharing scope and component preferences.
 The digest and ordered references are recorded without prompt bodies.
@@ -376,7 +382,9 @@ or grant access. Artifacts checks the signed-in owner on each request.
 * `GET /api/v1/tasks/:id/approvals?page=1` returns the owner's visible
   requests and decisions in pages of five.
 * `GET /api/v1/search/task-index?task_id=…&page=1` reports visible session
-  coverage. Missing OpenSearch data is unavailable, not a zero count.
+  coverage in **Settings → Health & diagnostics**. The task links to
+  `/settings?task_id=…#diagnostics`. Missing OpenSearch data leaves the
+  count unknown.
 * Rules reuse the task-bound rules library with unknown changed paths.
   Conditional matches require a file selection in the full preview.
 * `GET /api/v1/tasks/:id/versions?field=description` returns five actual

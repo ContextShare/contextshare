@@ -135,6 +135,7 @@ export const topics = pgTable('topics', {
 export const projects = pgTable('projects', {
   id: text('id').primaryKey(),
   canonicalKey: text('canonical_key').notNull(),
+  maintenanceDeviceId: text('maintenance_device_id'),
   displayName: text('display_name').notNull(),
   description: text('description'),
   gitRemotesJson: jsonb('git_remotes_json').notNull().default([]),
@@ -144,6 +145,7 @@ export const projects = pgTable('projects', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
+  maintenance: uniqueIndex('projects_maintenance_device').on(table.ownerUserId,table.maintenanceDeviceId).where(sql`${table.maintenanceDeviceId} IS NOT NULL`),
   canonicalKeyIdx: uniqueIndex('projects_canonical_key_key').on(table.canonicalKey),
 }));
 
@@ -786,6 +788,7 @@ export const ruleNodes = pgTable('rule_nodes', {
 export const ruleRevisions = pgTable('rule_revisions', {
   ownerId: text('owner_id').notNull(), nodeId: uuid('node_id').notNull(), revision: integer('revision').notNull(),
   title: text('title').notNull(), state: text('state').notNull(), digest: text('digest').notNull(),
+  applicability: text('applicability').notNull(),
   paths: jsonb('paths').notNull().default([]), source: jsonb('source'), rationale: text('rationale').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
 }, t => ({

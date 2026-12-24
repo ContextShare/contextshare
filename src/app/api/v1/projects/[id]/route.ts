@@ -70,6 +70,8 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     const [row] = await db.select().from(projects).where(eq(projects.id, params.id)).limit(1);
     if (!row) return NextResponse.json({ error: `${consequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
     const body = parsed.data;
+    if (row.maintenanceDeviceId && (body.add_git_remotes?.length || body.add_aliases?.length))
+      return NextResponse.json({error:'This local maintenance project cannot have Git remotes or aliases.',code:'DEVICE_LOCAL_PROJECT'},{status:409});
     const actor = `human:${auth.actor.userId}`;
     const now = new Date();
     let fields = null;

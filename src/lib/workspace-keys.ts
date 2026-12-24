@@ -15,6 +15,10 @@ export function eligibleWorkspace(ws:Root, curated=false) {
   return path;
 }
 
+// Deliberately outside the grammar for filesystem paths. Older adapters
+// ignore it and a network share never contributes this evidence.
+export const LOCAL_DISK = '<local-disk>';
+
 export function workspaceRootKey(instanceId:string,path:string) {
   return createHash('sha256').update(JSON.stringify([instanceId,path])).digest('hex');
 }
@@ -34,6 +38,9 @@ export async function workspaceRoots(tx:LifecycleTx, instance:Connection) {
   // An incomplete catalog cannot produce reliable negative evidence.
   if (rows.length>4096) return;
   const keys=new Set<string>();
+  const [local] = await tx.execute(sql`SELECT 1 FROM projects WHERE owner_user_id=${instance.ownerUserId}
+    AND maintenance_device_id=${instance.deviceId} AND NOT archived`);
+  if (local) keys.add(workspaceRootKey(instance.id,LOCAL_DISK));
   for (const ws of rows) {
     const path=eligibleWorkspace({...ws,deviceId:instance.deviceId},ws.curated);
     if (path) keys.add(workspaceRootKey(instance.id,path));

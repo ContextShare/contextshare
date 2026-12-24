@@ -103,15 +103,15 @@ export async function applySessionContext(
 ): Promise<SyncOutcome> {
   return db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ id: sessions.id, topicId: sessions.topicId, projectId: sessions.projectId, contextTitle: sessions.contextTitle, contextSummary: sessions.contextSummary, clock: sessions.syncClockJson })
+      .select({ id: sessions.id, topicId: sessions.topicId, projectId: sessions.projectId, deviceId:sessions.deviceId, ownerUserId:sessions.ownerUserId, contextTitle: sessions.contextTitle, contextSummary: sessions.contextSummary, clock: sessions.syncClockJson })
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1)
       .for('update');
     if (!row) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to sync session context: session sync / session lookup - session not found' };
     if (fields.project_id) {
-      const [project] = await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, fields.project_id)).limit(1);
-      if (!project) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to sync session context: session sync / project lookup - project_id does not exist' };
+      const [project] = await tx.select({ id: projects.id, device:projects.maintenanceDeviceId, owner:projects.ownerUserId }).from(projects).where(eq(projects.id, fields.project_id)).limit(1);
+      if (!project || (project.device && (row.deviceId!==project.device || row.ownerUserId!==project.owner))) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to sync session context: session sync / project lookup - project_id does not exist' };
     }
     const current = { project_id: row.projectId, context_title: row.contextTitle, context_summary: row.contextSummary };
     const result = await applyFields(tx, 'session', row.id, current, row.clock, fields, write, (f) => f !== 'project_id', now);

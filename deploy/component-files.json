@@ -95,6 +95,7 @@
     "host": [
       "scripts/import-rule-drafts.mjs",
       "scripts/import-rules.mjs",
+      "src/app/api/v1/plugin/rules/route.ts",
       "src/app/api/v1/rules/library/route.ts",
       "src/app/api/v1/rules/preview/route.ts",
       "src/app/api/v1/rules/tasks/route.ts",
@@ -104,6 +105,7 @@
       "src/components/rules/help.tsx",
       "src/components/rules/library-model.ts",
       "src/components/rules/library.tsx",
+      "src/components/rules/overrides.tsx",
       "src/components/rules/prompt-sections.ts",
       "src/components/rules/prompt.tsx",
       "src/components/rules/resolution.tsx",
@@ -115,6 +117,7 @@
       "src/extensions/rules/link.tsx",
       "src/extensions/rules/search.ts",
       "src/extensions/rules/widget.tsx",
+      "src/lib/rules/decisions.ts",
       "src/lib/rules/delivery.ts",
       "src/lib/rules/example.ts",
       "src/lib/rules/guard.d.mts",

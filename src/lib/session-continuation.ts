@@ -21,6 +21,11 @@ export async function resumeParent(tx: LifecycleTx, instance: Connection, source
   }
   const [task] = await tx.select().from(tasks).where(eq(tasks.id,parent)).for('update');
   if (!task || task.ownerUserId !== owner) throw new LifecycleError('SOURCE_NOT_ACCESSIBLE',404);
+  const [incompatible] = await tx.execute(sql`
+    SELECT FROM task_projects t JOIN projects p ON p.id=t.project_id
+    WHERE t.task_id=${parent} AND p.maintenance_device_id IS NOT NULL
+      AND (p.maintenance_device_id<>${instance.deviceId} OR p.owner_user_id IS DISTINCT FROM ${owner})`);
+  if (incompatible) throw new LifecycleError('MAINTENANCE_DEVICE_REQUIRED');
   const path = await tx.execute<{id:string;depth:number;boundary:boolean}>(sql`
     WITH RECURSIVE path AS (
       SELECT id,parent_id,1 AS depth FROM tasks WHERE id=${parent}

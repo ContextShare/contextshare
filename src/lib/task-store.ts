@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, max, ne, sql } from 'drizzle-orm';
 import { db } from './db';
 import { events, projects, sessions, taskBoards, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { createId } from './auth';
@@ -253,8 +253,26 @@ export async function deleteTask(id: string, actor: string, now = new Date()) {
   });
 }
 
+/** Shared by task project writes, picker options and inferred links. */
+export function maintenanceTaskConflict() {
+  return sql<boolean>`(${projects.ownerUserId} IS DISTINCT FROM ${tasks.ownerUserId} OR EXISTS (
+    SELECT FROM sessions s WHERE s.task_id=${tasks.id} AND NOT s.archived AND
+      (s.owner_user_id IS DISTINCT FROM ${projects.ownerUserId} OR s.device_id IS DISTINCT FROM ${projects.maintenanceDeviceId})
+  ))`;
+}
+
+async function checkLocalProjects(tx:Tx, taskId:string, ids:string[]) {
+  if (!ids.length) return;
+  const local = await tx.execute<{incompatible:boolean}>(sql`
+    SELECT ${maintenanceTaskConflict()} AS incompatible FROM projects CROSS JOIN tasks WHERE tasks.id=${taskId}
+      AND projects.id IN ${ids} AND projects.maintenance_device_id IS NOT NULL`);
+  if (local.length>1 || local[0]?.incompatible)
+    throw new TaskError('a local maintenance project can only be linked to work on its own device',409);
+}
+
 async function setTaskProjectsInternal(tx: Tx, taskId: string, projectIds: string[], primaryProjectId: string | null, now: Date) {
   const unique = [...new Set(projectIds)];
+  await checkLocalProjects(tx, taskId, unique);
   await tx.delete(taskProjects).where(eq(taskProjects.taskId, taskId));
   for (const projectId of unique) {
     await tx
@@ -264,14 +282,35 @@ async function setTaskProjectsInternal(tx: Tx, taskId: string, projectIds: strin
   }
 }
 
-export async function setTaskProjects(taskId: string, projectIds: string[], primaryProjectId: string | null, actor: string, now = new Date()) {
+/** Shared by the visible board and the unassigned review's stale-write check. */
+export function inferredProjectSource() {
+  return and(eq(sessions.archived, false), ne(sessions.sessionClass, 'group'),
+    isNotNull(sessions.taskId), isNotNull(sessions.projectId),
+    sql`NOT EXISTS(SELECT FROM projects JOIN tasks ON tasks.id=${sessions.taskId}
+      WHERE projects.id=${sessions.projectId} AND projects.maintenance_device_id IS NOT NULL
+        AND ${maintenanceTaskConflict()})`,
+    sql`NOT EXISTS(SELECT FROM task_versions v WHERE v.task_id=${sessions.taskId}
+      AND v.action IN ('task.project_linked','task.project_unlinked','task.project_updated'))`);
+}
+
+export async function setTaskProjects(taskId: string, projectIds: string[], primaryProjectId: string | null, actor: string,
+  now = new Date(), onlyIfUnassigned = false) {
   const ids = [...new Set(projectIds)];
   if (primaryProjectId && !ids.includes(primaryProjectId)) throw new TaskError('primary project must be one of the linked projects');
   await assertProjectIds(ids);
   return db.transaction(async (tx) => {
     await setTaskActor(tx, actor);
-    await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('update');
+    const [task] = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('update');
+    if (!task) throw new TaskError('task not found', 404);
     const previous = await tx.select().from(taskProjects).where(eq(taskProjects.taskId, taskId));
+    if (onlyIfUnassigned) {
+      const [inferred] = await tx.select({ id: sessions.id }).from(sessions)
+        .where(and(eq(sessions.taskId, taskId), inferredProjectSource())).limit(1);
+      if (previous.length || inferred) throw new TaskError('project assignment changed since review. Refresh the task list.', 409);
+      const current = await tx.select({ id: projects.id }).from(projects)
+        .where(and(inArray(projects.id, ids), eq(projects.archived,false))).for('share');
+      if (current.length !== ids.length) throw new TaskError('project unavailable. Refresh the task list.', 409);
+    }
     const changes = previous.length !== ids.length || previous.some(row =>
       !ids.includes(row.projectId) || row.isPrimary !== (row.projectId === primaryProjectId),
     );
@@ -310,11 +349,22 @@ export async function removeTaskResource(taskId: string, resourceId: string, act
   });
 }
 
+async function checkSessionDevice(tx: Tx, taskId: string, sessionId: string) {
+  const [wrongDevice] = await tx.execute(sql`
+    SELECT FROM task_projects t JOIN projects p ON p.id=t.project_id
+      JOIN sessions s ON s.id=${sessionId}
+    WHERE t.task_id=${taskId} AND p.maintenance_device_id IS NOT NULL AND NOT s.archived
+      AND (s.device_id IS DISTINCT FROM p.maintenance_device_id OR
+        p.owner_user_id IS NULL OR s.owner_user_id IS DISTINCT FROM p.owner_user_id)`);
+  if (wrongDevice) throw new TaskError('a local maintenance task only accepts sessions from its own device', 409);
+}
+
 export async function linkTaskSession(taskId: string, sessionId: string, actor: string, now = new Date()) {
   return db.transaction(async (tx) => {
     await setTaskActor(tx, actor);
     const [task] = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
     if (!task) throw new TaskError('task not found');
+    await checkSessionDevice(tx,taskId,sessionId);
     const [row] = await tx.update(sessions).set({ taskId, updatedAt: now }).where(eq(sessions.id, sessionId)).returning();
     if (row) await audit(tx, 'task.session_linked', actor, { task_id: taskId, session_id: sessionId }, now);
     return row ?? null;
@@ -383,6 +433,7 @@ export async function revertTaskVersion(taskId: string, versionId: string, user:
       const projectId = String(target?.project_id ?? currentRelation?.project_id ?? '');
       if (!projectId) throw new TaskError('the selected version has no project identity to revert', 409);
       const [project] = await tx.select({id: projects.id}).from(projects).where(and(eq(projects.id,projectId),visibleProjectsFilter(user)));
+      if (target) await checkLocalProjects(tx,taskId,[projectId]);
       if (!project) throw new TaskError('the selected project is no longer available', 409);
       if (target) {
         const isPrimary = target.is_primary === true;
@@ -419,6 +470,7 @@ export async function revertTaskVersion(taskId: string, versionId: string, user:
         const [other] = await tx.select({id: tasks.id}).from(tasks).where(and(eq(tasks.id,ref),visibleTasksFilter(user)));
         if (!other) throw new TaskError('the related task is no longer available', 409);
       }
+      if (targetTaskId) await checkSessionDevice(tx,targetTaskId,sessionId);
       const moved = await tx.update(sessions).set({ taskId: targetTaskId, updatedAt: now }).where(and(
         eq(sessions.id, sessionId), visibleSessionsFilter(user), expected ? eq(sessions.taskId, expected) : isNull(sessions.taskId),
       )).returning({id:sessions.id});

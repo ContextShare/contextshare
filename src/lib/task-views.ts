@@ -5,7 +5,7 @@ import type { UiActor } from './ui-auth';
 import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm';
 import { db } from './db';
 import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
-import { boardIdFor, ensureBoard } from './task-store';
+import { boardIdFor, ensureBoard, inferredProjectSource, maintenanceTaskConflict } from './task-store';
 import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
@@ -18,6 +18,8 @@ interface TaskMeta {
   primaryProject: Map<string, string>;
   subtaskCount: Map<string, number>;
   sessionCount: Map<string, number>;
+  maintenanceDevice: Map<string, string | null>;
+  maintenanceProjects: Map<string, string[]>;
   turns: Map<string, number>;
   lastActivity: Map<string, Date | null>;
 }
@@ -27,10 +29,27 @@ async function topicTitles(actor: UiActor): Promise<Map<string, string>> {
   return new Map(rows.map((r) => [r.id, r.title]));
 }
 
-async function projectMeta(actor: UiActor): Promise<{ refs: Map<string, { id: string; display_name: string }>; list: Array<{ id: string; display_name: string; canonical_key: string }> }> {
-  const rows = await db.select({ id: projects.id, display_name: projects.displayName, canonical_key: projects.canonicalKey }).from(projects).where(visibleProjectsFilter(actor)).orderBy(asc(projects.displayName));
+async function projectMeta(actor: UiActor) {
+  const rows = await db.select({ id: projects.id, display_name: projects.displayName, canonical_key: projects.canonicalKey,
+    maintenance_device_id: projects.maintenanceDeviceId, archived: projects.archived })
+    .from(projects).where(visibleProjectsFilter(actor)).orderBy(asc(projects.displayName));
   const refs = new Map(rows.map((r) => [r.id, { id: r.id, display_name: r.display_name }]));
-  return { refs, list: rows.map((r) => ({ id: r.id, display_name: r.display_name, canonical_key: r.canonical_key })) };
+  return { refs, list: rows };
+}
+
+async function eligibleMaintenanceProjects(actor: UiActor, taskId?: string) {
+  // Return only compatible project IDs. Device names can be reused by distinct owners.
+  const rows = await db.select({ task:tasks.id, project:projects.id }).from(tasks)
+    .innerJoin(projects,eq(projects.ownerUserId,tasks.ownerUserId))
+    .where(and(taskId ? eq(tasks.id,taskId) : undefined, visibleTasksFilter(actor), visibleProjectsFilter(actor),
+      isNotNull(projects.maintenanceDeviceId), eq(projects.archived,false), sql`NOT ${maintenanceTaskConflict()}`));
+  const allowed = new Map<string,string[]>();
+  for (const {task,project} of rows) {
+    const ids = allowed.get(task) ?? [];
+    ids.push(project);
+    allowed.set(task,ids);
+  }
+  return allowed;
 }
 
 async function taskProjectLinks(actor:UiActor): Promise<{ projectIds: Map<string, string[]>; primaryProject: Map<string, string> }> {
@@ -46,10 +65,7 @@ async function taskProjectLinks(actor:UiActor): Promise<{ projectIds: Map<string
   // A unique session project supplies a display default only. Keep explicit
   // multi-project tags, intentional removal and the shared task record intact.
   const inferred=await db.select({task:sessions.taskId,project:sessions.projectId}).from(sessions)
-    .where(and(visibleSessionsFilter(actor),eq(sessions.archived,false),ne(sessions.sessionClass,'group'),
-      isNotNull(sessions.taskId),isNotNull(sessions.projectId),
-      sql`NOT EXISTS(SELECT FROM task_versions v WHERE v.task_id=${sessions.taskId}
-        AND v.action IN ('task.project_linked','task.project_unlinked','task.project_updated'))`))
+    .where(and(visibleSessionsFilter(actor),inferredProjectSource()))
     .groupBy(sessions.taskId,sessions.projectId);
   const explicit=new Set(projectIds.keys());
   for (const {task,project} of inferred) {
@@ -66,14 +82,21 @@ async function taskProjectLinks(actor:UiActor): Promise<{ projectIds: Map<string
 async function sessionCounts(actor: UiActor, chronological = false) {
   const firstActivity = new Map<string, Date>();
   const sessionCount = new Map<string, number>();
+  const maintenanceDevice = new Map<string, string | null>();
   const turns = new Map<string, number>();
   const lastActivity = new Map<string, Date | null>();
   const rows = await db
-    .select({ taskId: sessions.taskId, n: count(sessions.id) })
+    .select({ taskId: sessions.taskId, n: count(sessions.id),
+      device: sql<string | null>`CASE WHEN COUNT(DISTINCT ${sessions.deviceId}) FILTER (WHERE NOT ${sessions.archived}) = 1
+        AND BOOL_AND(${sessions.deviceId} IS NOT NULL) FILTER (WHERE NOT ${sessions.archived})
+        THEN MIN(${sessions.deviceId}) FILTER (WHERE NOT ${sessions.archived}) END` })
     .from(sessions)
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
-  for (const row of rows) sessionCount.set(row.taskId!, Number(row.n));
+  for (const row of rows) {
+    sessionCount.set(row.taskId!, Number(row.n));
+    maintenanceDevice.set(row.taskId!, row.device);
+  }
 
   const turnRows = await db
     .select({
@@ -100,7 +123,7 @@ async function sessionCounts(actor: UiActor, chronological = false) {
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of actRows) lastActivity.set(row.taskId!, row.last ? new Date(row.last) : null);
-  return { sessionCount, turns, lastActivity, firstActivity };
+  return { sessionCount, maintenanceDevice, turns, lastActivity, firstActivity };
 }
 
 /** Roll each task's own turns up through its subtree. */
@@ -177,6 +200,8 @@ async function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): Pr
     project_ids: projectIds,
     subtask_count: meta.subtaskCount.get(row.id) ?? 0,
     session_count: meta.sessionCount.get(row.id) ?? 0,
+    maintenance_device_id: meta.maintenanceDevice.get(row.id) ?? null,
+    maintenance_project_ids: meta.maintenanceProjects.get(row.id) ?? [],
     current_turns: currentTurns,
     progress: expected ? currentTurns / expected : null,
   };
@@ -184,12 +209,13 @@ async function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): Pr
 
 export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', dir?: SortDir): Promise<BoardView> {
   const board = await ensureBoard(boardIdFor(actor));
-  const [topicRows, projectResult, links, counts, taskRows] = await Promise.all([
+  const [topicRows, projectResult, links, counts, taskRows, maintenanceProjects] = await Promise.all([
     db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
     projectMeta(actor),
     taskProjectLinks(actor),
     sessionCounts(actor, sort === 'started'),
     db.select().from(tasks).where(visibleTasksFilter(actor)),
+    eligibleMaintenanceProjects(actor),
   ]);
 
   const meta: TaskMeta = {
@@ -200,6 +226,8 @@ export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', d
     primaryProject: links.primaryProject,
     subtaskCount: new Map(),
     sessionCount: counts.sessionCount,
+    maintenanceDevice: counts.maintenanceDevice,
+    maintenanceProjects,
     turns: counts.turns,
     lastActivity: counts.lastActivity,
   };
@@ -264,11 +292,12 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
   const [row] = await db.select().from(tasks).where(and(eq(tasks.id, id),visibleTasksFilter(actor))).limit(1);
   if (!row) return null;
 
-  const [topicRows, projectResult, links, counts] = await Promise.all([
+  const [topicRows, projectResult, links, counts, maintenanceProjects] = await Promise.all([
     db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
     projectMeta(actor),
     taskProjectLinks(actor),
     sessionCounts(actor),
+    eligibleMaintenanceProjects(actor,id),
   ]);
 
   const allTasks = await db.select().from(tasks).where(visibleTasksFilter(actor));
@@ -280,6 +309,8 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
     primaryProject: links.primaryProject,
     subtaskCount: new Map(),
     sessionCount: counts.sessionCount,
+    maintenanceDevice: counts.maintenanceDevice,
+    maintenanceProjects,
     turns: counts.turns,
     lastActivity: counts.lastActivity,
   };

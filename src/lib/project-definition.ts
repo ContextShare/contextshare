@@ -51,6 +51,8 @@ export async function replaceDefinition(actor: UiActor, id: string, body: Defini
       throw new DefinitionError(403, 'FORBIDDEN', 'Only the project owner or an administrator can edit this definition.');
     const aliases = (await tx.select().from(projectAliases).where(eq(projectAliases.projectId,id))).map(r => r.aliasKey);
     const before = await tx.select().from(projectWorkspaces).where(eq(projectWorkspaces.projectId,id)).for('update');
+    if (row.maintenanceDeviceId && (body.git_remotes.length || body.workspaces.length))
+      throw new DefinitionError(409,'DEVICE_LOCAL_PROJECT','This maintenance project covers all local drives on one device and cannot have remotes or checkouts.');
     if (body.revision !== definitionRevision(row,before,aliases)) stale();
 
     const now = new Date();

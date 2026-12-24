@@ -7,5 +7,9 @@ export type DeliveredRules = {
   digest: string;
   conditional: boolean;
   text: string | null;
+  candidates?: Array<{
+    key: string; title: string; condition: string; revision: number;
+    paths: string[]; decision: 'apply' | 'skip' | 'pending'; overrideUntil?: string;
+  }>;
   issues: string[];
 };

@@ -259,10 +259,15 @@ turns it off. Later sign-ins preserve the administrator's choice. Use
 **Settings → Admin Settings → Deployment → Debug mode** only for the
 duration of troubleshooting.
 
-While debug mode is on, the public setup and login pages can reveal
+While debug mode is on, the public setup and login APIs can reveal
 configuration issues, including variable names. They omit secret values.
+The public Server status page shows only setup and sign-in information.
+Signed-in users can open **Settings → Health & diagnostics** for the
+installed version and scoped event log. Personal accounts can also check
+their own [session health](session-health.md). Enabled Search installations
+show [index coverage](scoped-search.md) under the same permissions as Search.
 Only authenticated administrators can see detailed probes, database
-counts, migrations and feature information in **Diagnostics & events**.
+counts, migrations and feature information under **Deployment diagnostics**.
 With debug off, `/api/v1/diagnostics` returns the installed version
 and a disabled flag to signed-in users. The authenticated event log
 continues to enforce resource visibility independently. If the server
@@ -410,3 +415,18 @@ reference, never an execution grant. The server refuses local launch tickets
 and broker execution. The updated Codex adapter has no web listener and
 prints transcript helper results to standard output. Retire running legacy
 helpers independently. Approvals do not expand local tool privileges.
+
+## Task decisions and local maintenance
+
+Only the registered upload writer for the current task can record an
+applicability decision. A read grant cannot submit decisions. Every refresh
+rechecks ownership, publication, device policy and scope. The owner can
+approve a timed exception in a CSRF-protected personal session. A session
+change, revocation or expiry stops the exception. Decision data contains
+no executable condition language.
+
+An all-drives maintenance project describes matching on its own device.
+It grants no filesystem permissions and performs no disk scan. The
+registration signal is a hash bound to the active enrollment. It cannot
+authorize a connection, cross-device continuation or private Rules link.
+Existing account access policies still control visibility of recordings.

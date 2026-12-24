@@ -729,7 +729,7 @@ async function main() {
       if (!statsDetails) await tx.unsafe(await readFile(join(__dirname, '../drizzle/055_session_stats_details.sql'), 'utf8'));
       const [taskAssetVersions] = await tx`SELECT 1 FROM schema_migrations WHERE version = '056_task_asset_versions'`;
       if (!taskAssetVersions) await tx.unsafe(await readFile(join(__dirname, '../drizzle/056_task_asset_versions.sql'), 'utf8'));
-      for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics']) {
+      for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics', '061_device_maintenance', '062_task_rule_decisions']) {
         const [installed] = await tx`SELECT 1 FROM schema_migrations WHERE version=${name}`;
         if (!installed) await tx.unsafe(await readFile(join(__dirname, '../drizzle', name + '.sql'), 'utf8'));
       }

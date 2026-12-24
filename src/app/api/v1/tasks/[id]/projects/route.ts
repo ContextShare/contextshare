@@ -22,7 +22,8 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     }
     const refError = await authorizeTaskReferences(auth.actor, parsed.data, consequence);
     if (refError) return authErrorResponse(refError);
-    const projectIds = await setTaskProjects(params.id, parsed.data.project_ids, parsed.data.primary_project_id ?? null, `human:${auth.actor.userId}`);
+    const projectIds = await setTaskProjects(params.id, parsed.data.project_ids, parsed.data.primary_project_id ?? null,
+      `human:${auth.actor.userId}`, new Date(), parsed.data.only_if_unassigned);
     return NextResponse.json({ success: true, project_ids: projectIds });
   } catch (error) {
     if (error instanceof TaskError) {

@@ -853,12 +853,22 @@ the matching preview atomically. A subsequent preview cleans expired entries.
 
 ## Private instructions, outcomes and task assets
 
-`rule_nodes` pins an owner, canonical Git identity and optional task.
+A project with `maintenance_device_id` is unique per owner and device.
+Re-enrollment preserves its ID and name. The project has an all-local-drives
+scope with no aliases, remote repositories or checkout paths. Direct task
+links and active session assignments enforce the same owner and device.
+
+`rule_nodes` pins an owner, canonical project identity and optional task.
 `rule_bodies` deduplicates Markdown by SHA-256 within that owner.
 `rule_revisions` preserves publication state, matching conditions and
 provenance. `rule_task_projects` links a branch privately. A
 `rule_deliveries` entry counts refreshes for an exact session, task,
 project and resolution digest without storing rendered prompts.
+Every revision stores a nonblank `applicability` condition.
+`rule_task_decisions` keys the agent choice by owner, task, node, revision
+and scope digest. The deciding session supplies attribution only.
+`rule_session_overrides` records the owner's reason, session, choice,
+approval time, expiry and revocation against that task decision.
 
 `session_outcomes` records each owner decision against evidence from
 the recorded turn. `session_health_revisions` invalidates old evidence

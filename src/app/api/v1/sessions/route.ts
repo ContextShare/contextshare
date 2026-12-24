@@ -3,7 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { authenticateUi } from '@/lib/ui-auth';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
-import { topics, sessions, events, sessionSpawns } from '@/lib/schema';
+import { topics, sessions, events, sessionHealthRevisions, sessionSpawns } from '@/lib/schema';
 import { createId } from '@/lib/auth';
 import { logError } from '@/lib/logging';
 import { createSessionSchema } from '@/lib/validations';
@@ -40,11 +40,13 @@ export async function GET(request: NextRequest) {
         created_at: sessions.createdAt,
         updated_at: sessions.updatedAt,
         last_message_at: sessions.lastMessageAt,
+        review_generation: sessionHealthRevisions.generation,
         owner_user_id: sessions.ownerUserId,
         principal: sessions.principal,
         class: sessions.sessionClass,
       })
       .from(sessions)
+      .leftJoin(sessionHealthRevisions, eq(sessionHealthRevisions.sessionId, sessions.id))
       .leftJoin(sessionSpawns, eq(sessionSpawns.childId, sessions.id))
       .where(visibleSessionsFilter(authResult.actor))
       .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt));
@@ -54,7 +56,7 @@ export async function GET(request: NextRequest) {
       ...session,
       parent_session_id: session.parent_session_id && visible.has(session.parent_session_id) ? session.parent_session_id : null,
     }));
-    return NextResponse.json({ sessions: rows });
+    return NextResponse.json({ sessions: rows }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     logError({
       consequence: 'Unable to list sessions',

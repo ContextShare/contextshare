@@ -451,3 +451,22 @@ the intended policy. End incompatible browser sessions and pending login
 attempts before serving traffic. Restoring an older backup can also
 restore previously spent tokens or revoked sessions. Invalidate affected
 credentials before reopening access.
+
+## Core 0.4.60
+
+Back up PostgreSQL before rollout. Migration `061_device_maintenance`
+adds a fixed project per registered owner and device and provisions future
+enrollments. It preserves existing names, project IDs and assignments.
+Compare the number of distinct active upload devices with their matching
+projects. Check that aliases, remotes and directories are empty.
+
+Migration `062_task_rule_decisions` backfills a scope-based condition for
+every existing revision before requiring a nonblank value. Review these
+conditions in Rules. No decision or exception is granted during migration.
+The migration adds separate decision and approval history tables. Replaying
+both scripts preserves conditions, memberships and approved choices.
+
+Deploy Conditional Rules 0.4.1 with this schema. Older editors cannot write
+the required condition. If a rollback is necessary, disable Rules writes
+and delivery until a compatible package is available. Keep the additive
+schema and preserve the pre-upgrade backup.
