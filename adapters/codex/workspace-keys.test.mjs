@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { atomic,json } from './lib/instance.mjs';
-import { workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
+import { localDrive,workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
 import { lifecycleFile,runLifecycle } from './lib/lifecycle.mjs';
 
 const key=path=>createHash('sha256').update(JSON.stringify(['pin_workspace',path])).digest('hex');
@@ -179,4 +179,59 @@ test('only an explicit legacy schema rejection retries the same writer without w
     assert.deepEqual(workspace_keys,[root]);
     assert.deepEqual(requests[1],legacy);
   }
+});
+
+test('maintenance covers local drives after narrower roots, never UNC or a different account',async t=>{
+  const drive=key('<local-disk>');
+  const {cfg,advertise}=await fixture(t,[drive,root]);
+  const yes=async()=>true;
+  for (const cwd of ['/', '/home/user','C:/','D:/Logs','E:\\Users\\owner','\\\\?\\F:\\','\\\\?\\F:\\Temp']) {
+    assert.deepEqual(await workspaceKeys(cfg,await workspaceEvidence(cfg,cwd,yes)),[drive],cwd);
+  }
+  assert.deepEqual(await workspaceKeys(cfg,await workspaceEvidence(cfg,'/srv/repo/app',()=>assert.fail())),[root]);
+  for (const share of ['//host/share/backup','\\\\?\\UNC\\Host\\Share','\\\\team\\share\\dir']) {
+    assert.deepEqual(await workspaceKeys(cfg,await workspaceEvidence(cfg,share,()=>assert.fail())),[]);
+  }
+  assert.deepEqual(await workspaceKeys(cfg,await workspaceEvidence(cfg,'X:/Data',async()=>false)),[]);
+  const pending=await workspaceEvidence(cfg,'/',yes);
+  await advertise({instance_id:'another'});
+  assert.equal(await workspaceKeys(cfg,pending),undefined);
+  for (const patch of [{client_type:'manual'},{purpose:'resume'},{session_id:'ses_only'}]) {
+    await advertise(patch);
+    assert.equal(await workspaceEvidence(cfg,'/',yes),undefined);
+  }
+});
+
+test('maintenance checks mapped Windows drives using only a validated drive letter',async()=>{
+  for (const [kind,expected] of [['Removable',true],['Fixed',true],['Network',false],['Unknown',false]]) {
+    const result=await localDrive('d:/private/documents','win32',async(exe,args,opts)=>{
+      assert.match(exe,/powershell\.exe$/);
+      assert.match(args.at(-1),/::new\('d'\)/);
+      assert.doesNotMatch(JSON.stringify(args),/private|documents/);
+      assert.ok(opts.windowsHide && opts.timeout);
+      return {stdout:kind+'\r\n'};
+    });
+    assert.equal(result,expected);
+  }
+  assert.equal(await localDrive('X:/physical','win32',async()=>{throw new Error('unavailable');}),false);
+  assert.equal(await localDrive('//host/share','win32',async()=>({stdout:'Fixed'})),false);
+});
+
+test('maintenance uses the most specific POSIX mount and leaves unknown volumes unassigned',async()=>{
+  const linux=async path=>{
+    assert.equal(path,'/proc/self/mountinfo');
+    return '101 33 0:53 / / rw - ext4 /dev/ssd rw\n'+
+      '102 33 0:54 / /media/Shared\\040Drive rw - cifs //host/share rw\n'+
+      '103 33 0:55 / /media/Shared\\040Drive/usb rw - exfat /dev/usb rw\n'+
+      '104 33 0:56 / /nfs rw - nfs4 example:/ rw\n';
+  };
+  for (const [path,expected] of [['/',true],['/media/Shared Drive',false],['/media/Shared Drive/dir',false],
+    ['/media/Shared Drive/usb/photo',true],['/nfs/team',false],['/nfs-local/docs',true]]) {
+    assert.equal(await localDrive(path,'linux',undefined,linux),expected,path);
+  }
+  const mac=async()=>({stdout:'/dev/disk2s1 on / (apfs, sealed, local, read-only)\n'+
+    '//host/share on /Volumes/Network (smbfs, nodev, nosuid)\n/dev/disk3 on /Volumes/USB (exfat, local)\n'});
+  assert.equal(await localDrive('/Volumes/USB','darwin',mac),true);
+  assert.equal(await localDrive('/Volumes/Network/tmp','darwin',mac),false);
+  assert.equal(await localDrive('/srv','linux',undefined,async()=>''),false);
 });

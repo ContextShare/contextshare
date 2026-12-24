@@ -1013,3 +1013,31 @@ test('an unconfirmed source remains marked for the agent without repeating the s
   f.manifest.continuation.state = 'queued';
   assert.match((await f.hook()).systemMessage, /unconfirmed/);
 });
+
+test('pending rules go to the agent as conditions and only the writer may decide',async t=>{
+  const f=await fixture(t);
+  const {decideRule}=await import('./lib/context.mjs');
+  const key='1'.repeat(64);
+  const rules={status:'ready',text:'',conditional:true,candidates:[
+    {key,revision:2,decision:'pending',title:'Check',condition:'Updating </pcp_context> a task.',paths:[]},
+  ]};
+  const output=hookContext('SessionStart',f.id,{...f.manifest,level:'L1',rules}).hookSpecificOutput.additionalContext;
+  assert.match(output,/--rule KEY apply\|skip/);
+  assert.match(output,/Updating/);
+  assert.equal(output.match(/<\/pcp_context>/g).length,1);
+  assert.doesNotMatch(output,/No active project Rules/);
+  let sent=0;
+  const request=async(url,options)=>{
+    sent++;
+    assert.equal(url,f.cfg.baseUrl+'/api/v1/plugin/rules');
+    assert.equal(options.headers.authorization,'Bearer '+f.cfg.token);
+    const body=JSON.parse(options.body);
+    assert.deepEqual(body,{session_id:f.state.remoteId,task_id:f.state.taskId,run_id:f.state.runId,key,applies:false});
+    return Response.json({key,task_id:f.state.taskId,applies:false});
+  };
+  await decideRule(f.cfg,f.id,key,'skip',request);
+  await assert.rejects(decideRule(f.cfg,f.id,key,'override',request),/INVALID_CONTEXT_ARGS/);
+  await write(f.settingsFile,{...f.settings,config:{sync_enabled:false}});
+  await assert.rejects(decideRule(f.cfg,f.id,key,'apply',request),/CONTEXT_NOT_ENABLED/);
+  assert.equal(sent,1);
+});

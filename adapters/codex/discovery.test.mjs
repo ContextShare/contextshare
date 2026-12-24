@@ -124,3 +124,47 @@ test('the watcher never reopens closed or fenced runs',linux,async t=>{
   }
   assert.equal(f.calls.length,0);
 });
+
+test('Windows recovery requires opt-in, live native work and the exact named checkout', async t=>{
+  const cwd=await realpath(await mkdtemp(join(tmpdir(),'contextshare-recover-')));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const cfg={stateDir:join(cwd,'state'),codexHome:cwd,instanceId:'enrolled',deviceId:'pc',baseUrl:'https://example.test'};
+  const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,purpose:'upload',config:{sync_enabled:true}};
+  const git=async()=>({stdout:'git@example.test:Org/Project.git'});
+  await atomic(join(cfg.stateDir,'settings.json'),JSON.stringify(settings));
+  await atomic(join(cwd,'session_index.jsonl'),JSON.stringify({id,thread_name:'Repair local storage'}));
+  const day=new Date();
+  const path=join(cwd,'sessions',String(day.getFullYear()),String(day.getMonth()+1).padStart(2,'0'),
+    String(day.getDate()).padStart(2,'0'),'rollout-today-'+id+'.jsonl');
+  const lock=join(cwd,'thread-writer-locks',id+'.lock');
+  const calls=[];
+  const scan=()=>recoverLaunches(cfg,settings,async(_,opts)=>{
+    const data=JSON.parse(opts.body);calls.push(data);
+    return Response.json({external_key:'pc:codex:'+id,session_id:'ses_win',task_id:'tsk_win',
+      lease:{expires_at:new Date(Date.now()+60000).toISOString()},verified:!!data.expected_ids,
+      sync:{state:'synced',source_fingerprint:data.fingerprint}});
+  },{platform:'win32',git});
+  const write=async(workThread=id,done=false,folder=cwd)=>{
+    const timestamp=new Date().toISOString();
+    await atomic(path,[
+      {type:'session_meta',payload:{id,cwd:folder,source:'vscode',timestamp}},
+      {type:'event_msg',payload:{type:'task_started',turn_id:'one'}},
+      {type:'response_item',payload:{type:'message',role:'user',content:'Repair local storage'}},
+      {type:'token_usage_record',payload:{thread_id:workThread,turn_id:'one',usage:{total_tokens:1}}},
+      ...(done?[{type:'event_msg',payload:{type:'task_complete',turn_id:'one'}}]:[]),
+    ].map(row=>JSON.stringify({...row,timestamp})).join('\n')+'\n');
+  };
+  await write();await scan();
+  await configureRecovery(cfg,'on',cwd,git,'win32');
+  await write();await scan();
+  await atomic(lock,'');
+  await write('another');await scan();
+  await write(id,true);await scan();
+  await write(id,false,cwd+'-other');await scan();
+  assert.deepEqual(calls,[]);
+  await write();await scan();await scan();
+  assert.equal(calls.filter(row=>row.action==='start').length,1);
+  assert.deepEqual(calls.at(-1).expected_ids.length,1);
+  assert.equal((await json(lifecycleFile(cfg,id))).taskId,'tsk_win');
+  assert.equal((await json(join(cfg.stateDir,'receipts',id+'.json'))).turns,1);
+});
