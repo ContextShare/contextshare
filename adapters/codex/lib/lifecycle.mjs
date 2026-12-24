@@ -137,6 +137,10 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
   return withLifecycleLock(cfg,id,starting && !poll && !recover,async()=>{
     const file=lifecycleFile(cfg,id);
     let state=await json(file,null);
+    // A concurrent hook can close, block or reassign the session between
+    // scheduling and this lock. Never start another run from a fast pass.
+    if (options.live && (!poll || !state || JSON.stringify(options.live)!==JSON.stringify(state) ||
+        hook.transcript_path!==state.transcript_path || state.status!=='active')) return;
     // An explicit first registration after a missed hook may never reopen
     // an existing writer or change the thread's connection.
     if (options.firstRegistration && state) throw Error('EXISTING_LIFECYCLE');
@@ -182,7 +186,7 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
     // Windows has no /proc writer handle. Unknown liveness is not an end event.
     if(state.status!=='releasing' && (close || (poll && state.owner && !await confirmWriter(state.owner))))state.status='closing';
     const current={...hook,parentNativeId:state.parentNativeId,task_title:state.taskTitle,transcript_path:state.transcript_path};
-    const checkChanges=poll && state.status==='active' && !state.owner;
+    const checkChanges=poll && state.status==='active' && (!state.owner || options.live);
     if(checkChanges && !current.transcript_path)return;
     if(recover){
       state.recovered=true;
@@ -226,12 +230,13 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       await save();
     }
     if(!checkChanges)await save();
+    else persisted=JSON.stringify(await json(file,null));
     if(close || (pending && starting && !poll))await unlink(pending).catch(()=>{});
     if(recover)await trackActivity(cfg,hook,hook.transcript_path,owner);
     // One shared retry for the initial scan or the post-upload proof. Never
     // repeat lifecycle start or a final release.
     async function retryGrowth(error) {
-      if(!(error instanceof RolloutGrew) || retried || !starting || poll || recover ||
+      if(!(error instanceof RolloutGrew) || retried || (!options.live && (!starting || poll)) || recover ||
           !['starting','active'].includes(state.status) || hookSignal(cfg)?.aborted)throw error;
       retried=true;
       await checkBinding();

@@ -6,7 +6,7 @@ import { atomic, call, json, load, locked } from '../codex/lib/instance.mjs';
 import { repositoryKey } from '../codex/lib/launch.mjs';
 import { formatLevelOne } from '../codex/lib/context-format.mjs';
 import {
-  readContext, bootstrapReceipt, contextHome, contextWriter, deliveredL1, retryContextRead, validContextToken,
+  readContext, submitRule, bootstrapReceipt, contextHome, contextWriter, deliveredL1, retryContextRead, validContextToken,
 } from '../codex/lib/context.mjs';
 import { taskTitle } from '../codex/lib/task-title.mjs';
 
@@ -29,11 +29,11 @@ async function withRunLock(file, automatic, operation) {
 }
 
 // Opt-in context hooks. Native transcript import remains a separate operation.
-export async function taskContext({adapter,id,cwd,parent,title,end=false,path,reset=false},cfg,request=fetch){
+export async function taskContext({adapter,id,cwd,parent,title,end=false,path,rule,reset=false},cfg,request=fetch){
   if(!(adapter==='claude' && /^[\da-f-]{36}$/i.test(id) || adapter==='opencode' && /^ses_[\w-]{5,100}$/.test(id)))throw Error('INVALID_CONTEXT_ID');
   cfg ??= await load();
   const file=join(cfg.stateDir,adapter,`${id}.json`);
-  const automatic = !end && path===undefined && title===undefined;
+  const automatic = !end && !rule && path===undefined && title===undefined;
   // SessionStart can race a manual read or be the only compaction event. A
   // marker survives lock contention, network errors and a CLI process exit.
   // Only a successful automatic delivery acknowledges this generation.
@@ -51,6 +51,7 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
           throw Error('CONTEXT_CONNECTION_CHANGED');
       }
     };
+    if(rule && !state.registered)throw Error('CONTEXT_BINDING_INVALID');
     if(end){
       if(state.registered)await call(cfg,'lifecycle',{...identity,action:'end'},request);
       await atomic(file,'null');return;
@@ -63,6 +64,9 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,re
     const session=await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
     await checkRun();
     if(!session?.session_id || !session.task_id)throw Error('CONTEXT_BINDING_INVALID');
+    if (rule) return JSON.stringify(await submitRule(cfg,{
+      run_id:state.run_id,session_id:session.session_id,task_id:session.task_id,
+    },rule.key,rule.choice,request));
     const writer=contextWriter(cfg,[adapter,id,state.run_id,session.session_id,session.task_id,session.external_key]);
     if (state.contextLoss || (state.writer && state.writer!==writer) || (state.grant?.writer && state.grant.writer!==writer)) {
       state.grant=null;

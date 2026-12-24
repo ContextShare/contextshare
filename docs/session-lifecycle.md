@@ -76,19 +76,27 @@ session ID and a parent signal PCP cannot infer a relationship.
 
 ## Recover a missed Codex launch
 
-On Linux, from the exact checkout where new sessions should be recorded, run
+On Linux or Windows, from the exact checkout where new sessions should be recorded, run
 `node /path/to/adapters/codex/bin/pcp-instance.mjs recover-workspace on` after
 binding an upload connection with sync enabled. This replaces the single local
 recovery rule. Use `recover-workspace off` to stop discovering new threads;
 already tracked sessions continue normal sync.
 
-At each successful poll the watcher checks for a running Codex CLI or VS Code
-writer holding both the native lock and its rollout. A new, named thread must
+On Linux the watcher checks for a running Codex CLI or VS Code writer
+holding both the native lock and its rollout. Windows recovery requires a
+native lock ID, a matching rollout, a turn start and recent attributed
+work. An idle lock alone never registers a thread. A new, named thread must
 match the enrolled directory, Git origin, connection and server, and have started
 since enrollment. The watcher uses the normal project assignment, lease, redaction
 and verification steps. It skips historical, closed and blocked runs. A short
 session closed before a poll can still be missed. Restart Codex after upgrades:
 only a running hook can deliver shared context into a prompt.
+
+The watcher checks changed files for active registrations every five
+seconds independently of slower check-ins. Writer identity, configuration
+and verified receipts still govern each upload. A growing file can be
+retried without waiting for the next full pass. Re-enable discovery in
+the approved checkout after a Git origin change.
 
 Search covers remote sessions. A local title alone does not confirm registration.
 Check the sync receipt for the native thread ID. On the Projects board and linked

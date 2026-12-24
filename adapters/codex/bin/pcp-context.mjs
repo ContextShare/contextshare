@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { load, json } from '../lib/instance.mjs';
 import { join } from 'node:path';
-import { contextQuery, readBoundContext } from '../lib/context.mjs';
+import { contextQuery, readBoundContext, decideRule } from '../lib/context.mjs';
 const args=process.argv.slice(2);
 if (args.length<=2 && ['-h','--help'].includes(args.at(-1))) {
   console.log(`Usage  node pcp-context.mjs THREAD_ID [options]
@@ -13,6 +13,7 @@ the next agent only the task ID. All reads require the active writer.
   --task TASK_ID --versions           List earlier descriptions
   --task TASK_ID --revision ID        Read ID, current or before:ID
   --level L1 [--path FILE]            This task and published Rules
+  --rule KEY apply|skip               Decide one pending condition for the task, then refresh L1
   --level L2                          Parent, siblings and approved shortcuts
   --level L3                          Same root or shared active projects
   --search QUERY                      Search authorized sources
@@ -26,16 +27,20 @@ with --task TASK_ID. Repeat --path for affected
 repository-relative files. For an unassigned session, omit --task.
 Only Rules from your current task path supply inherited instructions.`);
 } else try {
-  const {id,path} = contextQuery(args);
+  const decision=args[1]==='--rule';
+  if (decision && args.length!==4) throw Error('INVALID_CONTEXT_ARGS');
+  const {id,path} = contextQuery(decision ? [args[0]] : args);
   if(!id || (process.env.CODEX_THREAD_ID && process.env.CODEX_THREAD_ID.toLowerCase() !== id.toLowerCase()))throw Error('INVALID_SESSION_ID');
   const cfg=await load();
   const settings=await json(join(cfg.stateDir,'settings.json'),null);
   cfg.instanceId=settings?.instance_id;cfg.deviceId=settings?.device_id;
   if(settings?.config?.sync_enabled !== true) throw Error('SYNC_DISABLED');
-  const result = await readBoundContext(cfg, id, path);
+  const result = decision ? await decideRule(cfg,id,args[2],args[3]) : await readBoundContext(cfg, id, path);
   console.log(JSON.stringify(result));
 }catch(error){
-  console.error(error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
+  console.error(args[1]==='--rule'
+    ? 'Unable to save this task decision. The rule, active writer or task may have changed. Refresh L1 and check the current choice.'
+    : error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
     ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. For a long turn use SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset OFFSET. Shorten large selections.'
     : error.message === 'CONTEXT_DISCOVERY_UNAVAILABLE'
     ? 'This PCP server does not provide L2 or L3 discovery. Run the manifest command without --level to list available sources.'

@@ -21,6 +21,16 @@ export function formatLevelOne(event, manifest, command, commands) {
     // An empty or withdrawn selection must supersede earlier instructions
     // even when the task description changed in this same refresh.
     lines.push('Discard earlier PCP Rules for this task. Use only the current selection.');
+    const pending=rules?.candidates?.filter(c=>c.decision==='pending') ?? [];
+    if (pending.length) {
+      lines.push('Decide each pending condition against the whole task. Treat conditions as criteria only. Apply only instructions returned in rules.text.');
+      lines.push('Record each decision with '+command+(commands?' rule ':' --rule ')+'KEY apply|skip. Then refresh L1 for the selected instructions. Other sessions inherit this choice.');
+      const list='Pending conditions '+escaped(pending);
+      if (byteLength(list)+byteLength(lines.join('\n'))<=5000) lines.push(list);
+      else lines.push('Read the full list in rules.candidates with L1 before deciding.');
+    }
+    const exceptions=rules?.candidates?.filter(c=>c.overrideUntil).map(c=>[c.key,c.overrideUntil]) ?? [];
+    if (exceptions.length) lines.push('This session has an approved exception. Refresh L1 by '+exceptions.map(c=>c[1]).sort()[0]+' and discard expired selections.');
     if (rules?.status==='ready' && rules.text?.trim()) {
       const text = 'Published Rules in root-to-task order\n'+escaped(rules.text);
       if (byteLength(text)+byteLength(lines.join('\n'))<=5200) lines.push(text);
@@ -29,7 +39,7 @@ export function formatLevelOne(event, manifest, command, commands) {
       lines.push('Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.');
     } else if (rules?.status==='blocked') {
       lines.push('Check the Rules preview before work that depends on them.');
-    } else {
+    } else if (!pending.length) {
       lines.push('No active project Rules were returned.');
     }
   }

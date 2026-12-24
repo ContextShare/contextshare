@@ -41,6 +41,20 @@ thread title to PCP. It does not read transcripts, prompts or tool output.
 PCP creates a private session and its linked task; resuming an existing thread
 reuses the external key rather than creating a second task.
 
+## Recording and project matching
+
+Version 0.4.29 checks registered, active transcripts for growth every
+five seconds while normal device polling continues. Check the receipt for
+the exact thread to confirm uploads. The optional `recover-workspace on`
+command supports Windows and Linux. Run it from the intended checkout
+after verifying its Git origin. Use `recover-workspace off` to stop new
+discoveries. Existing sessions retain their registrations.
+
+At registration, an eligible local volume can add one instance-specific
+hash. A clear computer maintenance title can then match this device's
+default project. Narrower checkout and Git matches take precedence.
+The signal contains no drive name, directory listing or file contents.
+
 ## Live presence
 
 The enrolled watcher reports each working session every five seconds. On Linux
@@ -104,7 +118,11 @@ an action and target via the prompt hook before creating a task. It records the
 actual model on each assistant response, acquires a writer lease before sync,
 preserves human edits, and verifies final sync before
 release. The startup and prompt hooks deliver L1 for the current task.
-Changes to published Rules and task history refresh separately. A compacted
+Changes to published Rules and task history refresh separately.
+Review each pending L1 condition against the task, then run
+`node bin/pcp-context.mjs THREAD_ID --rule KEY apply` or
+`node bin/pcp-context.mjs THREAD_ID --rule KEY skip`. Fetch L1 again.
+Use the selected instruction text and respect any session exception expiry. A compacted
 thread can receive both again on its next prompt.
 
 Start a conversation locally. The plugin has no inbound launcher. Stop any

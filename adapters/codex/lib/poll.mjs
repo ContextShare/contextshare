@@ -10,6 +10,7 @@ import { runLifecycle, heartbeatLifecycles } from './lifecycle.mjs';
 import { refreshAllActivity } from './bound-presence.mjs';
 import { PRESENCE_INTERVAL_MS } from './local-activity.mjs';
 import { checkInWithRotation } from './rotation.mjs';
+import { refreshLiveSync } from './live-sync.mjs';
 import { recoverLaunches } from './discovery.mjs';
 const exec = promisify(execFile);
 
@@ -36,12 +37,13 @@ export async function cycle(cfg, request = fetch) {
     if (settings.config.sync_enabled) {
       const pending = await readdir(join(cfg.stateDir, 'lifecycle')).catch(()=>[]);
       for(const name of pending.filter(n=>/^[a-f0-9-]{36}\.json$/i.test(n))) {
-        const state=await json(join(cfg.stateDir,'lifecycle',name));
-        if(!state.transcript_path) await runLifecycle(cfg,{session_id:name.slice(0,-5)},request,{poll:true}).catch(()=>{});
+        const state=await json(join(cfg.stateDir,'lifecycle',name),null).catch(()=>null);
+        if(state && !state.transcript_path) await runLifecycle(cfg,{session_id:name.slice(0,-5)},request,{poll:true}).catch(()=>{});
       }
       const names = await readdir(join(cfg.stateDir, 'sessions')).catch(e => { if (e.code === 'ENOENT') return []; throw e; });
       for (const name of names.filter(n => /^[a-f0-9-]{36}\.json$/i.test(n))) {
-        const hook = await json(join(cfg.stateDir, 'sessions', name));
+        const hook = await json(join(cfg.stateDir, 'sessions', name),null).catch(()=>null);
+        if (hook?.session_id!==name.slice(0,-5)) continue;
         await runLifecycle(cfg, hook, request, {poll:true}).catch(() => {}); // retained session retries next poll
       }
       await recoverLaunches(cfg,desired,request).catch(()=>diagnostic(cfg,'LOCAL_DRIFT'));
@@ -55,6 +57,13 @@ export async function cycle(cfg, request = fetch) {
 }
 export async function watch(cfg) {
   await locked(join(cfg.stateDir, 'watch.lock'), async () => {
+    const pending=new Set();
+    let live;
+    const recording = setInterval(() => {
+      // Keep concurrency bounded even when the server is slow.
+      live ??= refreshLiveSync(cfg,fetch,{pending}).catch(()=>{}).finally(()=>{ live=undefined; });
+    }, PRESENCE_INTERVAL_MS);
+    recording.unref();
     const presence = setInterval(() => { void refreshAllActivity(cfg).catch(() => {}); }, PRESENCE_INTERVAL_MS);
     presence.unref();
     const heartbeat = setInterval(() => { void heartbeatLifecycles(cfg).catch(() => {}); }, 20_000);
@@ -72,8 +81,10 @@ export async function watch(cfg) {
         await sleep(interval * 1000 + Math.floor(Math.random() * 3000));
       }
     } finally {
+      clearInterval(recording);
       clearInterval(presence);
       clearInterval(heartbeat);
+      await live;
     }
   });
 }

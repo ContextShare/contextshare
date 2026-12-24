@@ -47,6 +47,8 @@ function listing(id,action,args) {
 
 function command(id,action,args) {
   const [value,parameter,start] = args;
+  if (action==='rule' && args.length===2 && /^[a-f0-9]{64}$/.test(value) && ['apply','skip'].includes(parameter))
+    return {rule:{key:value,choice:parameter}};
   if (action==='history' || action==='message') return {path:history(id,args,action==='message')};
   if (action==='level' || action==='manifest') return {path:listing(id,action,args)};
   if (['task','versions','revision'].includes(action)) {

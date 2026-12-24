@@ -196,6 +196,31 @@ async function current(cfg, file, expected, writer) {
     settings.config?.sync_enabled === true;
 }
 
+// A context grant is read-only. Record the agent's choice with the active
+// writer and the opaque key from this task's most recent L1 candidates.
+export async function submitRule(cfg,session,key,choice,request=fetch) {
+  if (!digest(key) || !['apply','skip'].includes(choice) || !uuid.test(session.run_id) ||
+      !session.session_id || !session.task_id) throw Error('INVALID_CONTEXT_ARGS');
+  const applies=choice==='apply';
+  const result=await call(cfg,'rules',{...session,key,applies},request,10000);
+  if (result.key!==key || result.task_id!==session.task_id || result.applies!==applies)
+    throw Error('CONTEXT_RECEIPT_INVALID');
+  return result;
+}
+
+export async function decideRule(cfg,id,key,choice,request=fetch) {
+  if (!uuid.test(id)) throw Error('INVALID_CONTEXT_ARGS');
+  const result=await withLifecycleLock(cfg,id,true,async()=>{
+    const file=lifecycleFile(cfg,id);
+    const state=await json(file,null);
+    if (!active(cfg,state,id) || !await current(cfg,file,binding(state),state.writerRevision))
+      throw Error('CONTEXT_NOT_ENABLED');
+    return submitRule(cfg,{session_id:state.remoteId,task_id:state.taskId,run_id:state.runId},key,choice,request);
+  });
+  if (!result) throw Error('CONTEXT_TEMPORARY');
+  return result;
+}
+
 function boundToHome(result, state) {
   const source = result?.continuation;
   return result?.home_session_id === state.remoteId && result.task_id === state.taskId && result.enabled !== false &&

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { load } from './instance.mjs';
@@ -17,6 +17,7 @@ function workspacePath(cwd) {
   let path=cwd.replaceAll('\\','/');
   if (/^\/\/\?\/unc\//i.test(path)) path='//'+path.slice(8);
   else if (/^\/\/\?\/[a-z]:\//i.test(path)) path=path.slice(4);
+  if (path==='/' || /^[a-z]:\/$/i.test(path)) return path.toLowerCase();
   path=path.replace(/([^/])\/{2,}/g,'$1/').replace(/\/+$/,'');
   const drive=/^[a-z]:\//i.test(path), unc=path.startsWith('//');
   if (unc && !/^\/\/[^/]+\/[^/]+/.test(path)) return;
@@ -43,7 +44,7 @@ async function currentRoots(cfg) {
     if (typeof cfg.instanceId!=='string' || !/^[\w.-]{1,128}$/.test(cfg.instanceId) ||
         typeof cfg.deviceId!=='string' || !/^[\w.-]{1,80}$/.test(cfg.deviceId) || settings?.instance_id!==cfg.instanceId ||
         settings.device_id!==cfg.deviceId || settings.config?.sync_enabled!==true ||
-        settings.purpose!=='upload' || settings.session_id!=null ||
+        !['plugin','helper'].includes(settings.client_type) || settings.purpose!=='upload' || settings.session_id!=null ||
         roots?.version!==1 || !Array.isArray(roots.keys) ||
         !roots.keys.every(key=>typeof key==='string' && keyPattern.test(key))) return;
     const interval=settings.config.poll_seconds ?? 30;
@@ -61,19 +62,60 @@ async function currentRoots(cfg) {
   } finally { await file.close(); }
 }
 
+// Read only volume metadata before applying the full-drive fallback.
+// A mapped share can have a drive letter or an ordinary POSIX mount path.
+export async function localDrive(path,platform=process.platform,run=exec,read=readFile) {
+  try {
+    if (platform==='win32') {
+      if (!/^[a-z]:\//i.test(path)) return false;
+      // Only the validated drive letter enters the query, never a user path.
+      const shell=join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const {stdout}=await run(shell,['-NoProfile','-NonInteractive','-Command',
+        "[System.IO.DriveInfo]::new('"+path[0]+"').DriveType.ToString()"],{timeout:1500,windowsHide:true,maxBuffer:1024});
+      return /^(?:Fixed|Removable|CDRom|Ram)$/.test(stdout.trim());
+    }
+    if (!/^\/(?!\/)/.test(path)) return false;
+    const mounts=[];
+    if (platform==='linux') {
+      const table=await read('/proc/self/mountinfo','utf8');
+      for (const line of table.split('\n')) {
+        const [left,right]=line.split(' - ');
+        if (!right) continue;
+        const root=left.split(' ')[4]?.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8)));
+        const fs=right.split(' ')[0];
+        // Unrecognized filesystem types fail closed, including network FUSE mounts.
+        const local=/^(?:ext[234]|xfs|btrfs|zfs|overlay|tmpfs|ramfs|squashfs|ntfs3?|vfat|exfat|f2fs|bcachefs|hfsplus|iso9660|udf|fuseblk)$/.test(fs);
+        if (root) mounts.push({root,local});
+      }
+    } else if (platform==='darwin') {
+      const {stdout}=await run('/sbin/mount',[],{timeout:1000,maxBuffer:1024*1024});
+      for (const line of stdout.split('\n')) {
+        const match=/ on (\/.*) \((.+)\)$/.exec(line);
+        if (match) mounts.push({root:match[1],local:match[2].split(', ').includes('local')});
+      }
+    }
+    const volume=mounts.filter(({root})=>root==='/' || path===root || path.startsWith(root+'/'))
+      .sort((a,b)=>b.root.length-a.root.length)[0];
+    return volume?.local===true;
+  } catch { return false; }
+}
+
 // Only retain the intersection for a delayed task title. The local scope
 // digest invalidates even an empty intersection after a catalog change.
-export async function workspaceEvidence(cfg,cwd) {
+export async function workspaceEvidence(cfg,cwd,local=localDrive) {
   const path=workspacePath(cwd);
   if (!path) return;
   const roots=await currentRoots(cfg).catch(()=>undefined);
   if (!roots) return;
+  const disk=digest([cfg.instanceId,'<local-disk>']);
+  if ((path==='/' || /^[a-z]:\/$/.test(path)) && !roots.allowed.has(disk)) return;
   const minimum=path.startsWith('//') ? path.indexOf('/',2)+1 : path[1]===':' ? 3 : 1;
   const keys=[];
   for (let end=path.length; end>minimum && keys.length<64; end=path.lastIndexOf('/',end-1)) {
     const key=digest([cfg.instanceId,path.slice(0,end)]);
     if (roots.allowed.has(key)) keys.push(key);
   }
+  if (!keys.length && !path.startsWith('//') && roots.allowed.has(disk) && await local(path)) keys.push(disk);
   return {scope:roots.scope,at:Date.now(),keys};
 }
 
