@@ -47,9 +47,10 @@ deliberately cleared project list stays available for manual review.
    for plugin registration, even if you remove every entry. A plugin can
    refresh the last-seen time of a listed checkout. To restore a removed
    checkout or remote, add it back in the editor.
-5. When Conditional Rules is enabled, use **Edit project prompt in
-   Conditional Rules** to manage instructions for this project. Rules
-   follow the stable project key through display name changes.
+5. When Conditional Rules is enabled, choose **Rules** beside the project
+   or **Task rules** in the editor. **New task defaults** shows the published
+   prompt and conditions. Select a linked task to check its decisions.
+   Rules follow the stable project key through display name changes.
 
 The owner and administrators can edit the definition and view directory
 paths. A shared session alone gives read access to the project summary and
