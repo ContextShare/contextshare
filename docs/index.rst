@@ -17,6 +17,7 @@
    :caption: User Guide
 
    readme
+   notifications
    deployment-vercel-neon
    deployment-jenkins
    adapter-install

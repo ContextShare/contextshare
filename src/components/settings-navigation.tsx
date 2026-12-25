@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Palette, Shield, Timer, Server, Activity, Bell, ChevronDown, KeyRound, LayoutGrid, Plug,
-  FolderGit2, Settings2, SlidersHorizontal, type LucideIcon,
+  FolderGit2, Mail, Settings2, SlidersHorizontal, type LucideIcon,
 } from 'lucide-react';
 import { components } from './component-navigation';
 import type { ComponentId } from '@/lib/component-contract';
@@ -33,6 +33,7 @@ function sections(personal: boolean, admin: boolean, recovery: boolean): Group[]
       {key:'site-colors', label:'Site colors', icon:Palette},
       {key:'refresh', label:'Live sessions & refresh', icon:Timer},
       ...recovery ? [] : [{key:'access', label:'Access', icon:Shield}],
+      ...recovery ? [] : [{key:'smtp', label:'Outgoing email', icon:Mail}],
       {key:'deployment', label:'Deployment', icon:Server},
       ...personal || recovery ? [] : [{key:'admin-token', label:'Admin token', icon:KeyRound}],
     ]}] : [],

@@ -1,6 +1,7 @@
 'use client';
 
 import { NotificationSettingsPanel } from '@/components/notification-settings';
+import { SmtpSettingsPanel } from '@/components/notifications/smtp-settings';
 import { ComponentSettingsPanel } from '@/components/component-settings';
 
 import { AdminAccess } from '@/components/admin-access';
@@ -75,6 +76,7 @@ export default function SettingsPage() {
             if (page === 'projects') return <ProjectSettings user={user} />;
             if (page === 'diagnostics') return <DiagnosticsPanel key={user.method + '-' + user.is_admin} user={user} />;
             if (user.is_admin && user.method!=='recovery' && page === 'access') return <AdminAccess />;
+            if (user.is_admin && user.method!=='recovery' && page === 'smtp') return <SmtpSettingsPanel />;
             if (user.is_admin && ['deployment','site-colors','refresh'].includes(page)) {
               return <AdminSettings page={page} readOnly={user.method==='recovery'} />;
             }

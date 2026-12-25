@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import type { NotificationApi } from './notifications/client';
-import { deliverySource, upgradeVersion } from './notifications/model';
-import { button as BUTTON, link, note } from './notifications/styles';
+import { deliverySource, deliverySummary, upgradeVersion } from './notifications/model';
+import { button as BUTTON, link } from './notifications/styles';
 import { notificationEvents, type NotificationDeliveryStatus, type NotificationHistoryGroup, type NotificationHistoryRow } from '@/lib/notification-types';
 
 const STATUS_STYLE: Record<NotificationDeliveryStatus, string> = {
@@ -16,25 +16,24 @@ const STATUS_STYLE: Record<NotificationDeliveryStatus, string> = {
   skipped: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
 };
 const LABELS = new Map<string, string>([...notificationEvents, ['notification.test', 'Test notification']]);
-const STATUS = { queued: 'Pending', sent: 'Delivered', failed: 'Failed', retrying: 'Retrying', skipped: 'Skipped' };
+const STATUS = { queued: 'Pending', sent: 'Sent', failed: 'Failed', retrying: 'Retrying', skipped: 'Skipped' };
 const destination = (attempt: NotificationHistoryRow) =>
-  attempt.provider === 'smtp' ? 'Email (SMTP)' : 'Bark · ' + attempt.device_nickname;
+  attempt.provider === 'web' ? 'In-app' : (attempt.provider === 'smtp' ? 'Email · ' : 'Bark · ') + attempt.device_nickname;
 
-function Status({ status }: { status: NotificationDeliveryStatus }) {
-  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[status]}`}>{STATUS[status]}</span>;
+function Status({ status, count = 1 }: { status: NotificationDeliveryStatus; count?: number }) {
+  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[status]}`}>
+    {count > 1 ? count + ' ' + STATUS[status].toLowerCase() : STATUS[status]}
+  </span>;
 }
 
 function HistoryEvent({ event, singleDevice }: { event: NotificationHistoryGroup; singleDevice: boolean }) {
-  const byDevice = new Map<string, NotificationHistoryRow[]>();
-  for (const attempt of event.attempts) {
-    const deviceAttempts = byDevice.get(attempt.device_id);
-    if (deviceAttempts) deviceAttempts.push(attempt);
-    else byDevice.set(attempt.device_id, [attempt]);
-  }
+  const { channels, counts } = deliverySummary(event.attempts);
   const first = event.attempts[0];
+  if (!first) return null;
   const release = upgradeVersion(first.kind, first.object_id);
   const source = deliverySource(first.kind, first.object_id);
   const message = event.attempts.find(attempt => attempt.body)?.body;
+  const subject = /^(?:task|session)\./.test(first.kind) && message;
 
   return <details className="group">
     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm [&::-webkit-details-marker]:hidden">
@@ -42,31 +41,25 @@ function HistoryEvent({ event, singleDevice }: { event: NotificationHistoryGroup
       <span className="min-w-0 flex-1 basis-32">
         <span className="block font-medium text-slate-800 dark:text-slate-200">
           {release ? 'PCP upgraded to ' + release : LABELS.get(first.kind) ?? first.title}
+          {subject && <span className="font-normal"> · {subject}</span>}
         </span>
         <time className="block text-xs text-slate-500 dark:text-slate-400" dateTime={event.event_at}>{new Date(event.event_at).toLocaleString()}</time>
       </span>
       <span className="flex min-w-0 flex-wrap gap-1.5">
-        {[...byDevice.values()].map(([latest]) => <span key={latest.device_id}
-          className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-          {!singleDevice && <span>{destination(latest)}</span>}
-          <Status status={latest.status} />
-        </span>)}
+        {[...counts].map(([status, count]) => <Status key={status} status={status} count={count} />)}
       </span>
     </summary>
     <div className="space-y-3 border-t border-slate-100 bg-slate-50 px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-950">
-      {message && <p className="whitespace-pre-wrap break-words text-slate-700 dark:text-slate-200">{message}</p>}
+      {message && !subject && !release && <p className="whitespace-pre-wrap break-words text-slate-700 dark:text-slate-200">{message}</p>}
       {source && <Link href={source.href} prefetch={false} className={link + ' inline-block py-1'}>{source.label}</Link>}
-      {[...byDevice.entries()].map(([id, attempts]) => (
+      {[...channels.entries()].map(([id, attempts]) => (
         <section key={id} className="space-y-1.5">
           {!singleDevice && <h4 className="break-words font-medium text-slate-800 dark:text-slate-200">{destination(attempts[0])}</h4>}
-          {attempts[0].status === 'failed' && <p className={note}>{attempts[0].provider === 'smtp'
-            ? 'Check the saved SMTP connection and verification in Email settings.'
-            : 'Edit this Bark device to review its key and subscriptions.'}</p>}
           <ul className="space-y-1.5">
             {attempts.map(attempt => <li key={attempt.id} className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                 <Status status={attempt.status} />
-                {attempt.status !== 'queued' && <span>Attempt {attempt.attempt}</span>}
+                {attempt.status !== 'queued' && attempt.provider !== 'web' && <span>Attempt {attempt.attempt}</span>}
                 <time dateTime={attempt.created_at}>{new Date(attempt.created_at).toLocaleString()}</time>
               </div>
               {attempt.detail && <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{attempt.detail}</p>}
@@ -78,7 +71,8 @@ function HistoryEvent({ event, singleDevice }: { event: NotificationHistoryGroup
   </details>;
 }
 
-export function NotificationHistory({ api, deviceId, revision }: { api: NotificationApi; deviceId?: string; revision: number }) {
+export function NotificationHistory({ api, deviceId, revision = 0 }: { api: NotificationApi; deviceId?: string; revision?: number }) {
+  const heading = useId();
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [history, setHistory] = useState<NotificationHistoryGroup[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -118,10 +112,9 @@ export function NotificationHistory({ api, deviceId, revision }: { api: Notifica
   // Start the next fetch at the newest page after a test is sent.
   useEffect(() => { if (revision) setCursors([null]); }, [revision]);
 
-  return <section className="min-w-0 border-t border-slate-200 pt-3 dark:border-slate-800" aria-busy={loading}>
-    <div className="mb-2 flex items-center justify-between gap-3">
-      <p className={note}>{deviceId === 'smtp' ? 'Email delivery history' : deviceId
-        ? 'Device delivery history' : 'Bark and SMTP delivery history. Delivered means the provider accepted the message.'}</p>
+  return <section className="min-w-0" aria-busy={loading} aria-labelledby={heading}>
+    <div className="mb-2 flex items-center justify-end gap-3">
+      <h2 className={deviceId ? 'sr-only' : 'mr-auto font-semibold'} id={heading}>Delivery history</h2>
       <button type="button" onClick={() => setCursors([null])} disabled={loading} aria-label="Refresh notification history" className={BUTTON}>
         <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
       </button>
@@ -129,9 +122,10 @@ export function NotificationHistory({ api, deviceId, revision }: { api: Notifica
     {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
     {!error && !history.length && <p className="text-sm text-slate-500 dark:text-slate-400">{loading
       ? 'Loading delivery history…'
-      : 'No deliveries recorded. Check the subscribed events for each destination. Disabled events are not queued.'}</p>}
+      : 'No deliveries recorded.'}</p>}
     {history.length > 0 && (
-      <div ref={scroll} tabIndex={0} role="region" aria-label="Delivery events" className="max-h-80 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800">
+      <div ref={scroll} tabIndex={0} role="region" aria-label="Delivery events"
+        className={'overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800 ' + (deviceId ? 'max-h-80' : 'max-h-[min(70vh,42rem)]')}>
         <ul className="divide-y divide-slate-100 dark:divide-slate-800">
           {history.map(event => <li key={event.event_id}><HistoryEvent event={event} singleDevice={Boolean(deviceId)} /></li>)}
         </ul>

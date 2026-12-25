@@ -1,4 +1,4 @@
-import { notificationEvents, type NotificationEvent } from '@/lib/notification-types';
+import { notificationEvents, type NotificationDeliveryStatus, type NotificationEvent, type NotificationHistoryRow } from '@/lib/notification-types';
 import { approvalInstalled } from '@features/approval/metadata';
 
 // Only link to the PCP views that can resolve a notification. Treat each
@@ -44,9 +44,20 @@ export function selectedEvents(events: readonly string[]): NotificationEvent[] {
   return notificationEvents.map(([id]) => id).filter(id => events.includes(id));
 }
 
-export function decisionStatus(events: readonly string[], enabled = true) {
-  return !enabled ? 'Decision requested · Disabled' :
-    events.includes('approval.requested') ? 'Decision requested · On' : 'Decision requested · Off';
+// Group the API's newest-first attempts by subscriber. Count only the latest
+// status for each one so a successful retry doesn't also appear as a failure.
+export function deliverySummary(attempts: NotificationHistoryRow[]) {
+  const channels = new Map<string, NotificationHistoryRow[]>();
+  const counts = new Map<NotificationDeliveryStatus, number>();
+  for (const attempt of attempts) {
+    const previous = channels.get(attempt.device_id);
+    if (previous) previous.push(attempt);
+    else {
+      channels.set(attempt.device_id, [attempt]);
+      counts.set(attempt.status, (counts.get(attempt.status) ?? 0) + 1);
+    }
+  }
+  return { channels, counts };
 }
 
 export function unreadText(count: number) {

@@ -12,12 +12,13 @@ export class NotificationProblem extends Error {}
 
 // Bind reads and edits to the login that opened the panel. A different
 // account in another tab must never inherit a stale editor or its contents.
-export function useNotificationApi(): NotificationApi | null {
+export function useNotificationApi(scope: 'personal' | 'smtp' = 'personal'): NotificationApi | null {
   const [session] = useState(csrfCookie);
-  const [unavailable, setUnavailable] = useState(!session);
+  const [token] = useState(() => scope === 'smtp' ? breakGlassToken() : '');
+  const [unavailable, setUnavailable] = useState(!session && !token);
   useEffect(() => {
     function clear() { setUnavailable(true); }
-    function check() { if (!session || csrfCookie() !== session || breakGlassToken()) clear(); }
+    function check() { if (csrfCookie() !== session || breakGlassToken() !== token) clear(); }
     check();
     document.addEventListener('visibilitychange', check);
     window.addEventListener('focus', check);
@@ -31,11 +32,12 @@ export function useNotificationApi(): NotificationApi | null {
       window.removeEventListener('storage', check);
       window.removeEventListener(accessLost, clear);
     };
-  }, [session]);
+  }, [session, token]);
   return useMemo(() => {
     if (unavailable) return null;
     const request: NotificationApi = async (path, method = 'GET', body, signal) => {
-      const current = () => csrfCookie() === session && !breakGlassToken();
+      if (scope === 'smtp' && path !== 'smtp') throw new Error('Expected the SMTP settings endpoint');
+      const current = () => csrfCookie() === session && breakGlassToken() === token;
       if (!current()) {
         setUnavailable(true);
         throw new Error('Session changed');
@@ -50,7 +52,11 @@ export function useNotificationApi(): NotificationApi | null {
       try {
         const response = await fetch('/api/v1/notifications/' + path, {
           method, signal: pending.signal, cache: 'no-store', redirect: 'error', credentials: 'same-origin',
-          headers: { 'X-PCP-CSRF': session, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+          headers: {
+            ...(session ? { 'X-PCP-CSRF': session } : {}),
+            ...(token ? { Authorization: 'Bearer ' + token } : {}),
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+          },
           body: body ? JSON.stringify(body) : undefined,
         });
         if (response.status === 401 || response.status === 403) {
@@ -79,5 +85,5 @@ export function useNotificationApi(): NotificationApi | null {
       }
     };
     return request;
-  }, [session, unavailable]);
+  }, [session, token, scope, unavailable]);
 }

@@ -29,11 +29,11 @@ small web UI, and PostgreSQL. Human sign-in still uses the configured
   adapter configuration in core. External chat bridges remain optional.
   Future cross-account context sharing requires explicit grants.
 - Keep [notifications](../components/service-structure.md#core-notifications)
-  in core. Version 0.4.38 supports Bark and adds a
+  in core. Support Bark, a
   [personal bell](../components/service-structure.md#web-notification-bell),
-  [per-user SMTP](../components/service-structure.md#user-configured-smtp)
+  [site SMTP sender](../components/service-structure.md#site-smtp-sender)
   and a [server upgrade check](../components/service-structure.md#server-and-plugin-versions).
-  Each destination has independent event settings. No chat bridge is required.
+  Each destination follows the user's defaults or its own event choices.
 - Manage task trees, project and repository references, published briefs,
   decisions and revisions. Preserve categories and existing task links.
 - Bind a coding session to one device, agent and native thread. Fence competing
@@ -63,7 +63,7 @@ chat bridge.
 | --- | --- |
 | Restored deployment | Preserve Bark IDs, encrypted keys, subscriptions and history. Keep new channels and new event types opt-in. |
 | Agent requests a decision | A subscribed inbox gets one link to the matching Approval. Only selected destinations receive alerts. A retried submission creates no duplicate. The owner can open **Latest message** before deciding. |
-| Email setup | A user selects an approved host, verifies the account address and enables delivery. A changed address or connection requires verification again. |
+| Email setup | An administrator configures the sender. Users verify and enable each address independently. Changing a recipient address requires verification again. |
 | Server upgrade | On application startup record one event per subscribed account for a newer version. Verify the link to `/settings#diagnostics`. Builds, restarts, parallel replicas and rollbacks produce no duplicate. An outdated plugin remains a separate event. |
 | Delivery failure | Keep the question available in Approvals and the subscribed inbox item visible. Group attempts per event and retry only the affected destinations. Check account isolation on reads, edits and retries. |
 
