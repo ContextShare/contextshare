@@ -18,7 +18,7 @@ jobs:
         with:
           node-version: '22'
       - name: Verify lifecycle, activity and watcher upgrades on Windows
-        run: node --test adapters/codex/lifecycle.test.mjs adapters/codex/live-sync.test.mjs adapters/codex/discovery.test.mjs adapters/codex/context.test.mjs adapters/codex/workspace-keys.test.mjs adapters/codex/hook-deadline.test.mjs adapters/codex/transcript-stream.test.mjs adapters/codex/windows-presence.test.mjs adapters/codex/watch-target.test.mjs adapters/codex/decisions.test.mjs adapters/codex/action-details.test.mjs adapters/codex/native-stats.test.mjs adapters/codex/session-stats.test.mjs
+        run: node --test adapters/codex/lifecycle.test.mjs adapters/codex/live-sync.test.mjs adapters/codex/discovery.test.mjs adapters/codex/context.test.mjs adapters/codex/context-feedback.test.mjs adapters/codex/workspace-keys.test.mjs adapters/codex/hook-deadline.test.mjs adapters/codex/transcript-stream.test.mjs adapters/codex/windows-presence.test.mjs adapters/codex/watch-target.test.mjs adapters/codex/decisions.test.mjs adapters/codex/action-details.test.mjs adapters/codex/native-stats.test.mjs adapters/codex/session-stats.test.mjs
       - run: node scripts/plugins/package-codex.mjs
       - run: node "dist/plugins/${{ github.ref_name }}/install.mjs" --verify-only
   release:
