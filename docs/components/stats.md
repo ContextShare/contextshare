@@ -125,7 +125,9 @@ Both pages hold up to five rows. Totals are `home_sessions` and `requests`,
 respectively. Each option adds a `retrieval` summary for the same scope.
 The `measured` count covers records with the three text counters,
 `tracked` counts responses with acknowledgement handles, `received` counts
-confirmed receipts, and `rendered` counts the subset acknowledged by hooks.
+confirmed receipts, and `rendered` counts automatic prompts that included task
+definition, history or rule text. A hook reporting **No text added** increments
+`received` only. Manual reads also stay out of `rendered`.
 The API exposes no handles, writer bindings, source keys or text.
 
 ## Task forest
