@@ -840,7 +840,7 @@ async function preferences(page) {
   assert.equal(await role(menu, 'link', 'Stats').getAttribute('href'), '/stats');
   await role(menu, 'link', 'Conditional Rules').click();
   await page.waitForURL('**/rules');
-  await role(page, 'heading', 'Conditional Rules').waitFor();
+  await role(page, 'heading', 'Rules').waitFor();
   await button(page, 'Path and budget example').click();
   await page.getByText('Preview ready', { exact: true }).waitFor();
   await role(page, 'spinbutton', 'Byte budget').fill('0');

@@ -86,7 +86,7 @@ async function bridge(action,fields) {
 }
 
 async function usage() {
-  const response = await fetch(api('stats/context-usage?session_id='+reader),{redirect:'error',signal:AbortSignal.timeout(10000),
+  const response = await fetch(api('stats/context-usage?retrieval_page=1&session_id='+reader),{redirect:'error',signal:AbortSignal.timeout(10000),
     headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION}});
   assert.equal(response.status,200);
   const text = await response.text();
@@ -253,7 +253,18 @@ async function verify() {
   assert.deepEqual(empty.messages,[]);
   const after = await usage();
   assert.equal(after.requests,measured.requests+1);
-  assert.equal(after.bytes,measured.bytes+bytes(empty));
+  // The CLI exposes the header as a local field. It is absent from the
+  // response body whose uncompressed size appears in the Stats report.
+  const {retrieval_id,...emptyResponse}=empty;
+  assert.match(retrieval_id,/^[a-f0-9-]{36}$/);
+  assert.equal(after.bytes,measured.bytes+bytes(emptyResponse));
+  assert.equal(after.retrieval.received,measured.retrieval.received+1);
+  assert.equal(after.retrieval.useful,0);
+  assert.equal(cli(['--feedback',detail.retrieval_id,'useful']).ok,true);
+  const rated=await usage();
+  assert.equal(rated.requests,after.requests);
+  assert.equal(rated.retrieval.useful,1);
+  assert.ok(!JSON.stringify(rated).includes(detail.retrieval_id));
   for (const key of ['content_reads','content_bytes','external_content_bytes','reasons']) assert.deepEqual(after[key],measured[key]);
 
   phase = 'standalone version history and one selected description';
