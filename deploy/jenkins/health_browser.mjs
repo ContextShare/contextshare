@@ -116,6 +116,8 @@ async function verify(browser, sql) {
 
   phase = 'read-only comparison';
   await page.goto(host + '/stats');
+  await role(page, 'combobox', 'Sort sessions').selectOption('recent');
+  await page.locator('table[aria-label="Session comparison"][aria-busy=false]').waitFor();
   const row = page.getByRole('row').filter({ has: page.locator('a[href="/dashboard?session=' + sid + '&stats=1"]') });
   await text(row.locator('[data-session-health]'), 'Owner · Ready for review').waitFor();
   assert.equal(await button(row, 'Session outcome').count(), 0);

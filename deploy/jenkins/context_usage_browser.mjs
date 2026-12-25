@@ -292,15 +292,21 @@ async function verify(browser,touch,sql) {
     assert.equal((await request).status(),200);
     await compare.locator('table[aria-busy=false]').waitFor();
   }
-  await sortBy('input');
+  assert.equal(await sort.inputValue(),'input');
   await role(first,'heading','Local reader').waitFor();
   await exact(first,'2,386').waitFor();
+  await role(table.locator('tbody').getByRole('row').nth(1),'heading','Context reader').waitFor();
+  assert.equal(await role(compare,'combobox','Sessions per page').count(),0);
+  const measured=role(compare,'checkbox','Only measured');
+  assert.equal(await measured.isChecked(),false);
+  await activate(measured);
+  await row('Context reader').waitFor({state:'hidden'});
+  assert.equal(await table.getByRole('link',{name:'View timeline'}).count(),1);
   await sortBy('context');
   await role(first,'heading','Context reader').waitFor();
   assert.equal(await role(first,'link','390.6 KiB').getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_view=context');
   assert.equal(await first.locator('[data-metric]').first().getAttribute('data-metric'),'context');
   assert.equal(await table.locator('[data-metric="failures"]').count(),0);
-  const measured=role(compare,'checkbox','Only measured');
   assert.ok(await measured.isChecked());
   assert.equal(await table.getByRole('link',{name:'View timeline'}).count(),2);
   await activate(measured);

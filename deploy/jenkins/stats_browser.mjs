@@ -598,7 +598,12 @@ async function pages(page, phone, report, initial) {
     assert.equal(await table.getByRole('link', { name: 'View timeline' }).count(), data.sessions.length);
     return data;
   }
-  assert.ok(initial.has_more && !initial.sessions.some(row => row.id === 'stats-extra-12'));
+  assert.equal(initial.sort, 'input');
+  assert.equal(initial.order, 'desc');
+  assert.equal(initial.sessions[0].id, 'stats-extra-12', 'Open on the most input across all pages');
+  await table.locator('tbody tr').first().getByRole('heading', {name:'Comparison 12',exact:true}).waitFor();
+  const recent = await update(() => sort.selectOption('recent'), {page:1,sort:'recent',order:'desc'});
+  assert.ok(recent.has_more && !recent.sessions.some(row => row.id === 'stats-extra-12'));
   await update(() => button(report, 'Next page').click(), { page: 2, sort: 'recent' });
   await role(table, 'heading', 'Comparison 12').waitFor();
   const input = await update(() => phone ? sort.selectOption('input') : button(report, 'Sort by input tokens').press('Enter'),
@@ -646,7 +651,7 @@ async function personalStats(page, phone, session) {
   assert.equal(await role(page, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
   let snapshot;
   for (const days of [7, 90, 30]) {
-    const changed = page.waitForResponse(response => response.url() === api('stats?days=' + days));
+    const changed = page.waitForResponse(response => response.url() === api('stats?days=' + days + '&sort=input&order=desc'));
     const option = button(ranges, days + ' days');
     if (phone) await option.tap(); else await option.press('Enter');
     const response = await changed;
@@ -739,7 +744,7 @@ async function approvalRefresh(page, data) {
   const decision = actions.getByText('PCP decision', { exact: true });
   await button(actions, 'Waits only').click();
   await decision.waitFor();
-  await disableWhileVisible(api('stats?days=30'), async next => {
+  await disableWhileVisible(api('stats?days=30&sort=input&order=desc'), async next => {
     assert.ok(!next.actions.some(row => row.lane === 'decision'));
     assert.deepEqual(next.efficiency.overall.waiting, next.summary.paired);
     assert.ok(next.efficiency.overall.waiting.count < data.efficiency.overall.waiting.count);
