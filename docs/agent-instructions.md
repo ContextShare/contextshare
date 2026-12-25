@@ -1,5 +1,8 @@
 # AI Agent Instructions
 
+For work on ContextShare, follow the [UI component guidance](rules/root.md#ui-components)
+across the core app and its components.
+
 ## Enrolled task handoff
 
 Pass the task ID to another enrolled agent. Keep its own native session

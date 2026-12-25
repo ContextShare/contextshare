@@ -4,6 +4,10 @@ These rules apply across the project, including its components and agent
 adapters. Keep them together for the planned merge into the shared agent
 instructions.
 
+## UI components
+
+Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+
 ## Persistent sessions
 
 Use the main session to schedule work, delegate independent subtasks when
