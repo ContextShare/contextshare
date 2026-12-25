@@ -9,12 +9,13 @@ const dbUrl = process.env.PCP_TEST_DATABASE_URL;
 const issuer = 'https://notifications.example.test';
 const owner = 'notification-' + randomUUID();
 const other = 'notification-' + randomUUID();
+const admin = 'notification-admin-' + randomUUID();
 const tasks = [1, 2].map(() => 'tsk_notifications_' + randomUUID());
 const marker = 'Other inbox ' + randomUUID();
 const otherTask = 'tsk_notifications_' + randomUUID();
 const random = () => randomBytes(32).toString('hex');
 const hash = value => createHash('sha256').update(value).digest('hex');
-const cookies = [owner, owner, other].map(user => ({ user, session: random(), csrf: random() }));
+const cookies = [owner, owner, other, admin].map(user => ({ user, session: random(), csrf: random() }));
 const role = (root, kind, name) => root.getByRole(kind, { name, exact: true });
 const button = (root, name) => role(root, 'button', name);
 const text = (root, name) => root.getByText(name, { exact: true });
@@ -32,6 +33,8 @@ async function seed(db) {
     await sql`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, email) VALUES
       (${owner}, ${issuer}, ${owner}, 'Inbox Reviewer', 'reviewer@example.test'),
       (${other}, ${issuer}, ${other}, 'Other Reviewer', NULL)`;
+    await sql`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
+      (${admin}, ${issuer}, ${admin}, 'Mail Administrator', true)`;
     for (const cookie of cookies) {
       await sql`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
         VALUES (${hash(cookie.session)},${cookie.user},${hash(cookie.csrf)},now()+interval '1 hour')`;
@@ -49,17 +52,21 @@ async function login(ctx, index) {
   ]);
 }
 
-async function open(browser, mobile) {
+async function open(browser, mobile, sender = false) {
   const ctx = await browser.newContext(mobile
     ? { viewport: { width: 320, height: 720 }, colorScheme: 'dark', isMobile: true, hasTouch: true }
     : { viewport: { width: 1280, height: 850 }, colorScheme: 'light' });
-  await login(ctx, mobile ? 1 : 0);
+  await login(ctx, sender ? 3 : mobile ? 1 : 0);
   const page = await ctx.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', () => errors.push('page error'));
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== host) return route.abort();
+    if (!sender && url.pathname === '/api/v1/notifications/smtp') {
+      errors.push('personal browser requested site SMTP settings');
+      return route.abort();
+    }
     if (/^\/api\/v1\/notifications\/(?:.*\/)?(?:dispatch|test|verify)$/.test(url.pathname)) {
       errors.push('unexpected notification send or verification');
       return route.abort();
@@ -67,7 +74,7 @@ async function open(browser, mobile) {
     return route.continue();
   });
   await page.goto(host + '/settings#notifications');
-  await button(panel(page), 'Inbox settings').waitFor();
+  await button(panel(page), 'Customize in-app').waitFor();
   return page;
 }
 
@@ -125,8 +132,36 @@ async function saveDuringSlowRefresh(page, triggerName, save, fail = false) {
   }
 }
 
+async function configureSender(browser) {
+  phase = 'admin-only SMTP setup without any outbound connection';
+  const page = await open(browser, false, true);
+  const sidebar = role(page, 'navigation', 'Settings');
+  await role(sidebar, 'link', 'Outgoing email').click();
+  const sender = region(page, 'Outgoing email');
+  await role(sender, 'combobox', 'SMTP host').selectOption('smtp.example.test');
+  await role(sender, 'combobox', 'Encryption and port').selectOption('587');
+  await label(sender, 'SMTP username').fill('account@example.test');
+  await label(sender, 'SMTP password').fill(random());
+  await label(sender, 'Sender email').fill('sender@example.test');
+  await button(sender, 'Save sender').click();
+  await text(sender, 'sender@example.test').waitFor();
+  await page.reload();
+  await text(sender, 'sender@example.test').waitFor();
+  await button(sender, 'Replace sender').click();
+  assert.equal(await label(sender, 'SMTP password').inputValue(), '');
+  assert.equal(await label(sender, 'SMTP username').inputValue(), '');
+  await button(sender, 'Cancel').click();
+  return page;
+}
+
 async function configure(page) {
   const settings = panel(page);
+  phase = 'a member cannot open the SMTP editor by pasting its address';
+  await page.goto(host + '/settings#smtp');
+  await role(region(page, 'Selected settings'), 'heading', 'General').waitFor();
+  assert.equal(await label(page, 'SMTP username').count(), 0);
+  await page.goto(host + '/settings#notifications');
+  await button(settings, 'Customize in-app').waitFor();
   phase = 'empty bell, settings link and keyboard dismissal';
   await badge(page, 0);
   for (const width of [640, 768, 1024, 1280]) {
@@ -154,78 +189,113 @@ async function configure(page) {
   await role(popup, 'link', 'Notification settings').click();
   await popup.waitFor({ state:'hidden' });
 
-  phase = 'web subscription';
-  await button(settings, 'Inbox settings').click();
-  const inbox = role(page, 'dialog', 'Inbox settings');
-  await label(inbox, 'Task created').check();
-  await label(inbox, 'Decision requested').check();
-  await label(inbox, 'PCP upgraded').check();
-  await inbox.getByText('When the PCP server starts a newer version.', {exact:false}).waitFor();
+  phase = 'global subscriptions with independent in-app controls';
+  assert.equal(await role(page, 'link', 'Outgoing email').count(), 0);
+  assert.equal(await settings.locator('input[type="password"]').count(), 0);
+  const subscriptions = region(settings, 'Subscriptions');
+  const save = button(subscriptions, 'Save defaults');
+  await label(subscriptions, 'Task moved').check();
+  await button(subscriptions, 'Reset').click();
+  assert.ok(!await label(subscriptions, 'Task moved').isChecked());
+  assert.ok(await save.isDisabled());
+  for (const name of ['Task created', 'Session created', 'PCP upgraded']) await label(subscriptions, name).check();
+  await save.click();
+  await text(settings, 'Subscriptions saved.').waitFor();
+  await button(settings, 'Customize in-app').click();
+  const inbox = role(page, 'dialog', 'In-app');
+  assert.ok(await label(inbox, 'Follow default subscriptions').isChecked());
+  assert.ok(await label(inbox, 'Enable delivery').isChecked());
+  await label(inbox, 'Follow default subscriptions').uncheck();
+  assert.ok(await label(inbox, 'Session created').isChecked());
   assert.ok(!await label(inbox, 'Plugin update available').isChecked());
+  await label(inbox, 'Decision requested').check();
   phase = 'keyboard reopen during a delayed inbox refresh';
-  await saveDuringSlowRefresh(page, 'Inbox settings', () => button(inbox, 'Save inbox settings').click());
-  await text(region(settings, 'In-app inbox'), 'Decision requested · On').waitFor();
-  assert.ok(await button(settings, 'Inbox settings').evaluate(el => document.activeElement === el));
+  await saveDuringSlowRefresh(page, 'Customize in-app', () => button(inbox, 'Save in-app settings').click());
+  await text(region(settings, 'In-app'), 'Custom').waitFor();
+  assert.ok(await button(settings, 'Customize in-app').evaluate(el => document.activeElement === el));
   await page.keyboard.press('Enter');
   assert.ok(await label(inbox, 'Decision requested').isChecked());
   assert.ok(await label(inbox, 'PCP upgraded').isChecked());
-  await page.keyboard.press('Escape');
-  await inbox.waitFor({state:'hidden'});
+  await label(inbox, 'Follow default subscriptions').check();
+  await button(inbox, 'Save in-app settings').click();
+  await text(region(settings, 'In-app'), 'Defaults').waitFor();
 
-  phase = 'independent Bark devices and missing decision subscriptions';
+  phase = 'masked Bark targets with default and custom subscriptions';
+  const bark = region(settings, 'Bark');
   for (const name of ['Phone', 'Tablet']) {
+    const key = random();
     await button(settings, 'Add device').click();
     const dialog = role(page, 'dialog', 'Add Bark device');
-    await label(dialog, 'Device nickname').fill(name);
-    await label(dialog, 'Bark device key').fill(random());
-    await dialog.getByText('Saving will leave notifications off here.', {exact:false}).waitFor();
-    if (name === 'Phone') {
-      await label(dialog, 'Task created').check();
-      await label(dialog, 'PCP upgraded').check();
-    } else assert.ok(!await label(dialog, 'PCP upgraded').isChecked());
+    await label(dialog, 'Device name').fill(name);
+    await label(dialog, 'Bark device key').fill(key);
+    assert.ok(await label(dialog, 'Follow default subscriptions').isChecked());
+    if (name === 'Tablet') {
+      await label(dialog, 'Follow default subscriptions').uncheck();
+      await label(dialog, 'Task created').uncheck();
+      await label(dialog, 'PCP upgraded').uncheck();
+      await label(dialog, 'Enable delivery').uncheck();
+    }
     await button(dialog, 'Save device').click();
-    const saved = role(page, 'dialog', 'Edit ' + name);
-    await button(saved, 'Close Bark device settings').click();
-    await button(settings, 'Edit ' + name).waitFor();
+    await button(bark, 'Customize ' + name).waitFor();
+    await text(bark, '••••' + key.slice(-4)).waitFor();
+    assert.ok(!(await bark.innerText()).includes(key));
   }
-  const bark = region(settings, 'Bark');
-  assert.equal(await text(bark, 'Decision requested · Off').count(), 2);
-  await button(bark, 'Edit Phone').click();
-  const phone = role(page, 'dialog', 'Edit Phone');
+  await label(subscriptions, 'Decision requested').check();
+  await label(subscriptions, 'Task moved').check();
+  await save.click();
+  await text(settings, 'Subscriptions saved.').waitFor();
+  await button(bark, 'Customize Tablet').click();
+  const tablet = role(page, 'dialog', 'Customize Tablet');
+  assert.ok(!await label(tablet, 'Enable delivery').isChecked());
+  assert.ok(!await label(tablet, 'Decision requested').isChecked());
+  assert.ok(!await label(tablet, 'Task moved').isChecked());
+  assert.ok(await label(tablet, 'Session created').isChecked());
+  await page.keyboard.press('Escape');
+  await tablet.waitFor({state:'hidden'});
+  await button(bark, 'Customize Phone').click();
+  const phone = role(page, 'dialog', 'Customize Phone');
   assert.equal(await label(phone, 'Replace Bark device key').inputValue(), '');
+  await label(phone, 'Follow default subscriptions').uncheck();
   assert.ok(await label(phone, 'PCP upgraded').isChecked());
-  await label(phone, 'Decision requested').check();
-  phase = 'closing a Bark device while subscriptions refresh';
-  await saveDuringSlowRefresh(page, 'Edit Phone', async () => {
-    await button(phone, 'Save device').click();
-    await text(phone, 'Bark device saved.').waitFor();
-    await button(phone, 'Close Bark device settings').click();
-  });
-  await text(bark, 'Decision requested · On').waitFor();
-  await text(bark, 'Decision requested · Off').waitFor();
+  assert.ok(await label(phone, 'Decision requested').isChecked());
+  assert.ok(await label(phone, 'Task moved').isChecked());
+  await label(phone, 'Follow default subscriptions').check();
+  phase = 'keyboard reopen during a delayed Bark device refresh';
+  await saveDuringSlowRefresh(page, 'Customize Phone', () => button(phone, 'Save device').click());
+  await text(settings, 'Bark device saved.').waitFor();
 
-  phase = 'disabled SMTP setup without verification or delivery';
-  await button(settings, 'Email settings').click();
-  const email = role(page, 'dialog', 'Email settings');
-  await role(email, 'combobox', 'SMTP host').selectOption('smtp.example.test');
-  await role(email, 'combobox', 'Encryption and port').selectOption('587');
-  await label(email, 'SMTP username').fill('sender@example.test');
-  await label(email, 'SMTP password').fill(random());
-  await label(email, 'Sender email').fill('sender@example.test');
-  await label(email, 'Task renamed').check();
-  await label(email, 'PCP upgraded').check();
-  phase = 'saved SMTP connection survives failed refresh and retry';
-  await saveDuringSlowRefresh(page, 'Email settings', () => button(email, 'Save email settings').click(), true);
-  await region(settings, 'Email (SMTP)').getByText('Verify your account email', {exact:false}).waitFor();
-  await button(settings, 'Email settings').click();
+  phase = 'two named email recipients without sender secrets';
+  const mail = region(settings, 'Email');
+  await button(mail, 'Add recipient').click();
+  const add = role(page, 'dialog', 'Add email recipient');
+  await label(add, 'Recipient name').fill('Work');
+  await label(add, 'Email address').fill('work@example.test');
+  await label(add, 'Follow default subscriptions').uncheck();
+  await label(add, 'Task renamed').check();
+  await label(add, 'Task created').uncheck();
+  phase = 'recipient survives failed refresh and retry';
+  await saveDuringSlowRefresh(page, 'Add recipient', () => button(add, 'Save recipient').click(), true);
+  await text(mail, 'work@example.test').waitFor();
+  await button(mail, 'Customize Work').click();
+  const email = role(page, 'dialog', 'Customize Work');
   await button(email, 'Send verification code').waitFor();
-  assert.ok(await label(email, 'Enable email delivery').isDisabled());
+  assert.ok(await label(email, 'Enable delivery').isDisabled());
   assert.ok(await label(email, 'Task renamed').isChecked());
   assert.ok(await label(email, 'PCP upgraded').isChecked());
   assert.ok(!await label(email, 'Task created').isChecked());
   assert.equal(await email.locator('input[type="password"]').count(), 0);
   await page.keyboard.press('Escape');
   await email.waitFor({state:'hidden'});
+  await button(mail, 'Add recipient').click();
+  await label(add, 'Recipient name').fill('Personal');
+  await label(add, 'Email address').fill('personal@example.test');
+  await button(add, 'Save recipient').click();
+  const personal = role(page, 'dialog', 'Customize Personal');
+  await button(personal, 'Send verification code').waitFor();
+  assert.ok(await label(personal, 'Follow default subscriptions').isChecked());
+  await button(personal, 'Close settings').click();
+  await text(mail, 'personal@example.test').waitFor();
+  assert.equal(await mail.getByRole('listitem').count(), 2);
 }
 
 async function activity(page, sql) {
@@ -236,6 +306,7 @@ async function activity(page, sql) {
   assert.equal(pending.length, 2);
   assert.ok(pending.every(row => row.device_nickname === 'Phone'));
   assert.equal((await sql`SELECT 1 FROM notification_inbox WHERE user_id=${owner}`).length, 2);
+  const [work] = await sql`SELECT id FROM notification_settings WHERE user_id=${owner} AND provider='smtp' AND nickname='Work'`;
   // A historical event reached email but was rejected by Bark. It is
   // deliberately independent of the real pending tasks above.
   await sql`WITH event AS (SELECT nextval('notification_event_id_seq') AS id)
@@ -244,32 +315,52 @@ async function activity(page, sql) {
     SELECT ${owner},event.id,now(),v.provider,v.device,v.nickname,'task.renamed',${tasks[0]},v.status,
       'Task renamed','Synthetic delivery',v.detail,1
     FROM event CROSS JOIN (VALUES
-      ('smtp','smtp','Email','sent','Mail accepted'),
+      ('smtp',${work.id}::text,'Work','sent','Mail accepted'),
       ('bark',${pending[0].device_id}::text,'Phone','failed','Check the saved key')
     ) v(provider,device,nickname,status,detail)`;
   phase = 'recent deliveries by provider';
-  const recent = region(page, 'Recent notifications');
+  const recent = region(page, 'Delivery history');
   await button(recent, 'Refresh notification history').click();
   const history = region(recent, 'Delivery events');
   await history.getByText('Pending', {exact:true}).first().waitFor();
   const failed = history.locator('details').filter({ hasText:'Failed' });
-  await text(failed.locator('summary'), 'Delivered').waitFor();
-  await text(failed.locator('summary'), 'Email (SMTP)').waitFor();
-  await text(failed.locator('summary'), 'Bark · Phone').waitFor();
+  await text(failed.locator('summary'), 'Sent').waitFor();
   await failed.locator('summary').click();
-  await failed.getByText('Edit this Bark device', {exact:false}).waitFor();
+  await text(failed, 'Email · Work').waitFor();
+  await text(failed, 'Bark · Phone').waitFor();
+  await text(failed, 'Check the saved key').waitFor();
   assert.equal(await role(failed, 'link', 'Open task').getAttribute('href'), '/tasks/' + tasks[0]);
-  await button(panel(page), 'Email settings').click();
-  const email = role(page, 'dialog', 'Email settings');
-  await text(email, 'Email delivery history').waitFor();
-  const mailHistory = region(email, 'Delivery events');
-  await text(mailHistory, 'Delivered').first().waitFor();
-  assert.equal(await text(mailHistory, 'Failed').count(), 0);
+  assert.equal(await history.locator('details').count(), 3);
+  const pendingEvent = history.locator('details').filter({hasText:'Pending'}).first();
+  await pendingEvent.locator('summary').click();
+  await text(pendingEvent, 'In-app').waitFor();
+  await text(pendingEvent, 'Bark · Phone').waitFor();
+
+  phase = 'per-subscriber delivery history is scoped and read only';
+  for (const [name, present, absent] of [
+    ['Work', 'Sent', 'Failed'], ['Phone', 'Failed', 'Sent'], ['in-app', 'Sent', 'Pending'],
+  ]) {
+    await button(panel(page), 'Customize ' + name).click();
+    const editor = role(page, 'dialog', name === 'in-app' ? 'In-app' : 'Customize ' + name);
+    await button(editor, 'Delivery history').click();
+    const scoped = region(editor, 'Delivery history');
+    const events = region(scoped, 'Delivery events');
+    await text(events, present).first().waitFor();
+    assert.equal(await text(events, absent).count(), 0);
+    assert.equal(await events.locator('button,input,textarea').count(), 0);
+    await page.keyboard.press('Escape');
+    await editor.waitFor({state:'hidden'});
+  }
+  await button(panel(page), 'Customize Personal').click();
+  const personal = role(page, 'dialog', 'Customize Personal');
+  await button(personal, 'Delivery history').click();
+  await text(personal, 'No deliveries recorded.').waitFor();
   await page.keyboard.press('Escape');
-  await email.waitFor({state:'hidden'});
-  await button(recent, 'Inbox').click();
-  await button(recent, 'Mark all read').waitFor();
-  assert.equal(await role(recent, 'link', 'Open task').count(), 2);
+  await personal.waitFor({state:'hidden'});
+  const inbox = region(panel(page), 'In-app');
+  await button(inbox, 'Inbox').click();
+  await button(inbox, 'Mark all read').waitFor();
+  assert.equal(await role(inbox, 'link', 'Open task').count(), 2);
   await bell(page).click();
   const popup = region(nav(page), 'Notification inbox');
   await badge(page, 2);
@@ -281,26 +372,26 @@ async function activity(page, sql) {
   phase = 'read receipts and refresh across the bell and settings';
   await button(popup, 'Mark read').first().click();
   await badge(page, 1);
-  await button(recent, 'Mark unread').waitFor();
+  await button(inbox, 'Mark unread').waitFor();
   await button(popup, 'Mark unread').click();
   await badge(page, 2);
   await button(popup, 'Mark all read').click();
   await badge(page, 0);
-  await text(recent, '0 unread notifications').waitFor();
+  await text(inbox, '0 unread notifications').waitFor();
   assert.equal((await sql`SELECT 1 FROM notification_inbox WHERE user_id=${other} AND read_at IS NULL`).length, 1);
   await button(nav(page), 'Account: Inbox Reviewer').click();
   await popup.waitFor({state:'hidden'});
   await page.keyboard.press('Escape');
   await page.reload();
   await badge(page, 0);
-  await text(region(panel(page), 'Bark'), 'Decision requested · On').waitFor();
+  await button(region(panel(page), 'Bark'), 'Customize Phone').waitFor();
 }
 
 async function upgradeNotice(page, sql, version) {
   phase = 'upgrade subscriptions persist independently of plugin updates';
   const channels = await sql`SELECT provider,nickname,subscriptions FROM notification_settings
     WHERE user_id=${owner} AND 'pcp.upgraded'=ANY(subscriptions)`;
-  assert.deepEqual(channels.map(row => row.provider).sort(), ['bark','smtp','web']);
+  assert.deepEqual(channels.map(row => row.provider).sort(), ['bark','smtp','smtp','web']);
   assert.equal(channels.find(row => row.provider === 'bark').nickname, 'Phone');
   assert.ok(channels.every(row => !row.subscriptions.includes('plugin.outdated')));
 
@@ -316,7 +407,7 @@ async function upgradeNotice(page, sql, version) {
     SELECT e.user_id,e.event_id,e.created_at,n.provider,n.id,n.nickname,e.kind,e.object_id,'sent',
       'PCP upgraded','Synthetic upgrade delivery',1
     FROM event e JOIN notification_settings n ON n.user_id=e.user_id AND n.provider='bark' AND n.nickname='Phone'`;
-  const recent = region(page, 'Recent notifications');
+  const recent = region(page, 'Delivery history');
   await button(recent, 'Refresh notification history').click();
   await text(recent, 'PCP upgraded to ' + version).click();
   assert.equal(await role(recent, 'link', 'Check installed version').getAttribute('href'), '/settings#diagnostics');
@@ -333,7 +424,7 @@ async function upgradeNotice(page, sql, version) {
   await bell(page).click();
   await role(popup, 'link', 'Notification settings').click();
   await page.waitForURL(host + '/settings#notifications');
-  await button(panel(page), 'Inbox settings').waitFor();
+  await button(panel(page), 'Customize in-app').waitFor();
 }
 
 async function approvalDelivery(page, sql) {
@@ -415,18 +506,23 @@ async function mobileChecks(browser) {
     await popup.waitFor({state:'hidden'});
   }
   assert.ok(await page.evaluate(() => document.documentElement.classList.contains('dark')));
-  await button(panel(page), 'Edit Phone').tap();
-  const dialog = role(page, 'dialog', 'Edit Phone');
+  await button(panel(page), 'Customize Phone').tap();
+  const dialog = role(page, 'dialog', 'Customize Phone');
   await fits(dialog);
+  await label(dialog, 'Follow default subscriptions').uncheck();
   assert.ok(await label(dialog, 'Decision requested').isChecked());
+  await fits(dialog);
+  await button(dialog, 'Delivery history').tap();
+  await fits(region(dialog, 'Delivery events'));
+  await button(dialog, 'Settings').tap();
+  assert.ok(!await label(dialog, 'Follow default subscriptions').isChecked());
   await page.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
-  await button(panel(page), 'Email settings').tap();
-  const email = role(page, 'dialog', 'Email settings');
-  await button(email, 'Replace connection').tap();
+  await button(panel(page), 'Customize Work').tap();
+  const email = role(page, 'dialog', 'Customize Work');
   await fits(email);
-  assert.equal(await label(email, 'SMTP password').inputValue(), '');
-  assert.equal(await label(email, 'SMTP username').inputValue(), '');
+  assert.equal(await label(email, 'Email address').inputValue(), 'work@example.test');
+  assert.equal(await email.locator('input[type="password"]').count(), 0);
   await page.keyboard.press('Escape');
   await email.waitFor({state:'hidden'});
 
@@ -437,17 +533,19 @@ async function mobileChecks(browser) {
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await button(nav(page), 'Account: Other Reviewer').waitFor();
   await popup.waitFor({ state:'hidden' });
-  assert.equal(await button(page, 'Edit Phone').count(), 0);
+  assert.equal(await button(page, 'Customize Phone').count(), 0);
   await page.reload();
   await badge(page, 1);
-  await button(panel(page), 'Inbox settings').waitFor();
-  assert.equal(await button(page, 'Edit Phone').count(), 0);
-  await button(panel(page), 'Email settings').tap();
-  await email.getByText('Your account has no email address.', {exact:false}).waitFor();
-  assert.equal(await email.locator('input[name="password"]').count(), 0);
-  assert.ok(await button(email, 'Save email settings').isDisabled());
+  await button(panel(page), 'Customize in-app').waitFor();
+  assert.equal(await button(page, 'Customize Phone').count(), 0);
+  assert.equal(await button(page, 'Customize Work').count(), 0);
+  assert.ok(!(await panel(page).innerText()).includes('work@example.test'));
+  await button(panel(page), 'Add recipient').tap();
+  const add = role(page, 'dialog', 'Add email recipient');
+  assert.equal(await label(add, 'Email address').inputValue(), '');
+  assert.equal(await add.locator('input[type="password"]').count(), 0);
   await page.keyboard.press('Escape');
-  await email.waitFor({state:'hidden'});
+  await add.waitFor({state:'hidden'});
   await bell(page).tap();
   const source = role(popup, 'link', 'Open task');
   await source.waitFor();
@@ -470,6 +568,7 @@ async function main() {
     await seed(sql);
     seeded = true;
     browser = await chromium.launch({headless:true});
+    const sender = await configureSender(browser);
     const page = await open(browser, false);
     await configure(page);
     await activity(page, sql);
@@ -478,8 +577,13 @@ async function main() {
     await page.context().close();
     await sql`UPDATE notification_inbox SET read_at=now() WHERE user_id=${owner} AND read_at IS NULL`;
     await mobileChecks(browser);
+    phase = 'remove site sender after disposable checks';
+    await button(sender, 'Remove sender').click();
+    await button(sender, 'Confirm removal').click();
+    await text(sender, 'SMTP sender removed.').waitFor();
+    await label(sender, 'SMTP username').waitFor();
     assert.deepEqual(errors, []);
-    console.log('Verified inbox, per-device decisions, server upgrades, SMTP setup, history, read receipts and mobile account isolation without sending.');
+    console.log('Verified subscription inheritance, in-app and named Bark and email destinations, admin-only SMTP, grouped and scoped deliveries, read receipts and account isolation without sending.');
   } finally {
     try {
       await browser?.close();
@@ -487,7 +591,7 @@ async function main() {
         await sql`DELETE FROM events e USING sessions s WHERE e.session_id=s.id AND s.owner_user_id=${owner}`;
         await sql`DELETE FROM sessions WHERE owner_user_id=${owner}`;
         await sql`DELETE FROM tasks WHERE owner_user_id IN (${owner},${other})`;
-        await sql`DELETE FROM users WHERE id IN (${owner},${other}) AND oidc_issuer=${issuer}`;
+        await sql`DELETE FROM users WHERE id IN (${owner},${other},${admin}) AND oidc_issuer=${issuer}`;
       }
     } finally { await sql.end({timeout:3}); }
   }
