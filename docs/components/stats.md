@@ -8,17 +8,27 @@ uncompressed UTF-8 JSON response sizes during the selected days. Its bars
 show each session's share across all pages. Task details in the forest use
 the same ranking for that task.
 
-Open a session name or a **Remote context** value in **Compare sessions**
-to go directly to its retrieval history. In an open recording, choose
+In **Compare sessions**, sort by **Input tokens** for recorded model
+input or **Remote context** for transferred bytes. Both start with
+**Only measured** checked. Clear it to include sessions without that
+measurement. Choose the size to open retrieval history. In the ranking
+above, opening a session name goes to the same history. In an open recording, choose
 **Session stats → Context retrieval**. **Timeline** returns to the activity
 chart. Expand a request to inspect individual measurements.
+
+Use **Details** for timing, tools, retries and recording checks. Sorting
+by a secondary measurement brings it into the comparison. Failures also
+appear when a session on the page has one. Focus or tap an activity or
+outcome to see what it means.
 
 | Evidence | Meaning |
 | --- | --- |
 | Response size | Bytes returned by the server, including metadata and text |
 | Task definition, history, rules | UTF-8 text in the response, counted separately when the server measured these fields |
 | Client read | A bound client acknowledged the response through a read command |
-| Prompt rendered | The plugin acknowledged preparing the prompt |
+| Prompt rendered | The plugin acknowledged adding text to the prompt |
+| No text added | The plugin received the response and omitted its task definition, history and rules |
+| Sent | The server recorded delivery without a client confirmation |
 | Included | The plugin reported including at least part of the corresponding text in the prompt or command output |
 | Useful or Not useful | An explicit rating for this response as a whole |
 

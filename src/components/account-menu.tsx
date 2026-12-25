@@ -38,7 +38,7 @@ function SessionTimer({ user }: { user: SignedInUser }) {
   }
   return <span role="timer" aria-label="Time until ContextShare sign-in expires"
     title={`ContextShare session expires at ${new Date(expiresAt).toLocaleString()}`}
-    className={remaining <= 300_000 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-600 dark:text-slate-400'}>
+    className={'font-mono tabular-nums ' + (remaining <= 300_000 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-600 dark:text-slate-400')}>
     {formatSessionTime(remaining)}
   </span>;
 }

@@ -4,6 +4,31 @@ Open **Components → Conditional Rules → Project library**, or choose
 **Rules** beside a project in **Settings → Projects → Project definitions**.
 On a phone, tap the project name to switch projects.
 
+## Check rule use
+
+**All project rules** lists published project and task instructions. Each
+row shows one sentence, the condition, any file patterns and the latest
+recorded action. Select **New task defaults** to see what a new task can
+inherit. Pick a linked task for its own decisions and exceptions.
+
+| Sort | Measure |
+| --- | --- |
+| Most read | Confirmations that the plugin included the rule in a prompt or returned it through a read command |
+| Most applied | Apply decisions by task and revision, shared by eligible sessions |
+| Most recent | Latest decision or confirmed read |
+| Most helpful votes | Explicit positive ratings for this rule |
+| Most repeated text | Bytes of the same rule body after its first confirmed read in that task and session |
+
+Open the date for the task, session, condition at the time, revision and
+rating. A skip records a decision. Automatic checks and owner previews
+add no reads. Previous versions of the plugin could record decisions
+without confirming prompt contents. A missing vote leaves the usefulness
+unknown. A rating on the whole response leaves individual rules unrated.
+
+Open **Properties** for the full text and revision history. Use **Drafts &
+preview** for project prompts, source details, unpublished rules and path
+matching. A draft leaves the previous publication in effect.
+
 ## Check a new task
 
 **New task defaults** shows the published project prompt, its condition
@@ -44,7 +69,7 @@ withdraws the exception. File restrictions always apply.
 ## Review a repository
 
 Filter by project name or by the current or registered Git repository.
-Select a project to inspect each source, commit, content digest, revision
+Select a project and open **Drafts & preview** to inspect each source, commit, content digest, revision
 and match reason. **Path preview** checks the path names you enter. It
 never opens or uploads those files. Hover, focus or tap the help button
 beside the selector to compare the three modes.
