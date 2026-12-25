@@ -287,13 +287,13 @@ version below the release advertised by your PCP server. An offline instance
 can still show the badge. Manual credentials, expired or disconnected instances,
 and connections that have never reported a version are excluded.
 
-For push alerts, open **Settings > Bark notifications**, choose **Edit** on
+For push alerts, open **Settings → Notifications → Bark**, choose **Customize** on
 each phone that should receive them, select **Plugin update available**, and
 click **Save device**. The next outdated check-in creates one alert per instance
 and release, shared across subscribed devices. Publishing a GitHub tag alone
 does not change the version advertised by the server.
 
-Core 0.4.61 recommends [ContextShare for Codex 0.4.29](releases/codex-0.4.29.md).
+Core 0.4.62 recommends [ContextShare for Codex 0.4.29](releases/codex-0.4.29.md).
 After installing it, review the five hooks on each device. The first main
 prompt after a newer compatible release is recommended tells the agent to
 notify you and ask for approval. Downloads and installation require your
