@@ -607,14 +607,14 @@ async function pages(page, phone, report, initial) {
   assert.equal(input.sessions[0].usage.input,908);
   await table.locator('tbody [data-metric="input"]').first().getByText('908',{exact:true}).waitFor();
   assert.doesNotMatch(await table.innerText(),/Unassigned|Activity unknown|Recording unverified/);
-  const descending = await update(() => phone ? sort.selectOption('tokens') : button(report, 'Sort by tokens').press('Enter'),
+  const descending = await update(() => phone ? sort.selectOption('tokens') : button(report, 'Sort by total tokens').press('Enter'),
     { page: 1, sort: 'tokens', order: 'desc' });
   assert.equal(descending.sessions[0].id, 'stats-extra-12', 'Sort must include older pages');
   const ascending = await update(() => button(report, 'Sort ascending').click(), { page: 1, sort: 'tokens', order: 'asc' });
   assert.notEqual(ascending.sessions[0].id, descending.sessions[0].id);
   assert.equal(ascending.sessions.at(-1).usage.total, null);
   await update(() => limit.selectOption('25'), { limit: 25, has_more: false });
-  assert.equal(await button(report, 'Next page').isDisabled(), true);
+  assert.equal(await button(report, 'Next page').count(), 0);
   await update(() => sort.selectOption('waiting'), { sort: 'waiting', order: 'desc' });
   const reload = page.waitForResponse(r=>r.url().startsWith(api('stats?')) && r.ok());
   await button(page,'Refresh stats').click();

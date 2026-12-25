@@ -298,6 +298,15 @@ async function verify(browser,touch,sql) {
   await sortBy('context');
   await role(first,'heading','Context reader').waitFor();
   assert.equal(await role(first,'link','390.6 KiB').getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_view=context');
+  assert.equal(await first.locator('[data-metric]').first().getAttribute('data-metric'),'context');
+  assert.equal(await table.locator('[data-metric="failures"]').count(),0);
+  const measured=role(compare,'checkbox','Only measured');
+  assert.ok(await measured.isChecked());
+  assert.equal(await table.getByRole('link',{name:'View timeline'}).count(),2);
+  await activate(measured);
+  await table.locator('tbody').getByRole('heading',{name:'No evidence',exact:true}).waitFor();
+  await activate(measured);
+  await table.locator('tbody').getByRole('heading',{name:'No evidence',exact:true}).waitFor({state:'hidden'});
   const help = exact(compare,'How to read metrics');
   if (touch) await help.tap(); else await help.press('Enter');
   await compare.getByText(/Input tokens include cached input/).waitFor();
@@ -337,6 +346,7 @@ async function verify(browser,touch,sql) {
   assert.doesNotMatch(await selected.innerText(),/No drift threshold|Partial coverage/);
   assert.equal(await selected.getByRole('status').count(),0);
   phase = device+' absent session measurements';
+  await activate(measured);
   await activate(button(row('No evidence'),'Details'));
   await selected.getByText(/No context requests were recorded/).waitFor();
   assert.equal(await history.count(),0);

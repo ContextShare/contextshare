@@ -307,6 +307,16 @@ async function projectRules(page) {
   const projectList = role(page, 'region', 'Your projects');
   await role(projectList, 'searchbox', 'Filter projects').fill(title('project'));
   await projectOption(page).click();
+  const activity = role(page, 'region', 'Rule activity');
+  await activity.getByText(defaultText,{exact:true}).waitFor();
+  await activity.getByText('When working on this project.',{exact:true}).waitFor();
+  assert.equal(await page.getByText(mirrorText,{exact:true}).count(),0);
+  assert.equal(await page.getByText(importedTitle,{exact:true}).count(),0);
+  await button(activity,'History for '+title('default')).click();
+  await activity.getByText('No plugin feedback recorded.').waitFor();
+  await button(activity,'Properties for '+title('default')).click();
+  await role(page,'region','Rule properties').getByText('Project default',{exact:false}).waitFor();
+  await button(page,'Drafts & preview').click();
   const git = await expand(page, 'mirror');
   await git.getByText('Read-only Git mirror.', {exact: true}).waitFor();
   assert.equal(await git.locator('button').count(), 1);
@@ -374,10 +384,11 @@ async function stalePrompt(page, sql) {
 
 async function checkSessionException(page,sql) {
   phase='agent task decision and owner approval for one session';
-  await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,class,device_id,agent_name)
-    VALUES(${recording},'Test exception','reviewer',${leaf},'trusted','ci-desktop','codex')`;
-  await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
-    VALUES('fixture',${recording},'upload')`;
+  const localKey='ci-desktop:codex:'+suffix;
+  await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,class,device_id,agent_name,external_key)
+    VALUES(${recording},'Test exception','reviewer',${leaf},'trusted','ci-desktop','codex',${localKey})`;
+  await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose,local_key)
+    VALUES('fixture',${recording},'upload',${localKey})`;
   await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
     VALUES(${recording},${writer},'plugin:fixture',now()+interval '15 minutes')`;
   const response=await fetch(library,{method:'POST',headers:{
@@ -409,6 +420,48 @@ async function checkSessionException(page,sql) {
   const [evidence]=await sql`SELECT revoked_at IS NOT NULL AS ended,approved_by,applies
     FROM rule_session_overrides WHERE session_id=${recording}`;
   assert.deepEqual(evidence,{ended:true,approved_by:'reviewer',applies:false});
+  phase = 'separate rule decision, retrieval, plugin receipt and helpful vote';
+  const plugin = (path,body) => fetch(host+'/api/v1/plugin/'+path,{method:'POST',redirect:'error',
+    headers:{'Content-Type':'application/json',authorization:'Bearer '+process.env.PCP_TEST_PLUGIN},
+    body:JSON.stringify(body)});
+  const grant=await plugin('context-grants',{native_id:suffix,run_id:writer});
+  assert.equal(grant.status,200);
+  const {access_token:access}=await grant.json();
+  assert.ok(access);
+  const load = () => fetch(host+'/api/v1/agent/context?level=L1&path=README.md',{
+    headers:{authorization:'Bearer '+access},redirect:'error'});
+  // A server response alone, including a repeated check, is not a read.
+  const ignored=await load();
+  assert.equal(ignored.status,200);
+  await ignored.arrayBuffer();
+  const reply=await load();
+  assert.equal(reply.status,200);
+  const received=await reply.json();
+  assert.equal(received.rules?.status,'ready');
+  assert.equal(received.rules.text,taskText);
+  const receipt=reply.headers.get('X-PCP-Retrieval');
+  assert.ok(receipt);
+  const binding={receipt,session_id:recording,task_id:leaf,run_id:writer};
+  const feedback=data=>plugin('context-feedback',{...binding,...data});
+  const rate={feedback:'useful',rule_key:assessment.key};
+  assert.equal((await feedback(rate)).status,409);
+  const ack={method:'hook',definition:true,history:false,rules:true};
+  assert.equal((await feedback(ack)).status,200);
+  assert.equal((await feedback(ack)).status,200);
+  assert.equal((await feedback({feedback:'not_useful'})).status,200);
+  assert.equal((await feedback({...rate,rule_key:'f'.repeat(64)})).status,409);
+  assert.equal((await feedback(rate)).status,200);
+  assert.equal((await feedback(rate)).status,200);
+  assert.equal((await feedback({...rate,feedback:'not_useful'})).status,409);
+  const url=library+'?activity=summary&project_id='+project;
+  const summary=await read(owner,null,200,url);
+  const first=summary.rules[0];
+  assert.equal(first.title,title('addition'));
+  assert.deepEqual([first.reads,first.applies,first.useful,first.unhelpful],[1,1,1,0]);
+  assert.equal(first.bytes,Buffer.byteLength(taskText));
+  assert.ok(!JSON.stringify(summary).includes(receipt));
+  assert.ok(!JSON.stringify(summary).includes(mirrorText));
+  await read(other,null,404,url);
   console.log('Verified an agent decision, required owner review, temporary exception and revocation.');
 }
 
@@ -428,7 +481,28 @@ async function linkedPrompt(page, original, sql) {
   await button(page, 'Project library').click();
   const picker = role(page, 'combobox', 'Task in project');
   await picker.locator('option[value="' + leaf + '"]').waitFor({state:'attached'});
-  assert.equal(await picker.inputValue(), '');
+  assert.equal(await picker.inputValue(), '@all');
+  const activity=role(page,'region','Rule activity');
+  await role(activity,'combobox','Sort rules').selectOption('cost');
+  await activity.getByText('0 B repeated',{exact:true}).first().waitFor();
+  await role(activity,'combobox','Sort rules').selectOption('useful');
+  await activity.getByText('1/1 helpful',{exact:true}).waitFor();
+  await button(activity,'History for '+title('addition')).press('Enter');
+  const log=role(activity,'region','Access history');
+  await log.getByText('1 of 1 rated helpful',{exact:true}).waitFor();
+  await log.getByText('In prompt',{exact:true}).waitFor();
+  await log.getByText('Applied',{exact:true}).waitFor();
+  assert.equal(await log.getByRole('time').count(),2);
+  assert.equal(await role(log,'link','Test exception').first().getAttribute('href'),'/dashboard?session='+recording);
+  await picker.selectOption('');
+  await button(activity,'History for '+title('default')).waitFor();
+  assert.equal(await button(activity,'History for '+title('addition')).count(),0);
+  await picker.selectOption(leaf);
+  await activity.getByText('Applies',{exact:true}).waitFor();
+  await button(activity,'Properties for '+title('addition')).click();
+  await role(page,'region','Rule properties').getByText('Applies to this task',{exact:true}).waitFor();
+  await picker.selectOption('');
+  await button(page,'Drafts & preview').click();
   assert.equal(await picker.locator('option').first().textContent(), 'New task defaults');
   assert.equal(await picker.locator('option[value="' + blocked + '"]').count(), 0);
   assert.equal(await picker.locator('option[value="' + foreign + '"]').count(), 0);
@@ -491,6 +565,7 @@ async function revisionChecks(page, active) {
   phase = 'restore a revision, keep published behavior and retire';
   await button(page, 'Project library').click();
   await projectOption(page).click();
+  await button(page,'Drafts & preview').click();
   await paths(page, 'files');
   const row = await expand(page, 'cart');
   await button(row, 'History').click();
@@ -545,6 +620,7 @@ async function revisionChecks(page, active) {
   assert.equal(await resolved(page).count(), 0);
   await button(page, 'Reload rules').click();
   await projectOption(page).click();
+  await button(page,'Drafts & preview').click();
   await expand(page, 'cart');
   await row.getByText('Concurrent changes retained.', {exact: true}).waitFor();
 
@@ -659,6 +735,7 @@ async function verify(browser, sql) {
   assert.equal(await shortcut.getAttribute('href'), '/rules?project_id=' + project);
   await shortcut.click();
   await page.waitForURL(host + '/rules?project_id=' + project);
+  await button(page,'Drafts & preview').click();
   const projectPrompt = role(page, 'region', 'Project prompt');
   await button(projectPrompt, 'Add project prompt').click();
   const create = role(page, 'dialog', 'New project prompt');
@@ -696,6 +773,13 @@ async function verify(browser, sql) {
   await button(phone, 'Choose project').tap();
   await projectOption(phone).tap();
   await phone.waitForURL(host + '/rules?project_id=' + project);
+  await button(phone,'History for '+title('default')).tap();
+  await role(phone,'region','Access history').waitFor();
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await button(phone,'Properties for '+title('default')).tap();
+  await role(phone,'region','Rule properties').waitFor();
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await button(phone,'Drafts & preview').tap();
   await entry(phone, 'mirror').locator('summary').waitFor();
   assert.equal(await button(phone, 'Choose project').getAttribute('aria-expanded'), 'false');
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
@@ -749,6 +833,7 @@ async function main() {
   } finally {
     try {
       await browser?.close();
+      await sql`DELETE FROM events WHERE session_id=${recording} AND action='context.usage'`;
       await sql`DELETE FROM sessions WHERE id=${recording} AND owner_user_id='reviewer'`;
       await sql`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
       await sql`DELETE FROM rule_bodies b WHERE owner_id='reviewer'
