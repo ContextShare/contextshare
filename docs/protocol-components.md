@@ -65,6 +65,12 @@ completion flags and visible parent IDs. Add `?task_id=...` for the
 A disabled sharing policy or invalid ancestry returns no prompt text.
 Unknown and foreign tasks both return 404.
 
+Use `?project_id=...` alone to list the owner’s linked tasks for a
+project. The response contains `projectId` and `tasks` with `id`, `title`
+and `completed`. The nearest links, sharing boundary and repository
+restriction apply. A launch hint alone cannot add a task. The selector
+confers no access. Opening the prompt rechecks the task and project.
+
 The owner settings use `GET` and `PUT /api/v1/tasks/:id/brief` and
 `GET` and `PUT /api/v1/tasks/:id/context-policy`. They require current
 personal account access and CSRF on writes independently of the preview

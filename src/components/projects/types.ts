@@ -1,3 +1,5 @@
+import type { SignedInUser } from '@/lib/client-auth';
+
 export interface ProjectSummary {
   id: string;
   maintenance_device_id?: string | null;
@@ -13,6 +15,12 @@ export interface ProjectSummary {
   device_kinds: string[];
   last_activity_at: string | null;
   updated_at: string;
+}
+
+export function projectRulesHref(project: ProjectSummary, user: SignedInUser) {
+  if (user.method !== 'oidc' || !project.editable || project.archived) return null;
+  if (project.owner_user_id !== user.user_id && !(user.is_admin && !project.owner_user_id)) return null;
+  return '/rules?project_id=' + encodeURIComponent(project.id);
 }
 
 export interface Workspace {

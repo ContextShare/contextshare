@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { FolderGit2, FolderInput, ListTodo } from 'lucide-react';
 import { quiet } from '@cdk/styles';
+import type { SignedInUser } from '@/lib/client-auth';
 import { ProjectAssignments } from './project-assignments';
 import { ProjectDefinitions } from './project-definitions';
 import { UnassignedTasks } from './unassigned-tasks';
@@ -14,7 +15,8 @@ const sections = [
 ] as const;
 
 /** Changing sections always loads a new review, including any newly inferred projects. */
-export function ProjectSettings({readOnly}: {readOnly: boolean}) {
+export function ProjectSettings({user}: {user: SignedInUser}) {
+  const readOnly = user.method === 'recovery';
   const [selected, select] = useState<typeof sections[number]['label']>('Unassigned tasks');
   return <section aria-labelledby="project-settings-heading" className="space-y-4">
     <h1 id="project-settings-heading" className="text-xl font-semibold">Projects</h1>
@@ -28,7 +30,7 @@ export function ProjectSettings({readOnly}: {readOnly: boolean}) {
         <Icon size={16} aria-hidden /> {label}
       </button>)}
     </div>
-    {selected === 'Project definitions' && <ProjectDefinitions readOnly={readOnly} />}
+    {selected === 'Project definitions' && <ProjectDefinitions user={user} />}
     {selected === 'Unassigned tasks' && <UnassignedTasks readOnly={readOnly} />}
     {selected === 'Unassigned sessions' && <ProjectAssignments readOnly={readOnly} />}
   </section>;

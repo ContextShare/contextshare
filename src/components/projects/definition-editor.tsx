@@ -7,7 +7,7 @@ import { button, control, panel, primary, quiet } from '@cdk/styles';
 import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { DEVICE_KINDS, deviceKindFromId, MAX_DEFINITION_REMOTES } from '@/lib/project-identity';
 import { useComponentEnabled } from '@/lib/use-component-settings';
-import { KIND_LABEL, type ProjectDetail, type Workspace } from './types';
+import { KIND_LABEL, projectRulesHref, type ProjectDetail, type Workspace } from './types';
 import { projectScope } from './assignment-options';
 
 type Props = {
@@ -30,8 +30,7 @@ function formatIssue(issue: {path?: (number|string)[]; message?: string}) {
 export function DefinitionEditor({ detail, user, reload }: Props) {
   const {project,revision} = detail;
   const rules = useComponentEnabled('contextrules');
-  const prompt = rules && user.method === 'oidc' &&
-    (user.user_id === project.owner_user_id || (user.is_admin && !project.owner_user_id));
+  const prompt = rules && projectRulesHref(project, user);
   const [editing, edit] = useState(false);
   const [saved, setSaved] = useState(false);
   const section = useRef<HTMLElement>(null);
@@ -61,9 +60,9 @@ export function DefinitionEditor({ detail, user, reload }: Props) {
       {!editing && <button className={primary} type="button" ref={trigger} onClick={() => { edit(true); setSaved(false); }}>
         <Pencil aria-hidden size={16} /> Edit project
       </button>}
-      {prompt && <Link className={button} href={'/rules?project_id='+encodeURIComponent(project.id)}
+      {prompt && <Link className={button} href={prompt} prefetch={false}
         {...(editing && {target:'_blank',rel:'noopener noreferrer'})}>
-        <ScrollText aria-hidden size={16} /> Edit project prompt in Conditional Rules
+        <ScrollText aria-hidden size={16} /> Task rules
       </Link>}
       {saved && <span role="status" className="text-emerald-700 dark:text-emerald-300">Project saved.</span>}
     </div>

@@ -5,11 +5,13 @@ import Link from 'next/link';
 import { RotateCw } from 'lucide-react';
 import { BulkTable } from '@cdk/bulk-table';
 import { button, control, link, panel, quiet } from '@cdk/styles';
-import { uiAuthHeaders } from '@/lib/client-auth';
-import { KIND_LABEL, type ProjectSummary } from './types';
+import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
+import { useComponentEnabled } from '@/lib/use-component-settings';
+import { KIND_LABEL, projectRulesHref, type ProjectSummary } from './types';
 import { projectScope } from './assignment-options';
 
-export function ProjectDefinitions({readOnly}: {readOnly: boolean}) {
+export function ProjectDefinitions({user}: {user: SignedInUser}) {
+  const rules = useComponentEnabled('contextrules');
   const [refresh, reload] = useState(0);
   const [rows, setRows] = useState<ProjectSummary[]>();
   const [query, change] = useState('');
@@ -37,7 +39,6 @@ export function ProjectDefinitions({readOnly}: {readOnly: boolean}) {
     .some(value => value?.toLowerCase().includes(term)));
 
   return <section aria-label="Project definitions" className={panel+' space-y-3 p-3 text-sm'}>
-    <p className={quiet}>Names, Git remotes, directories and project prompts</p>
     <div className="flex flex-wrap items-center gap-2">
       <input type="search" aria-label="Filter project definitions" placeholder="Find by project name, ID or remote"
         value={query} onChange={event => change(event.target.value)} className={control+' flex-1 basis-44'} />
@@ -58,11 +59,12 @@ export function ProjectDefinitions({readOnly}: {readOnly: boolean}) {
           {key:'name',header:'Project',className:'p-2'},
           {key:'checkouts',header:'Scope',className:'hidden p-2 sm:table-cell sm:w-1/4'},
           {key:'sessions',header:'Sessions',className:'hidden w-20 text-right md:table-cell'},
-          {key:'actions',header:'Definition',className:'w-20 p-2 text-right sm:w-28'},
+          {key:'actions',header:'Actions',className:'w-20 p-2 text-right sm:w-28'},
         ]}
         renderCells={row=>{
           const href = '/projects/'+encodeURIComponent(row.id);
-          const editable = row.editable && !readOnly;
+          const editable = row.editable && user.method !== 'recovery';
+          const prompt = rules && projectRulesHref(row, user);
           return <>
             <th scope="row" className="p-2 text-left font-normal">
               <Link className={link} href={href}>{row.display_name}</Link>
@@ -78,8 +80,12 @@ export function ProjectDefinitions({readOnly}: {readOnly: boolean}) {
             </td>
             <td className="hidden text-right tabular-nums md:table-cell">{row.session_count}</td>
             <td className="p-2 text-right">
-              <Link className={link+' inline-flex min-h-10 items-center'} href={href+(editable ? '#definition' : '')}
-                aria-label={(editable ? 'Edit ' : 'View ')+row.display_name}>{editable ? 'Edit' : 'View'}</Link>
+              <div className="flex flex-wrap items-center justify-end gap-x-4">
+                {prompt && <Link className={link+' inline-flex min-h-10 items-center'} href={prompt}
+                  prefetch={false} aria-label={'Rules for '+row.display_name}>Rules</Link>}
+                <Link className={link+' inline-flex min-h-10 items-center'} href={href+(editable ? '#definition' : '')}
+                  aria-label={(editable ? 'Edit ' : 'View ')+row.display_name}>{editable ? 'Edit' : 'View'}</Link>
+              </div>
             </td>
           </>;
         }}

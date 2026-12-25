@@ -72,7 +72,7 @@ export default function SettingsPage() {
         <SettingsLayout key={user.user_id} personal={personal} admin={user.is_admin} recovery={user.method==='recovery'}>
           {(page, component) => {
             if (component || page === 'components') return <ComponentSettingsPanel selected={component} />;
-            if (page === 'projects') return <ProjectSettings readOnly={user.method === 'recovery'} />;
+            if (page === 'projects') return <ProjectSettings user={user} />;
             if (page === 'diagnostics') return <DiagnosticsPanel key={user.method + '-' + user.is_admin} user={user} />;
             if (user.is_admin && user.method!=='recovery' && page === 'access') return <AdminAccess />;
             if (user.is_admin && ['deployment','site-colors','refresh'].includes(page)) {

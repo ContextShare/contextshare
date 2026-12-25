@@ -21,6 +21,8 @@ maintained packages with their own pages, routes and workers.
 In the published application, open **Components** to the left of search for [Approvals](docs/components/approval.md),
 [Stats](docs/components/stats.md), [Search](docs/scoped-search.md),
 [Artifacts](docs/components/artifacts.md) and [Conditional Rules](docs/components/rules.md).
+In Conditional Rules, select a project to see **New task defaults**.
+Choose a linked task in the same selector to inspect its decisions.
 The Stats forest puts unfinished branches above their roots, completed
 branches below and shared context on dotted or dashed lines. Choose a
 task to inspect its links and open its inherited prompt in Rules.

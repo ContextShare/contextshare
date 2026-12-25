@@ -1,8 +1,25 @@
 # Conditional Rules
 
-Open **Components → Conditional Rules**. **Project library** lists your
-Git projects and their imported instructions. **Task prompts** shows
-the task tree and the effective prompt for the selected branch.
+Open **Components → Conditional Rules → Project library**, or choose
+**Rules** beside a project in **Settings → Projects → Project definitions**.
+On a phone, tap the project name to switch projects.
+
+## Check a new task
+
+**New task defaults** shows the published project prompt, its condition
+and the other rules a new task can inherit. **Delivery on** means the
+account can offer published conditions to eligible agents. **Preview
+only** leaves automatic delivery off. Each new task starts with its own
+decisions. File conditions are checked against **Path preview**.
+
+Use the same selector to inspect an open or completed task linked to this
+project. You can see its decisions, inherited additions, matching files
+and session exceptions. Selecting a task leaves the assignment unchanged.
+Use **Task prompts** to browse the full tree or link a different project.
+
+**Manual preview** includes Git references and matching instructions
+before decisions. Copying this text can include skipped rules. Drafts,
+retired rules and paths that did not match stay out of the copy.
 
 ## Decide which rules apply
 
@@ -109,11 +126,11 @@ tree includes completed tasks and every owned task, even when a branch
 contains more than 40 items. Filtering by title or task ID keeps the parent
 path visible.
 
-The adjacent **Agent prompt** panel lists the sources in order, starting
+Expand **Task sources** to see the sources in order, starting
 at the authorized root and ending with the selected task. For a task with
 multiple linked projects, choose one to inspect its matching instructions.
 
-**Full ContextShare task prompt** separates shared and repository Git instructions,
+**Manual preview** separates shared and repository Git instructions,
 project additions, matching path rules, task additions and each task brief
 into labeled, color-coded sections. Hover, focus or tap a section label to
 see where it came from. Depending on the source, details include the
@@ -132,7 +149,7 @@ and L3 can list or when to use a known task ID. History reads do not add
 another task's Rules. See [task history](../task-context.md).
 
 On a phone, choosing a task moves focus to the prompt. Tap a label again
-or press Escape to dismiss source details. **Back to tasks** or Escape
+or press Escape to dismiss source details. **Tasks** or Escape
 returns to the tree. Use **Refresh** after editing a task or changing its
 sharing policy. Returning to the browser tab also rechecks the view.
 
@@ -176,7 +193,7 @@ determines its live access.
 
 ## Task preview API
 
-Both GET forms require a personal web session and the enabled
+All GET forms require a personal web session and the enabled
 `contextrules` component. Administrator privileges and access to a linked
 session do not confer task ownership. The responses are private and
 uncached. These calls neither issue context grants nor change task,
@@ -185,6 +202,7 @@ project or connection settings.
 | Request | Response |
 | --- | --- |
 | `/api/v1/rules/tasks` | Owned task IDs, visible parent IDs, titles and completion flags. An unavailable parent has a null ID. |
+| `/api/v1/rules/tasks?project_id=…` | The project ID and owned tasks with a direct or inherited link in scope. Each row includes only the ID, title and completion flag. An unavailable project yields an empty list. |
 | `/api/v1/rules/tasks?task_id=…` | Selected task ID, effective scope, ordered source labels and complete task text. A restricted policy exposes only its revision and whether it has a repository binding. |
 | A disabled branch or invalid hierarchy | A successful response with an empty source list, a null prompt and the corresponding scope. |
 | Missing or inaccessible task | The same 404 response. |
