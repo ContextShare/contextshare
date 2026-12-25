@@ -27,6 +27,9 @@ async function runtimeDatabaseReady(sql, version) {
         ('063_context_retrievals','context_retrievals_v1'),('064_notification_subscribers','notification_subscribers_v1'))) = 14
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.projects')
         AND attname='maintenance_device_id' AND NOT attisdropped AND atttypid='text'::regtype)
+      AND EXISTS (SELECT FROM public.notification_smtp_server WHERE id=1)
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.notification_settings')
+        AND attname='email_target' AND NOT attisdropped AND atttypid='text'::regtype)
       AND EXISTS (SELECT FROM public.service_diagnostics WHERE id=1)
       AND EXISTS (SELECT FROM public.oidc_provider_settings WHERE id=1)
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.oidc_provider_settings')
@@ -45,6 +48,7 @@ async function runtimeDatabaseReady(sql, version) {
           ('rule_task_decisions','scope_hash'),('rule_session_overrides','expires_at'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
           ('context_retrievals','receipt'),('context_retrievals','home_hash'),('context_rule_feedback','feedback'),
           ('notification_defaults','subscriptions'),('notification_smtp_server','id'),
+          ('notification_settings','follow_defaults'),('context_retrievals','rules_included'),
           ('notification_settings','provider'),('notification_settings','enabled'),('notification_inbox','event_id'),
           ('notification_smtp_rate','last_test_at'),('notification_history','provider'),('notification_runtime','version'),
           ('task_bridges','owner_id'),('task_bridges','reader_task_id'),('task_bridges','source_task_id'),
@@ -57,6 +61,7 @@ async function runtimeDatabaseReady(sql, version) {
       AND to_regprocedure('public.pcp_bridge_endpoint(text,text)') IS NOT NULL
       AND NOT EXISTS (
         SELECT FROM (VALUES ('task_assets','pcp_task_asset_version_capture'),
+          ('sessions','pcp_session_creation_notification'),('notification_deliveries','pcp_notification_cancelled'),
           ('web_sessions','pcp_finish_diagnostic_setup'),('ui_auth','pcp_finish_diagnostic_setup'),
           ('plugin_instances','pcp_register_device_project'),('tasks','pcp_bridge_task_move'),('tasks','pcp_bridge_task_delete'),
           ('task_context_policies','pcp_bridge_policy_change'),('task_bridges','pcp_bridge_audit')
@@ -98,11 +103,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 060.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 064.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 060.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 064.');
   process.exitCode = 1;
 });

@@ -151,6 +151,12 @@ release version. The `database` field reports `pending` because this
 route checks the process. Verify setup separately on `/server-status`,
 then sign in and confirm the administrator can open **Profile → Security**.
 
+For core 0.4.62, confirm migrations 063 and 064 have run before opening
+the new Rules and Stats reports. A site administrator can configure the
+email sender in **Admin Settings → Outgoing email**. Each recipient
+verifies its own address under **Settings → Notifications**. Review
+[notification setup](notifications.md) before enabling mail.
+
 ## Troubleshooting
 
 - **Setup status unavailable.** Check that the deployment can reach the
