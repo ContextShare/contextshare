@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
+import { receiptHeader } from './context-retrieval';
 import { LifecycleError } from './session-writer-lock';
 import { logError } from './logging';
 
 export function contextJson(value: unknown, status = 200) {
-  return NextResponse.json(value, {status, headers:{'Cache-Control':'no-store'}});
+  return NextResponse.json(value, {status, headers:{'Cache-Control':'no-store',...receiptHeader(value)}});
 }
 export function contextError(error: unknown) {
   if(error instanceof LifecycleError) return contextJson({code:error.code,error:error.message},error.status);

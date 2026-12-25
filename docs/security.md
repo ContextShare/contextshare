@@ -398,8 +398,8 @@ Session health suggestions carry no authority to close a task.
 Private inbox links require access to their source. Reading an alert cannot
 approve a decision. Dispatch rechecks subscriptions and current access.
 Decision reminders omit prompt text. SMTP is opt-in and requires proof of
-control of the signed-in account email. Changing the address invalidates
-that proof. The app checks approved hostnames, rejects non-public IPv4
+control of each recipient mailbox. Changing a target invalidates its proof.
+Only a signed-in administrator can configure or test the shared sender. The app checks approved hostnames, rejects non-public IPv4
 answers, connects to a checked address and verifies TLS against the hostname.
 Keep the instance secret stable and limit additional SMTP hosts to trusted
 operators. Never log verification codes, passwords or device keys.
@@ -430,3 +430,16 @@ It grants no filesystem permissions and performs no disk scan. The
 registration signal is a hash bound to the active enrollment. It cannot
 authorize a connection, cross-device continuation or private Rules link.
 Existing account access policies still control visibility of recordings.
+
+## Context retrieval feedback
+
+A retrieval ID identifies one delivery. It grants no access. The plugin
+must still authenticate as the original account device with a current
+upload connection and live writer for the same session, run and task.
+Feedback checks the owner's group membership, current sharing scope and
+receipt binding. An acknowledgement only confirms the sections reported
+by the plugin and present in the response. A rule vote additionally
+requires a matching applied candidate in the delivered manifest. The
+server never accepts free-text feedback. Neither read grants nor browser
+credentials authorize this write. Statistics and Rules history exclude
+inaccessible sessions.

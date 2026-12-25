@@ -4,6 +4,7 @@ import { db } from './db';
 import { accountDevice } from './plugin-auth';
 import { LifecycleError } from './session-writer-lock';
 import { conversationTurn, resolveContextGrant } from './task-context';
+import { measureRetrieval } from './context-retrieval';
 import { recordContextUsage } from './context-usage';
 
 type Grant = Awaited<ReturnType<typeof resolveContextGrant>>;
@@ -187,7 +188,7 @@ export async function listContextTasks(token: string, level: Level, offset: numb
     ...(unassigned.length ? {project_sessions:unassigned} : {}),
     next_offset, next_cursor:next_offset ? pages.next(next_offset,{standalone:last.standalone,id:last.id}) : undefined};
   await recordContextUsage({ownerId, sessionId:scope.home.id, taskId:scope.home.taskId,
-    kind:'list', level, response, references:[
+    kind:'list', level, response, retrieval:measureRetrieval(scope), references:[
       ...tasks.map(t => ({taskId:t.id, value:t})),
       ...unassigned.map(s=>({taskId:null,sessionId:s.id,value:s})),
     ]});
@@ -262,7 +263,7 @@ export async function readContextVersions(token:string,taskId:string,offset:numb
   if (!eligible) throw inaccessible();
   const home = {home_session_id:scope.home.id,home_task_id:scope.home.taskId,task_id:taskId};
   let response;
-  let content: (string|null)[];
+  let content: (string|null)[], text: (string|null)[];
   if (revision === null) {
     const pages = taskPages<TimedKey>(scope,['versions',taskId],cursor);
     const after = pages.after?.key;
@@ -276,6 +277,7 @@ export async function readContextVersions(token:string,taskId:string,offset:numb
     response = {...home,revisions,next_offset,
       next_cursor:next_offset ? pages.next(next_offset,{id:last.id,at:last.cursor_at}) : undefined};
     content = revisions.map(row=>row.description);
+    text = revisions.flatMap(row=>[row.title,row.description]);
   } else {
     const pages = taskPages<string|null>(scope,['revision',taskId,revision],cursor);
     offset = pages.after?.offset ?? offset;
@@ -296,19 +298,21 @@ export async function readContextVersions(token:string,taskId:string,offset:numb
       CASE WHEN ${revision==='current'} AND (${!!pages.after} OR length(description)>${offset+textPage})
         THEN ${descriptionHash} END AS fingerprint FROM (${fields}) v`);
     if (!chunk) throw inaccessible();
-    const {fingerprint,...text} = chunk;
+    const {fingerprint,...fieldsRead} = chunk;
     if (pages.after && pages.after.key!==fingerprint) throw new LifecycleError('CONTEXT_DESCRIPTION_CHANGED',409);
-    response = {...home,revision:{...text,id:revision},offset,
+    response = {...home,revision:{...fieldsRead,id:revision},offset,
       next_offset:chunk.description_truncated ? offset+textPage : null,
       next_cursor:chunk.description_truncated ? pages.next(offset+textPage,fingerprint) : undefined};
     content = [chunk.description];
+    text = [chunk.title,chunk.description];
   }
   const current = await resolveContextGrant(token,'membership');
   const [visible] = await db.execute(sql`SELECT 1 ${eligibleTasks(current)} AND t.id=${taskId}`);
   if (!visible) throw inaccessible();
   if (Buffer.byteLength(JSON.stringify(response),'utf8') > responseLimit) throw new LifecycleError('CONTEXT_PAGE_TOO_LARGE',413);
   await recordContextUsage({ownerId,sessionId:scope.home.id,taskId:scope.home.taskId,
-    kind:'detail',level:'direct',response,references:[{taskId,value:response,content}]});
+    kind:'detail',level:'direct',response,
+    retrieval:measureRetrieval(scope,revision==='current'?{definition:text}:{history:text}),references:[{taskId,value:response,content}]});
   return response;
 }
 
@@ -397,6 +401,11 @@ export async function readContextTask(token: string, taskId: string, offset: num
   if (!visible) throw inaccessible();
   await recordContextUsage({ownerId, sessionId:scope.home.id, taskId:scope.home.taskId,
     kind:'detail', level:'direct', response,
+    retrieval:measureRetrieval(scope,{
+      definition:task ? [task.title,task.description] : [],
+      history:[...(task?.revisions ?? []).flatMap(r=>[r.title,r.description]),
+        ...sessions.flatMap(s=>s.recent.map(m=>m.content))],
+    }),
     references:[...(task ? [{taskId, value:task, content:[task.description,...task.revisions.map(r=>r.description)]}] : []),
       ...sessions.map(s => ({taskId,sessionId:s.id,value:s,content:s.recent.map(m=>m.content)}))]});
   return response;

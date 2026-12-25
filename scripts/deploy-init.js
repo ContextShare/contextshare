@@ -642,6 +642,7 @@ async function recordStartup(tx, version, group) {
       SELECT n.user_id,n.id,n.nickname,n.provider FROM notification_settings n
       JOIN users u ON u.id=n.user_id
       WHERE n.enabled AND 'pcp.upgraded'=ANY(n.subscriptions)
+        AND (n.provider <> 'smtp' OR EXISTS (SELECT FROM notification_smtp_server WHERE id=1 AND encrypted_config IS NOT NULL))
         AND (${!group} OR u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)
       FOR SHARE OF n,u
     ), events AS MATERIALIZED (
@@ -729,7 +730,8 @@ async function main() {
       if (!statsDetails) await tx.unsafe(await readFile(join(__dirname, '../drizzle/055_session_stats_details.sql'), 'utf8'));
       const [taskAssetVersions] = await tx`SELECT 1 FROM schema_migrations WHERE version = '056_task_asset_versions'`;
       if (!taskAssetVersions) await tx.unsafe(await readFile(join(__dirname, '../drizzle/056_task_asset_versions.sql'), 'utf8'));
-      for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics', '061_device_maintenance', '062_task_rule_decisions']) {
+      for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics', '061_device_maintenance', '062_task_rule_decisions',
+        '063_context_retrievals', '064_notification_subscribers']) {
         const [installed] = await tx`SELECT 1 FROM schema_migrations WHERE version=${name}`;
         if (!installed) await tx.unsafe(await readFile(join(__dirname, '../drizzle', name + '.sql'), 'utf8'));
       }

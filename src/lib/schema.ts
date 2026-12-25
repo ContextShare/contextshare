@@ -679,6 +679,16 @@ export const notificationRuntime = pgTable('notification_runtime', {
   version: text('version').notNull(),
 });
 
+export const notificationDefaults = pgTable('notification_defaults', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  subscriptions: text('subscriptions').array().notNull().default(sql`'{}'::text[]`),
+});
+
+export const notificationSmtpServer = pgTable('notification_smtp_server', {
+  id: integer('id').primaryKey(),
+  encryptedConfig: text('encrypted_config'),
+});
+
 export const notificationSmtpRate = pgTable('notification_smtp_rate', {
   userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   lastTestAt: timestamp('last_test_at', { withTimezone: true }).notNull(),
@@ -816,3 +826,29 @@ export const ruleDeliveries = pgTable('rule_deliveries', {
   lastSeen: timestamp('last_seen', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
   refreshes: bigint('refreshes', { mode: 'number' }).notNull().default(1),
 }, t => ({ pk: primaryKey({ columns: [t.ownerId, t.sessionId, t.taskId, t.projectId, t.digest] }) }));
+
+export const contextRetrievals = pgTable('context_retrievals', {
+  eventId: text('event_id').primaryKey().references(() => events.id, { onDelete: 'cascade' }),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+  instanceId: text('instance_id').notNull(),
+  runId: text('run_id').notNull(),
+  homeHash: text('home_hash').notNull(),
+  receipt: uuid('receipt').notNull().unique().defaultRandom(),
+  ruleDigest: text('rule_digest'),
+  receivedAt: timestamp('received_at', { withTimezone: true }),
+  method: text('method'),
+  definitionIncluded: boolean('definition_included').notNull().default(false),
+  historyIncluded: boolean('history_included').notNull().default(false),
+  rulesIncluded: boolean('rules_included').notNull().default(false),
+  feedback: text('feedback'),
+  feedbackAt: timestamp('feedback_at', { withTimezone: true }),
+});
+
+export const contextRuleFeedback = pgTable('context_rule_feedback', {
+  eventId: text('event_id').notNull().references(() => contextRetrievals.eventId, { onDelete: 'cascade' }),
+  ruleKey: text('rule_key').notNull(),
+  feedback: text('feedback').notNull(),
+  feedbackAt: timestamp('feedback_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => ({pk: primaryKey({columns: [t.eventId, t.ruleKey]})}));

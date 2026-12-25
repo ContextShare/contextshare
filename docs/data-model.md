@@ -20,6 +20,15 @@ L1 response sizes, equivalent sizes without validators and the union of
 external content bytes. Text, search terms and credentials stay out of
 these measurements. Stats summarizes them without a component data store.
 
+Version 3 separates UTF-8 text sizes for definitions, history and selected
+rules. `context_retrievals` binds an event to the original user, device,
+session, task, run, scope and optional rule digest. A unique receipt
+correlates the response with the first successful acknowledgement. The
+private record stores inclusion flags, method, receipt time and an optional
+rating. `context_rule_feedback` stores a separate vote per event and
+candidate key. Deleting the underlying event removes both records.
+The public event details never contain receipts, rule keys or run IDs.
+
 ## Design principles
 
 - Recording tokens append messages within their session. Authorized human
@@ -888,3 +897,11 @@ reference and read time. Delivery history identifies the provider. SMTP
 settings hold an encrypted connection, verification digest and an expiring
 challenge. `notification_smtp_rate` limits test mail per account.
 `notification_runtime` records the newest version observed at app startup.
+
+Migration 064 adds `notification_defaults` by user and one encrypted site
+sender in `notification_smtp_server`. Each enabled destination stores its
+effective event list and whether to follow the user's defaults. Named email
+subscribers use a verified target address. Legacy personal SMTP credentials
+stay excluded from delivery. Each destination's attempts keep the shared
+event ID and their own device ID. A deferred session creation trigger
+resolves final ownership at commit.

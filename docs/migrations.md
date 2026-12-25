@@ -470,3 +470,22 @@ Deploy Conditional Rules 0.4.1 with this schema. Older editors cannot write
 the required condition. If a rollback is necessary, disable Rules writes
 and delivery until a compatible package is available. Keep the additive
 schema and preserve the pre-upgrade backup.
+
+## Core 0.4.62
+
+Apply `063_context_retrievals` before Conditional Rules 0.4.4. It adds
+a private table for response acknowledgements, a separate per-rule vote
+table and indexes for active project histories. Existing delivery checks
+and earlier usage events stay unchanged. They cannot establish receipt.
+
+`064_notification_subscribers` seeds user defaults from each existing
+inbox once. Existing remote recipients retain their event selections.
+The migration cancels queued personal mail and preserves its history.
+Configure a new site sender under **Admin Settings → Outgoing email**.
+No previous user's credentials become server credentials.
+
+Both setup and deployment apply these migrations in order. Verify both
+migration checksums and the private tables before enabling workers. Keep
+the pre-deployment backup. A rollback to code expecting personal SMTP
+settings requires stopping dispatch first and reviewing the saved state
+before enabling an older worker.

@@ -23,7 +23,8 @@ async function runtimeDatabaseReady(sql, version) {
         ('053_task_bridges','task_bridges_v1'),('056_task_asset_versions','task_asset_versions_v1'),
         ('057_remembered_devices','remembered_devices_v1'),('058_recovery_login','personal_recovery_login_v1'),
         ('059_oidc_provider','oidc_provider_v1'),('060_service_diagnostics','service_diagnostics_v1'),
-        ('061_device_maintenance','device_maintenance_v1'),('062_task_rule_decisions','task_rule_decisions_v1'))) = 12
+        ('061_device_maintenance','device_maintenance_v1'),('062_task_rule_decisions','task_rule_decisions_v1'),
+        ('063_context_retrievals','context_retrievals_v1'),('064_notification_subscribers','notification_subscribers_v1'))) = 14
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.projects')
         AND attname='maintenance_device_id' AND NOT attisdropped AND atttypid='text'::regtype)
       AND EXISTS (SELECT FROM public.service_diagnostics WHERE id=1)
@@ -42,6 +43,8 @@ async function runtimeDatabaseReady(sql, version) {
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
           ('rule_revisions','paths'),('rule_revisions','applicability'),
           ('rule_task_decisions','scope_hash'),('rule_session_overrides','expires_at'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
+          ('context_retrievals','receipt'),('context_retrievals','home_hash'),('context_rule_feedback','feedback'),
+          ('notification_defaults','subscriptions'),('notification_smtp_server','id'),
           ('notification_settings','provider'),('notification_settings','enabled'),('notification_inbox','event_id'),
           ('notification_smtp_rate','last_test_at'),('notification_history','provider'),('notification_runtime','version'),
           ('task_bridges','owner_id'),('task_bridges','reader_task_id'),('task_bridges','source_task_id'),

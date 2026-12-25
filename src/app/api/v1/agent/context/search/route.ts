@@ -5,6 +5,7 @@ import { db } from '@/lib/db';
 import { contextJson, contextError } from '@/lib/context-response';
 import { searchSessions } from '@features/search/engine';
 import { componentEnabled } from '@/lib/component-settings';
+import { measureRetrieval } from '@/lib/context-retrieval';
 import { recordContextUsage } from '@/lib/context-usage';
 import { LifecycleError } from '@/lib/session-writer-lock';
 
@@ -49,7 +50,7 @@ export async function GET(request:NextRequest){
     });
     const response={semantic:ranked?.semantic ?? false,matches};
     await recordContextUsage({ownerId:scope.instance.ownerUserId, sessionId:scope.home.id, taskId:scope.home.taskId,
-      kind:'search', level:'direct', response,
+      kind:'search', level:'direct', response, retrieval:measureRetrieval(scope),
       references:matches.map(hit=>({taskId:hit.task_id, sessionId:hit.session_id, value:hit}))});
     return contextJson(response);
   }catch(error){return contextError(error);}

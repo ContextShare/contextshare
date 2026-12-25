@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from './db';
+import { bindReceipt, type measureRetrieval } from './context-retrieval';
 import {
   contextKinds, contextLevels, type ContextKind, type ContextLevel,
 } from './context-usage-contract';
@@ -12,6 +13,7 @@ type Retrieval = {
   kind: ContextKind;
   level: ContextLevel;
   response: unknown;
+  retrieval?: ReturnType<typeof measureRetrieval>;
   references: ReadonlyArray<{
     taskId: string | null;
     sessionId?: string | null;
@@ -80,8 +82,11 @@ export async function recordContextUsage(input: Retrieval) {
       l1 = {result, full_bytes:fullBytes, history_saved_bytes:fullBytes - rulesSaved - bytes,
         rules_saved_bytes:rulesSaved, ...(noContent ? {no_content:true} : {})};
     }
+    const read = input.retrieval;
+    if (read && Object.values(read.sizes).reduce((n, size) => n + size, 0) > bytes)
+      throw new Error('Overlapping response text');
     const details = {
-      v: 2, task_id: taskId, kind, level, bytes, l1,
+      ...(read ? {v:3,...read.sizes} : {v:2}), task_id: taskId, kind, level, bytes, l1,
       content_bytes:contentBytes, external_content_bytes:externalContentBytes,
       read_tasks:Array.from(readTasks, id => sourceKey(ownerId, 'task', id)),
       read_sessions:Array.from(readSessions, id => sourceKey(ownerId, 'session', id)),
@@ -91,13 +96,23 @@ export async function recordContextUsage(input: Retrieval) {
     };
     // Only serialize the closed set of measurements, never input, response
     // fragments, question text, HTTP headers, URLs or credentials.
-    await db.execute(sql`
+    const record = sql`
       INSERT INTO events (id,session_id,action,actor,details_json,created_at)
       SELECT 'evt_'||gen_random_uuid()::text,s.id,'context.usage',${'user:'+ownerId},
         ${JSON.stringify(details)}::text::jsonb,clock_timestamp()
       FROM sessions s JOIN tasks t ON t.id=s.task_id AND t.owner_user_id=s.owner_user_id
       WHERE s.id=${sessionId} AND s.task_id=${taskId} AND s.owner_user_id=${ownerId}
-        AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked'`);
+        AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked'`;
+    if (!read || noContent || l1?.result === 'unchanged') {
+      await db.execute(record);
+      return;
+    }
+    const [row] = await db.execute<{receipt:string}>(sql`
+      WITH recorded AS (${record} RETURNING id)
+      INSERT INTO context_retrievals(event_id,owner_id,session_id,task_id,instance_id,run_id,home_hash,rule_digest)
+      SELECT id,${ownerId},${sessionId},${taskId},${read.instance},${read.run},${read.homeHash},${read.ruleDigest}
+      FROM recorded RETURNING receipt`);
+    if (row) bindReceipt(response,row.receipt);
   } catch {
     console.warn('Unable to record context usage. This retrieval will be unmeasured.');
   }

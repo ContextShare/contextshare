@@ -704,7 +704,8 @@ async function applySchema() {
     if (!statsDetails) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/055_session_stats_details.sql'), 'utf8')));
     const [taskAssetVersions] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version = '056_task_asset_versions'`);
     if (!taskAssetVersions) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle/056_task_asset_versions.sql'), 'utf8')));
-    for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics', '061_device_maintenance', '062_task_rule_decisions']) {
+    for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics', '061_device_maintenance', '062_task_rule_decisions',
+      '063_context_retrievals', '064_notification_subscribers']) {
       const [installed] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version=${name}`);
       if (!installed) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle', name + '.sql'), 'utf8')));
     }

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { historyPayload, historyQuery, historySnapshot } from '@/lib/context-history';
 import { contextHash, conversationOnly, resolveContextGrant } from '@/lib/task-context';
 import { directContextSource, projectContextSource } from '@/lib/context-tasks';
+import { measureRetrieval } from '@/lib/context-retrieval';
 import { recordContextUsage } from '@/lib/context-usage';
 import { db } from '@/lib/db';
 import { events } from '@/lib/schema';
@@ -41,7 +42,8 @@ export async function GET(request: NextRequest,{params}:{params:{id:string}}) {
     // conversationTurn for both sides of the drift share.
     const content=page.filter(m=>m.role==='user' || m.role==='assistant' || m.role==='correction').map(m=>m.content);
     await recordContextUsage({ownerId:scope.instance.ownerUserId, sessionId:scope.home.id, taskId:scope.home.taskId,
-      kind:'history', level:'direct', response, references:[{taskId:allowed.task_id, sessionId:allowed.id, value:response, content}]});
+      kind:'history', level:'direct', response, retrieval:measureRetrieval(scope,{history:page.map(m=>m.content)}),
+      references:[{taskId:allowed.task_id, sessionId:allowed.id, value:response, content}]});
     return contextJson(response);
   } catch(error) {return contextError(error);}
 }

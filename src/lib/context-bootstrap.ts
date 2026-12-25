@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { db } from './db';
 import { contextHash, type contextManifest, type resolveContextGrant } from './task-context';
 import type { DeliveredRules } from './rule-contract';
+import { measureManifest } from './context-retrieval';
 import { recordContextUsage } from './context-usage';
 
 type Scope = Awaited<ReturnType<typeof resolveContextGrant>>;
@@ -84,7 +85,7 @@ export async function levelOne(
     headers.get('prefer')?.trim().toLowerCase()==='return=minimal';
   await recordContextUsage({
     ownerId:home.ownerUserId!, sessionId:home.id, taskId:home.taskId,
-    kind:offset ? 'list' : 'L1', level:'L1', response:payload,
+    kind:offset ? 'list' : 'L1', level:'L1', response:payload, retrieval:measureManifest(scope,payload),
     l1:{full, withRules, noContent, result:!unchanged ? 'history' : sameRules ? 'unchanged' : 'rules_only'},
     references: [
       ...payload.sources.map(s => ({taskId:s.task_id, sessionId:s.id, value:s})),
@@ -101,7 +102,7 @@ export async function measureLegacy(scope: Scope, manifest: Manifest) {
   const {home} = scope;
   await recordContextUsage({
     ownerId:home.ownerUserId!, sessionId:home.id, taskId:home.taskId,
-    kind:'list', level:'direct', response:manifest,
+    kind:'list', level:'direct', response:manifest, retrieval:measureManifest(scope,manifest),
     references:[
       ...manifest.sources.map(s => ({taskId:s.task_id, sessionId:s.id, value:s})),
       ...manifest.siblings.map(t => ({taskId:t.id, value:t})),

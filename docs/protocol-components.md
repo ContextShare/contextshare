@@ -230,11 +230,17 @@ session IDs and connection grants. See the [Stats guide](components/stats.md).
 All parameters are optional. `days` accepts 7, 30 (default) or 90.
 `page` starts at 1 and is clamped to the last page. `limit` accepts
 10 (default), 25 or 50. Sort by `recent` (default), `title`, `timed`,
-`waiting`, `tokens`, `failures`, `retries` or `tools` using `sort`.
+`waiting`, `input`, `context`, `tokens`, `failures`, `retries` or `tools` using `sort`.
 Set `order` to `asc` or `desc` (default). Equal keys use the session ID.
 Unmeasured values sort last. Invalid, unknown or repeated parameters
 return 400. Responses are private and non-cacheable. Disabled Stats
 returns `{disabled: true}`.
+
+For `sort=input` (reported input tokens) and `sort=context` (windowed
+remote bytes), `measured=1` removes sessions missing that value before
+pagination. The response includes `compared` and `measured` in this mode.
+Recorded zeros remain eligible. The overall totals still cover every
+eligible active session.
 
 The response includes the selected parameters, `total`, `has_more`,
 a `sessions` page and full-cohort `actions`, `summary` and `trend`.
@@ -290,6 +296,12 @@ administrator cannot read another owner's rule bodies.
 
 - GET with optional `task_id` lists available repositories and applicable
   bindings. Add `project_id` and `rule_id` for the newest 64 revisions.
+- GET with `activity=summary&project_id=...` returns up to 50 published
+  rule summaries, triggers, actions, confirmed reads, byte counts and votes.
+  Select `sort=reads|applies|recent|useful|cost`. Use the returned `next`
+  as `offset`. Add `defaults=1` for new tasks or `task_id` for a linked task.
+  `activity=history` requires the project and rule IDs and optionally the
+  task. Pass `next` as `before` for the next 20 decisions and receipts.
 - POST takes `projectId`, nullable `taskId` and `paths`. An empty array
   previews rules without path filters. Null leaves path filters unresolved.
   Supply up to 256 concrete files to preview matches. The response contains
@@ -335,6 +347,27 @@ session and task ownership. No device file API is exposed.
 `/api/v1/sessions/:id/health`, with a revision required for owner changes.
 The read-only batch route `/api/v1/sessions/health` accepts up to 50 IDs.
 
+## Context receipts
+
+Send `POST /api/v1/plugin/context-feedback` with the plugin authorization
+and a JSON object containing `task_id`, `session_id`, `run_id` and the
+`receipt` UUID returned as `X-PCP-Retrieval`. Choose one operation.
+
+- Confirm with `method` set to `hook` or `read` and the booleans
+  `definition`, `history` and `rules`. A hook reports the sections rendered
+  into the prompt. An explicit read returns the full requested response.
+  The server limits inclusion to sections it actually sent.
+- Rate a confirmed response with `feedback` set to `useful` or
+  `not_useful`. Supply `rule_key` to rate only that selected rule. A pending,
+  omitted or skipped candidate cannot receive a vote.
+
+The server requires the original active writer and rechecks the task
+scope. Success returns `{"ok":true}`. Repeated votes have one effect.
+A retry must confirm the same method and included sections. Conflicting
+reports, absent receipts and ratings for unconfirmed or empty prompt
+deliveries return 409.
+A context grant cannot confirm or rate a response. Omit all other fields.
+
 ## Context use and task bridges
 
 `GET /api/v1/stats/context-usage` shows a personal account overview or
@@ -342,6 +375,12 @@ one `session_id` or `task_id`. The optional `days` filter accepts 1 to 365
 and defaults to 30. Core records retrieval bytes, source breadth, levels,
 operations and shares. A low-evidence session can remain unmeasured.
 Warnings are advisory and leave all discovery routes available.
+
+Add `session_page=1` for receiving sessions ranked by bytes or
+`retrieval_page=1` with a single `session_id` for the latest requests.
+Both use five rows per page. The `retrieval` totals report coverage,
+confirmed responses, rendered prompts, separate section byte counts and
+explicit ratings. Missing instrumentation leaves the relevant values null.
 
 `bytes` counts returned UTF-8 JSON, including validation responses.
 `l1` reports history deliveries, Rules-only changes and unchanged checks.
