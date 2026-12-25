@@ -2,11 +2,40 @@
 
 ## Context use
 
-The overview, task details in the Stats forest and session view show how
-much history PCP returned. Open a session to check the request count and share
-from other tasks and sessions. Counts use UTF-8 JSON bytes before transport
-compression. The two shares can overlap. A list of titles costs fewer
-bytes than opening full sessions. Reads do not prove the model used the data.
+Open **Stats → Session analytics → Remote context** to find the sessions
+with the largest responses. The table ranks sessions by the sum of their
+uncompressed UTF-8 JSON response sizes during the selected days. Its bars
+show each session's share across all pages. Task details in the forest use
+the same ranking for that task.
+
+Open a session name or a **Remote context** value in **Compare sessions**
+to go directly to its retrieval history. In an open recording, choose
+**Session stats → Context retrieval**. **Timeline** returns to the activity
+chart. Expand a request to inspect individual measurements.
+
+| Evidence | Meaning |
+| --- | --- |
+| Response size | Bytes returned by the server, including metadata and text |
+| Task definition, history, rules | UTF-8 text in the response, counted separately when the server measured these fields |
+| Client read | A bound client acknowledged the response through a read command |
+| Prompt rendered | The plugin acknowledged preparing the prompt |
+| Included | The plugin reported including at least part of the corresponding text in the prompt or command output |
+| Useful or Not useful | An explicit rating for this response as a whole |
+
+The received count covers responses eligible for acknowledgement. Unchanged
+checks and older traffic records have no receipt. Only explicit ratings
+enter the useful fraction. A client acknowledgement cannot establish that
+a model relied on a passage. An unrated read stays unrated. Response ratings
+do not rate the individual rules.
+
+Use the suggestion below the list to plan a handoff. A large history can
+justify saving a checkpoint with decisions and the next step. Repeated
+external reads can point to a decision worth linking from the brief. PCP
+shows measured savings from revision checks separately. These byte counts
+cannot establish how many tokens a model used or saved.
+
+**Context breakdown** contains savings, the shares from other tasks and
+other sessions, and warning evidence. The two shares can overlap.
 
 Core records measurements without message contents, queries or credentials.
 Stats reads these events on demand. The default window is 30 days.
@@ -46,7 +75,7 @@ Events without a text breakdown remain in the traffic totals. The warning
 identifies a session to review. It neither blocks retrieval nor establishes
 that a model lost track of the task.
 
-**Flagged sessions** appears under a warning in the overview and task
+**Flagged sessions** appears under a warning inside **Context breakdown** in the overview and task
 details. It lists up to five sessions per page, ordered by their most
 recent external read in the selected window. Each row shows the signals
 that crossed a threshold, counts of other tasks and sessions that supplied
@@ -78,6 +107,15 @@ under `warning_page.items`. The optional `days`, `task_id` and
 session report to requests made under one task. PCP checks ownership of
 both the task and the session. The total is `warning_sessions` and paging
 starts at one.
+
+Use `session_page=1` for sessions ordered by response bytes or
+`session_id=…&retrieval_page=1` for individual reads, newest first.
+Both pages hold up to five rows. Totals are `home_sessions` and `requests`,
+respectively. Each option adds a `retrieval` summary for the same scope.
+The `measured` count covers records with the three text counters,
+`tracked` counts responses with acknowledgement handles, `received` counts
+confirmed receipts, and `rendered` counts the subset acknowledged by hooks.
+The API exposes no handles, writer bindings, source keys or text.
 
 ## Task forest
 
@@ -210,10 +248,21 @@ including today. A gap means the project had no recorded value for that
 measure on that date. Explicit zeroes stay visible. Missing dates and
 older samples can make the chart subtotal differ from session totals.
 
-Use **Waits only** to isolate measured delays. Compare by time, waits,
-tokens, retries or failures. **Details** shows token subsets for a session.
+Use **Waits only** to isolate measured delays. In **Compare sessions**,
+sort by **Input tokens** to compare recorded model input across the full
+session, including cached input. **Remote context** uses response bytes
+within the selected dates. The API accepts `sort=input` and `sort=context`
+on `GET /api/v1/stats`. The latter sorts by `context_bytes`. Time, waits,
+total tokens, retries, tools and failures are also sortable.
+
+Project names appear when known. Point to, focus or tap a reported
+activity or outcome to read what it means. **How to read metrics** explains
+coverage. A dash indicates missing data. Empty columns disappear, and
+the phone layout hides missing counters. Recorded zeroes remain visible.
+**Details** shows available token subsets, retrieval history and a link
+to check sync if a receipt cannot confirm the recording.
 **View timeline** opens the session with the bottom panel expanded.
-Missing measurements stay **Unmeasured**. Cached input and reasoning
+Cached input and reasoning
 output are subsets. PCP never adds them to the total again. Adapters
 can report a subset without its parent count. **Partial token coverage**
 explains missing counts per event, even if the aggregate appears balanced.

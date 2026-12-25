@@ -601,6 +601,12 @@ async function pages(page, phone, report, initial) {
   assert.ok(initial.has_more && !initial.sessions.some(row => row.id === 'stats-extra-12'));
   await update(() => button(report, 'Next page').click(), { page: 2, sort: 'recent' });
   await role(table, 'heading', 'Comparison 12').waitFor();
+  const input = await update(() => phone ? sort.selectOption('input') : button(report, 'Sort by input tokens').press('Enter'),
+    { page: 1, sort: 'input', order: 'desc' });
+  assert.equal(input.sessions[0].id,'stats-extra-12');
+  assert.equal(input.sessions[0].usage.input,908);
+  await table.locator('tbody [data-metric="input"]').first().getByText('908',{exact:true}).waitFor();
+  assert.doesNotMatch(await table.innerText(),/Unassigned|Activity unknown|Recording unverified/);
   const descending = await update(() => phone ? sort.selectOption('tokens') : button(report, 'Sort by tokens').press('Enter'),
     { page: 1, sort: 'tokens', order: 'desc' });
   assert.equal(descending.sessions[0].id, 'stats-extra-12', 'Sort must include older pages');
@@ -665,7 +671,7 @@ async function personalStats(page, phone, session) {
   await role(row, 'heading', session.title).waitFor();
   await row.getByText('76', { exact: true }).waitFor();
   await row.locator('[data-metric="failures"]').getByText('1', { exact: true }).waitFor();
-  await row.locator('[data-metric="retries"]').getByText('Unmeasured', { exact: true }).waitFor();
+  assert.doesNotMatch(await row.innerText(),/Unmeasured|Activity unknown|Recording unverified/);
   await button(row, 'Details').click();
   const details = role(report, 'region', session.title);
   await details.waitFor();
@@ -725,8 +731,10 @@ async function approvalRefresh(page, data) {
   const comparison = role(page, 'region', 'Compare sessions').getByRole('row').filter({
     has: page.locator('a[href="/dashboard?session=' + session.id + '&stats=1"]'),
   });
+  await comparison.waitFor();
   for (const metric of ['failures', 'retries', 'tools']) {
-    await comparison.locator('[data-metric="' + metric + '"]').getByText('Unmeasured', { exact: true }).waitFor();
+    const cell = comparison.locator('[data-metric="' + metric + '"]');
+    if (await cell.count()) assert.match(await cell.textContent(),/No measurement reported/);
   }
   const decision = actions.getByText('PCP decision', { exact: true });
   await button(actions, 'Waits only').click();
