@@ -10,7 +10,7 @@ export const smtpDetail = {
   blocked: 'This SMTP server is unavailable or its address is not permitted.',
   tls: 'Could not establish a verified TLS connection to SMTP.',
   auth: 'SMTP authentication failed. Check the saved credentials.',
-  invalid: 'Verify your PCP email address and SMTP settings.',
+  invalid: 'Check the verified recipient and ask an administrator to check the SMTP sender.',
 };
 export type SmtpResult = keyof typeof smtpDetail;
 

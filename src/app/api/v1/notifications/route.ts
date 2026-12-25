@@ -29,9 +29,10 @@ export function PUT(request: NextRequest) {
     if (key) {
       await tx.execute(sql`INSERT INTO notification_settings (user_id, bark_key, subscriptions)
         VALUES (${id}, ${encryptBarkKey(key, id)}, ${array})
-        ON CONFLICT (user_id, id) DO UPDATE SET bark_key = excluded.bark_key, subscriptions = excluded.subscriptions`);
+        ON CONFLICT (user_id, id) DO UPDATE SET bark_key = excluded.bark_key, subscriptions = excluded.subscriptions,
+          follow_defaults = false, enabled = true`);
     } else {
-      const [row] = await tx.execute(sql`UPDATE notification_settings SET subscriptions=${array}
+      const [row] = await tx.execute(sql`UPDATE notification_settings SET subscriptions=${array},follow_defaults=false,enabled=true
         WHERE user_id=${id} AND provider='bark' AND id='legacy' RETURNING user_id`);
       if (!row) return failure('BARK_REQUIRED','Add your Bark device key first.');
     }

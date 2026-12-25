@@ -25,7 +25,10 @@ export async function POST(request: NextRequest) {
         INSERT INTO plugin_update_notifications (instance_id, release_version)
         SELECT ${updated.id}, ${release.version} WHERE EXISTS (
           SELECT FROM notification_settings WHERE user_id=${updated.ownerUserId}
-            AND enabled AND 'plugin.outdated'=ANY(subscriptions) FOR SHARE)
+            AND enabled AND 'plugin.outdated'=ANY(subscriptions)
+            AND (provider<>'smtp' OR EXISTS (
+              SELECT FROM notification_smtp_server WHERE id=1 AND encrypted_config IS NOT NULL FOR SHARE))
+          FOR SHARE)
         ON CONFLICT DO NOTHING RETURNING instance_id, release_version
       )
       SELECT pcp_queue_notification('plugin.outdated',instance_id,ARRAY[release_version]) FROM claimed`);

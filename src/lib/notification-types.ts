@@ -1,4 +1,5 @@
 export const notificationEvents = [
+  ['session.created', 'Session created'],
   ['session.connection_lost', 'Session connection lost'],
   ['session.completed', 'Session completed a turn'],
   ['task.created', 'Task created'],
@@ -13,21 +14,26 @@ export const notificationEvents = [
 export type NotificationEvent = (typeof notificationEvents)[number][0];
 export type NotificationSettings = { configured: boolean; subscriptions: NotificationEvent[] };
 
-export type BarkDevice = { id: string; nickname: string; subscriptions: NotificationEvent[] };
-
+export type NotificationSubscription = {
+  enabled: boolean;
+  follow_defaults: boolean;
+  subscriptions: NotificationEvent[];
+};
+export type BarkDevice = NotificationSubscription & { id: string; nickname: string; target: string };
+export type EmailSubscriber = NotificationSubscription & { id: string; nickname: string; target: string; verified: boolean };
 export type NotificationsProviders = {
-  web: { subscriptions: NotificationEvent[] };
+  defaults: { subscriptions: NotificationEvent[] };
+  web: NotificationSubscription;
   bark: { devices: BarkDevice[] };
-  smtp: {
-    configured: boolean;
-    account_email_available: boolean;
-    verified: boolean;
-    enabled: boolean;
-    host: string | null;
-    port: 465 | 587 | null;
-    tls: 'implicit' | 'starttls' | null;
-    subscriptions: NotificationEvent[];
-  };
+  smtp: { configured: boolean; subscribers: EmailSubscriber[] };
+};
+
+export type SmtpSettings = {
+  configured: boolean;
+  host: string | null;
+  port: 465 | 587 | null;
+  tls: 'implicit' | 'starttls' | null;
+  sender: string | null;
   smtp_hosts: string[];
 };
 
@@ -45,7 +51,7 @@ export type NotificationInbox = {items: NotificationInboxItem[]; unread: number;
 export type NotificationDeliveryStatus = 'queued' | 'sent' | 'failed' | 'retrying' | 'skipped';
 export type NotificationHistoryRow = {
   id: string;
-  provider: 'smtp' | 'bark';
+  provider: 'smtp' | 'bark' | 'web';
   kind: string;
   event_id: string;
   event_at: string;

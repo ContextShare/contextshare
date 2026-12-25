@@ -15,7 +15,7 @@ export function visibleEvent() {
       n.object_id ~ '^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$'
     WHEN n.kind IN ('task.created','task.renamed','task.updated','task.moved') THEN EXISTS (
       SELECT 1 FROM tasks t WHERE t.id=n.object_id AND t.owner_user_id=n.user_id)
-    WHEN n.kind IN ('session.completed','session.connection_lost') THEN EXISTS (
+    WHEN n.kind IN ('session.created','session.completed','session.connection_lost') THEN EXISTS (
       SELECT 1 FROM sessions s WHERE s.id=n.object_id AND s.owner_user_id=n.user_id
         AND NOT s.archived AND s.class<>'group')
     WHEN n.kind='plugin.outdated' THEN EXISTS (
@@ -23,6 +23,17 @@ export function visibleEvent() {
         AND NOT p.revoked AND p.client_type<>'manual')
     WHEN n.kind='approval.requested' THEN ${visibleApproval()}
     ELSE false END`;
+}
+
+// Resolve titles only for the current owner, without copying source text
+// into inbox records or exposing stale values after a transfer.
+export function inboxTitle() {
+  return sql`CASE WHEN n.kind='pcp.upgraded' THEN n.object_id
+    WHEN n.kind LIKE 'task.%' THEN
+      (SELECT title FROM tasks WHERE id=n.object_id AND owner_user_id=n.user_id)
+    WHEN n.kind LIKE 'session.%' THEN
+      (SELECT title FROM sessions WHERE id=n.object_id AND owner_user_id=n.user_id)
+    END`;
 }
 
 export function localLink(kind:string, id:string) {

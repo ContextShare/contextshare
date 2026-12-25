@@ -68,44 +68,55 @@ open. A failed background read is retried without clearing the current view.
 
 ## Notifications
 
-Version 0.4.38 adds a web inbox, SMTP, per-provider controls and server
-upgrade alerts alongside Bark. Check the running version in
-**Settings → Health & diagnostics** (`/settings#diagnostics`) or read `version`
-from `GET /api/v1/health`.
+In **Settings → Notifications** at `/settings#notifications`, select the
+events you want, configure the in-app inbox, Bark devices and email recipients,
+then review deliveries grouped by event. Selections apply to future events.
 
-Use **Settings → Application Settings → Notifications** (`/settings#notifications`)
-to choose events for the in-app inbox, each Bark device and email separately.
-A saved destination receives only the events selected for it. Existing Bark
-subscriptions survive migration. Adding a subscription applies to future events.
-
-These APIs require a personal web session. Writes require `X-PCP-CSRF`
-and accept at most 16 KiB. Responses are private and uncached. Another user's
-events, unread count, provider settings and tests remain inaccessible even to
-an administrator. The worker endpoint uses separate authentication.
+Personal routes require a web session. Browser writes require `X-PCP-CSRF`
+and accept at most 16 KiB. Responses are private and uncached. Even an
+administrator cannot access another user's events, unread count,
+subscribers or tests. The [site SMTP sender](#admin-smtp-sender) and
+[worker](#delivery-history-and-worker) use separate authorization.
 
 ### Providers and subscriptions
 
-`GET /api/v1/notifications/providers` returns `web.subscriptions`, `bark.devices`, `smtp` and
-`smtp_hosts`. SMTP fields include `configured`, `account_email_available`,
-`verified`, `enabled`, `host`, `port`, `tls` and `subscriptions`. Saved Bark keys,
-SMTP usernames, passwords, senders and verification codes are never returned.
+`GET /api/v1/notifications/providers` returns the current user's settings.
 
-`PUT /api/v1/notifications/providers` with `{"provider":"web","subscriptions":["approval.requested","pcp.upgraded"]}`
-subscribes the bell to decisions and server upgrades. Each write replaces the
-whole event selection for the named destination. Read the existing selection
-before changing it. An empty list stops future events there.
+| Field | Contents |
+| --- | --- |
+| `defaults.subscriptions` | The account's default event list |
+| `web` | In-app settings |
+| `bark.devices` | Named devices with IDs and masked targets |
+| `smtp.configured` | Whether the site has a readable, allowed sender |
+| `smtp.subscribers` | Named email recipients with IDs, addresses and verification status |
+
+Every destination includes `enabled`, `follow_defaults` and the effective
+`subscriptions`. A paused destination keeps its choices. New users start
+with no events selected and an inbox that follows their defaults. On upgrade,
+existing inbox choices seed defaults and external subscriptions stay custom.
+
+Use `PUT /api/v1/notifications/providers` to replace a selection.
+
+- `{"provider":"defaults","subscriptions":["task.created","session.created"]}`
+  updates every following destination in the same transaction. Removing an
+  event cancels its pending deliveries on those destinations.
+- `{"provider":"web","enabled":true,"follow_defaults":false,"subscriptions":["approval.requested"]}`
+  selects only decision requests for the inbox. Set `follow_defaults` to
+  `true` to use the saved defaults. Include `subscriptions` on every write.
+  The server ignores client copies of that list for following destinations.
 
 | Event | When it fires | Open from PCP |
 | --- | --- | --- |
 | `approval.requested` | A supported waiter opens a question or submits a new revision after clarification. A retry of the same request or revision creates no duplicate. | `/approvals?id=<id>` |
 | `pcp.upgraded` | The server startup check records a newer release. | `/settings#diagnostics` |
 | `plugin.outdated` | A plugin or helper reports an older installed version while a destination subscribes. | `/settings#installed-plugins` |
+| `session.created` | A new, unarchived session is committed. Only its final owner receives it. Group sessions are excluded. | `/dashboard?session=<id>` |
 | `session.connection_lost` | The last active reporter lease expires. | `/dashboard?session=<id>` |
 | `session.completed` | A client reports a completed turn. | `/dashboard?session=<id>` |
 | `task.created`, `task.renamed`, `task.moved` | A task is created, renamed or moved between categories or parents. | `/tasks/<id>` |
 | `task.updated` | A deadline, importance, stage, description, expected turns or project changes. One update groups changed fields. | `/tasks/<id>` |
 
-**Decision requested** must be selected on each desired destination. Opening
+**Decision requested** can be selected in defaults or per destination. Opening
 or marking an alert read leaves the decision untouched. Use **Latest message**
 on the [Approval](#approval-decisions) to fetch its current context. External
 decision alerts omit the question text and transcript. A valid HTTPS
@@ -131,15 +142,18 @@ update indicator. A Git tag alone does not change the advertised version.
   `false` value to mark unread, or `{"all":true}` to mark all visible items
   read. Missing or inaccessible IDs return 404.
 
-The bell shows up to eight recent events. **Recent notifications → Inbox** provides
+The bell shows up to eight recent events. **Inbox** in Notifications provides
 older pages. The inbox is independent of external delivery attempts.
 
 ### Bark notifications
 
-- `GET /api/v1/notifications/devices` lists `{devices}`. Each device has `id`, `nickname` and
-  `subscriptions`. Older single-device accounts retain their legacy slot.
-- `POST /api/v1/notifications/devices` creates a device with `nickname`, `device_key` and
-  `subscriptions`. `PUT /api/v1/notifications/devices/:id` requires the nickname and selection.
+- `GET /api/v1/notifications/devices` lists `{devices}`. Each device has `id`,
+  `nickname`, a masked `target`, `enabled`, `follow_defaults` and `subscriptions`.
+  Older single-device accounts retain their legacy slot.
+- `POST /api/v1/notifications/devices` creates a device with `nickname`,
+  `device_key`, `enabled`, `follow_defaults` and `subscriptions`.
+  `PUT /api/v1/notifications/devices/:id` updates a device. For older clients,
+  omitting `enabled` or `follow_defaults` means enabled or custom, respectively.
   Use a nickname of up to 60 characters and a key of 8–128 letters, digits,
   underscores or hyphens. Omit `device_key` to keep the saved key.
   Replacing it cancels pending work
@@ -151,37 +165,58 @@ older pages. The inbox is independent of external delivery attempts.
 The original `GET`, `PUT` and `DELETE` on `/api/v1/notifications` and
 `POST /api/v1/notifications/test` operate only on the legacy Bark slot.
 
-### Email via SMTP
+### Email recipients
 
-1. `PUT /api/v1/notifications/providers` with `provider` set to `smtp`, `enabled` set to `false`,
-   `subscriptions` and a `connection` object saves an encrypted connection.
-   Include `host` from `smtp_hosts`, `username`, `password` and `sender`.
-   Pair `port` 465 with `tls` set to `implicit` or 587 with `starttls`.
-   See [host restrictions](components/service-structure.md#user-configured-smtp).
-   Saving a connection sends no mail.
-2. `POST /api/v1/notifications/providers/test` with `{"provider":"smtp"}` sends a real email
-   to the signed-in account address. The response includes `verification_required`.
-   A new connection sends a six-digit code. A verified one sends a test.
-   Allow one request per account per minute. Rate limits return 429.
-3. `POST /api/v1/notifications/providers/verify` accepts `code` as a six-digit string, including
-   leading zeros. A code expires after ten minutes or five failed attempts.
-   A successful check binds verification to the account, address and connection.
-4. `PUT /api/v1/notifications/providers` with `provider` set to `smtp`, `enabled` set to `true`
-   and the selected `subscriptions` enables delivery. Omit `connection` to
-   preserve verification. Enabling without a verified connection returns 409.
-5. To pause delivery, set `enabled` to `false`. To remove the connection, use
-   `DELETE /api/v1/notifications/providers?provider=smtp`. Disabling or removing it cancels queued
-   email. Changing the account email or replacing the connection also clears
-   verification. Reverify and enable delivery again.
+1. `PUT /api/v1/notifications/providers` with
+   `{"provider":"smtp","nickname":"Work","target":"alex@example.test","enabled":false,"follow_defaults":true,"subscriptions":[]}`
+   saves a recipient and returns `{ok,id}`. Include `id` on edits. Each mailbox
+   can appear once per account. An administrator must configure a sender
+   before tests or verification.
+2. `POST /api/v1/notifications/providers/test` with
+   `{"provider":"smtp","id":"<subscriber-id>"}` sends a verification code to
+   the saved target or a test if already verified. The response includes
+   `verification_required`. A shared one-minute limit applies per account.
+3. `POST /api/v1/notifications/providers/verify` accepts the subscriber `id`
+   and `code` as a six-digit string. Codes expire after ten minutes or five
+   failed attempts. A new request invalidates the previous code.
+4. Update the recipient with `enabled` set to `true` to start delivery.
+   Enabling an unverified target returns 409. To change the address, save
+   it disabled and verify the new address. Changing the account profile's
+   email also clears prior verifications and pauses delivery.
+5. Pause with `enabled` set to `false` or remove with
+   `DELETE /api/v1/notifications/providers?provider=smtp&id=<subscriber-id>`.
+   Both cancel pending deliveries to that subscriber. Past attempts remain
+   available subject to access checks.
+
+### Admin SMTP sender
+
+Only administrators can use `/api/v1/notifications/smtp`. Browser access
+requires an administrator OIDC session. The emergency admin token works
+only when explicitly enabled. Saving or removing a sender sends no test mail.
+
+- `GET` returns `configured`, `host`, `port`, `tls`, `sender` and `smtp_hosts`.
+  SMTP usernames and passwords are write-only.
+- `PUT` accepts `host` from `smtp_hosts`, `username`, `password`, `sender`,
+  `port` and `tls`. Pair port 465 with `implicit` or 587 with `starttls`.
+  See [host restrictions](components/service-structure.md#site-smtp-sender).
+- `DELETE` removes the site sender. Replacing or removing it clears pending
+  codes and marks undelivered mail skipped. Verified addresses and opt-ins
+  remain available when a sender is configured again.
 
 ### Delivery history and worker
 
-`GET /api/v1/notifications/history` returns `{history, next_cursor}` with recorded external attempts.
-Add `group_by=event` to group destinations and retries by event and include
-`queued` entries awaiting their first attempt. Filter by `device_id` with a
-Bark device ID or `smtp`. Recorded statuses are `sent`, `retrying`, `failed`
-and `skipped`. **Delivered** means the provider accepted the request. It
-cannot confirm arrival at a phone or mailbox.
+`GET /api/v1/notifications/history?group_by=event` returns
+`{history, next_cursor}`. Each group contains `event_id`, `event_at` and
+`attempts` for in-app delivery, queued external notifications and completed
+attempts, including retries. Filter with `device_id=web` or a Bark device
+or email subscriber ID. Individual logs are read-only. The original endpoint
+without `group_by` returns a flat list of recorded external attempts.
+
+Statuses are `queued`, `sent`, `retrying`, `failed` and `skipped`. A pending
+delivery cancelled by a settings change ends with `skipped`, including
+when a retry was scheduled. For the
+inbox, `sent` confirms that the item was stored. For email and Bark, it
+confirms provider acceptance. Neither guarantees the user saw the alert.
 
 Both history and inbox accept `limit` from 1 through 50, default 20. For the
 next page, pass `next_cursor` as `before` with the same filters. A null cursor

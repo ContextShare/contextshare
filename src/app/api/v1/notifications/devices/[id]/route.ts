@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { encryptBarkKey } from '@/lib/bark';
-import { deviceNotFound, invalidDevice, readDeviceSettings } from '@/lib/notification-devices';
-import { personal } from '@/lib/notifications/access';
-import type { BarkDevice } from '@/lib/notification-types';
+import { deviceNotFound, invalidDevice, publicDevice, readDeviceSettings, type StoredBarkDevice } from '@/lib/notification-devices';
+import { effective, personal } from '@/lib/notifications/access';
 
 type Context = { params: { id: string } };
 
@@ -12,15 +11,18 @@ export function PUT(request: NextRequest, { params }: Context) {
     const settings = readDeviceSettings(body, false);
     if (!settings) return invalidDevice();
     const key = settings.device_key;
-    const [device] = await tx.execute<BarkDevice>(sql`UPDATE notification_settings
-        SET nickname = ${settings.nickname}, subscriptions = ${settings.subscriptionsSql}
-          ${key ? sql`, bark_key = ${encryptBarkKey(key, userId)}` : sql``}
-        WHERE user_id = ${userId} AND id = ${params.id} AND provider='bark'
-        RETURNING id, nickname, subscriptions`);
-    if (device) await tx.execute(sql`DELETE FROM notification_deliveries
-        WHERE user_id = ${userId} AND device_id = ${params.id}
-          ${key ? sql`` : sql`AND NOT (kind = ANY(${settings.subscriptionsSql}))`}`);
-    return device ? NextResponse.json({ device }) : deviceNotFound();
+    const events = effective(userId,settings.follow_defaults,settings.subscriptions);
+    const [device] = await tx.execute<StoredBarkDevice>(sql`UPDATE notification_settings
+        SET nickname=${settings.nickname}, subscriptions=${events},
+          follow_defaults=${settings.follow_defaults}, enabled=${settings.enabled}
+          ${key ? sql`, bark_key=${encryptBarkKey(key,userId)}` : sql``}
+        WHERE user_id=${userId} AND id=${params.id} AND provider='bark'
+        RETURNING id,nickname,bark_key,subscriptions,follow_defaults,enabled`);
+    if (!device) return deviceNotFound();
+    await tx.execute(sql`DELETE FROM notification_deliveries
+      WHERE user_id=${userId} AND device_id=${params.id}
+        ${key || !settings.enabled ? sql`` : sql`AND NOT (kind=ANY(${events}))`}`);
+    return NextResponse.json({device:publicDevice(userId,device)});
   });
 }
 

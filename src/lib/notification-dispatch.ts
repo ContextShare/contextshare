@@ -6,7 +6,8 @@ import { isPluginOutdated, releaseInfo } from './plugin-contract';
 import { approvalNotification } from '@features/approval/server';
 import type { NotificationDeliveryStatus } from './notification-types';
 import { eventBody, labels, safeText, visibleEvent } from './notifications/events';
-import { accountAddress, decryptConnection, matchesProof, proof, smtpHosts } from './notifications/smtp-config';
+import { accountAddress, decryptConnection, smtpHosts } from './notifications/smtp-config';
+import { siteSender, verified, type Mailbox } from './notifications/subscribers';
 import { sendSmtp, smtpDetail } from './notifications/smtp';
 
 type Delivery = {
@@ -22,13 +23,11 @@ type Delivery = {
   event_id: string;
   event_at: string;
 };
-type Recipient = {
+type Recipient = Mailbox & {
   provider: 'bark' | 'smtp';
   nickname: string;
   bark_key: string | null;
-  email: string | null;
-  smtp_connection: string | null;
-  verified_for: string | null;
+  encrypted_config: string | null;
 };
 type BarkSender = (key: string, title: string, body: string) => ReturnType<typeof sendBark>;
 type Attempt = { status: NotificationDeliveryStatus; detail: string };
@@ -85,11 +84,11 @@ async function attempt(
 ): Promise<Attempt> {
   const retry = delivery.attempts < 5;
   if (recipient.provider === 'smtp') {
-    const address = accountAddress(recipient.email);
-    const encrypted = recipient.smtp_connection;
-    const config = encrypted && decryptConnection(delivery.user_id, encrypted);
+    const address = accountAddress(recipient.email_target);
+    const encrypted = recipient.encrypted_config;
+    const config = encrypted && decryptConnection(siteSender, encrypted);
     if (!address || !encrypted || !config || !smtpHosts().includes(config.host)
-        || !matchesProof(recipient.verified_for, proof(delivery.user_id, encrypted, address))) {
+        || !verified(delivery.user_id,recipient)) {
       return { status: 'failed', detail: smtpDetail.invalid };
     }
     const result = await smtp(config, address, title, body);
@@ -126,9 +125,10 @@ export async function dispatchNotifications(bark: BarkSender = sendBark, smtp: t
     // Make this the final database check before sending. Replacing a provider,
     // transferring the source, or revoking group access invalidates pending work.
     const [recipient] = await db.execute<Recipient>(sql`
-      SELECT p.bark_key, p.nickname, p.provider, p.smtp_connection, p.verified_for, u.email
+      SELECT p.id,p.bark_key,p.nickname,p.provider,p.email_target,p.smtp_connection,p.verified_for,s.encrypted_config
       FROM notification_deliveries n JOIN notification_settings p ON p.user_id=n.user_id AND p.id=n.device_id
       JOIN users u ON u.id=n.user_id
+      LEFT JOIN notification_smtp_server s ON p.provider='smtp' AND s.id=1
       WHERE n.id=${delivery.id} AND n.user_id=${delivery.user_id} AND n.attempts=${delivery.attempts}
         AND p.enabled AND p.provider IN ('bark','smtp') AND n.kind=ANY(p.subscriptions)
         AND ${oidcMember()}
@@ -146,19 +146,26 @@ export async function dispatchNotifications(bark: BarkSender = sendBark, smtp: t
             SET available_at = now() + ${15 * 2 ** delivery.attempts} * interval '1 second'
             WHERE ${current} RETURNING id`)
         : await tx.execute(sql`DELETE FROM notification_deliveries WHERE ${current} RETURNING id`);
-      if (changed || status !== 'skipped') {
-        // Removing a destination while a provider responds can cancel a
-        // claimed delivery. Preserve actual attempts without promising retries.
-        const cancelled = !changed && status === 'retrying';
-        const provider = recipient?.provider ?? (delivery.device_id === 'smtp' ? 'smtp' : 'bark');
-        await tx.execute(sql`INSERT INTO notification_history
-          (user_id,kind,object_id,status,title,body,detail,attempt,device_id,device_nickname,event_id,event_at,provider)
-          SELECT id, ${delivery.kind}, ${delivery.object_id}, ${cancelled ? 'failed' : status}, ${title}, ${body},
-            ${cancelled ? 'Delivery failed. Settings changed before another attempt could be scheduled.' : detail},
-            ${delivery.attempts}, ${delivery.device_id}, ${recipient?.nickname ?? delivery.device_nickname},
-            ${delivery.event_id}::bigint, ${delivery.event_at}::timestamptz, ${provider}
-          FROM users WHERE id = ${delivery.user_id} FOR KEY SHARE`);
+      if (!changed && status === 'skipped') {
+        // A settings change between claim and the recipient check removed
+        // our queue entry. Only a newer worker or terminal log supersedes us.
+        const [newer] = await tx.execute(sql`SELECT 1 FROM notification_deliveries WHERE id=${delivery.id}
+          UNION ALL SELECT 1 FROM notification_history WHERE user_id=${delivery.user_id}
+            AND event_id=${delivery.event_id}::bigint AND device_id=${delivery.device_id}
+            AND attempt>=${delivery.attempts} LIMIT 1`);
+        if (newer) return;
       }
+      // Removing a destination while a provider responds can cancel a
+      // claimed delivery. Preserve actual attempts without promising retries.
+      const cancelled = !changed && status === 'retrying';
+      const provider = recipient?.provider ?? (delivery.device_id === 'smtp' || delivery.device_id.startsWith('smtp-') ? 'smtp' : 'bark');
+      await tx.execute(sql`INSERT INTO notification_history
+        (user_id,kind,object_id,status,title,body,detail,attempt,device_id,device_nickname,event_id,event_at,provider)
+        SELECT id, ${delivery.kind}, ${delivery.object_id}, ${cancelled ? 'failed' : status}, ${title}, ${body},
+          ${cancelled ? 'Delivery failed. Settings changed before another attempt could be scheduled.' : detail},
+          ${delivery.attempts}, ${delivery.device_id}, ${recipient?.nickname ?? delivery.device_nickname},
+          ${delivery.event_id}::bigint, ${delivery.event_at}::timestamptz, ${provider}
+        FROM users WHERE id = ${delivery.user_id} FOR KEY SHARE`);
     });
   }));
   return deliveries.length;

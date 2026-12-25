@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { invalid, personal, validCursor } from '@/lib/notifications/access';
-import { safeText, visibleEvent } from '@/lib/notifications/events';
+import { eventBody, inboxTitle, labels, safeText, visibleEvent } from '@/lib/notifications/events';
 import type { NotificationHistoryGroup, NotificationHistoryRow } from '@/lib/notification-types';
 
 export const dynamic = 'force-dynamic';
@@ -10,6 +10,9 @@ const columns = sql`n.id::text AS id, n.kind, n.object_id, n.status, n.title, n.
   n.created_at, n.device_id, n.device_nickname, n.provider, n.event_id::text AS event_id, n.event_at`;
 
 function sanitize(row: NotificationHistoryRow) {
+  if (row.provider === 'web') {
+    return {...row, title:labels.get(row.kind) ?? 'Notification', body:eventBody(row.kind,row.body)};
+  }
   // Older Bark rows predate redaction at dispatch. Never expose a raw legacy
   // task/session title or provider error through a delivery history response.
   return {
@@ -34,7 +37,9 @@ export function GET(request: NextRequest) {
     if (grouping === 'event') {
       // Keep an unsent event visible while the worker is unavailable. A retry
       // already has an attempt in history, so it does not need a pending row.
-      // Read both sources in one snapshot to avoid a gap at dispatch time.
+      // Read inbox, pending and final attempts in one snapshot. Inbox rows
+      // already record delivery, so no duplicate history record is needed.
+      const inbox = sql`n.user_id=${id} AND ${!device || device === 'web'} AND (${visibleEvent()})`;
       const cursor = before ? sql`AND n.event_id < ${before}::bigint` : sql``;
       const rows = await tx.execute<NotificationHistoryRow>(sql`
         WITH pending AS MATERIALIZED (
@@ -46,6 +51,8 @@ export function GET(request: NextRequest) {
         ), picked AS (
           (SELECT DISTINCT n.event_id FROM notification_history n WHERE ${owned} ${cursor}
             ORDER BY n.event_id DESC LIMIT ${limit + 1})
+          UNION (SELECT n.event_id FROM notification_inbox n WHERE ${inbox} ${cursor}
+            ORDER BY n.event_id DESC LIMIT ${limit + 1})
           UNION SELECT event_id FROM pending ORDER BY event_id DESC LIMIT ${limit + 1}
         ), attempts AS (
           SELECT ${columns}, n.event_id AS sort_event, n.id AS sort_id
@@ -55,6 +62,10 @@ export function GET(request: NextRequest) {
             n.created_at, n.device_id, n.device_nickname, n.provider, n.event_id::text, n.created_at,
             n.event_id, n.id
           FROM picked JOIN pending n USING(event_id)
+          UNION ALL
+          SELECT 'web-' || n.event_id::text,n.kind,n.object_id,'sent','',COALESCE(${inboxTitle()},''),NULL,1,
+            n.created_at,'web','In-app','web',n.event_id::text,n.created_at,n.event_id,0
+          FROM picked JOIN notification_inbox n USING(event_id) WHERE ${inbox}
         ) SELECT id,kind,object_id,status,title,body,detail,attempt,created_at,device_id,device_nickname,
             provider,event_id,event_at
           FROM attempts ORDER BY sort_event DESC, sort_id DESC`);

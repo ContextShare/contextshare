@@ -3,12 +3,12 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { decryptBarkKey, sendBark } from './bark';
 import { db } from './db';
-import { selected, subscriptions, type NotificationAccount } from './notifications/access';
+import { nickname, subscriptions, type NotificationAccount } from './notifications/access';
+import type { BarkDevice } from './notification-types';
 
 const deviceKey = z.string().trim().regex(/^[A-Za-z0-9_-]{8,128}$/);
 const deviceSettings = z.object({
-  nickname: z.string().trim().min(1).max(60).refine(name => !/[\x00-\x1f\x7f]/.test(name)),
-  subscriptions,
+  nickname, subscriptions, enabled:z.boolean().default(true), follow_defaults:z.boolean().default(false),
 }).strict();
 const createDevice = deviceSettings.extend({ device_key: deviceKey });
 const editDevice = deviceSettings.extend({ device_key: deviceKey.optional() });
@@ -16,7 +16,18 @@ const editDevice = deviceSettings.extend({ device_key: deviceKey.optional() });
 export function readDeviceSettings(body: unknown, create: boolean) {
   const parsed = (create ? createDevice : editDevice).safeParse(body);
   if (!parsed.success) return null;
-  return { ...parsed.data, subscriptionsSql: selected(parsed.data.subscriptions) };
+  return parsed.data;
+}
+
+export type StoredBarkDevice = Omit<BarkDevice,'target'> & {bark_key:string};
+export function publicDevice(userId:string, row:StoredBarkDevice):BarkDevice {
+  let target = '••••';
+  try {
+    const key = decryptBarkKey(row.bark_key,userId);
+    target += key.slice(key.length >= 16 ? -4 : -2);
+  } catch { /* Keep the destination editable when an instance secret changed. */ }
+  return {id:row.id, nickname:row.nickname, enabled:row.enabled, follow_defaults:row.follow_defaults,
+    subscriptions:row.subscriptions, target};
 }
 
 export const deviceNotFound = () => NextResponse.json({ error: 'Bark device not found.' }, { status: 404 });
