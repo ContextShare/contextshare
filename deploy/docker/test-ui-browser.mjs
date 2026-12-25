@@ -672,7 +672,7 @@ async function projects({ page, admin, check, stage, shot }) {
   const name = role(form, 'textbox', 'Project name');
   const remote = role(form, 'textbox', 'Git remote 1');
   const directories = role(form, 'textbox', 'Absolute working directory');
-  const prompt = role(definition, 'link', 'Edit project prompt in Conditional Rules');
+  const prompt = role(definition, 'link', 'Task rules');
   await form.waitFor();
   await prompt.waitFor();
   check('project prompt opens Conditional Rules with the project selected',

@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
 import { ProjectSettings } from '../src/components/projects/project-settings';
+import { projectRulesHref, type ProjectSummary } from '../src/components/projects/types';
+import type { SignedInUser } from '../src/lib/client-auth';
 import { UnassignedWarning } from '../src/components/projects/unassigned-warning';
 import { BoardGroups } from '../src/components/tasks/board/board-groups';
 import { buildForest } from '../src/components/tasks/board/forest';
@@ -20,8 +22,22 @@ function row(id:string, project_ids:string[], parent_id:string|null=null): TaskI
 }
 
 describe('Project settings', () => {
+  const user: SignedInUser = {user_id:'owner', display_name:'Owner', picture_url:null, is_admin:false,
+    method:'oidc', session_expires_at:null, server_time:'2026-12-01'};
+
+  it('links eligible owners to new task rules for the exact project', () => {
+    const project = {id:'project #1', editable:true, owner_user_id:'owner', archived:false} as ProjectSummary;
+    expect(projectRulesHref(project,user)).toBe('/rules?project_id=project%20%231');
+    expect(projectRulesHref({...project,archived:true},user)).toBeNull();
+    expect(projectRulesHref({...project,editable:false},user)).toBeNull();
+    expect(projectRulesHref(project,{...user,method:'recovery'})).toBeNull();
+    expect(projectRulesHref(project,{...user,method:'break_glass',is_admin:true})).toBeNull();
+    expect(projectRulesHref({...project,owner_user_id:'other'},{...user,is_admin:true})).toBeNull();
+    expect(projectRulesHref({...project,owner_user_id:null},{...user,is_admin:true})).toBe('/rules?project_id=project%20%231');
+  });
+
   it('separates task review from definitions and unassigned recordings', () => {
-    const html=renderToStaticMarkup(React.createElement(ProjectSettings,{readOnly:false}));
+    const html=renderToStaticMarkup(React.createElement(ProjectSettings,{user}));
     expect(html).toContain('Project definitions');
     expect(html).toContain('Unassigned sessions');
     expect(html).toContain('Search unassigned tasks');
