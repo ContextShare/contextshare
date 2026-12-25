@@ -231,8 +231,10 @@ All parameters are optional. `days` accepts 7, 30 (default) or 90.
 `page` starts at 1 and is clamped to the last page. `limit` accepts
 10 (default), 25 or 50. Sort by `recent` (default), `title`, `timed`,
 `waiting`, `input`, `context`, `tokens`, `failures`, `retries` or `tools` using `sort`.
-Set `order` to `asc` or `desc` (default). Equal keys use the session ID.
-Unmeasured values sort last. Invalid, unknown or repeated parameters
+Set `order` to `asc` or `desc` (default). Unmeasured values sort last.
+For `sort=input`, sessions without input counts are ordered by decreasing
+response bytes, total tokens and latest activity. The final tiebreaker is
+the session ID. Invalid, unknown or repeated parameters
 return 400. Responses are private and non-cacheable. Disabled Stats
 returns `{disabled: true}`.
 

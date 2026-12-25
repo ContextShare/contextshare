@@ -8,10 +8,11 @@ uncompressed UTF-8 JSON response sizes during the selected days. Its bars
 show each session's share across all pages. Task details in the forest use
 the same ranking for that task.
 
-In **Compare sessions**, sort by **Input tokens** for recorded model
-input or **Remote context** for transferred bytes. Both start with
-**Only measured** checked. Clear it to include sessions without that
-measurement. Choose the size to open retrieval history. In the ranking
+**Compare sessions** opens with the largest recorded **Input tokens**
+first. Sessions without input counts follow by remote response size,
+total tokens and recent activity. Choose **Last active** for chronological
+order. **Only measured** keeps recorded values, including zeros. Sorting by
+**Remote context** turns this filter on. Choose a size to open retrieval history. In the ranking
 above, opening a session name goes to the same history. In an open recording, choose
 **Session stats → Context retrieval**. **Timeline** returns to the activity
 chart. Expand a request to inspect individual measurements.
