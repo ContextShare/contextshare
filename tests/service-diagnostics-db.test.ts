@@ -238,7 +238,7 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
     expect((await health.GET()).status).toBe(200);
   });
 
-  it('validates the deployment schema after replay and detects a disabled sign-in trigger', async () => {
+  it('validates the deployment schema after replay and detects disabled sign-in and delivery triggers', async () => {
     const {runtimeDatabaseReady} = createRequire(import.meta.url)('../deploy/jenkins/verify_runtime.js');
     const version = (await readFile('VERSION','utf8')).trim();
     vi.stubEnv('PCP_ADMIN_TOKEN',token);
@@ -256,6 +256,13 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
       await tx`ALTER TABLE ui_auth DISABLE TRIGGER pcp_finish_diagnostic_setup`;
       expect(await runtimeDatabaseReady(tx,version)).toBe(false);
       await tx`ALTER TABLE ui_auth ENABLE TRIGGER pcp_finish_diagnostic_setup`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
+      await tx`ALTER TABLE notification_deliveries DISABLE TRIGGER pcp_notification_cancelled`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
+      await tx`ALTER TABLE notification_deliveries ENABLE TRIGGER pcp_notification_cancelled`;
+      await tx`ALTER TABLE sessions DISABLE TRIGGER pcp_session_creation_notification`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
+      await tx`ALTER TABLE sessions ENABLE TRIGGER pcp_session_creation_notification`;
       expect(await runtimeDatabaseReady(tx,version)).toBe(true);
     });
   });
