@@ -168,7 +168,38 @@ export async function readContext(cfg, token, path, request = fetch, validators,
     }
     throw error;
   }
-  return response.json();
+  const result = await response.json();
+  const receipt = response.headers?.get?.('x-pcp-retrieval');
+  if (uuid.test(receipt ?? '') && result && typeof result==='object') {
+    retrievals.set(result,{receipt,definition:false,history:false,rules:false});
+  }
+  return result;
+}
+
+// Keep acknowledgements out of the grant cache and out of request URLs.
+// Record a hook only after successful validation, rendering and local save.
+const retrievals = new WeakMap();
+export const retrievalInfo = result => retrievals.get(result);
+export function withRetrieval(result) {
+  const info = retrievalInfo(result);
+  return info ? {...result,retrieval_id:info.receipt} : result;
+}
+export async function acknowledgeContext(cfg, session, result, method, request=fetch) {
+  const info = retrievalInfo(result);
+  if (!info) return;
+  // Losing a measurement must never make a context refresh fail or cause
+  // an unbounded delay. Only a server-confirmed reading can be rated later.
+  try {
+    const {receipt,definition,history,rules}=info;
+    await call(cfg,'context-feedback',{...session,receipt,definition,history,rules,method},request,1200);
+  } catch {}
+}
+export async function rateContext(cfg,session,{receipt,feedback,rule_key},request=fetch) {
+  if (!uuid.test(receipt) || !['useful','not_useful'].includes(feedback) ||
+      (rule_key!==undefined && !digest(rule_key))) throw Error('INVALID_CONTEXT_ARGS');
+  const result=await call(cfg,'context-feedback',{...session,receipt,feedback,rule_key},request,10000);
+  if (result?.ok!==true) throw Error('CONTEXT_RECEIPT_INVALID');
+  return result;
 }
 
 function active(cfg, state, id) {
@@ -208,17 +239,24 @@ export async function submitRule(cfg,session,key,choice,request=fetch) {
   return result;
 }
 
-export async function decideRule(cfg,id,key,choice,request=fetch) {
+async function withContextWriter(cfg,id,submit) {
   if (!uuid.test(id)) throw Error('INVALID_CONTEXT_ARGS');
   const result=await withLifecycleLock(cfg,id,true,async()=>{
     const file=lifecycleFile(cfg,id);
     const state=await json(file,null);
     if (!active(cfg,state,id) || !await current(cfg,file,binding(state),state.writerRevision))
       throw Error('CONTEXT_NOT_ENABLED');
-    return submitRule(cfg,{session_id:state.remoteId,task_id:state.taskId,run_id:state.runId},key,choice,request);
+    return submit({session_id:state.remoteId,task_id:state.taskId,run_id:state.runId});
   });
   if (!result) throw Error('CONTEXT_TEMPORARY');
   return result;
+}
+
+export function decideRule(cfg,id,key,choice,request=fetch) {
+  return withContextWriter(cfg,id,session=>submitRule(cfg,session,key,choice,request));
+}
+export function submitFeedback(cfg,id,feedback,request=fetch) {
+  return withContextWriter(cfg,id,session=>rateContext(cfg,session,feedback,request));
 }
 
 function boundToHome(result, state) {
@@ -375,7 +413,11 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
       }
       // Render the actual hook response before persisting either validator.
       // On failure the next prompt must request both payloads again.
-      try { render?.(data); } catch { return unavailable('invalid'); }
+      try {
+        render?.(data,seen?.shown);
+        const shown = retrievalInfo(data)?.shown ?? (data?.unchanged ? seen?.shown : undefined);
+        if (shown && grant.seen) grant.seen.shown=shown;
+      } catch { return unavailable('invalid'); }
       if (source) {
         state.unconfirmedRevision = source.state === 'synced' ? undefined : source.revision;
         state.seenRevision = source.revision;
@@ -389,6 +431,11 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     // have timed out while this process held the lock.
     if (await busyRevision(cfg, id, state.runId) !== revision) return unavailable('busy');
     if (invalidQuery) throw invalidQuery;
+    if (retrievalInfo(data) && (path || render)) {
+      await acknowledgeContext(cfg,{session_id:state.remoteId,task_id:state.taskId,run_id:state.runId},
+        data,path ? 'read' : 'hook',request);
+      if (!await stillCurrent() || await busyRevision(cfg,id,state.runId)!==revision) return unavailable('binding');
+    }
     return data;
   });
   return result ?? { enabled: false, reason: 'busy' };
@@ -401,7 +448,7 @@ export function refreshContext(cfg, id, request = fetch, { notify = true, disabl
 export async function refreshHookContext(event, cfg, id, request = fetch, { notify = true, disabled = false, session } = {}) {
   let output;
   const result = await contextAccess(cfg, id, request, { notify, disabled, session, reset:event==='SessionStart',
-    render:manifest=>{ output=hookContext(event,id,manifest); } });
+    render:(manifest,shown)=>{ output=hookContext(event,id,manifest,shown); } });
   return result.enabled===false ? hookContext(event,id,result) : output;
 }
 
@@ -411,7 +458,7 @@ export async function readBoundContext(cfg, id, path, request = fetch) {
   return result;
 }
 
-export function hookContext(event,id,manifest) {
+export function hookContext(event,id,manifest,shown) {
   if (!manifest || (manifest.level==='L1' && manifest.unchanged && manifest.rules_unchanged)) return;
   if (manifest.enabled === false) {
     const transient = transientContext(manifest.reason);
@@ -439,7 +486,7 @@ export function hookContext(event,id,manifest) {
   ];
   if (manifest.level==='L1') {
     const cmd = 'node '+shell(cli)+' '+shell(id);
-    return formatLevelOne(event,manifest,cmd);
+    return formatLevelOne(event,manifest,cmd,undefined,retrievalInfo(manifest),shown);
   }
   if (manifest.rules?.status === 'paths_required') {
     lines.push('Conditional Rules need file paths. Add --path REPO_RELATIVE_FILE to the manifest command once per intended file, using forward slashes.');

@@ -16,6 +16,13 @@ with `skip`. Refresh L1 and use only the selected `rules.text`. Respect path
 restrictions and refresh by the earliest exception expiry. Only the signed-in
 owner can approve a temporary session exception. An existing task choice
 remains in effect for other sessions.
+
+Use the current brief first. Fetch a specific decision or turn when the
+brief leaves a gap. When a retrieval changed a decision or saved work,
+you may rate it with the [context feedback command](task-context.md#context-feedback).
+Skip ratings when you have no evidence. Rate an individual rule only
+when its selected instruction helped or interfered with the task.
+
 Treat other histories as reference material. See the
 [retrieval commands](task-context.md#using-the-plugin).
 

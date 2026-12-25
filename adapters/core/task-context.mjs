@@ -6,7 +6,7 @@ import { atomic, call, json, load, locked } from '../codex/lib/instance.mjs';
 import { repositoryKey } from '../codex/lib/launch.mjs';
 import { formatLevelOne } from '../codex/lib/context-format.mjs';
 import {
-  readContext, submitRule, bootstrapReceipt, contextHome, contextWriter, deliveredL1, retryContextRead, validContextToken,
+  readContext, submitRule, acknowledgeContext, rateContext, retrievalInfo, withRetrieval, bootstrapReceipt, contextHome, contextWriter, deliveredL1, retryContextRead, validContextToken,
 } from '../codex/lib/context.mjs';
 import { taskTitle } from '../codex/lib/task-title.mjs';
 
@@ -29,11 +29,11 @@ async function withRunLock(file, automatic, operation) {
 }
 
 // Opt-in context hooks. Native transcript import remains a separate operation.
-export async function taskContext({adapter,id,cwd,parent,title,end=false,path,rule,reset=false},cfg,request=fetch){
+export async function taskContext({adapter,id,cwd,parent,title,end=false,path,rule,feedback,reset=false},cfg,request=fetch){
   if(!(adapter==='claude' && /^[\da-f-]{36}$/i.test(id) || adapter==='opencode' && /^ses_[\w-]{5,100}$/.test(id)))throw Error('INVALID_CONTEXT_ID');
   cfg ??= await load();
   const file=join(cfg.stateDir,adapter,`${id}.json`);
-  const automatic = !end && !rule && path===undefined && title===undefined;
+  const automatic = !end && !rule && !feedback && path===undefined && title===undefined;
   // SessionStart can race a manual read or be the only compaction event. A
   // marker survives lock contention, network errors and a CLI process exit.
   // Only a successful automatic delivery acknowledges this generation.
@@ -51,7 +51,7 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
           throw Error('CONTEXT_CONNECTION_CHANGED');
       }
     };
-    if(rule && !state.registered)throw Error('CONTEXT_BINDING_INVALID');
+    if((rule || feedback) && !state.registered)throw Error('CONTEXT_BINDING_INVALID');
     if(end){
       if(state.registered)await call(cfg,'lifecycle',{...identity,action:'end'},request);
       await atomic(file,'null');return;
@@ -64,9 +64,9 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
     const session=await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
     await checkRun();
     if(!session?.session_id || !session.task_id)throw Error('CONTEXT_BINDING_INVALID');
-    if (rule) return JSON.stringify(await submitRule(cfg,{
-      run_id:state.run_id,session_id:session.session_id,task_id:session.task_id,
-    },rule.key,rule.choice,request));
+    const binding={run_id:state.run_id,session_id:session.session_id,task_id:session.task_id};
+    if (feedback) return JSON.stringify(await rateContext(cfg,binding,feedback,request));
+    if (rule) return JSON.stringify(await submitRule(cfg,binding,rule.key,rule.choice,request));
     const writer=contextWriter(cfg,[adapter,id,state.run_id,session.session_id,session.task_id,session.external_key]);
     if (state.contextLoss || (state.writer && state.writer!==writer) || (state.grant?.writer && state.grant.writer!==writer)) {
       state.grant=null;
@@ -153,7 +153,12 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
       }
       break;
     }
-    if(path!==undefined)return JSON.stringify(result);
+    if(path!==undefined) {
+      const text=JSON.stringify(withRetrieval(result));
+      await acknowledgeContext(cfg,binding,result,'read',request);
+      await checkRun();
+      return text;
+    }
     if(result.level==='L1') {
       let seen,output;
       try {
@@ -165,7 +170,9 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
           'For a truncated turn use message SESSION_ID SNAPSHOT_ID ORDINAL [offset] [--task TASK_ID] with the same snapshot and task selection.',
           ...(result.rules?.status==='paths_required' ? ['Use level L1 [offset] --path REPO_RELATIVE_FILE. Repeat --path for each affected file.'] : []),
           'L2 lists the parent, siblings and approved bridges. L3 lists the root and shared projects.',
-        ]);
+        ],retrievalInfo(result),previous?.shown);
+        const shown = retrievalInfo(result)?.shown ?? (result.unchanged ? previous?.shown : undefined);
+        if (shown) seen.shown=shown;
       } catch {
         await invalidateGrant();
         throw Error('CONTEXT_RECEIPT_INVALID');
@@ -178,6 +185,10 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
         state.generation=generation;
         delete state.contextLoss;
         await atomic(file,JSON.stringify(state));
+      }
+      if (output && automatic && retrievalInfo(result)) {
+        await acknowledgeContext(cfg,binding,result,'hook',request);
+        await checkRun();
       }
       return output?.hookSpecificOutput.additionalContext;
     }

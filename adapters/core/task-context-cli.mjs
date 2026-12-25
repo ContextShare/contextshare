@@ -47,6 +47,9 @@ function listing(id,action,args) {
 
 function command(id,action,args) {
   const [value,parameter,start] = args;
+  if (action==='feedback' && [2,3].includes(args.length) && /^[a-f0-9-]{36}$/i.test(value) &&
+      ['useful','not_useful'].includes(parameter) && (start===undefined || /^[a-f0-9]{64}$/.test(start)))
+    return {feedback:{receipt:value,feedback:parameter,rule_key:start}};
   if (action==='rule' && args.length===2 && /^[a-f0-9]{64}$/.test(value) && ['apply','skip'].includes(parameter))
     return {rule:{key:value,choice:parameter}};
   if (action==='history' || action==='message') return {path:history(id,args,action==='message')};

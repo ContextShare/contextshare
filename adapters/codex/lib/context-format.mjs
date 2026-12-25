@@ -1,21 +1,22 @@
+import { createHash } from 'node:crypto';
+
 // Keep each JSON unit intact. Never let a title, past turn or description
 // close the surrounding block, or let a large history displace a Rules edit.
 const escaped = value => JSON.stringify(value).replaceAll('<','\\u003c');
 const byteLength = text => Buffer.byteLength(text,'utf8');
 
-export function formatLevelOne(event, manifest, command, commands) {
+export function formatLevelOne(event, manifest, command, commands, info, previous) {
   if (manifest.unchanged && manifest.rules_unchanged) return;
   const lines = ['<pcp_context>', 'PCP task '+manifest.task_id+' · session '+manifest.home_session_id];
   const warnings = [];
   const hints = commands ?? [
-    'Run '+command+' with these options only when needed.',
-    '--level L1 for this task, --level L2 for parent, siblings and approved bridges, --level L3 for the root or a shared project.',
-    '--task TASK_ID for an eligible task by ID. Page with --cursor=NEXT_CURSOR when available, else --offset NEXT_OFFSET.',
-    'With --task TASK_ID, use --versions or --revision REVISION_ID. Use current for the full description or before:ID for a previous edit.',
-    'SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] [--task TASK_ID] for history. Omit --task for a project session without a task.',
-    'For a truncated turn use SOURCE_SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset 32768 [--task TASK_ID]. Use --search QUERY to find sources.',
+    'Read with '+command+' (--help for paging).',
+    '--level L1 current, --level L2 related, --level L3 project. --task TASK_ID [--versions | --revision REVISION_ID] (current or before:ID).',
+    'History SOURCE_SESSION_ID [AFTER_ORDINAL] [SNAPSHOT_ID] [--task TASK_ID]. Search --search QUERY.',
   ];
-  lines.push(...hints);
+  // A rules-only refresh must not reinject history or the whole CLI guide.
+  if (!manifest.unchanged && !previous) lines.push(...hints);
+  else lines.push('Read with '+command+'.');
   if (!manifest.rules_unchanged) {
     const rules = manifest.rules;
     // An empty or withdrawn selection must supersede earlier instructions
@@ -33,7 +34,10 @@ export function formatLevelOne(event, manifest, command, commands) {
     if (exceptions.length) lines.push('This session has an approved exception. Refresh L1 by '+exceptions.map(c=>c[1]).sort()[0]+' and discard expired selections.');
     if (rules?.status==='ready' && rules.text?.trim()) {
       const text = 'Published Rules in root-to-task order\n'+escaped(rules.text);
-      if (byteLength(text)+byteLength(lines.join('\n'))<=5200) lines.push(text);
+      if (byteLength(text)+byteLength(lines.join('\n'))<=5200) {
+        lines.push(text);
+        if (info) info.rules=true;
+      }
       else lines.push('Read the complete published Rules with the L1 command before work that depends on them.');
     } else if (rules?.status==='paths_required') {
       lines.push('Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.');
@@ -54,22 +58,47 @@ export function formatLevelOne(event, manifest, command, commands) {
       lines.push('Selected continuation '+manifest.continuation.source_id+'. Request earlier messages on demand.');
     }
     let omitted = manifest.next_offset!=null;
-    function add(label, value) {
+    // Carry only fingerprints of *included* items between verified prompts.
+    // An omitted item must remain eligible on the next update. A new run,
+    // compaction, invalid binding or access loss resets every fingerprint.
+    const shown = [];
+    function add(label, value, category) {
       const row = label+' '+escaped(value);
-      if (byteLength(lines.join('\n'))+byteLength(row)>7750) omitted=true;
-      else lines.push(row);
+      const digest = info && createHash('sha256').update(row).digest('hex');
+      if (digest && previous?.includes(digest)) {
+        shown.push(digest);
+        return;
+      }
+      if (byteLength(lines.join('\n'))+byteLength(row)>7750) {
+        omitted=true;
+        return false;
+      }
+      lines.push(row);
+      if (digest) shown.push(digest);
+      if (info && category) info[category]=true;
+      return true;
     }
     for (const brief of manifest.briefs) {
-      // The internal brief counter is unrelated to the task version IDs.
-      // The stable CLI selector for the current description is "current".
-      add('Current task',{...brief,revision:'current',description:brief.publication ? undefined : brief.description});
+      const current={...brief,revision:'current',description:brief.publication ? undefined : brief.description};
+      if (add('Current task',current,'definition')===false && brief.description && !brief.publication) {
+        // Leave room for a bounded handoff even when the description alone
+        // would exceed the prompt. The complete version remains on demand.
+        add('Current task',{...current,description:Array.from(brief.description.slice(0,1400)).slice(0,700).join(''),
+          truncated:true},'definition');
+      }
     }
-    if (manifest.continuation?.recent) add('Selected turns',manifest.continuation.recent);
+    if (manifest.continuation?.recent?.length) add('Selected turns',manifest.continuation.recent,'history');
     for (const source of manifest.sources) {
-      add('Session',{id:source.id,title:source.title,summary:source.summary});
+      if (source.id===manifest.home_session_id) continue;
+      add('Session',{id:source.id,title:source.title,summary:source.summary},source.summary?.trim()?'history':undefined);
     }
-    for (const edit of manifest.history ?? []) add('Previous edit',edit);
+    for (const edit of manifest.history ?? []) add('Previous edit',edit,'history');
+    if (info) info.shown=shown;
     if (omitted) lines.push('More history is available on demand. Read L1 or the task detail for omitted items.');
+  }
+  if (info && (info.definition || info.history || info.rules)) {
+    const option = (commands ? 'feedback ' : '--feedback ')+info.receipt+' useful|not_useful';
+    lines.push('Optional '+option+(info.rules ? ' [RULE_KEY from L1].' : '.'));
   }
   lines.push('</pcp_context>');
   return {...(warnings.length ? {systemMessage:warnings.join(' ')} : {}),

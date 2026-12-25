@@ -35,6 +35,36 @@ The unit of organization is a PCP task. A native agent's parent/child thread IDs
 are separate identities; they must be explicitly mapped to PCP task/session IDs.
 Shared directory, project tag, category, or similar title is not that mapping.
 
+## Context feedback
+
+Open **Stats → Remote context** to compare transferred bytes by session.
+In **Compare sessions**, input tokens measure the model's workload across
+the recording. ContextShare measures remote responses separately. Open
+the size to see when the plugin acknowledged each read and what it
+included in a prompt. The history contains measurements and optional
+ratings without a copy of the text.
+
+A supporting client returns a `retrieval_id` on an explicit read and can
+include an ID in an automatic prompt. To rate the whole retrieval with
+Codex 0.4.30, run the following command in the plugin directory.
+
+```sh
+node bin/pcp-context.mjs THREAD_ID --feedback RETRIEVAL_ID useful
+```
+
+Use `not_useful` for a read that did not help. Append the specific
+`RULE_KEY` from that L1 selection to rate just one confirmed rule.
+For Claude and OpenCode the equivalent suffix after the adapter and
+native ID is `feedback RETRIEVAL_ID useful [RULE_KEY]`. A rating is
+optional and final. The original writer must still be active. Keep
+credentials and receipts out of task descriptions and handoffs.
+
+During a refresh the client compares fingerprints of previously included
+briefs, edits and session summaries. It sends only changes to the prompt.
+A new session or a reset after compaction can restore the current selection.
+Use the single task ID for handoff, keep the current decision and next
+step in the brief and read older turns only as needed.
+
 ## Review action items and task rules
 
 Open a task on the Projects board or its full page. The description

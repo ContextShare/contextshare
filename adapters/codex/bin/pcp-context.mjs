@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { load, json } from '../lib/instance.mjs';
 import { join } from 'node:path';
-import { contextQuery, readBoundContext, decideRule } from '../lib/context.mjs';
+import { contextQuery, readBoundContext, decideRule, submitFeedback, withRetrieval } from '../lib/context.mjs';
 const args=process.argv.slice(2);
 if (args.length<=2 && ['-h','--help'].includes(args.at(-1))) {
   console.log(`Usage  node pcp-context.mjs THREAD_ID [options]
@@ -14,6 +14,8 @@ the next agent only the task ID. All reads require the active writer.
   --task TASK_ID --revision ID        Read ID, current or before:ID
   --level L1 [--path FILE]            This task and published Rules
   --rule KEY apply|skip               Decide one pending condition for the task, then refresh L1
+  --feedback RETRIEVAL_ID useful|not_useful [RULE_KEY]
+                                      Rate a received response or one included rule
   --level L2                          Parent, siblings and approved shortcuts
   --level L3                          Same root or shared active projects
   --search QUERY                      Search authorized sources
@@ -28,17 +30,21 @@ repository-relative files. For an unassigned session, omit --task.
 Only Rules from your current task path supply inherited instructions.`);
 } else try {
   const decision=args[1]==='--rule';
-  if (decision && args.length!==4) throw Error('INVALID_CONTEXT_ARGS');
-  const {id,path} = contextQuery(decision ? [args[0]] : args);
+  const feedback=args[1]==='--feedback';
+  if ((decision && args.length!==4) || (feedback && ![4,5].includes(args.length))) throw Error('INVALID_CONTEXT_ARGS');
+  const {id,path} = contextQuery(decision || feedback ? [args[0]] : args);
   if(!id || (process.env.CODEX_THREAD_ID && process.env.CODEX_THREAD_ID.toLowerCase() !== id.toLowerCase()))throw Error('INVALID_SESSION_ID');
   const cfg=await load();
   const settings=await json(join(cfg.stateDir,'settings.json'),null);
   cfg.instanceId=settings?.instance_id;cfg.deviceId=settings?.device_id;
   if(settings?.config?.sync_enabled !== true) throw Error('SYNC_DISABLED');
-  const result = decision ? await decideRule(cfg,id,args[2],args[3]) : await readBoundContext(cfg, id, path);
+  const result = feedback ? await submitFeedback(cfg,id,{receipt:args[2],feedback:args[3],rule_key:args[4]}) :
+    decision ? await decideRule(cfg,id,args[2],args[3]) : withRetrieval(await readBoundContext(cfg, id, path));
   console.log(JSON.stringify(result));
 }catch(error){
-  console.error(args[1]==='--rule'
+  console.error(args[1]==='--feedback'
+    ? 'Unable to record context feedback. Check the retrieval ID, current writer, included rule and previous rating.'
+    : args[1]==='--rule'
     ? 'Unable to save this task decision. The rule, active writer or task may have changed. Refresh L1 and check the current choice.'
     : error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
     ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. For a long turn use SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset OFFSET. Shorten large selections.'

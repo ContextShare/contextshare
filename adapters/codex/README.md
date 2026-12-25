@@ -125,6 +125,17 @@ Review each pending L1 condition against the task, then run
 Use the selected instruction text and respect any session exception expiry. A compacted
 thread can receive both again on its next prompt.
 
+With 0.4.30 and core 0.4.62, the plugin confirms which sections reached
+a prompt or manual read. A failed acknowledgement leaves the context
+available. Refreshes remember fingerprints of displayed items until the
+next reset. They retain no text or feedback ID in the grant cache.
+
+Rate a confirmed retrieval with
+`node bin/pcp-context.mjs THREAD_ID --feedback RETRIEVAL_ID useful`.
+Use `not_useful` for negative feedback. Append a specific applied key from
+the matching L1 selection for a rule-only rating. Votes are optional,
+final and scoped to that writer. Keep them independent of Apply or Skip.
+
 Start a conversation locally. The plugin has no inbound launcher. Stop any
 older launcher process separately when upgrading. For a handoff, share the
 task ID alone. Use the command and current thread
