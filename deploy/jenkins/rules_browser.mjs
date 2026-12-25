@@ -94,6 +94,8 @@ async function seed(sql) {
 
 const role = (page, kind, name) => page.getByRole(kind, { name, exact: true });
 const button = (page, name) => role(page, 'button', name);
+// The mobile picker also displays the selected title, but has its own accessible name.
+const projectOption = page => role(page, 'region', 'Your projects').getByRole('button', { name: title('project') });
 const promptFor = (page, which) => button(page, 'View prompt for ' + title(which));
 // The surrounding section shares the preview title and contains the controls.
 const previewFor = (page, name) => page.locator('[role="region"][aria-label="' + name + '"]');
@@ -304,7 +306,7 @@ async function projectRules(page) {
   phase = 'read-only Git source and project rule lifecycle';
   const projectList = role(page, 'region', 'Your projects');
   await role(projectList, 'searchbox', 'Filter projects').fill(title('project'));
-  await projectList.getByRole('button').filter({hasText: title('project')}).click();
+  await projectOption(page).click();
   const git = await expand(page, 'mirror');
   await git.getByText('Read-only Git mirror.', {exact: true}).waitFor();
   assert.equal(await git.locator('button').count(), 1);
@@ -488,7 +490,7 @@ async function linkedPrompt(page, original, sql) {
 async function revisionChecks(page, active) {
   phase = 'restore a revision, keep published behavior and retire';
   await button(page, 'Project library').click();
-  await role(page, 'region', 'Your projects').getByRole('button').filter({hasText: title('project')}).click();
+  await projectOption(page).click();
   await paths(page, 'files');
   const row = await expand(page, 'cart');
   await button(row, 'History').click();
@@ -542,7 +544,7 @@ async function revisionChecks(page, active) {
   assert.equal(await page.getByRole('dialog').count(), 0);
   assert.equal(await resolved(page).count(), 0);
   await button(page, 'Reload rules').click();
-  await role(page, 'region', 'Your projects').getByRole('button').filter({hasText: title('project')}).click();
+  await projectOption(page).click();
   await expand(page, 'cart');
   await row.getByText('Concurrent changes retained.', {exact: true}).waitFor();
 
@@ -692,9 +694,10 @@ async function verify(browser, sql) {
   const phone = await open(browser, true);
   await phone.setViewportSize({width: 320, height: 680});
   await button(phone, 'Choose project').tap();
-  await role(phone, 'region', 'Your projects').getByRole('button').filter({hasText: title('project')}).tap();
+  await projectOption(phone).tap();
   await phone.waitForURL(host + '/rules?project_id=' + project);
   await entry(phone, 'mirror').locator('summary').waitFor();
+  assert.equal(await button(phone, 'Choose project').getAttribute('aria-expanded'), 'false');
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
   await expand(phone, 'mirror');
   await distinguishDrafts(phone);
