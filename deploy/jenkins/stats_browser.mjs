@@ -168,6 +168,9 @@ async function inspectSteps(panel, phone) {
   const inspect = async name => {
     await activate(list.getByRole('button', { name }));
     await detail.waitFor();
+    // Inspection moves keyboard focus on the next frame. Wait for that
+    // handoff so Enter cannot activate Back to list instead of the next step.
+    if (!phone) await button(panel, 'Back to list').and(panel.locator(':focus')).waitFor();
   };
   const showList = async () => {
     await activate(button(panel, 'Event list'));
