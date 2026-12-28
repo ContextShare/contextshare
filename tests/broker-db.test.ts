@@ -97,7 +97,7 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
       ('ses_alice', NULL, 'alice notes', NULL, 'trusted', 'usr_alice')`);
     await db.execute(sql`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at, created_at) VALUES
       ('msg_tg1', 'ses_owner_tg', 1, 'user', 'Telegram topic: the trip plan codename is BLUE HERON', now(), now() - interval '1 hour'),
-      ('msg_al1', 'ses_alice', 1, 'user', 'alice private: the locker code is 4471', now(), now())`);
+      ('msg_al1', 'ses_alice', 1, 'user', 'alice private: the locker code is LOCKER-4471-AZURE', now(), now())`);
 
     tok.openclaw = (await createServiceCredential('openclaw-pcp', ['telegram:', 'openclaw-weixin:'], null)).token;
     const openclawId = (await db.execute(sql`SELECT id FROM service_credentials WHERE name = 'openclaw-pcp'`) as unknown as Array<{ id: string }>)[0].id;
@@ -161,7 +161,7 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
     const [system, user] = res.body.messages;
     expect(system.content).toMatch(/^Verified sender \(PCP-attested\): astrbot:qq:200001, private chat on QQ; linked PCP user "owner" \(the verified owner\)/);
     expect(system.content).toContain('BLUE HERON'); // owner's other sessions, bounded
-    expect(system.content).toContain('4471'); // verified admin DM has global read access
+    expect(system.content).toContain('LOCKER-4471-AZURE'); // verified admin DM has global read access
     expect(user).toEqual({ role: 'user', content: 'what is the trip codename from Telegram?' });
 
     // openclaw-pcp tools: its own credential + the session key (as OpenClaw may store it).
@@ -199,7 +199,8 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
     for (const route of ['recall', 'search'] as const) {
       const r = await tool(route, tok.openclaw, route === 'search' ? { session_key: res.body.session_key, query: 'heron' } : { session_key: res.body.session_key, limit: 50 });
       expect(r.status).toBe(200);
-      expect(JSON.stringify(r.body)).not.toMatch(/HERON|codename is|4471/);
+      // A four-digit code alone can also occur in a generated session timestamp.
+      expect(JSON.stringify(r.body)).not.toMatch(/HERON|codename is|LOCKER-4471-AZURE/);
     }
     const sessionsRead = await tool('recall', tok.openclaw, { session_key: res.body.session_key });
     expect(sessionsRead.body.sessions.map((s: { title: string }) => s.title)).toEqual([`Group astrbot:qq:group:${GROUP}`]);
