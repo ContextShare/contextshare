@@ -297,13 +297,23 @@ private and uncached. Unowned project metadata is admin-only. Even an
 administrator cannot read another owner's rule bodies.
 
 - GET with optional `task_id` lists available repositories and applicable
-  bindings. Add `project_id` and `rule_id` for the newest 64 revisions.
+  bindings. `global` is the owner's private `pcp:global` scope. Project
+  `scan` records the last verified head, time, file count and discrepancies,
+  or an unavailable result. Add `project_id` and `rule_id` for the newest
+  64 revisions.
 - GET with `activity=summary&project_id=...` returns up to 50 published
   rule summaries, triggers, actions, confirmed reads, byte counts and votes.
   Select `sort=reads|applies|recent|useful|cost`. Use the returned `next`
   as `offset`. Add `defaults=1` for new tasks or `task_id` for a linked task.
   `activity=history` requires the project and rule IDs and optionally the
-  task. Pass `next` as `before` for the next 20 decisions and receipts.
+  task. Pass `next` as `before` for the next 20 events. The first project
+  summary includes instruction file metadata without the source bodies.
+- GET with `activity=sessions` accepts a literal `q` and an `offset` and lists
+  up to 30 eligible owner sessions. `activity=session` requires `task_id` and
+  `session_id`. Optional filters are `project_id`, `scope=global|project|task`
+  and `filter=offers|checks|reads|reports`. Pass the returned `next` as
+  `before` for the next 50 events. The event filter and cursor apply only
+  to the timeline. `current` shows the exact active revisions and task scope.
 - POST takes `projectId`, nullable `taskId` and `paths`. An empty array
   previews rules without path filters. Null leaves path filters unresolved.
   Supply up to 256 concrete files to preview matches. The response contains
@@ -317,6 +327,10 @@ administrator cannot read another owner's rule bodies.
   minutes (1 to 1,440). Use `revokeOverride` with the matching override ID
   to end it early. A stale change returns 409. A draft can contain 64 KiB of
   UTF-8 text and up to 16 exact or recursive directory conditions.
+  Use `projectId: "pcp:global"` and `taskId: null` for account additions.
+  Use `copySource` with the current project, null task, mirror `id` and
+  `revision` to create a private draft with a server-supplied citation.
+  A previous copy of the same source and digest blocks a duplicate.
 
 Agent delivery defaults to off. For one account set `PCP_RULES_DELIVERY`
 to `owner-sha256:` followed by the lowercase SHA-256 digest of the account’s
@@ -324,12 +338,23 @@ exact UTF-8 user ID. A value of `true` enables the feature for every
 eligible account on the server. All other values disable it. The catalog
 returns only the signed-in account’s effective boolean. This switch grants
 no permissions. An active context grant can resolve only the owner's
-candidate conditions on the task’s authorized projects. An active plugin writer
+global conditions and conditions on the task’s authorized projects. An active plugin writer
 records a decision with `POST /api/v1/plugin/rules`. Refresh L1 to receive
 selected bodies. Repeat `path` on the
 context manifest GET for conditional matches. The server rechecks current
 task ownership, project identity, sharing scope and component preferences.
 The digest and ordered references are recorded without prompt bodies.
+
+The writer supplies `session_id`, `task_id`, `run_id` and the L1 candidate
+`key`. Send boolean `applies` with a short `evidence` observation to record
+a session check for an offered, path-eligible rule. An older decision without
+evidence remains a decision only. A matching inherited choice can receive its
+own check. Conflicts require review. After refreshing L1 and acknowledging
+the included rule, send the same binding and key with `receipt`, boolean
+`applied` and `evidence` describing the outcome. Each note is limited to
+500 characters. A new rule revision or changed task invalidates a stale key.
+The server rejects another writer's receipt and contradictory retries.
+No application report is inferred from reads or helpfulness votes.
 
 ## Private task files and session health
 

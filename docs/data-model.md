@@ -867,7 +867,8 @@ Re-enrollment preserves its ID and name. The project has an all-local-drives
 scope with no aliases, remote repositories or checkout paths. Direct task
 links and active session assignments enforce the same owner and device.
 
-`rule_nodes` pins an owner, canonical project identity and optional task.
+`rule_nodes` pins an owner, project identity and optional task. Only an
+account addition under `pcp:global` can have a null project and null task.
 `rule_bodies` deduplicates Markdown by SHA-256 within that owner.
 `rule_revisions` preserves publication state, matching conditions and
 provenance. `rule_task_projects` links a branch privately. A
@@ -878,6 +879,14 @@ Every revision stores a nonblank `applicability` condition.
 and scope digest. The deciding session supplies attribution only.
 `rule_session_overrides` records the owner's reason, session, choice,
 approval time, expiry and revocation against that task decision.
+Global deliveries use the same identity with a null project. A null-safe
+unique index deduplicates refreshes. `rule_source_scans` stores the last
+reviewed head, status and file digests by owner, project and repository.
+A source-derived addition retains `rule_revisions.citation` independently
+of its current body. `rule_condition_checks` stores an observation per
+decision and session. `rule_application_reports` stores one outcome and
+evidence note for each confirmed retrieval event and selected rule key.
+Both delete with the corresponding private evidence.
 
 `session_outcomes` records each owner decision against evidence from
 the recorded turn. `session_health_revisions` invalidates old evidence

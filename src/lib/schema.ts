@@ -785,7 +785,7 @@ export const ruleBodies = pgTable('rule_bodies', {
 export const ruleNodes = pgTable('rule_nodes', {
   id: uuid('id').primaryKey(),
   ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
   repository: text('repository').notNull(),
   taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
   kind: text('kind').notNull(), sourceKey: text('source_key'),
@@ -799,6 +799,7 @@ export const ruleRevisions = pgTable('rule_revisions', {
   ownerId: text('owner_id').notNull(), nodeId: uuid('node_id').notNull(), revision: integer('revision').notNull(),
   title: text('title').notNull(), state: text('state').notNull(), digest: text('digest').notNull(),
   applicability: text('applicability').notNull(),
+  citation: jsonb('citation'),
   paths: jsonb('paths').notNull().default([]), source: jsonb('source'), rationale: text('rationale').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
 }, t => ({
@@ -820,12 +821,29 @@ export const ruleDeliveries = pgTable('rule_deliveries', {
   ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
   taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
-  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
   digest: text('digest').notNull(), manifest: jsonb('manifest').notNull(),
   firstSeen: timestamp('first_seen', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
   lastSeen: timestamp('last_seen', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
   refreshes: bigint('refreshes', { mode: 'number' }).notNull().default(1),
-}, t => ({ pk: primaryKey({ columns: [t.ownerId, t.sessionId, t.taskId, t.projectId, t.digest] }) }));
+}, t => ({ identity: unique('rule_deliveries_identity').on(t.ownerId, t.sessionId, t.taskId, t.projectId, t.digest).nullsNotDistinct() }));
+
+export const ruleSourceScans = pgTable('rule_source_scans', {
+  ownerId: text('owner_id').notNull().references(() => users.id, {onDelete:'cascade'}),
+  projectId: text('project_id').notNull().references(() => projects.id, {onDelete:'cascade'}),
+  repository: text('repository').notNull(), status: text('status').notNull(), head: text('head'),
+  files: jsonb('files').notNull(), checkedAt: timestamp('checked_at', {withTimezone:true}).notNull().defaultNow(),
+}, t => ({pk:primaryKey({columns:[t.ownerId,t.projectId,t.repository]})}));
+
+export const ruleConditionChecks = pgTable('rule_condition_checks', {
+  ownerId: text('owner_id').notNull(), taskId: text('task_id').notNull(), nodeId: uuid('node_id').notNull(),
+  revision: integer('revision').notNull(), scopeHash: text('scope_hash').notNull(),
+  sessionId: text('session_id').notNull().references(() => sessions.id, {onDelete:'cascade'}),
+  evidence: text('evidence').notNull(), checkedAt: timestamp('checked_at', {withTimezone:true}).notNull().defaultNow(),
+}, t => ({
+  pk:primaryKey({columns:[t.ownerId,t.taskId,t.nodeId,t.revision,t.scopeHash,t.sessionId]}),
+  session:index('rule_checks_by_session').on(t.ownerId,t.sessionId,t.taskId),
+}));
 
 export const contextRetrievals = pgTable('context_retrievals', {
   eventId: text('event_id').primaryKey().references(() => events.id, { onDelete: 'cascade' }),
@@ -851,4 +869,10 @@ export const contextRuleFeedback = pgTable('context_rule_feedback', {
   ruleKey: text('rule_key').notNull(),
   feedback: text('feedback').notNull(),
   feedbackAt: timestamp('feedback_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => ({pk: primaryKey({columns: [t.eventId, t.ruleKey]})}));
+
+export const ruleApplicationReports = pgTable('rule_application_reports', {
+  eventId: text('event_id').notNull().references(() => contextRetrievals.eventId, {onDelete:'cascade'}),
+  ruleKey: text('rule_key').notNull(), applied: boolean('applied').notNull(), evidence: text('evidence').notNull(),
+  reportedAt: timestamp('reported_at', {withTimezone:true}).notNull().defaultNow(),
 }, t => ({pk: primaryKey({columns: [t.eventId, t.ruleKey]})}));

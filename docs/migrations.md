@@ -489,3 +489,18 @@ migration checksums and the private tables before enabling workers. Keep
 the pre-deployment backup. A rollback to code expecting personal SMTP
 settings requires stopping dispatch first and reviewing the saved state
 before enabling an older worker.
+
+## Core 0.4.63
+
+Apply `065_rule_evidence` before Conditional Rules 0.4.5 on PostgreSQL 15
+or newer. The migration allows owner-only global additions, installs a
+null-safe unique delivery index before removing the former primary key and
+adds a citation field to rule revisions. The source scan, condition check
+and application report tables start empty. Historical choices, receipts
+and ratings keep their original meaning.
+
+Run both initializers on a disposable database and repeat the migration
+against an existing schema. Verify the ledger checksum `rule_evidence_v1`,
+the three tables and `rule_deliveries_identity`. Keep the verified backup
+and the component manifest together. A rollback that restores non-null
+project IDs needs a matching backup if any global rules have been created.

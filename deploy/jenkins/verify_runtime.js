@@ -24,7 +24,16 @@ async function runtimeDatabaseReady(sql, version) {
         ('057_remembered_devices','remembered_devices_v1'),('058_recovery_login','personal_recovery_login_v1'),
         ('059_oidc_provider','oidc_provider_v1'),('060_service_diagnostics','service_diagnostics_v1'),
         ('061_device_maintenance','device_maintenance_v1'),('062_task_rule_decisions','task_rule_decisions_v1'),
-        ('063_context_retrievals','context_retrievals_v1'),('064_notification_subscribers','notification_subscribers_v1'))) = 14
+        ('063_context_retrievals','context_retrievals_v1'),('064_notification_subscribers','notification_subscribers_v1'),
+        ('065_rule_evidence','rule_evidence_v1'))) = 15
+      AND to_regclass('public.rule_condition_checks') IS NOT NULL
+      AND to_regclass('public.rule_application_reports') IS NOT NULL
+      AND to_regclass('public.rule_source_scans') IS NOT NULL
+      AND EXISTS (SELECT FROM pg_catalog.pg_index
+        WHERE indexrelid=to_regclass('public.rule_deliveries_identity') AND indisunique AND indisvalid AND indnullsnotdistinct)
+      AND (SELECT count(*) FROM pg_catalog.pg_attribute
+        WHERE attrelid IN (to_regclass('public.rule_nodes'),to_regclass('public.rule_deliveries'))
+          AND attname='project_id' AND NOT attisdropped AND NOT attnotnull)=2
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.projects')
         AND attname='maintenance_device_id' AND NOT attisdropped AND atttypid='text'::regtype)
       AND EXISTS (SELECT FROM public.notification_smtp_server WHERE id=1)
@@ -44,7 +53,8 @@ async function runtimeDatabaseReady(sql, version) {
           ('task_asset_versions','asset_id'),('task_asset_versions','version'),('task_asset_versions','sha256'),
           ('task_asset_versions','size_bytes'),('task_asset_versions','saved_at'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
-          ('rule_revisions','paths'),('rule_revisions','applicability'),
+          ('rule_revisions','paths'),('rule_revisions','applicability'),('rule_revisions','citation'),
+          ('rule_source_scans','files'),('rule_condition_checks','evidence'),('rule_application_reports','evidence'),
           ('rule_task_decisions','scope_hash'),('rule_session_overrides','expires_at'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
           ('context_retrievals','receipt'),('context_retrievals','home_hash'),('context_rule_feedback','feedback'),
           ('notification_defaults','subscriptions'),('notification_smtp_server','id'),

@@ -9,6 +9,7 @@ export type DeliveredRules = {
   text: string | null;
   candidates?: Array<{
     key: string; title: string; condition: string; revision: number;
+    scope?: 'global' | 'project' | 'task'; checked?: boolean; needsPaths?: boolean;
     paths: string[]; decision: 'apply' | 'skip' | 'pending'; overrideUntil?: string;
   }>;
   issues: string[];

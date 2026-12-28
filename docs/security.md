@@ -380,6 +380,19 @@ has a separate revision. Git mirrors never execute or enter automatic
 delivery. Path filters cannot authorize a reader. Import only reviewed,
 secret-free Markdown and preserve the original Git checkout.
 
+Global rules belong to one owner. They do not expand task access. Copying
+a mirror creates a private draft from server-held bytes and source metadata.
+The writer must have received a matching offer to record a condition check.
+Application reports also require an acknowledged instruction in the same
+run and task. Current authorization gates history, including session moves,
+archiving, policy changes and project detachment. Keep evidence short and
+free of secrets or transcripts. A writer report cannot prove a tool ran.
+
+An Approval demo pins the task file ID, version and SHA-256 digest. Opening
+it rechecks the current owner, session, task and component access. The
+renderer accepts a bounded sample format and displays text without scripts,
+external fetches or live data bindings.
+
 The [Artifacts](components/artifacts.md) editor accepts small private text
 files on a dedicated bind. Importing a selected document fills the local
 draft. Only an explicit save sends text. Historical reads and restores

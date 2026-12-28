@@ -1298,11 +1298,11 @@ from published additions. A registered writer can confirm and rate an
 
 With Conditional Rules installed and enabled, `POST /api/v1/plugin/rules`
 accepts an authenticated device writer's `session_id`, `run_id`, `task_id`,
-opaque candidate `key` and boolean `applies`. Read the candidate title,
-revision, paths and condition in L1 first. A context token only permits reads.
-The writer must belong to the task and have current upload and sharing access.
-A matching retry is idempotent. A different or stale choice returns 409.
-Refresh L1 after deciding. Only `rules.text` contains selected instructions.
+opaque L1 candidate `key` and boolean `applies`. Supply `evidence` for a session check.
+Refresh L1 and use only `rules.text`. To report use, send the same binding and
+key with `receipt`, `applied` and `evidence` after acknowledgement. Context tokens
+are read-only. Matching retries are idempotent. See [rule evidence and writer
+requirements](protocol-components.md#private-conditional-rules) for scope and conflicts.
 
 A signed-in owner may use `PUT /api/v1/rules/library` with
 `action=approveOverride`, the rule ID and revision, project ID, task ID,
