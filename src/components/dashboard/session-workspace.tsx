@@ -1,5 +1,6 @@
 'use client';
 
+import { lazyComponent } from '@cdk/lazy';
 import { sessionActivityLight } from '@/lib/presence';
 import { relativeTime } from '@/lib/relative-time';
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
@@ -19,6 +20,8 @@ import { ImportExportPanel } from './import-export-panel';
 import { TaskDescriptionHistory } from '@/components/tasks/detail/task-description-history';
 import { EventLog, Session, Topic } from './types';
 import { SessionOutcomeReview } from '@/components/session-health/review';
+
+const SessionRules=lazyComponent('rule activity',()=>import('@features/rules/widget').then(m=>m.SessionRules));
 
 function formatCountdown(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
@@ -327,6 +330,8 @@ export function SessionWorkspace({
         <Modal title="Session history" onClose={() => {historyRequest.current?.abort(); setHistoryOpen(false);}} widthClass="max-w-2xl">
           {selectedSession.task_id && <div className="px-5 pt-4">
             <TaskDescriptionHistory key={selectedSession.task_id} taskId={selectedSession.task_id} />
+            {historySessionId && (historySessionId===selectedSession.id || siblings.some(s=>s.id===historySessionId)) && <SessionRules
+              key={historySessionId} sessionId={historySessionId} taskId={selectedSession.task_id} />}
           </div>}
           <div className="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div>
