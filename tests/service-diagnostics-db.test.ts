@@ -253,6 +253,18 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
     expect(await debug.readServiceDiagnostics()).toEqual({enabled:false,revision:1});
     expect(await runtimeDatabaseReady(client,version)).toBe(true);
     await client.begin(async tx => {
+      // Original rules and Git mirrors must be able to omit the source-derived draft citation.
+      await tx`ALTER TABLE rule_revisions ALTER COLUMN citation SET NOT NULL`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
+      await tx`ALTER TABLE rule_revisions ALTER COLUMN citation DROP NOT NULL`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
+      await tx`ALTER TABLE rule_revisions RENAME COLUMN citation TO missing_citation`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
+      await tx`ALTER TABLE rule_revisions RENAME COLUMN missing_citation TO citation`;
+      await tx`ALTER TABLE rule_nodes RENAME CONSTRAINT rule_nodes_account_scope TO missing_account_scope`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
+      await tx`ALTER TABLE rule_nodes RENAME CONSTRAINT missing_account_scope TO rule_nodes_account_scope`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
       await tx`ALTER TABLE ui_auth DISABLE TRIGGER pcp_finish_diagnostic_setup`;
       expect(await runtimeDatabaseReady(tx,version)).toBe(false);
       await tx`ALTER TABLE ui_auth ENABLE TRIGGER pcp_finish_diagnostic_setup`;

@@ -34,6 +34,11 @@ async function runtimeDatabaseReady(sql, version) {
       AND (SELECT count(*) FROM pg_catalog.pg_attribute
         WHERE attrelid IN (to_regclass('public.rule_nodes'),to_regclass('public.rule_deliveries'))
           AND attname='project_id' AND NOT attisdropped AND NOT attnotnull)=2
+      AND EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.rule_nodes')
+        AND conname='rule_nodes_account_scope' AND contype='c' AND convalidated)
+      -- Only source-derived additions have a citation. Original rules and Git mirrors omit it.
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.rule_revisions')
+        AND attname='citation' AND NOT attisdropped AND NOT attnotnull AND atttypid='jsonb'::regtype)
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.projects')
         AND attname='maintenance_device_id' AND NOT attisdropped AND atttypid='text'::regtype)
       AND EXISTS (SELECT FROM public.notification_smtp_server WHERE id=1)
@@ -53,7 +58,7 @@ async function runtimeDatabaseReady(sql, version) {
           ('task_asset_versions','asset_id'),('task_asset_versions','version'),('task_asset_versions','sha256'),
           ('task_asset_versions','size_bytes'),('task_asset_versions','saved_at'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
-          ('rule_revisions','paths'),('rule_revisions','applicability'),('rule_revisions','citation'),
+          ('rule_revisions','paths'),('rule_revisions','applicability'),
           ('rule_source_scans','files'),('rule_condition_checks','evidence'),('rule_application_reports','evidence'),
           ('rule_task_decisions','scope_hash'),('rule_session_overrides','expires_at'),('rule_task_projects','project_id'),('rule_deliveries','manifest'),
           ('context_retrievals','receipt'),('context_retrievals','home_hash'),('context_rule_feedback','feedback'),
@@ -113,11 +118,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 064.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 065.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 064.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 065.');
   process.exitCode = 1;
 });
