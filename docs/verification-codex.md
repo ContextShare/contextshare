@@ -1,5 +1,23 @@
 # Codex verification records
 
+## Codex 0.4.30 and Conditional Rules
+
+Jenkins build 214 at `9b528b21a` passed 1,233 application and database
+checks, 79 standalone checks and the browser workflows. The release
+workflow passed on Windows and Linux. The published archive matched
+the Jenkins SHA-256 digest and all 74 manifest entries. The installer’s
+verification mode passed without changing an enrolled device.
+
+Check that a condition observation belongs to the current writer.
+An inherited decision may lack that session’s observation. A receipt
+can confirm an instruction reached the prompt or read command. Require
+a separate report for the outcome. Verify that duplicate reports cannot
+replace a previous one and changing the task brief clears current credit.
+
+Open a sample approval on a phone and desktop. Each option must load
+its exact JSON revision. Filtering and expanding a preview must leave
+the decision unchanged.
+
 ## Codex 0.4.18 verification
 
 - Hold the lifecycle lock through a prompt, then release it. Check that

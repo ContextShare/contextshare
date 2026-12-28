@@ -18,6 +18,11 @@ Git citations include the repository, commit, blob, line range and content
 digest. A submodule keeps its own commit and the parent commit. A workspace
 snapshot can have a checkout base and a digest without a published commit.
 
+For earlier local, checkout and Copilot imports, the library verifies
+the first revision’s import ID, repository path, owner and content digest
+before displaying a citation. Each draft shows its own source digest.
+A later edit keeps the original citation. Earlier revisions remain intact.
+
 Under **Drafts & preview**, expand a Git reference and use **Copy to draft**
 to review the exact text and scope. The server copies the source citation.
 A repeat cannot overwrite a previous copy. The original Git file stays
