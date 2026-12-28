@@ -17,6 +17,20 @@ restrictions and refresh by the earliest exception expiry. Only the signed-in
 owner can approve a temporary session exception. An existing task choice
 remains in effect for other sessions.
 
+When L1 includes `checked`, test the condition in this session even if
+another session chose the task decision. Record only what you observed.
+For example, use `--rule KEY apply "The change adds a schema migration."`
+or `--rule KEY skip "Only documentation changed."`. Include the affected
+relative paths on the L1 refresh. Request owner review if a prior choice
+conflicts with your observation. Respect any active session exception.
+
+After using a received instruction, run
+`node bin/pcp-context.mjs THREAD_ID --report-rule RETRIEVAL_ID KEY applied "Ran the migration twice on a disposable database."`
+Use `not_applied` with a reason if you left the instruction unused. Take
+the key and retrieval ID from the same acknowledged response. Keep notes
+specific, free of secrets and at most 500 characters. Missing evidence
+stays unconfirmed.
+
 Use the current brief first. Fetch a specific decision or turn when the
 brief leaves a gap. When a retrieval changed a decision or saved work,
 you may rate it with the [context feedback command](task-context.md#context-feedback).

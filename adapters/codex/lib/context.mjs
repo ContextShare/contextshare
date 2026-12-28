@@ -229,12 +229,28 @@ async function current(cfg, file, expected, writer) {
 
 // A context grant is read-only. Record the agent's choice with the active
 // writer and the opaque key from this task's most recent L1 candidates.
-export async function submitRule(cfg,session,key,choice,request=fetch) {
+function validEvidence(value) {
+  return typeof value==='string' && value.trim().length>0 && value.length<=500 &&
+    !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value);
+}
+export async function submitRule(cfg,session,key,choice,request=fetch,evidence) {
+  if (evidence!==undefined && !validEvidence(evidence)) throw Error('INVALID_CONTEXT_ARGS');
   if (!digest(key) || !['apply','skip'].includes(choice) || !uuid.test(session.run_id) ||
       !session.session_id || !session.task_id) throw Error('INVALID_CONTEXT_ARGS');
   const applies=choice==='apply';
-  const result=await call(cfg,'rules',{...session,key,applies},request,10000);
-  if (result.key!==key || result.task_id!==session.task_id || result.applies!==applies)
+  const result=await call(cfg,'rules',{...session,key,applies,evidence},request,10000);
+  if (result.key!==key || result.task_id!==session.task_id || result.applies!==applies ||
+      (evidence!==undefined && result.checked!==true))
+    throw Error('CONTEXT_RECEIPT_INVALID');
+  return result;
+}
+
+export async function reportRule(cfg,session,{key,receipt,outcome,evidence},request=fetch) {
+  if (!digest(key) || !uuid.test(receipt) || !uuid.test(session.run_id) || !session.session_id || !session.task_id ||
+      !['applied','not_applied'].includes(outcome) || !validEvidence(evidence)) throw Error('INVALID_CONTEXT_ARGS');
+  const applied=outcome==='applied';
+  const result=await call(cfg,'rules',{...session,key,receipt,applied,evidence},request,10000);
+  if (result?.key!==key || result.task_id!==session.task_id || result.applied!==applied || result.receipt!==receipt)
     throw Error('CONTEXT_RECEIPT_INVALID');
   return result;
 }
@@ -252,8 +268,11 @@ async function withContextWriter(cfg,id,submit) {
   return result;
 }
 
-export function decideRule(cfg,id,key,choice,request=fetch) {
-  return withContextWriter(cfg,id,session=>submitRule(cfg,session,key,choice,request));
+export function decideRule(cfg,id,key,choice,request=fetch,evidence) {
+  return withContextWriter(cfg,id,session=>submitRule(cfg,session,key,choice,request,evidence));
+}
+export function reportBoundRule(cfg,id,report,request=fetch) {
+  return withContextWriter(cfg,id,session=>reportRule(cfg,session,report,request));
 }
 export function submitFeedback(cfg,id,feedback,request=fetch) {
   return withContextWriter(cfg,id,session=>rateContext(cfg,session,feedback,request));

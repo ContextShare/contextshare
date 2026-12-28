@@ -50,8 +50,10 @@ function command(id,action,args) {
   if (action==='feedback' && [2,3].includes(args.length) && /^[a-f0-9-]{36}$/i.test(value) &&
       ['useful','not_useful'].includes(parameter) && (start===undefined || /^[a-f0-9]{64}$/.test(start)))
     return {feedback:{receipt:value,feedback:parameter,rule_key:start}};
-  if (action==='rule' && args.length===2 && /^[a-f0-9]{64}$/.test(value) && ['apply','skip'].includes(parameter))
-    return {rule:{key:value,choice:parameter}};
+  if (action==='report-rule' && args.length===4)
+    return {report:{receipt:value,key:parameter,outcome:start,evidence:args[3]}};
+  if (action==='rule' && [2,3].includes(args.length) && /^[a-f0-9]{64}$/.test(value) && ['apply','skip'].includes(parameter))
+    return {rule:{key:value,choice:parameter,evidence:start}};
   if (action==='history' || action==='message') return {path:history(id,args,action==='message')};
   if (action==='level' || action==='manifest') return {path:listing(id,action,args)};
   if (['task','versions','revision'].includes(action)) {

@@ -125,6 +125,27 @@ Review each pending L1 condition against the task, then run
 Use the selected instruction text and respect any session exception expiry. A compacted
 thread can receive both again on its next prompt.
 
+### Condition checks and application reports
+
+When L1 includes `checked`, test the condition in this session even if
+another session chose the task decision. Record only what you observed.
+For example, use `--rule KEY apply "The change adds a schema migration."`
+or `--rule KEY skip "Only documentation changed."`. Include the affected
+relative paths on the L1 refresh. Request owner review if a prior choice
+conflicts with your observation. Respect any active session exception.
+
+After using a received instruction, run
+`node bin/pcp-context.mjs THREAD_ID --report-rule RETRIEVAL_ID KEY applied "Ran the migration twice on a disposable database."`
+Use `not_applied` with a reason if you left the instruction unused. Take
+the key and retrieval ID from the same acknowledged response. Keep notes
+specific, free of secrets and at most 500 characters. Missing evidence
+stays unconfirmed.
+
+Core 0.4.63 adds these reports and the **Session activity** timeline.
+A decision without a note remains visible as a task decision.
+
+### Context receipts
+
 With 0.4.30 and core 0.4.62, the plugin confirms which sections reached
 a prompt or manual read. A failed acknowledgement leaves the context
 available. Refreshes remember fingerprints of displayed items until the

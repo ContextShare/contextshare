@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { load, json } from '../lib/instance.mjs';
 import { join } from 'node:path';
-import { contextQuery, readBoundContext, decideRule, submitFeedback, withRetrieval } from '../lib/context.mjs';
+import { contextQuery, readBoundContext, decideRule, reportBoundRule, submitFeedback, withRetrieval } from '../lib/context.mjs';
 const args=process.argv.slice(2);
 if (args.length<=2 && ['-h','--help'].includes(args.at(-1))) {
   console.log(`Usage  node pcp-context.mjs THREAD_ID [options]
@@ -13,7 +13,10 @@ the next agent only the task ID. All reads require the active writer.
   --task TASK_ID --versions           List earlier descriptions
   --task TASK_ID --revision ID        Read ID, current or before:ID
   --level L1 [--path FILE]            This task and published Rules
-  --rule KEY apply|skip               Decide one pending condition for the task, then refresh L1
+  --rule KEY apply|skip "EVIDENCE"    Check a task condition, then refresh L1
+  --report-rule RETRIEVAL_ID KEY applied|not_applied "EVIDENCE"
+                                      Report how a received instruction was used
+                                      Keep notes factual, secret-free and under 501 characters
   --feedback RETRIEVAL_ID useful|not_useful [RULE_KEY]
                                       Rate a received response or one included rule
   --level L2                          Parent, siblings and approved shortcuts
@@ -31,19 +34,23 @@ Only Rules from your current task path supply inherited instructions.`);
 } else try {
   const decision=args[1]==='--rule';
   const feedback=args[1]==='--feedback';
-  if ((decision && args.length!==4) || (feedback && ![4,5].includes(args.length))) throw Error('INVALID_CONTEXT_ARGS');
-  const {id,path} = contextQuery(decision || feedback ? [args[0]] : args);
+  const report=args[1]==='--report-rule';
+  if ((report && args.length!==6) || (decision && ![4,5].includes(args.length)) || (feedback && ![4,5].includes(args.length))) throw Error('INVALID_CONTEXT_ARGS');
+  const {id,path} = contextQuery(decision || feedback || report ? [args[0]] : args);
   if(!id || (process.env.CODEX_THREAD_ID && process.env.CODEX_THREAD_ID.toLowerCase() !== id.toLowerCase()))throw Error('INVALID_SESSION_ID');
   const cfg=await load();
   const settings=await json(join(cfg.stateDir,'settings.json'),null);
   cfg.instanceId=settings?.instance_id;cfg.deviceId=settings?.device_id;
   if(settings?.config?.sync_enabled !== true) throw Error('SYNC_DISABLED');
   const result = feedback ? await submitFeedback(cfg,id,{receipt:args[2],feedback:args[3],rule_key:args[4]}) :
-    decision ? await decideRule(cfg,id,args[2],args[3]) : withRetrieval(await readBoundContext(cfg, id, path));
+    report ? await reportBoundRule(cfg,id,{receipt:args[2],key:args[3],outcome:args[4],evidence:args[5]}) :
+    decision ? await decideRule(cfg,id,args[2],args[3],fetch,args[4]) : withRetrieval(await readBoundContext(cfg, id, path));
   console.log(JSON.stringify(result));
 }catch(error){
   console.error(args[1]==='--feedback'
     ? 'Unable to record context feedback. Check the retrieval ID, current writer, included rule and previous rating.'
+    : args[1]==='--report-rule'
+    ? 'Rule report unsaved. Check the Rules receipt, revision key, note and current writer. A prior report cannot be replaced.'
     : args[1]==='--rule'
     ? 'Unable to save this task decision. The rule, active writer or task may have changed. Refresh L1 and check the current choice.'
     : error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
