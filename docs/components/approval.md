@@ -12,6 +12,31 @@ devices use separate event choices. The link requires sign-in. A delivery
 failure leaves the question open in the inbox. Neither
 email replies nor external chat messages authorize a choice.
 
+## Compare sample interfaces
+
+Open a question marked **UI demos**. Choose **Preview demo** beside an
+option to inspect that design. Switch views, filter the sample rows or open
+a row to see more detail. Close the preview to return to the same choice.
+Only submitting the decision sends an answer. Earlier revisions keep their
+own previews. A batch review shows the recommended design inline.
+
+For a new question, save each synthetic JSON sample as a private task file
+on the writer's own task. Include an optional `demo` object on each option
+with its `asset_id` (UUID), `version` (1–1024) and `sha256` (lowercase hex).
+Use the exact saved revision. The Artifacts web session must still be able
+to read it when the reviewer opens the preview. No file contents enter the
+approval record. Older clients can continue sending ordinary options.
+
+Three fictional samples show a [coverage table](../examples/rules-coverage.json),
+[session timeline](../examples/rules-activity.json) and [scope board](../examples/rules-scopes.json).
+Use the `contextshare.ui-demo.v1` format with `sample: true`, a title and
+one to six views. Each view has a unique label, a layout (`table`, `timeline`
+or `board`), three column labels and up to 60 rows. Each row provides a title,
+subtitle, group, status, tone and one to eight label/value details. Tone
+can be `neutral`, `info`, `success` or `attention`. Keep each file within
+64 KiB. Supply fictional values only. The viewer has no script, external
+resource, form submission or account data bindings.
+
 ## What the developer sees
 
 Example: **Where should the new search fallback run?**

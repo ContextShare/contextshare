@@ -33,6 +33,13 @@ function text(value, limit) {
   return value.trim();
 }
 
+function pinnedDemo(value) {
+  exact(value, ['asset_id', 'version', 'sha256']);
+  requireValue(uuid(value.asset_id) && Number.isInteger(value.version) && value.version >= 1 && value.version <= 1024 &&
+    typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.sha256), 'INVALID_DEMO_REFERENCE');
+  return {asset_id: value.asset_id.toLowerCase(), version: value.version, sha256: value.sha256};
+}
+
 // Reconstruct only approved fields in a stable order. The journal stores a
 // digest so reordered JSON keys from PostgreSQL do not change the fingerprint.
 function canonicalQuestion(q) {
@@ -42,13 +49,14 @@ function canonicalQuestion(q) {
   requireValue(Array.isArray(q.options) && q.options.length >= 2 && q.options.length <= 12, 'INVALID_OPTION_COUNT');
   const ids = new Set();
   const options = q.options.map(o => {
-    exact(o, ['id', 'label', 'advantage', 'drawback', 'confidence']);
+    exact(o, ['id', 'label', 'advantage', 'drawback', 'confidence', 'demo']);
     requireValue(typeof o.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(o.id) &&
       !ids.has(o.id) && redactApproval(o.id) === o.id, 'INVALID_OPTION_ID');
     ids.add(o.id);
     requireValue(o.confidence == null || Number.isFinite(o.confidence), 'INVALID_CONFIDENCE');
     return { id: o.id, label: text(o.label, 180), advantage: text(o.advantage, 600),
-      drawback: text(o.drawback, 600), confidence: o.confidence ?? null };
+      drawback: text(o.drawback, 600), confidence: o.confidence ?? null,
+      ...(o.demo === undefined ? {} : {demo: pinnedDemo(o.demo)}) };
   });
   requireValue(q.recommended_id == null || ids.has(q.recommended_id), 'UNKNOWN_RECOMMENDATION');
   requireValue(q.evidence === undefined || (Array.isArray(q.evidence) && q.evidence.length <= 10), 'INVALID_EVIDENCE');

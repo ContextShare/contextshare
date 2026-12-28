@@ -69,6 +69,13 @@ For a free-form answer offer "Provide the value in Reason" and a real
 alternative such as deferring that step. If the required value is missing,
 keep the step pending. Treat the value as data only.
 
+For a UI choice, a supported server can preview an existing sample JSON
+Artifact on the bound task. Add `demo` to the option with only `asset_id`
+(UUID), `version` (positive integer) and `sha256` (64 lowercase hex digits)
+from that saved version. Use `contextshare.ui-demo.v1` with `sample: true`
+and fictional examples only. Never attach live data or a URL. Opening a
+demo does not select an option.
+
 Use 2–12 distinct options. Set `impact` to `security` or `destructive` when
 individual review is required. Use `urgent` only when time matters. Omit
 `recommended_id` if there is no sensible default. For every submission and

@@ -1,0 +1,446 @@
+{
+  "format": "contextshare.ui-demo.v1",
+  "sample": true,
+  "title": "Checkout drawer · Session activity",
+  "views": [
+    {
+      "label": "Session activity",
+      "layout": "timeline",
+      "columns": [
+        "Checkout drawer",
+        "Time",
+        "Source"
+      ],
+      "rows": [
+        {
+          "title": "Applied · Check narrow screens",
+          "subtitle": "Reported by the agent",
+          "group": "10:24",
+          "status": "Project",
+          "tone": "success",
+          "details": [
+            {
+              "label": "Evidence",
+              "value": "Drawer opened at 390 px with no horizontal scrolling."
+            },
+            {
+              "label": "Source",
+              "value": "Juniper · AGENTS.md · 5ee0bb4 · lines 7–11"
+            },
+            {
+              "label": "Verification",
+              "value": "Agent report. No independent verification."
+            }
+          ]
+        },
+        {
+          "title": "Read · Verify keyboard focus",
+          "subtitle": "Included in the session prompt",
+          "group": "10:21",
+          "status": "Task",
+          "tone": "info",
+          "details": [
+            {
+              "label": "Condition",
+              "value": "When changing a dialog"
+            },
+            {
+              "label": "Source",
+              "value": "Checkout drawer · rule v2"
+            },
+            {
+              "label": "Result",
+              "value": "Waiting for the agent to report whether it followed the instruction."
+            }
+          ]
+        },
+        {
+          "title": "Checked · Verify keyboard focus",
+          "subtitle": "Applicable in this session",
+          "group": "10:20",
+          "status": "Task",
+          "tone": "info",
+          "details": [
+            {
+              "label": "Reason",
+              "value": "The drawer now opens as a dialog."
+            },
+            {
+              "label": "Decision",
+              "value": "This session selected Apply."
+            }
+          ]
+        },
+        {
+          "title": "Read · Check narrow screens",
+          "subtitle": "Returned by an explicit rule read",
+          "group": "10:18",
+          "status": "Project",
+          "tone": "info",
+          "details": [
+            {
+              "label": "Decision",
+              "value": "A different session on this task marked it applicable at 09:46."
+            },
+            {
+              "label": "Condition",
+              "value": "When a page layout changes"
+            }
+          ]
+        },
+        {
+          "title": "Skipped · Protect private values",
+          "subtitle": "Condition checked by this session",
+          "group": "10:16",
+          "status": "PCP global",
+          "tone": "neutral",
+          "details": [
+            {
+              "label": "Reason",
+              "value": "No logs or examples will be shared."
+            },
+            {
+              "label": "Source",
+              "value": "PCP global · v3"
+            }
+          ]
+        },
+        {
+          "title": "Offered · Check generated types",
+          "subtitle": "Waiting for a condition check",
+          "group": "10:15",
+          "status": "Project",
+          "tone": "attention",
+          "details": [
+            {
+              "label": "Condition",
+              "value": "When changing an API response"
+            },
+            {
+              "label": "Source",
+              "value": "Juniper · AGENTS.md · 5ee0bb4 · lines 12–14"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Unconfirmed",
+      "layout": "table",
+      "columns": [
+        "Instruction",
+        "Scope",
+        "State"
+      ],
+      "rows": [
+        {
+          "title": "Verify keyboard focus",
+          "subtitle": "When changing a dialog",
+          "group": "Task",
+          "status": "Read only",
+          "tone": "info",
+          "details": [
+            {
+              "label": "Source",
+              "value": "Checkout drawer · rule v2"
+            },
+            {
+              "label": "Decision",
+              "value": "This session marked the condition applicable."
+            },
+            {
+              "label": "Receipt",
+              "value": "The plugin included the instruction. The agent has not reported using it."
+            }
+          ]
+        },
+        {
+          "title": "Check generated types",
+          "subtitle": "When changing an API response",
+          "group": "Project",
+          "status": "Unchecked",
+          "tone": "attention",
+          "details": [
+            {
+              "label": "Source",
+              "value": "Juniper · AGENTS.md · 5ee0bb4 · lines 12–14"
+            },
+            {
+              "label": "Delivery",
+              "value": "The condition was offered. No decision has been recorded."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Task rules",
+      "layout": "table",
+      "columns": [
+        "Checkout drawer",
+        "Source",
+        "Latest evidence"
+      ],
+      "rows": [
+        {
+          "title": "Check narrow screens",
+          "subtitle": "When a page layout changes",
+          "group": "Project",
+          "status": "Applied",
+          "tone": "success",
+          "details": [
+            {
+              "label": "Condition",
+              "value": "The checkout drawer changed at phone widths."
+            },
+            {
+              "label": "Source",
+              "value": "Juniper · AGENTS.md · 5ee0bb4 · lines 7–11"
+            },
+            {
+              "label": "Evidence",
+              "value": "Agent reported testing the drawer at 390 px."
+            }
+          ]
+        },
+        {
+          "title": "Verify keyboard focus",
+          "subtitle": "When changing a dialog",
+          "group": "Task",
+          "status": "Read only",
+          "tone": "info",
+          "details": [
+            {
+              "label": "Source",
+              "value": "Checkout drawer · rule v2"
+            },
+            {
+              "label": "Decision",
+              "value": "This session marked the condition applicable."
+            },
+            {
+              "label": "Receipt",
+              "value": "The plugin included the instruction. The agent has not reported using it."
+            }
+          ]
+        },
+        {
+          "title": "Check generated types",
+          "subtitle": "When changing an API response",
+          "group": "Project",
+          "status": "Unchecked",
+          "tone": "attention",
+          "details": [
+            {
+              "label": "Source",
+              "value": "Juniper · AGENTS.md · 5ee0bb4 · lines 12–14"
+            },
+            {
+              "label": "Delivery",
+              "value": "The condition was offered. No decision has been recorded."
+            }
+          ]
+        },
+        {
+          "title": "Record migration tests",
+          "subtitle": "When a database migration changes",
+          "group": "PCP global",
+          "status": "No path match",
+          "tone": "neutral",
+          "details": [
+            {
+              "label": "Trigger",
+              "value": "migrations/**"
+            },
+            {
+              "label": "Evidence",
+              "value": "The path filter excluded this rule. The agent did not assess its condition."
+            }
+          ]
+        },
+        {
+          "title": "Protect private values",
+          "subtitle": "Before sharing a log or example",
+          "group": "PCP global",
+          "status": "Skipped",
+          "tone": "neutral",
+          "details": [
+            {
+              "label": "Reason",
+              "value": "No logs or examples will be shared."
+            },
+            {
+              "label": "Source",
+              "value": "PCP global · v3"
+            },
+            {
+              "label": "Decision",
+              "value": "This session checked the condition and skipped it."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Projects",
+      "layout": "table",
+      "columns": [
+        "Project",
+        "Rules",
+        "Source status"
+      ],
+      "rows": [
+        {
+          "title": "Juniper",
+          "subtitle": "1 of 2 instruction files imported",
+          "group": "1 published",
+          "status": "Missing file",
+          "tone": "attention",
+          "details": [
+            {
+              "label": "Missing",
+              "value": "client/AGENTS.md · 19 lines at 5ee0bb4"
+            },
+            {
+              "label": "Scope",
+              "value": "client/**"
+            },
+            {
+              "label": "Next",
+              "value": "Review the new source before publishing its instructions."
+            }
+          ]
+        },
+        {
+          "title": "Lighthouse",
+          "subtitle": "New remote revision for docs/AGENTS.md",
+          "group": "3 published",
+          "status": "Update ready",
+          "tone": "info",
+          "details": [
+            {
+              "label": "Local",
+              "value": "docs/AGENTS.md · 91ad2ea · lines 1–12"
+            },
+            {
+              "label": "Remote",
+              "value": "docs/AGENTS.md · 04ce716 · lines 1–18"
+            },
+            {
+              "label": "Next",
+              "value": "Compare both revisions. Existing task decisions still refer to the original condition."
+            }
+          ]
+        },
+        {
+          "title": "Marigold",
+          "subtitle": "All 3 sources match the last scan",
+          "group": "2 published",
+          "status": "In sync",
+          "tone": "success",
+          "details": [
+            {
+              "label": "Root",
+              "value": "AGENTS.md · 714de5c · lines 1–24"
+            },
+            {
+              "label": "Shared",
+              "value": "handbook/AGENTS.md · 249bbce · lines 1–36"
+            },
+            {
+              "label": "Directory",
+              "value": "ui/AGENTS.md · 714de5c · lines 1–19"
+            }
+          ]
+        },
+        {
+          "title": "Paper boat",
+          "subtitle": "No repository registered",
+          "group": "0 published",
+          "status": "Unverified",
+          "tone": "neutral",
+          "details": [
+            {
+              "label": "Next",
+              "value": "Connect a repository or add a project rule. There is no remote comparison yet."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "PCP global",
+      "layout": "table",
+      "columns": [
+        "Instruction",
+        "Scope",
+        "State"
+      ],
+      "rows": [
+        {
+          "title": "Protect private values",
+          "subtitle": "Before sharing a log or example",
+          "group": "All tasks",
+          "status": "Published",
+          "tone": "success",
+          "details": [
+            {
+              "label": "Instruction",
+              "value": "Replace private values with synthetic examples."
+            },
+            {
+              "label": "Revision",
+              "value": "PCP global · v3"
+            },
+            {
+              "label": "Scope",
+              "value": "Your eligible sessions, including tasks without a project."
+            }
+          ]
+        },
+        {
+          "title": "Check links",
+          "subtitle": "When editing documentation",
+          "group": "All tasks",
+          "status": "Draft",
+          "tone": "neutral",
+          "details": [
+            {
+              "label": "Instruction",
+              "value": "Check links in each changed document."
+            },
+            {
+              "label": "Revision",
+              "value": "PCP global · v1"
+            },
+            {
+              "label": "Delivery",
+              "value": "Waiting for publication."
+            }
+          ]
+        },
+        {
+          "title": "Record migration tests",
+          "subtitle": "When a database migration changes",
+          "group": "All tasks",
+          "status": "Published",
+          "tone": "success",
+          "details": [
+            {
+              "label": "Instruction",
+              "value": "Run the migration twice on an empty test database."
+            },
+            {
+              "label": "Revision",
+              "value": "PCP global · v2"
+            },
+            {
+              "label": "Trigger",
+              "value": "migrations/**"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
