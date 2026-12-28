@@ -545,6 +545,19 @@ test('create and revise reject missing or invalid model estimates before even a 
   await assert.rejects(read(f.receipt), { code: 'ENOENT' });
 });
 
+test('a demo pin participates in the exact reply check without allowing arbitrary file access', async t => {
+  const {question} = (await fixture(t)).ask;
+  const demo = {asset_id:randomUUID(), version:1, sha256:'b'.repeat(64)};
+  const parse = ref => parseQuestion({...question, options:[{...question.options[0],demo:ref},question.options[1]]});
+  assert.deepEqual(parse(demo).options[0].demo,demo);
+  assert.equal(hash(parse(demo)),hash(parse({sha256:demo.sha256,version:1,asset_id:demo.asset_id})));
+  assert.notEqual(hash(parse(demo)),hash(parse({...demo,version:2})));
+  assert.equal(hash(parse(undefined)),hash(parseQuestion(question)));
+  for (const patch of [{task_id:'foreign'}, {url:'file:///test'}, {version:1.1}, {asset_id:'../../a'}, {sha256:'bad'}]) {
+    assert.throws(() => parse({...demo,...patch}), /INVALID_DEMO_REFERENCE|UNEXPECTED_FIELDS/);
+  }
+});
+
 test('estimates retain their supplied precision and tolerate rounding only', async t => {
   const { question } = (await fixture(t)).ask;
   const parse = weights => parseQuestion({ ...question,

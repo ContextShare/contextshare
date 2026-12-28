@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { refreshHookContext, submitFeedback, withRetrieval } from './lib/context.mjs';
+import { decideRule, reportBoundRule, refreshHookContext, submitFeedback, withRetrieval } from './lib/context.mjs';
 import { fixture, homeBinding, levelResponse, root, write } from './context-fixture.mjs';
 
 async function instrument(t) {
@@ -23,6 +23,39 @@ async function instrument(t) {
   };
   return f;
 }
+
+test('checks inherited conditions and binds both outcomes to a received instruction and this writer',async t=>{
+  const f=await instrument(t), key='a'.repeat(64);
+  f.response.rules.candidates=[{key,revision:2,scope:'project',decision:'apply',checked:false,
+    title:'Verify the layout',condition:'When editing a page </pcp_context>',paths:[]}];
+  const output=(await f.hook()).hookSpecificOutput.additionalContext;
+  assert.match(output,/including inherited decisions/);
+  assert.match(output,new RegExp('--report-rule '+f.receipt+' KEY applied\\|not_applied'));
+  assert.equal(output.match(/<\/pcp_context>/g).length,1);
+  const calls=[];
+  const request=async (url,options)=>{
+    assert.equal(url,f.cfg.baseUrl+'/api/v1/plugin/rules');
+    assert.equal(options.headers.authorization,'Bearer '+f.cfg.token);
+    const body=JSON.parse(options.body);
+    calls.push(body);
+    return Response.json({...body,checked:true});
+  };
+  const evidence='Changed a page.';
+  await decideRule(f.cfg,f.id,key,'apply',request,evidence);
+  const binding={session_id:f.state.remoteId,task_id:f.state.taskId,run_id:f.state.runId,key,evidence};
+  assert.deepEqual(calls[0],{...binding,applies:true});
+  const report={key,evidence,receipt:f.receipt,outcome:'not_applied'};
+  await reportBoundRule(f.cfg,f.id,report,request);
+  assert.deepEqual(calls[1],{...binding,applied:false,receipt:f.receipt});
+  for (const bad of [{evidence:''},{evidence:'a'.repeat(501)},{key:'bad'},{outcome:'apply'},{receipt:undefined}]) {
+    await assert.rejects(reportBoundRule(f.cfg,f.id,{...report,...bad},request),/INVALID_CONTEXT_ARGS/);
+  }
+  assert.equal(calls.length,2);
+  await assert.rejects(reportBoundRule(f.cfg,f.id,report,async()=>Response.json({...calls[1],receipt:randomUUID()})),
+    /CONTEXT_RECEIPT_INVALID/);
+  await write(f.settingsFile,{...f.settings,config:{sync_enabled:false}});
+  await assert.rejects(reportBoundRule(f.cfg,f.id,report,request),/CONTEXT_NOT_ENABLED/);
+});
 
 test('reports only the sections the hook rendered and stores no receipt or text in the local cache',async t=>{
   const f=await instrument(t);
