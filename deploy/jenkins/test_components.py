@@ -7,7 +7,7 @@ import unittest
 import components
 
 
-def package(extra=(), integration=components.integration, host=">=0.4.58 <0.5.0"):
+def package(extra=(), integration=components.integration, host=">=0.4.65 <0.5.0"):
     meta = dict(id="contextapproval", version="0.2.1", scopes=[], core=">=0.4.34 <0.5.0",
                 contract="decision.wait.v1", integration=dict(contract=integration, core=host))
     npm = dict(name="@contextshare/contextapproval", version=meta["version"])

@@ -424,11 +424,64 @@ try {
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await submit('Confirm local decision',phone);
   await attempt('local decision',() => find(sensitive,'local',1));
-  const unsupported = await create('Client has no waiter','normal',[]);
+  // Exercise the same immutable demo links in terminal history. Only the
+  // owner's browser may save files. The writer receives references alone.
+  const filePath = api('artifacts/tasks/'+task_id);
+  const ownerHeaders = {cookie:'__Host-pcp_session='+process.env.PCP_UI_SESSION,
+    'x-pcp-csrf':process.env.PCP_UI_CSRF,'content-type':'application/json'};
+  async function saveDemo(name, content) {
+    const response = await fetch(filePath,{method:'POST',headers:ownerHeaders,redirect:'error',
+      body:JSON.stringify({name,content})});
+    assert.equal(response.status,200);
+    const {file} = await response.json();
+    return {asset_id:file.id,version:file.version,sha256:file.sha256};
+  }
+  const sample = await saveDemo('sample.json',JSON.stringify({
+    format:'contextshare.ui-demo.v1',sample:true,title:'Synthetic files',
+    views:[{label:'Sources',layout:'table',columns:['File','Scope','Status'],
+      rows:[{title:'Example source',subtitle:'Synthetic entry',group:'Task',status:'Checked',
+        tone:'success',details:[{label:'Where',value:'Example only'}]}]}],
+  }));
+  const html = await saveDemo('layout.html',
+    '<style>summary{color:#175}</style><details><summary>Explore example</summary>Example details</details>' +
+    '<meta http-equiv="refresh" content="0;url=/unexpected-preview-request">' +
+    '<img src="/unexpected-preview-request"><a href="/unexpected-preview-request">Text</a>' +
+    '<script>throw Error("Untrusted script")</script><form><input type="password"></form>');
+  const unsupported = await create('Client has no waiter','normal',[],'sql',[
+    {...question.options[0],demo:sample},{...question.options[1],demo:html},
+  ]);
+  const edit = await fetch(filePath+'/'+sample.asset_id,{method:'PATCH',headers:ownerHeaders,redirect:'error',
+    body:JSON.stringify({version:1,content:'{}'})});
+  assert.equal(edit.status,200);
+  const isolatedReads = [];
+  phone.on('request', request => {
+    if (request.url().includes('/unexpected-preview-request')) isolatedReads.push('unexpected');
+  });
   await phone.goto(baseUrl+'/approvals?id='+unsupported);
   await phone.getByText(/cannot wait for remote decisions/).waitFor();
   assert.equal(await phone.getByRole('button',{name:'Submit choice'}).count(),0);
+  await phone.getByText('Example source',{exact:true}).waitFor({state:'attached'});
+  await phone.getByRole('button',{name:'Preview demo for Full text'}).tap();
+  const isolated = phone.getByRole('dialog',{name:'Demo · Full text'});
+  const frame = isolated.frameLocator('iframe');
+  await frame.getByText('Explore example').tap();
+  await frame.getByText('Example details').waitFor();
+  assert.equal(await frame.locator('script,form,a,img,input,meta[http-equiv=refresh]').count(),0);
+  assert.equal(await isolated.locator('iframe').getAttribute('sandbox'),'');
+  assert.equal(await isolated.locator('iframe').evaluate(el => el.contentDocument === null),true);
+  await isolated.getByRole('button',{name:'Close'}).tap();
+  assert.deepEqual(isolatedReads,[]);
+  const artifact = await phone.getByRole('link',{name:'Open Bounded SQL in Artifacts, version 1'}).getAttribute('href');
+  assert.ok(artifact.startsWith('/artifacts?task_id='+task_id+'&file_id='+sample.asset_id+'&version=1&sha256='+sample.sha256));
+  await phone.goto(baseUrl+artifact);
+  const demo = phone.getByRole('region',{name:'Interactive demo'});
+  await demo.getByText('Example source',{exact:true}).tap();
+  await demo.getByText('Example only').waitFor();
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
+  await phone.getByRole('button',{name:'Source',exact:true}).tap();
+  await phone.getByLabel('File source').filter({hasText:'contextshare.ui-demo.v1'}).waitFor();
   assert.equal((await find(unsupported,'local',1)).decision,null);
+  console.log('Verified isolated HTML and the pinned JSON page from Approval history on a phone.');
   console.log('Bulk preview, later arrivals, security exclusion, mobile fallback and unsupported-client checks passed.');
 
   // At the exact confirmation boundary withdraw the session from the

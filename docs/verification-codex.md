@@ -1,5 +1,16 @@
 # Codex verification records
 
+## December 29, 2026 · Artifact previews
+
+Core 0.4.65, Approval 0.2.3 and Artifacts 0.3.2 passed a Linux production
+build, 744 unit and 497 PostgreSQL tests. A disposable owner saved synthetic
+JSON and HTML documents, then a writer pinned the revisions. Curl confirmed
+that a newer head preserved the selected bytes and that anonymous, foreign
+and mismatched requests failed. Chromium exercised thumbnails, filters,
+mobile overlays and isolated HTML at 320, 375 and 1,380 px. After one
+intermittent access check failed, four consecutive runs passed. The
+decision stayed empty and the frame sent no requests.
+
 ## Codex 0.4.30 and Conditional Rules
 
 Jenkins build 214 at `9b528b21a` passed 1,233 application and database
