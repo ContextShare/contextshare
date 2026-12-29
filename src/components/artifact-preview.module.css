@@ -1,0 +1,147 @@
+.page, .thumbnail, .frame {
+  --paper: #fff;
+  --wash: #f5f8fb;
+  --hover: #eef5fc;
+  --edge: #dde5ed;
+  --ink: #18283c;
+  --muted: #50627a;
+  --accent: #075fa3;
+  --focus: #1f7ac6;
+  --tab: #e1f1ff;
+  --success: #076348;
+  --green: #dff6ed;
+  --attention: #8b4209;
+  --amber: #fff0d5;
+  container-type: inline-size;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow: hidden;
+  display: block;
+}
+:global(.dark) :is(.page, .thumbnail, .frame) {
+  --paper: #101c2e;
+  --wash: #17263a;
+  --hover: #213550;
+  --edge: #344962;
+  --ink: #eff5ff;
+  --muted: #afc1d6;
+  --accent: #8dd4ff;
+  --focus: #5cbeff;
+  --tab: #163659;
+  --success: #8aefce;
+  --green: #11392f;
+  --attention: #ffce89;
+  --amber: #492e15;
+}
+.page :is(input, select, button, summary):focus-visible {outline: 2px solid var(--focus); outline-offset: -2px}
+.page header, .tabs, .toolbar, .frame p, .miniHead {display: flex; flex-wrap: wrap; gap: 10px; align-items: center}
+.page header {justify-content: space-between; padding: 20px 22px 12px}
+.page h3 {font-size: 21px; font-weight: 650; line-height: 1.25; letter-spacing: -.025em}
+.sample, .status {display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; font-size: 12px; font-weight: 550; line-height: 1.45; padding: 4px 8px; width: fit-content; max-width: 100%}
+.sample {color: var(--accent); background: var(--tab)}
+.tabs {padding: 0 16px; gap: 4px 10px; border-bottom: 1px solid var(--edge)}
+.tabs button, .toolbar button {display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 14px; font-weight: 500}
+.tabs button {padding: 10px 7px; border-bottom: 2px solid transparent}
+.tabs button[aria-pressed=true] {color: var(--accent); border-color: currentColor; font-weight: 650}
+.page svg, .thumbnail svg {flex-shrink: 0}
+.tabs button:hover, .toolbar button:hover, .entry summary:hover {background: var(--hover)}
+.workspace {padding: 18px 20px 20px; background: var(--wash)}
+.toolbar {margin-bottom: 16px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums}
+.toolbar label {position: relative; flex: 1 1 165px; max-width: 360px; min-width: 0}
+.toolbar label svg {position: absolute; top: 12px; left: 11px}
+.toolbar input, .toolbar select {background: var(--paper); border: 1px solid var(--edge); border-radius: 8px; height: 40px; padding: 0 10px; max-width: 100%; color: var(--ink); font-size: 14px}
+.toolbar select {max-width: min(100%,230px)}
+.toolbar input {width: 100%; padding-left: 34px}
+.toolbar input::placeholder {color: var(--muted)}
+.toolbar span {margin-left: auto}
+.toolbar button {height: 34px; color: var(--accent)}
+.table, .timeline, .board .entry {background: var(--paper); border-radius: 9px; border: 1px solid var(--edge); overflow: hidden}
+.columns, .entry summary {display: grid; grid-template-columns: minmax(0,2fr) minmax(0,.9fr) minmax(0,1fr) 16px; gap: 8px 15px; align-items: center; padding: 14px 16px}
+.columns {font-size: 12px; font-weight: 600; padding-block: 10px; color: var(--muted)}
+.entry {border-top: 1px solid var(--edge); position: relative; font-size: 14px}
+.entry summary {list-style: none; cursor: pointer}
+.entry summary::-webkit-details-marker {display: none}
+.entry summary > svg {color: var(--muted); justify-self: end}
+.entry[open] summary > svg {transform: rotate(180deg)}
+.subject {display: grid; gap: 2px; min-width: 0}
+.subject strong {font-weight: 600}
+.group, .subject span {font-size: 13px; color: var(--muted); line-height: 1.55}
+.status {color: var(--tone); background-color: var(--fill)}
+.status i {width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor}
+.page [data-tone=neutral], .thumbnail [data-tone=neutral] {--tone: var(--muted); --fill: var(--wash)}
+.page [data-tone=attention], .thumbnail [data-tone=attention] {--tone: var(--attention); --fill: var(--amber)}
+.page [data-tone=info], .thumbnail [data-tone=info] {--tone: var(--accent); --fill: var(--tab)}
+.page [data-tone=success], .thumbnail [data-tone=success] {--tone: var(--success); --fill: var(--green)}
+.entry dl {margin: 0 14px 14px; background: var(--wash); padding: 12px 14px; border-radius: 7px; display: grid; gap: 8px; font-size: 13px; line-height: 1.55}
+.entry dl div {display: grid; grid-template-columns: minmax(90px,18%) 1fr; gap: 10px}
+.entry dt {color: var(--muted); font-weight: 600}
+.entry dd {white-space: pre-wrap; min-width: 0}
+.timeline .columns {display: none}
+.timeline .entry {margin-left: 27px; border-left: 2px solid var(--edge); border-top: 0}
+.timeline .entry:first-of-type {padding-top: 6px}
+.timeline .entry::before, .thumbnail[data-layout=timeline] .miniRows > span::before {content: ''; position: absolute; top: 22px; left: -6px; border-radius: 50%; width: 10px; height: 10px; background: var(--tone); box-shadow: 0 0 0 4px var(--paper)}
+.timeline .entry:first-of-type::before {top: 28px}
+.timeline .entry summary {grid-template-columns: minmax(4.5em,.55fr) minmax(0,2.5fr) minmax(0,.9fr) 16px; padding-left: 22px}
+.timeline .group {grid-area: 1/1; align-self: start; padding-top: 1px; font-variant-numeric: tabular-nums}
+.board {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 14px}
+.board section {min-width: 0}
+.board h4 {font-size: 14px; font-weight: 650; display: flex; gap: 8px; align-items: center; margin: 0 0 10px 3px}
+.board h4 span {font-size: 12px; color: var(--muted); background: var(--paper); border: 1px solid var(--edge); padding: 1px 7px; border-radius: 12px}
+.board .entry + .entry {margin-top: 10px}
+.board .entry summary {grid-template-columns: 1fr 16px}
+.board .subject {grid-column: 1/-1; padding-bottom: 6px}
+.board .entry dl div {grid-template-columns: 1fr; gap: 1px}
+.empty {padding: 24px 12px; font-size: 14px; text-align: center}
+.frame p {flex-wrap: nowrap; color: var(--muted); font-size: 13px; padding: 10px 14px; background: var(--wash)}
+.frame iframe {display: block; width: 100%; height: clamp(300px,60dvh,740px); border: 0; background: white}
+.frame[data-small] iframe {pointer-events: none; height: 160px}
+
+.thumbnail {width: 100%; font-size: 12px}
+.miniHead {border-bottom: 1px solid var(--edge); background: var(--wash); padding: 8px 12px; color: var(--accent); gap: 7px}
+.miniHead strong {font-weight: 650; color: var(--ink); margin-right: 6px}
+.miniRows {display: grid; gap: 4px; padding: 8px 12px}
+.miniRows > span {display: grid; grid-template-columns: minmax(0,2fr) 1fr minmax(100px,.9fr); gap: 10px; align-items: center; padding: 2px 0; position: relative; min-width: 0}
+.miniRows strong, .miniRows small, .miniHead strong, .miniRows b, .miniRows .status bdi {white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+.miniRows strong {font-weight: 550}
+.miniRows small {font-size: 11px; color: var(--muted); font-weight: 450}
+.miniRows .status {font-size: 11px; padding: 2px 5px}
+.thumbnail[data-layout=timeline] .miniRows {padding-left: 20px; gap: 0}
+.thumbnail[data-layout=timeline] .miniRows > span {grid-template-columns: 42px minmax(0,1fr) minmax(84px,.5fr); border-left: 2px solid var(--edge); padding: 4px 0 4px 12px}
+.thumbnail[data-layout=timeline] .miniRows > span::before {top: calc(50% - 4px); height: 8px; width: 8px; left: -5px; box-shadow: 0 0 0 2px var(--paper)}
+.thumbnail[data-layout=timeline] small {grid-area: 1/1}
+.thumbnail[data-layout=board] .miniRows {grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; padding-block: 10px}
+.thumbnail[data-layout=board] .miniRows > span {grid-template-columns: minmax(0,1fr); gap: 5px; padding: 7px 9px; border-radius: 6px; background: var(--wash)}
+.thumbnail[data-layout=board] b {font-size: 11px; color: var(--muted)}
+@container (max-width: 600px) {
+  .page header {padding: 14px}
+  .page h3 {font-size: 18px}
+  .tabs {padding: 0 8px; gap: 0 4px}
+  .tabs button {font-size: 13px; padding: 10px 7px}
+  .workspace {padding: 12px 10px}
+  .toolbar {gap: 8px}
+  .toolbar label {flex-basis: 100%; max-width: none}
+  .toolbar input, .toolbar select {font-size: 16px}
+  .toolbar select {max-width: 69%}
+  .columns {display: none}
+  .table .entry:first-of-type {border-top: none}
+  .entry summary, .timeline .entry summary {grid-template-columns: minmax(0,1fr) minmax(0,max-content) 16px; padding: 12px; gap: 7px}
+  .entry .subject {grid-column: 1/-1}
+  .timeline .group {grid-area: auto}
+  .timeline .entry {margin-left: 13px}
+  .entry dl div {grid-template-columns: 1fr; gap: 1px}
+  .entry dl {margin: 0 9px 9px; padding: 10px}
+}
+@container (max-width: 420px) {
+  .thumbnail[data-layout=table] .miniRows > span {grid-template-columns: minmax(0,1fr) auto}
+  .thumbnail[data-layout=table] small {display: none}
+  .thumbnail[data-layout=board] .miniRows {grid-template-columns: minmax(0,1fr); gap: 3px; padding: 5px}
+  .thumbnail[data-layout=board] .miniRows > span {grid-template-columns: minmax(0,1fr) auto; gap: 2px; padding: 4px 6px}
+  .thumbnail[data-layout=board] .miniRows strong {grid-area: 2/1/3/3}
+  .miniRows {padding-inline: 7px}
+  .miniRows .status svg {display: none}
+}

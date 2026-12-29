@@ -16,10 +16,10 @@ draft. Review it before saving.
    `/artifacts?task_id=tsk_example` works for the same owner.
 2. Choose **New file**, then type your text or use **Import document** to load
    a UTF-8 document from your repository. Use a name ending
-   in `.txt`, `.md` or `.json`. Names begin with a letter or number and can
+   in `.txt`, `.md`, `.html` or `.json`. Names begin with a letter or number and can
    include letters, digits, spaces, periods, underscores and hyphens.
 3. Choose **Save file**. Unsaved text stays in the tab. Save before leaving
-   the page. The editor sends plain text, with no rendering or execution.
+   the page. The editor saves the original UTF-8 source.
 4. Reopen a saved file to edit it, or use its download button. If another tab
    has saved a newer version, **Save as new file** keeps your draft under a
    different name. **Reload saved version** discards the draft after you confirm.
@@ -27,6 +27,39 @@ draft. Review it before saving.
 Each task allows 32 private files, 64 KiB of UTF-8 text per file, 8 MiB of
 cumulative writes and 1,024 changed saves including creation. Saving unchanged
 text does not count. Keep credentials out of task files.
+
+### Preview a design
+
+Choose the eye icon beside a saved HTML or JSON file, or **Preview draft**
+in the editor. Use **Source** to inspect the exact saved text. The
+[interactive JSON format](approval.md#compare-sample-interfaces) provides
+tabs, search, status filtering and expandable rows. Ordinary JSON opens
+as text. A draft stays local until you choose **Save file**.
+
+An HTML file can contain a page or a fragment. Use headings, tables,
+lists, sections, inline CSS, `details`, `summary`, checkboxes, radio buttons,
+range sliders and selects. For example, try this in a new `example.html`.
+
+```html
+<section style="padding:16px;background:#eef6ff">
+  <h2>Example review</h2>
+  <details><summary>Show the check</summary>Phone layout checked at 375 px.</details>
+  <label><input type="checkbox"> Include skipped rules</label>
+</section>
+```
+
+The preview gets only this document. It has no access to credentials, the
+parent page, project data, other files or the network. The viewer drops
+scripts, navigation, forms, embedded media and unknown elements. Keep CSS
+self-contained. Imports, resource URLs, escapes and comments can cause
+a style block to be dropped. Use up to 4,096 nodes and 64 nesting levels.
+Downloads of HTML source end in `.html.txt` to avoid running code locally.
+
+An [approval](approval.md#compare-sample-interfaces) opens a read-only
+snapshot using `task_id`, `file_id`, `version`, `sha256` and `approval_id`.
+The browser reads that one revision directly. A moved session or invalid
+digest makes the snapshot unavailable. Use **Open task folder** to edit
+the latest version. A saved change leaves older previews intact.
 
 ### Document history
 
@@ -71,6 +104,7 @@ Responses are private and uncached.
 | `GET /{task_id}/{id}` | Read `{file, content}` or add `?download=1` to download it. |
 | `GET /{task_id}/{id}?history=1` | List up to 20 revision records. Pass `before` from the previous page’s `next` value. |
 | `GET /{task_id}/{id}?version=N` | Read one verified revision within this owner, task and file. |
+| `GET /{task_id}/{id}?version=N&sha256=HEX` | Require the exact digest. Add `&approval_id=UUID` to require an authorized option reference in the current or historical question. |
 | `PATCH /{task_id}/{id}` | Save `{version, content}` or restore `{version, restore_version}` against the exact current version. |
 | `GET /{task_id}/attachments/{attachment_id}` | Download a read-only attachment after verifying its current binding, size and digest. |
 

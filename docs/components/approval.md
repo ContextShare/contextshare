@@ -14,14 +14,16 @@ email replies nor external chat messages authorize a choice.
 
 ## Compare sample interfaces
 
-Open a question marked **UI demos**. Choose **Preview demo** beside an
-option to inspect that design. Switch views, filter the sample rows or open
+Open a question marked **UI demos**. The option thumbnails show the
+first page of each saved design. Choose **Preview demo** to enlarge one
+or **Open in Artifacts** to open a separate read-only page with a source
+toggle and the full digest. Switch views, filter the sample rows or open
 a row to see more detail. Close the preview to return to the same choice.
 Only submitting the decision sends an answer. Earlier revisions keep their
 own previews. A batch review shows the recommended design inline.
 
-For a new question, save each synthetic JSON sample as a private task file
-on the writer's own task. Include an optional `demo` object on each option
+For a new question, save a synthetic JSON example or an
+[isolated HTML page](artifacts.md#preview-a-design) in the writer’s own task. Include an optional `demo` object on each option
 with its `asset_id` (UUID), `version` (1–1024) and `sha256` (lowercase hex).
 Use the exact saved revision. The Artifacts web session must still be able
 to read it when the reviewer opens the preview. No file contents enter the
