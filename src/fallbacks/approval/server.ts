@@ -22,3 +22,8 @@ export const visibleApproval = () => sql`false`;
 export async function approvalNotification(_owner: string, _question: string, _revision: number) {
   return null;
 }
+
+export async function visibleDemo(_tx: LifecycleTx, _actor: Owner, _id: string, _task: string,
+  _pin: import('@/lib/artifact-preview').DemoReference) {
+  return false;
+}

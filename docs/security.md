@@ -389,9 +389,18 @@ archiving, policy changes and project detachment. Keep evidence short and
 free of secrets or transcripts. A writer report cannot prove a tool ran.
 
 An Approval demo pins the task file ID, version and SHA-256 digest. Opening
-it rechecks the current owner, session, task and component access. The
-renderer accepts a bounded sample format and displays text without scripts,
-external fetches or live data bindings.
+it checks the current owner, session, project, task, component access and
+the exact reference in the approval history. The selected question reads
+its own demo revisions for thumbnails. Opening a pinned page skips the
+folder listing. JSON examples use a fixed React renderer with text fields.
+
+HTML source stays inside the private file API as JSON or a forced text
+download. The viewer parses a detached template and rebuilds only allowed
+HTML tags and attributes, with no URL or navigation targets. An empty
+iframe sandbox gives the result an opaque origin. A restrictive document
+policy blocks scripts, network access, forms, embeds and base changes.
+The frame receives no credentials, messages or project data. Native controls
+operate within the frame and reset when the preview closes.
 
 The [Artifacts](components/artifacts.md) editor accepts small private text
 files on a dedicated bind. Importing a selected document fills the local

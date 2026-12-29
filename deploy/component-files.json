@@ -41,6 +41,7 @@
       "src/lib/task-bridges.ts",
       "tests/approval-contract.test.ts",
       "tests/approval-db.test.ts",
+      "tests/approval-fixtures.ts",
       "tests/approval-ui.test.ts",
       "tests/task-bridges-db.test.ts"
     ]

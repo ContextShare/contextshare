@@ -1281,7 +1281,7 @@ See the [Approval contract](protocol-connections.md#approval-decisions) for
 the owner inbox at `/api/v1/approvals`, its signed-in latest message view at
 `/api/v1/approvals/:id/context` and the bound writer endpoint at
 `/api/v1/plugin/approvals`. A browser login and the original active writer
-have distinct roles.
+have distinct roles. See [pinned demo options](components/approval.md#compare-sample-interfaces).
 
 ## Component data and owner changes
 

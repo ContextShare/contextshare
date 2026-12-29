@@ -365,6 +365,10 @@ lists or creates private files even on tasks without attachments.
 GET or PATCH `/api/v1/artifacts/tasks/:task/:file`
 to read or update an individual file. Saves use a version check. Read
 `?history=1` for a page of revisions and `?version=N` for one revision.
+A [pinned preview](components/artifacts.md#preview-a-design) adds
+`&sha256=HEX` to the version. A digest mismatch returns 404. An optional
+`&approval_id=UUID` requires that exact pin on a question visible to the
+owner in the same project and task. HTML is UTF-8 source in JSON.
 PATCH with `{version,restore_version}` to append a verified copy. Append
 `?download=1` for a download. The read-only attachment route
 `GET /api/v1/artifacts/tasks/:task/attachments/:id` rechecks private
