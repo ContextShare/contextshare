@@ -1,16 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { authRequest, expectJson, jsonRequest } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { expectStatus, authRequest, expectJson, jsonRequest } from './route-request';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { beforeAll, beforeEach, expect, it } from 'vitest';
 
-const fixture = isolatedPostgres('receipts');
 const secret=()=>'pcpi_'+randomBytes(32).toString('hex');
 const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 const cred=secret(), foreign=secret();
 const run=randomUUID(), home='work', session='writer';
 const ack={method:'hook',definition:true,history:true,rules:true};
 
-describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposable PostgreSQL)',()=>{
+postgresSuite('receipts', 'writer-confirmed context retrievals (disposable PostgreSQL)', fixture => {
   let sql:TestSql;
   let plugin:typeof import('../src/lib/plugin-auth');
   let context:typeof import('../src/lib/task-context');
@@ -31,8 +30,7 @@ describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposab
     if (status===200) expect(reply).toEqual({ok:true});
   }
   async function read(bearer:string) {
-    const response=await index.GET(request(bearer));
-    expect(response.status).toBe(200);
+    const response = await expectStatus(index.GET(request(bearer)), 200);
     const id=response.headers.get('x-pcp-retrieval');
     expect(id).toMatch(/^[a-f0-9-]{36}$/);
     return {id:id!,payload:await response.json()};
@@ -47,7 +45,6 @@ describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposab
     feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
     messages=await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   },30000);
-  afterAll(fixture.close);
   beforeEach(async()=>{
     fixture.assertIsolated();
     await sql`TRUNCATE tasks,sessions,plugin_instances,events CASCADE`;
@@ -110,8 +107,7 @@ describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposab
   });
 
   it('a manual transcript read confirms history only, even when the plugin claims every section',async()=>{
-    const result=await messages.GET(request(await grant(),'/sources/peer/messages'),{params:{id:'peer'}});
-    expect(result.status).toBe(200);
+    const result = await expectStatus(messages.GET(request(await grant(),'/sources/peer/messages'),{params:{id:'peer'}}), 200);
     const id=result.headers.get('x-pcp-retrieval')!;
     await post(id,{...ack,method:'read'});
     const [row]=await sql`SELECT e.details_json d,r.history_included,r.definition_included,r.rules_included

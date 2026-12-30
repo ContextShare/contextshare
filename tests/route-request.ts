@@ -44,6 +44,13 @@ export async function loginFor(userId: string): Promise<Login> {
 
 export const browserFor = async (userId: string) => asBrowser(await loginFor(userId));
 
+// Some suites observe sign-in side effects. Finish the first login before creating the next.
+export async function loginPair<T extends Login | Browser>(
+  login: (id: string) => Promise<T>, first: string, second: string,
+): Promise<[T, T]> {
+  return [await login(first), await login(second)];
+}
+
 // Preserve requests without an explicit media type, including bodyless reads.
 export function authRequest(path: string, method: string, auth?: Login | string | null, body?: unknown,
   headers: Record<string, string> = {}, csrf = true) {
@@ -71,7 +78,7 @@ export async function expectStatus<T extends {status: number}>(pending: Promise<
   return response;
 }
 
-export async function expectJson(pending: Promise<Response>, status = 200, cacheControl?: string) {
+export async function expectJson(pending: Promise<Response> | Response, status = 200, cacheControl?: string) {
   const response = await pending;
   if (cacheControl) expect(response.headers.get('cache-control')).toBe(cacheControl);
   const body = await response.json();

@@ -1,10 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { browserFor, request, type Browser } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { beforeAll, expect, it } from 'vitest';
+import { expectStatus, browserFor, request, loginPair, type Browser } from './route-request';
+import { postgresSuite, type TestSql } from './isolated-postgres';
 
-const fixture = isolatedPostgres('session_document');
-
-describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable database)', () => {
+postgresSuite('session_document', 'session JSON file transfer (disposable database)', fixture => {
   let raw: TestSql;
   let routes: typeof import('../src/app/api/v1/sessions/[id]/document/route');
   let alice: Browser, bob: Browser;
@@ -31,8 +29,7 @@ describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable databa
     raw = fixture.connect(2);
     await raw`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
       ('alice', 'https://idp.test', 'alice', 'Alice', false), ('bob', 'https://idp.test', 'bob', 'Bob', false)`;
-    alice = await browserFor('alice');
-    bob = await browserFor('bob');
+    [alice, bob] = await loginPair(browserFor, 'alice', 'bob');
     for (const id of ['source', 'target', 'concurrent', 'locked', 'archived', 'large']) {
       await raw`INSERT INTO sessions (id, title, owner_user_id, class, mode, archived) VALUES
         (${id}, ${id === 'source' ? source.title : 'Existing title'}, 'alice', 'trusted', ${id === 'locked' ? 'locked' : 'wild'}, ${id === 'archived'})`;
@@ -45,7 +42,6 @@ describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable databa
       SELECT 'large-' || n, 'large', n, 'user', 'message ' || n, now() FROM generate_series(1, 601) n`;
     routes = await import('../src/app/api/v1/sessions/[id]/document/route');
   });
-  afterAll(fixture.close);
 
   it('exports the full server content as a plain JSON download, including all pages', async () => {
     const exported = await call('GET', 'source');
@@ -56,8 +52,7 @@ describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable databa
   });
 
   it('imports into the selected destination, preserves repeated turns, and replays without duplication', async () => {
-    const imported = await call('POST', 'target', { _source: { ...source, ready: true, fingerprint: 'ignored', passages: [] } });
-    expect(imported.status).toBe(200);
+    const imported = await expectStatus(call('POST', 'target', { _source: { ...source, ready: true, fingerprint: 'ignored', passages: [] } }), 200);
     expect(imported.body).toMatchObject({ imported: 3, skipped: 0, metadata_initialized: true });
     const roundTrip = await call('GET', 'target');
     expect(roundTrip.body).toEqual({ ...source, title: `${source.title} 2`, sid: 'target', messages: source.messages.map((m, i) => ({ ...m, ordinal: i + 1 })) });

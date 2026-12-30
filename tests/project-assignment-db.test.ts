@@ -1,11 +1,10 @@
-import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { beforeAll, it, expect } from 'vitest';
+import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
-const fixture = isolatedPostgres('project_assignment');
 
 type Item={id:string;project_id:string|null;revision:string;blocked:string|null;candidates:string[]};
-describe.skipIf(!fixture.enabled)('assignment review, registration and board projects (PostgreSQL)',()=>{
+postgresSuite('project_assignment', 'assignment review, registration and board projects (PostgreSQL)', fixture => {
   let raw: TestSql, browser: Login, admin: Login;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let review:typeof import('../src/app/api/v1/projects/assignments/route');
@@ -29,13 +28,9 @@ describe.skipIf(!fixture.enabled)('assignment review, registration and board pro
   beforeAll(async()=>{
     raw = await fixture.setup();
     await raw`TRUNCATE users,projects,tasks,sessions,events,plugin_instances,task_versions CASCADE`;
-    await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
-      VALUES ('u1','https://id.test','one','One',false),('u2','https://id.test','two','Two',true)`;
-    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-      VALUES ('pin_p','u1','win-one','Editor',${createHash('sha256').update(token).digest('hex')},
-        ${raw.json({schema_version:1,sync_enabled:true,poll_seconds:30})},now()+interval '1 day')`;
-    browser = await loginFor('u1');
-    admin = await loginFor('u2');
+    await seedMemberAndAdmin(raw, 'u1', 'u2');
+    await seedSyncPlugin(raw, 'pin_p', 'u1', 'win-one', 'Editor', token);
+    [browser, admin] = await loginPair(loginFor, 'u1', 'u2');
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');
     review=await import('../src/app/api/v1/projects/assignments/route');
     await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,git_remotes_json) VALUES
@@ -47,7 +42,6 @@ describe.skipIf(!fixture.enabled)('assignment review, registration and board pro
       ('w1','p1','win-one','windows','C:/repo'),('w2','p2','win-one','windows','C:/repo/nested'),
       ('w3','p1','win-other','windows','C:/unrelated')`;
   },30000);
-  afterAll(fixture.close);
 
   it('deduplicates device identity with one private all-drives default and stronger project evidence wins',async()=>{
     const [device]=await raw`SELECT id FROM projects WHERE owner_user_id='u1' AND maintenance_device_id='win-one'`;

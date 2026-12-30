@@ -1,16 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { jsonRequest } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 
-const fixture = isolatedPostgres('session_binding');
 const hash = (s:string) => createHash('sha256').update(s).digest('hex');
 const token = (id:string) => `pcpi_${hash(id)}`;
 const identity = () => ({native_id:randomUUID(),run_id:randomUUID()});
 const migration = readFileSync('drizzle/042_session_bindings.sql','utf8');
 
-describe.skipIf(!fixture.enabled)('immutable native thread registration (PostgreSQL)',()=>{
+postgresSuite('session_binding', 'immutable native thread registration (PostgreSQL)', fixture => {
   let raw:TestSql;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let sync:typeof import('../src/app/api/v1/plugin/sync/route');
@@ -19,8 +18,7 @@ describe.skipIf(!fixture.enabled)('immutable native thread registration (Postgre
   const start = (id:string,body:object) => lifecycle.POST(request(id,{action:'start',title:'Check device binding',...body}));
   const upload = (id:string,body:object) => sync.POST(request(id,{fingerprint:'a'.repeat(64),messages:[],...body}));
   async function device(id:string,label=id,owner='u') {
-    await raw`INSERT INTO plugin_instances(id,device_id,owner_user_id,label,token_hash,desired_config,credential_expires_at)
-      VALUES(${id},${label},${owner},${label},${hash(token(id))},'{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 day')`;
+    await seedSyncPlugin(raw, id, owner, label, label, token(id));
   }
   beforeAll(async()=>{
     await fixture.create();
@@ -52,7 +50,6 @@ describe.skipIf(!fixture.enabled)('immutable native thread registration (Postgre
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');
     sync=await import('../src/app/api/v1/plugin/sync/route');
   },30000);
-  afterAll(fixture.close);
   it('preserves both historical writers and transcripts but blocks a third copy and identity edits',async()=>{
     for(const id of ['old1','old2']) {
       const run={native_id:duplicate,run_id:randomUUID()};

@@ -2,16 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { expectStatus, loginPair, type Login as Browser } from './route-request';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-const fixture = isolatedPostgres('diagnostics');
 const origin = 'https://pcp.test';
 const token = randomBytes(32).toString('hex');
 const migration = () => readFile('drizzle/060_service_diagnostics.sql', 'utf8');
-type Browser = { sessionValue: string; csrfValue: string };
 
-describe.skipIf(!fixture.enabled)('service diagnostics and first administrator sign-in', () => {
+postgresSuite('diagnostics', 'service diagnostics and first administrator sign-in', fixture => {
   let client: TestSql;
   let setup: typeof import('../src/app/api/v1/setup/status/route');
   let initialize: typeof import('../src/app/api/v1/setup/init/route');
@@ -56,8 +55,6 @@ describe.skipIf(!fixture.enabled)('service diagnostics and first administrator s
     await client`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('admin','https://id.test','admin','Administrator',true),('member','https://id.test','member','Member',false)`;
   });
-
-  afterAll(fixture.close);
 
   function request(route:string, actor?:Browser|string, patch?:unknown) {
     const headers = new Headers();
@@ -109,8 +106,7 @@ describe.skipIf(!fixture.enabled)('service diagnostics and first administrator s
     const before = await settings.GET(request('admin/settings',session));
     const body = await before.json();
     expect(body.deployment.debug).toEqual({enabled:false,revision:1});
-    const update = await save(second,{debugEnabled:true,revision:1});
-    expect(update.status).toBe(200);
+    const update = await expectStatus(save(second,{debugEnabled:true,revision:1}), 200);
     expect(await update.json()).toEqual({debug:{enabled:true,revision:2}});
     expect((await signIn(token)).status).toBe(200);
     await web.createWebSession('admin');
@@ -160,8 +156,7 @@ describe.skipIf(!fixture.enabled)('service diagnostics and first administrator s
   });
 
   it('protects the switch with authorization, CSRF, strict validation and concurrent revision checks', async () => {
-    const member = await web.createWebSession('member');
-    const admin = await web.createWebSession('admin');
+    const [member, admin] = await loginPair(web.createWebSession, 'member', 'admin');
     const recovery = await web.createWebSession('admin',new Date(),{method:'recovery'});
     const patch={debugEnabled:true,revision:1};
     expect((await save(undefined,patch)).status).toBe(401);
@@ -180,8 +175,7 @@ describe.skipIf(!fixture.enabled)('service diagnostics and first administrator s
   });
 
   it('keeps version, health and scoped events available while gating the deployment report', async () => {
-    const member = await web.createWebSession('member');
-    const admin = await web.createWebSession('admin');
+    const [member, admin] = await loginPair(web.createWebSession, 'member', 'admin');
     const minimal = {debug_enabled:false,build:{version:expect.any(String)}};
     expect(await (await report(admin)).json()).toEqual(minimal);
     expect(await (await report(member)).json()).toEqual(minimal);

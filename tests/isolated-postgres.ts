@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
-import { vi } from 'vitest';
+import { afterAll, describe, vi } from 'vitest';
 
 export type TestSql = ReturnType<typeof postgres>;
 
@@ -89,4 +89,24 @@ export function isolatedPostgres(suite: string) {
   }
 
   return {enabled: !!base, create, connect, setup, deploy, migrate, assertIsolated, close};
+}
+
+export function postgresSuite(id: string, name: string, register: (fixture: ReturnType<typeof isolatedPostgres>) => void) {
+  const fixture = isolatedPostgres(id);
+  describe.skipIf(!fixture.enabled)(name, () => {
+    afterAll(fixture.close);
+    register(fixture);
+  });
+}
+
+export function seedMemberAndAdmin(sql: TestSql, memberId: string, adminId: string) {
+  return sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
+    (${memberId},'https://id.test','one','One',false),(${adminId},'https://id.test','two','Two',true)`;
+}
+
+export function seedSyncPlugin(sql: TestSql, id: string, owner: string, device: string, label: string, token: string) {
+  const hash = createHash('sha256').update(token).digest('hex');
+  const config = sql.json({schema_version: 1, sync_enabled: true, poll_seconds: 30});
+  return sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
+    VALUES (${id},${owner},${device},${label},${hash},${config},now()+interval '1 day')`;
 }

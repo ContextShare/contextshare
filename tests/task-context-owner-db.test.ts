@@ -1,15 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { authRequest, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectStatus, authRequest, loginPair, type Login } from './route-request';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { beforeAll, expect, it, vi } from 'vitest';
 
-const fixture = isolatedPostgres('context_owner');
 const endpoints = ['brief', 'context-policy'] as const;
 type Endpoint = typeof endpoints[number];
 const draft = { revision: 0, goal: 'Owner goal', constraints: 'One', acceptance: 'Two', sources: [] };
 const override = { enabled: true, instance_ids: ['owner-device'], revision: 0 };
 
-describe.skipIf(!fixture.enabled)('owner task context configuration (disposable PostgreSQL)', () => {
+postgresSuite('context_owner', 'owner task context configuration (disposable PostgreSQL)', fixture => {
   const token = randomBytes(32).toString('hex');
   let sql: TestSql;
   let brief: typeof import('../src/app/api/v1/tasks/[id]/brief/route');
@@ -25,8 +24,7 @@ describe.skipIf(!fixture.enabled)('owner task context configuration (disposable 
       ('owner','https://id.test','one','One',false,'{"contextrules":false}'),
       ('other','https://id.test','two','Two',true,'{}')`;
     web = await import('../src/lib/web-session');
-    owner = await web.createWebSession('owner');
-    other = await web.createWebSession('other');
+    [owner, other] = await loginPair(web.createWebSession, 'owner', 'other');
     brief = await import('../src/app/api/v1/tasks/[id]/brief/route');
     policy = await import('../src/app/api/v1/tasks/[id]/context-policy/route');
     await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
@@ -37,8 +35,6 @@ describe.skipIf(!fixture.enabled)('owner task context configuration (disposable 
       SELECT id,account,id,id,md5(id),'{"schema_version":1,"sync_enabled":true,"poll_seconds":60}',now()+interval '1 hour'
       FROM (VALUES ('owner-device','owner'),('other-device','other')) AS devices(id,account)`;
   }, 30000);
-
-  afterAll(fixture.close);
 
   async function request(endpoint: Endpoint, id: string, auth: Login | 'admin' | null, body?: object, query='') {
     const method = body ? 'PUT' : 'GET';
@@ -200,8 +196,7 @@ describe.skipIf(!fixture.enabled)('owner task context configuration (disposable 
       inherited:true,policy:{task_id:'child',enabled:true,instance_ids:['owner-device'],revision:0},
     });
     await sql`UPDATE tasks SET owner_user_id='other' WHERE id IN ('project','child')`;
-    const missing = await request('context-policy','missing',other);
-    expect(missing.status).toBe(404);
+    const missing = await expectStatus(request('context-policy','missing',other), 404);
     expect(await request('context-policy','project',other)).toEqual(missing);
     expect(await request('context-policy','child',other)).toEqual(missing);
     for (const revision of [0,1]) {

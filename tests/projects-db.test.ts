@@ -5,18 +5,16 @@
  *
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { browserFor, expectStatus, request, routeCaller, type Browser, type Routes } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { it, expect, beforeAll, vi } from 'vitest';
+import { browserFor, expectStatus, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
+import { postgresSuite, type TestSql } from './isolated-postgres';
 import { createRequire } from 'module';
 import { standalone } from '../src/lib/component-mode';
 
 const suggestionRoutes = import.meta.glob('../src/app/api/v1/search/suggestions/route.ts');
 const categoryCounts = standalone ? {messaging:0} : {approvals:0,rules:0,stats:0,messaging:0,artifacts:0};
 
-const fixture = isolatedPostgres('projects');
-
-describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (database, upgrade from 0.2.1)', () => {
+postgresSuite('projects', 'projects, workspaces and sync conflicts (database, upgrade from 0.2.1)', fixture => {
   let call: ReturnType<typeof routeCaller>;
   let raw: TestSql;
   const tokens: Record<string, string> = {};
@@ -61,8 +59,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     tokens.manager = await mintScoped('stk_manager', 'global', { read_all: true, manage_projects: true });
     tokens.reader = await mintScoped('stk_reader', 'global', { read_all: true, manage_projects: false, create_sessions: false });
     tokens.folder = await mintScoped('stk_folder', 'folder', { read_all: true, manage_projects: true }, 'top_a');
-    adminBrowser = await browserFor('usr_admin');
-    aliceBrowser = await browserFor('usr_alice');
+    [adminBrowser, aliceBrowser] = await loginPair(browserFor, 'usr_admin', 'usr_alice');
 
     expect(Object.keys(suggestionRoutes)).toHaveLength(standalone ? 0 : 1);
     call = routeCaller({
@@ -93,7 +90,6 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
       browserLinks: await import('../src/app/api/v1/sessions/[id]/links/route'),
     } as unknown as Routes);
   });
-  afterAll(fixture.close);
 
   it('upgrades a 0.2.1 database without losing or changing data, and records 013 once', async () => {
     for (const [table, n] of Object.entries(before)) {

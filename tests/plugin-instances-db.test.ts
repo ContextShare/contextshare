@@ -1,14 +1,13 @@
-import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import { expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { postgresSuite, type TestSql } from './isolated-postgres';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-const fixture = isolatedPostgres('plugin_instances');
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
 const legacyConfig = { ...config, model: 'fixture-model', reasoning_effort: 'high' };
 const unknownConfig = { ...config, model: null, reasoning_effort: null };
 const native = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef', fingerprint = 'a'.repeat(64);
-describe.skipIf(!fixture.enabled)('owner scoped plugin settings and verified sync (PostgreSQL)', () => {
+postgresSuite('plugin_instances', 'owner scoped plugin settings and verified sync (PostgreSQL)', fixture => {
   let raw: TestSql;
   let browser: Login;
   let other: typeof browser;
@@ -45,14 +44,12 @@ describe.skipIf(!fixture.enabled)('owner scoped plugin settings and verified syn
     for (let i = 0; i < 2; i++) fixture.deploy();
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();
     await raw`INSERT INTO users (id,oidc_issuer,oidc_sub,display_name) VALUES ('usr_plugin','https://idp.test','plugin','Plugin test'),('usr_other','https://idp.test','other','Other test')`;
-    browser = await loginFor('usr_plugin');
-    other = await loginFor('usr_other');
+    [browser, other] = await loginPair(loginFor, 'usr_plugin', 'usr_other');
     authorize = (await import('../src/app/api/v1/connections/authorize/route')).POST;
     instances=await import('../src/app/api/v1/plugin-instances/route');checkin=await import('../src/app/api/v1/plugin/check-in/route');sync=await import('../src/app/api/v1/plugin/sync/route');handoff=await import('../src/app/api/v1/plugin/handoff/route');
     bindRequest=await import('../src/app/api/v1/plugin/bind/request/route');bindStatus=await import('../src/app/api/v1/plugin/bind/status/route');bindApprove=await import('../src/app/api/v1/plugin/bind/approve/route');bindPoll=await import('../src/app/api/v1/plugin/bind/poll/route');
     deviceAuthorization=await import('../src/app/oauth/device_authorization/route');oauthToken=await import('../src/app/oauth/token/route');
   },30000);
-  afterAll(fixture.close);
   it('enrollment requires browser and CSRF; credential is hashed and owner isolated',async()=>{
     const body={label:'Fixture',device_id:'fixture',config};
     await expectStatus(instances.POST(req(body)), 401);

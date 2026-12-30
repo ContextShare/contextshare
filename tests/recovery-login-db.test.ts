@@ -1,19 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { expectStatus, loginPair, type Login as Browser } from './route-request';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { OidcConfig } from '../src/lib/oidc-config';
 
-const fixture = isolatedPostgres('recovery');
 const origin = 'https://pcp.test', issuer = 'https://identity.test';
 const config = vi.hoisted(() => ({ enabled: true, config: {} as OidcConfig }));
 vi.mock('../src/lib/oidc-provider', () => ({ effectiveOidcConfig: async () => config }));
 const generate = { action: 'generate', days: 7, contribution: 'd'.repeat(64), revision: null };
 const migration = (name: string) => readFile(`drizzle/${name}.sql`, 'utf8');
-type Browser = { sessionValue: string; csrfValue: string };
 
-describe.skipIf(!fixture.enabled)('personal recovery login', () => {
+postgresSuite('recovery', 'personal recovery login', fixture => {
   let client: TestSql;
   let profile: typeof import('../src/app/api/v1/profile/recovery/route');
   let login: typeof import('../src/app/auth/recovery/route');
@@ -44,10 +43,8 @@ describe.skipIf(!fixture.enabled)('personal recovery login', () => {
     await client`DELETE FROM events`;
     await client`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,groups_json,is_admin) VALUES
       ('a',${issuer},'alice','Alice','["member"]',false), ('b',${issuer},'bob','Bob','["member","admin"]',true)`;
-    alice = await sessions.createWebSession('a');
-    bob = await sessions.createWebSession('b');
+    [alice, bob] = await loginPair(sessions.createWebSession, 'a', 'b');
   });
-  afterAll(fixture.close);
 
   function manage(browser: Browser, body?: unknown, headers?: Record<string,string>) {
     const method = body ? 'POST' : 'GET';
@@ -64,8 +61,7 @@ describe.skipIf(!fixture.enabled)('personal recovery login', () => {
     }));
   }
   async function issue(browser = alice, days = 7) {
-    const response = await manage(browser, { ...generate, days });
-    expect(response.status).toBe(200);
+    const response = await expectStatus(manage(browser, { ...generate, days }), 200);
     expect(response.headers.get('cache-control')).toContain('no-store');
     return await response.json() as { token: string; active: { revision: string; expires_at: string } };
   }
@@ -107,8 +103,7 @@ describe.skipIf(!fixture.enabled)('personal recovery login', () => {
       { 'x-contextshare-recovery': '' }, { 'content-type': 'text/plain' },
       { cookie: `${sessions.SESSION_COOKIE}=${bob.sessionValue}` }];
     for (const headers of rejected) {
-      const result = await redeem(token, headers);
-      expect(result.status).toBe(401);
+      const result = await expectStatus(redeem(token, headers), 401);
       expect(await result.json()).toEqual(invalid);
     }
     expect((await redeem(token, undefined, { remember_hours: 72 })).status).toBe(401);
@@ -174,8 +169,7 @@ describe.skipIf(!fixture.enabled)('personal recovery login', () => {
     await client`UPDATE users SET groups_json='["member","admin"]', is_admin=true WHERE id='a'`;
     expect((await redeem(token)).status).toBe(401);
     expect(await client`SELECT * FROM user_recovery_tokens`).toHaveLength(0);
-    const session = await redeem((await issue(bob)).token);
-    expect(session.status).toBe(200);
+    const session = await expectStatus(redeem((await issue(bob)).token), 200);
     await client`UPDATE users SET is_admin=false WHERE id='b'`;
     expect(await sessions.lookupWebSession(session.cookies.get(sessions.SESSION_COOKIE)!.value)).toEqual({found:false});
   });

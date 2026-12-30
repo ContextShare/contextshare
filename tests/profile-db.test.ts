@@ -1,12 +1,11 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { postgresSuite, type TestSql } from './isolated-postgres';
 
-const fixture = isolatedPostgres('profile');
 const actor = vi.hoisted(() => ({ kind: 'user', userId: 'me', isAdmin: true }));
 vi.mock('../src/lib/ui-auth', () => ({ authenticateUi: async () => ({ actor }) }));
 
-describe.skipIf(!fixture.enabled)('personal profile', () => {
+postgresSuite('profile', 'personal profile', fixture => {
   let client: TestSql;
   let get: typeof import('../src/app/api/v1/profile/route').GET;
   const request = (recent = false) => get(new NextRequest('https://pcp.test/api/v1/profile?user_id=other' + (recent ? '&recent=1' : '')));
@@ -66,7 +65,6 @@ describe.skipIf(!fixture.enabled)('personal profile', () => {
     vi.stubEnv('PCP_STATS_ENABLED', 'true');
     vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'true');
   });
-  afterAll(fixture.close);
   const expected = { account_url: 'https://auth.example.org/account', stats: {
     registered_at: '2024-04-01T10:15:05.000Z', last_login_at: '2026-10-02T07:55:00.000Z',
     sessions: 3, archived: 1, messages: 3, tasks: 2, completed_tasks: 1,

@@ -1,10 +1,9 @@
-import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { beforeAll, it, expect } from 'vitest';
+import { expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
-const fixture = isolatedPostgres('session_lifecycle');
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQL)',()=>{
+postgresSuite('session_lifecycle', 'session lifecycle and task context (PostgreSQL)', fixture => {
   let raw:TestSql;
   let browser: Login, other: Login;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
@@ -31,14 +30,12 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     expect((await raw`SELECT column_name FROM information_schema.columns WHERE table_name='topics' AND column_name='external_key'`)).toHaveLength(1);
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('u1','https://id.test','one','One'),('u2','https://id.test','two','Two')`;
-    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at) VALUES ('pin_life','u1','life','Lifecycle',${hash(token)},${raw.json({schema_version:1,sync_enabled:true,poll_seconds:30})},now()+interval '1 day')`;
-    browser = await loginFor('u1');
-    other = await loginFor('u2');
+    await seedSyncPlugin(raw, 'pin_life', 'u1', 'life', 'Lifecycle', token);
+    [browser, other] = await loginPair(loginFor, 'u1', 'u2');
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');sync=await import('../src/app/api/v1/plugin/sync/route');
     policy=await import('../src/app/api/v1/tasks/[id]/context-policy/route');grants=await import('../src/app/api/v1/plugin/context-grants/route');
     context=await import('../src/app/api/v1/agent/context/route');history=await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   },30000);
-  afterAll(fixture.close);
   it('concurrent starts elect exactly one writer; retry resolves same session and task',async()=>{
     const challenger=randomUUID(), meta={title:'Verify concurrent writers'};
     const responses=await Promise.all([start(run,meta),start(challenger,meta)]);

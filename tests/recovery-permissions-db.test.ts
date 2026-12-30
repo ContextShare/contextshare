@@ -1,11 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { expectJson, expectStatus, jsonRequest, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { beforeAll, expect, it, vi } from 'vitest';
 
-const fixture = isolatedPostgres('permissions');
-
-describe.skipIf(!fixture.enabled)('recovery session authority', () => {
+postgresSuite('permissions', 'recovery session authority', fixture => {
   let client: TestSql;
   let web: typeof import('../src/lib/web-session');
   let ui: typeof import('../src/lib/ui-auth');
@@ -22,8 +20,6 @@ describe.skipIf(!fixture.enabled)('recovery session authority', () => {
     recovery = await web.createWebSession('owner',new Date(),{method:'recovery'});
     member = await web.createWebSession('member',new Date(),{method:'recovery'});
   },30_000);
-
-  afterAll(fixture.close);
 
   function request(method: string, path: string, session: Login | string = recovery, body: unknown = {}) {
     return jsonRequest(path.startsWith('/') ? path : '/api/v1/'+path, method, session, method === 'GET' ? undefined : body);

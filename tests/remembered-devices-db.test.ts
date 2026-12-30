@@ -1,13 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { expectStatus } from './route-request';
+import { beforeAll, expect, it } from 'vitest';
 import { ABSOLUTE_TTL_MS, HOUR_MS } from '../src/lib/browser-retention';
 
-const fixture = isolatedPostgres('devices');
-
-describe.skipIf(!fixture.enabled)('remembered sign-ins in isolated PostgreSQL', () => {
+postgresSuite('devices', 'remembered sign-ins in isolated PostgreSQL', fixture => {
   let web: typeof import('../src/lib/web-session');
   let api: typeof import('../src/app/api/v1/profile/devices/route');
   let sql: TestSql;
@@ -21,7 +20,6 @@ describe.skipIf(!fixture.enabled)('remembered sign-ins in isolated PostgreSQL', 
     web = await import('../src/lib/web-session');
     api = await import('../src/app/api/v1/profile/devices/route');
   }, 30_000);
-  afterAll(fixture.close);
 
   type Session = { sessionValue: string; csrfValue: string; id: string };
   async function login(hours = 0, owner = me, method: 'oidc' | 'recovery' = 'oidc', now = new Date()) {
@@ -69,8 +67,7 @@ describe.skipIf(!fixture.enabled)('remembered sign-ins in isolated PostgreSQL', 
   it('lists only this owner’s sessions, omits cookies and raw agents, and leaves expiry unchanged on reads', async () => {
     const a = await login(72);
     const b = await login(12, 'other');
-    const result = await call(a);
-    expect(result.status).toBe(200);
+    const result = await expectStatus(call(a), 200);
     expect(result.headers.get('Cache-Control')).toContain('no-store');
     const data = await result.json();
     expect(data.current_device_id).toBe(a.id);
@@ -113,8 +110,7 @@ describe.skipIf(!fixture.enabled)('remembered sign-ins in isolated PostgreSQL', 
 
   it.each([12, 24, 48, 72])('renews both secure cookies and the row for an idle period of %i hours', async hours => {
     const a = await login(hours, me, 'oidc', new Date(Date.now() - 3600_000));
-    const result = await call(a, renew);
-    expect(result.status).toBe(200);
+    const result = await expectStatus(call(a, renew), 200);
     const data = await result.json();
     const lifetime = Date.parse(data.session_expires_at) - Date.parse(data.server_time);
     expect(lifetime).toBeLessThanOrEqual(hours * HOUR_MS);

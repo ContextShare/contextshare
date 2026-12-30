@@ -1,10 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { authRequest, expectJson, expectStatus, loginFor, type Login } from './route-request';
+import { beforeAll, expect, it } from 'vitest';
+import { authRequest, expectJson, expectStatus, loginFor, loginPair, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { postgresSuite, type TestSql } from './isolated-postgres';
 
-const fixture = isolatedPostgres('task_versions');
-describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
+postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
   let raw: TestSql;
   let owner: Login, member: Login;
   let history: typeof import('../src/app/api/v1/tasks/[id]/versions/route');
@@ -16,13 +15,11 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
       ('owner','https://id.test','owner','Owner'),('member','https://id.test','member','Member')`;
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('a','First','owner'),('b','Second','owner'),('c','Third','owner')`;
     await raw.unsafe(readFileSync('drizzle/034_task_versions.sql','utf8'));
-    owner = await loginFor('owner');
-    member = await loginFor('member');
+    [owner, member] = await loginPair(loginFor, 'owner', 'member');
     history = await import('../src/app/api/v1/tasks/[id]/versions/route');
     revert = await import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
     task = await import('../src/app/api/v1/tasks/[id]/route');
   }, 30000);
-  afterAll(fixture.close);
   const patch = (id: string, body: Record<string, unknown>, user = owner) =>
     task.PATCH(authRequest('/api/v1/tasks/' + id, 'PATCH', user, body), {params:{id}});
   const versions = (id: string, user: Login | null, query = '') =>

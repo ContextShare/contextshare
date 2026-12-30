@@ -1,15 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
+import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import type postgres from 'postgres';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { postgresSuite, type TestSql } from './isolated-postgres';
 import { encryptConnection, proof, type SmtpConnection } from '../src/lib/notifications/smtp-config';
 import type { NotificationHistoryGroup, NotificationInbox, NotificationsProviders } from '../src/lib/notification-types';
 
-const fixture = isolatedPostgres('providers');
 type History = {history: NotificationHistoryGroup[]; next_cursor: string | null};
 const send = vi.hoisted(() => ({
   smtp: vi.fn<typeof import('../src/lib/notifications/smtp').sendSmtp>(),
@@ -36,7 +35,7 @@ function request(method: string, login?: Login | string, body?: object, query = 
 const response = <T>(pending: Promise<Response>, status = 200): Promise<T> =>
   expectJson(pending, status, 'private, no-store');
 
-describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)', () => {
+postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixture => {
   let db: TestSql;
   let owner: Login, other: Login;
   let smtpId:string|undefined;
@@ -56,8 +55,7 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
     await db`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,email,is_admin) VALUES
       ('owner','https://example.test','owner','Owner',${address},false),
       ('other','https://example.test','admin','Other',NULL,true)`;
-    owner = await loginFor('owner');
-    other = await loginFor('other');
+    [owner, other] = await loginPair(loginFor, 'owner', 'other');
     smtp = await import('../src/app/api/v1/notifications/smtp/route');
     providers = await import('../src/app/api/v1/notifications/providers/route');
     testMail = await import('../src/app/api/v1/notifications/providers/test/route');
@@ -85,7 +83,6 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
     await db`UPDATE users SET email=${address}, groups_json='[]', is_admin=false WHERE id='owner'`;
   });
 
-  afterAll(fixture.close);
   const read = (login = owner) => response<NotificationsProviders>(providers.GET(request('GET', login)));
   const events = (query = '', login = owner) => response<NotificationInbox>(inbox.GET(request('GET', login, undefined, query)));
   const activity = (query = '', login = owner) => response<History>(history.GET(

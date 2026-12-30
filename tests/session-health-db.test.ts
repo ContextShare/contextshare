@@ -1,12 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { authRequest, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { authRequest, loginPair, type Login } from './route-request';
+import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { beforeAll, expect, it, vi } from 'vitest';
 import type { SessionHealth } from '../src/lib/session-health/contract';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
 
-const fixture = isolatedPostgres('health');
 const answer = 'Private \u2603, "quoted", / and \\ \u2028\n[PCP-OUTCOME v1 done]';
 const external = (n: number) => 'b'.repeat(64) + ':' + n;
 const round = 'c'.repeat(64);
@@ -15,7 +14,7 @@ const fake = 'f'.repeat(64);
 const completed = standalone ? 'unknown' : 'turn_complete';
 const suggested = standalone ? null : 'done';
 
-describe.skipIf(!fixture.enabled)('personal session health (disposable PostgreSQL)', () => {
+postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixture => {
   const token = randomBytes(32).toString('hex');
   let sql: TestSql;
   let route: typeof import('../src/app/api/v1/sessions/[id]/health/route');
@@ -28,17 +27,13 @@ describe.skipIf(!fixture.enabled)('personal session health (disposable PostgreSQ
     sql = await fixture.migrate({
       PCP_STATS_ENABLED: 'true', PCP_APPROVAL_ENABLED: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
     });
-    await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
-      ('reader','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
+    await seedMemberAndAdmin(sql, 'reader', 'other');
     web = await import('../src/lib/web-session');
     receipts = await import('../src/lib/sync-receipts');
-    owner = await web.createWebSession('reader');
-    other = await web.createWebSession('other');
+    [owner, other] = await loginPair(web.createWebSession, 'reader', 'other');
     route = await import('../src/app/api/v1/sessions/[id]/health/route');
     batch = await import('../src/app/api/v1/sessions/health/route');
   },30000);
-
-  afterAll(fixture.close);
 
   async function call(id: string | null, auth: Login | string | null, body?: object, query = '', displayed?: string) {
     const headers = displayed ? {'X-PCP-Review-Digest': displayed} : undefined;

@@ -1,10 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { jsonRequest } from './route-request';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 
-const fixture = isolatedPostgres('delegations');
 const token = 'pcpi_'+'a'.repeat(64);
 const identity = () => ({native_id:randomUUID(),run_id:randomUUID()});
 type Agent = ReturnType<typeof identity>;
@@ -13,7 +12,7 @@ function request(body:object, credential=token) {
   return jsonRequest('/api/v1/plugin', 'POST', credential, body);
 }
 
-describe.skipIf(!fixture.enabled)('dedicated delegations (PostgreSQL)',()=>{
+postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
   let raw:TestSql;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let complete:typeof import('../src/app/api/v1/plugin/delegations/complete/route');
@@ -24,14 +23,11 @@ describe.skipIf(!fixture.enabled)('dedicated delegations (PostgreSQL)',()=>{
     fixture.deploy();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','https://id.test','one','Owner'),('other','https://id.test','two','Other')`;
-    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-      VALUES ('pin_worker','owner','desktop','Desktop',${createHash('sha256').update(token).digest('hex')},
-      ${raw.json({schema_version:1,sync_enabled:true,poll_seconds:30})},now()+interval '1 day')`;
+    await seedSyncPlugin(raw, 'pin_worker', 'owner', 'desktop', 'Desktop', token);
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');
     complete=await import('../src/app/api/v1/plugin/delegations/complete/route');
     sync=await import('../src/app/api/v1/plugin/sync/route');
   },30000);
-  afterAll(fixture.close);
 
   async function start(agent:Agent=identity(), parent?:Agent):Promise<Assignment> {
     const {native_id,run_id}=agent;

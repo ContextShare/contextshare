@@ -1,11 +1,8 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { isolatedPostgres } from './isolated-postgres';
+import { expect, it } from 'vitest';
+import { postgresSuite } from './isolated-postgres';
 import { expectJson, expectStatus, jsonRequest, loginFor } from './route-request';
 
-const fixture = isolatedPostgres('topic_routes');
-
-describe.skipIf(!fixture.enabled)('topic administration', () => {
-  afterAll(fixture.close);
+postgresSuite('topic_routes', 'topic administration', fixture => {
 
   it('separates visible sessions from edit rights and retains the deletion audit', async () => {
     const sql = await fixture.setup({ PCP_OIDC_REQUIRED_GROUP: '' });

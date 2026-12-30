@@ -1,13 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { createHmac, randomUUID } from 'node:crypto';
+import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 
-const fixture = isolatedPostgres('notifications');
 const subscriptions = ['session.connection_lost', 'session.completed', 'task.created', 'task.renamed', 'task.updated', 'task.moved'];
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
 
-describe.skipIf(!fixture.enabled)('Bark notifications (PostgreSQL)', () => {
+postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
   let raw: TestSql;
   let owner: Login, other: Login;
   let settings: typeof import('../src/app/api/v1/notifications/route');
@@ -39,8 +38,6 @@ describe.skipIf(!fixture.enabled)('Bark notifications (PostgreSQL)', () => {
     delivery = await import('../src/lib/notification-dispatch');
     ({ authorizeNotificationWorker: authorize } = await import('../src/lib/bark'));
   }, 30_000);
-
-  afterAll(fixture.close);
 
   it('stores encrypted user preferences behind login and CSRF', async () => {
     expect((await settings.GET(request('GET'))).status).toBe(401);
@@ -194,8 +191,7 @@ describe.skipIf(!fixture.enabled)('Bark notifications (PostgreSQL)', () => {
   it('marks outdated plugin instances and queues one release notification per version', async () => {
     const devices = await import('../src/app/api/v1/notifications/devices/route');
     const token = 'pcpi_' + 'a'.repeat(64);
-    await raw`INSERT INTO plugin_instances (id, owner_user_id, device_id, label, token_hash, desired_config, credential_expires_at)
-      VALUES ('pin_old','owner','old-codex','Old Codex',${createHash('sha256').update(token).digest('hex')},${raw.json(config)},now()+interval '1 day')`;
+    await seedSyncPlugin(raw, 'pin_old', 'owner', 'old-codex', 'Old Codex', token);
     const report = { protocol: 1, plugin_version: '0.4.3', agent_version: 'fixture', platform: 'linux',
       capabilities: [], applied_revision: 1, config_state: 'applied', effective_model: null, diagnostics: [] };
     const poll = (plugin_version = report.plugin_version) =>

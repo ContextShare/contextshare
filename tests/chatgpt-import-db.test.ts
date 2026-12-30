@@ -1,22 +1,21 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
-import { jsonRequest, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
+import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
 import { historyPlan, historyUploadBatches } from '../src/lib/chatgpt-history';
 import { transcriptOrder } from '../src/components/dashboard/chatgpt-message';
 import type { Message } from '../src/components/dashboard/types';
 
-const fixture = isolatedPostgres('chatgpt_import');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const prompt = (content = 'Question') => ({id:randomUUID(),role:'user',content});
 const conversation = () => ({conversation_id:randomUUID(),title:'  Conversation  ',
   messages:[prompt('  Question\r\n'),{...prompt('**Answer**\n'),role:'assistant'}]});
 type Method = 'GET' | 'POST' | 'PATCH';
 
-describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQL)', () => {
+postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)', fixture => {
   const admin = randomBytes(32).toString('hex');
   let raw: TestSql, owner: Login, other: Login, recovery: Login;
   let manage:typeof import('../src/app/api/v1/chatgpt-import/route');
@@ -28,28 +27,19 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     return jsonRequest('/api/v1/chatgpt-import', method, login, body);
   }
   async function settings(method: Method, body?: object, login: Login | string = owner, status=200) {
-    const response = await manage[method](web(method,body,login));
-    const data = await response.json();
-    expect(response.status,data.code).toBe(status);
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
-    return data;
+    return expectJson(manage[method](web(method, body, login)), status, 'private, no-store');
   }
   const issue = async (login=owner) => settings('POST',{},login,201);
   async function submitHistory(body: object, login: Login | string=owner, status=200) {
     const {POST}=await import('../src/app/api/v1/chatgpt-import/history/route');
-    const response=await POST(jsonRequest('/api/v1/chatgpt-import/history','POST',login,body));
-    expect(response.status).toBe(status);
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
-    return response.json();
+    return expectJson(POST(jsonRequest('/api/v1/chatgpt-import/history', 'POST', login, body)), status, 'private, no-store');
   }
   async function send(token: string, body: object | string, status=200, headers:Record<string,string>={}) {
     const response = await upload.POST(new NextRequest('https://pcp.test/api/v1/agent/chatgpt',{
       method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token,...headers},
       body:typeof body==='string' ? body : JSON.stringify(body),
     }));
-    const data = await response.json();
-    expect(response.status,data.code).toBe(status);
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const data = await expectJson(response, status, 'private, no-store');
     expect(response.headers.get('X-ContextShare-ChatGPT-Order')).toBe(status===200?'following_message_ids':null);
     if (status!==200) expect(Object.keys(data).sort()).toEqual(['code','error']);
     return data;
@@ -71,18 +61,15 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
       AND checksum='chatgpt_web_history_v1'`).toHaveLength(1);
     expect(await raw`SELECT 1 FROM schema_migrations WHERE version='073_chatgpt_web_groups'
       AND checksum='chatgpt_web_groups_v1'`).toHaveLength(1);
-    await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
-      VALUES('owner','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
+    await seedMemberAndAdmin(raw, 'owner', 'other');
     const {createWebSession}=await import('../src/lib/web-session');
-    owner=await createWebSession('owner');
-    other=await createWebSession('other');
+    [owner, other] = await loginPair(createWebSession, 'owner', 'other');
     recovery=await createWebSession('owner',new Date(),{method:'recovery'});
     manage=await import('../src/app/api/v1/chatgpt-import/route');
     upload=await import('../src/app/api/v1/agent/chatgpt/route');
     verifyUi=(await import('../src/lib/ui-auth')).authenticateUi;
     verifyPlugin=(await import('../src/lib/plugin-auth')).authenticatePlugin;
   },30000);
-  afterAll(fixture.close);
 
   it('requires fresh owner access and CSRF, shows a secret only on issue and persists only its hash',async()=>{
     await settings('GET',undefined,admin,403);
@@ -293,8 +280,7 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     const {session_id:id}=await send(token,{...batch,messages:messages.slice(2)});
     async function read(after=0,cursor=''):Promise<{messages:Message[];append:boolean;cursor:string}> {
       const path='/api/v1/sessions/'+id+'/review?after='+after+'&cursor='+cursor;
-      const response=await GET(jsonRequest(path,'GET',owner),{params:{id}});
-      expect(response.status).toBe(200);
+      const response = await expectStatus(GET(jsonRequest(path,'GET',owner),{params:{id}}), 200);
       return response.json();
     }
     const first=await read();
@@ -583,18 +569,13 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     const {POST} = await import('../src/app/api/v1/chatgpt-import/history/route');
     const data = conversation();
     const submit = (login: Login | string, body:object=data) => POST(web('POST',body,login));
-    expect((await submit(admin)).status).toBe(403);
-    expect((await submit(recovery)).status).toBe(403);
-    expect((await submit({...owner,csrfValue:'wrong'})).status).toBe(403);
-    expect((await submit(owner,{...data,owner_id:'other'})).status).toBe(400);
-    const result = await submit(owner);
-    expect(result.status).toBe(200);
-    expect(result.headers.get('cache-control')).toBe('private, no-store');
-    const {session_id,accepted} = await result.json();
+    for (const login of [admin, recovery, {...owner, csrfValue:'wrong'}]) await expectStatus(submit(login), 403);
+    await expectStatus(submit(owner, {...data, owner_id:'other'}), 400);
+    const {session_id, accepted} = await expectJson(submit(owner), 200, 'private, no-store');
     expect(accepted).toBe(2);
     expect(await assignment(session_id)).toMatchObject({owner_user_id:'owner',parent_title:'chat-gpt-web'});
     const {token,id}=await issue();
-    expect((await submit(token)).status).toBe(401);
+    await expectStatus(submit(token), 401);
     expect(await send(token,data)).toMatchObject({session_id,accepted:0});
     expect((await (await submit(other)).json()).session_id).not.toBe(session_id);
     await settings('PATCH',{token_id:id,revoke:true});

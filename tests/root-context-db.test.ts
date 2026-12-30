@@ -1,12 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { authRequest, expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
 
-const fixture = isolatedPostgres('root');
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const credential = (id: string) => 'pcpi_' + hash(id);
 const byId = (row: {id: string}) => row.id;
@@ -15,7 +14,7 @@ const byTask = (row: {task_id: string}) => row.task_id;
 const rank = vi.hoisted(() => vi.fn());
 vi.mock('@features/search/engine', () => ({ searchSessions: rank }));
 
-describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL)', () => {
+postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture => {
   const run = randomUUID();
   let sql: TestSql;
   let browser: Login;
@@ -42,8 +41,6 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     history = await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
     search = await import('../src/app/api/v1/agent/context/search/route');
   }, 30_000);
-
-  afterAll(fixture.close);
 
   beforeEach(async () => {
     fixture.assertIsolated();

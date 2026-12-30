@@ -1,12 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { jsonRequest, type Login } from './route-request';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { jsonRequest, loginFor, type Login } from './route-request';
+import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { beforeAll, expect, it } from 'vitest';
 
-const fixture = isolatedPostgres('device_maintenance');
-
-describe.skipIf(!fixture.enabled)('device maintenance projects (PostgreSQL)', () => {
+postgresSuite('device_maintenance', 'device maintenance projects (PostgreSQL)', fixture => {
   let raw: TestSql;
   let db: typeof import('../src/lib/db').db;
   let local: string;
@@ -27,9 +25,8 @@ describe.skipIf(!fixture.enabled)('device maintenance projects (PostgreSQL)', ()
     raw = await fixture.setup();
     db=(await import('../src/lib/db')).db;
     await raw`TRUNCATE users,projects,tasks,sessions,events,plugin_instances,task_versions CASCADE`;
-    await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
-      VALUES ('owner','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
-    browser=await (await import('../src/lib/web-session')).createWebSession('owner');
+    await seedMemberAndAdmin(raw, 'owner', 'other');
+    browser = await loginFor('owner');
     await raw`INSERT INTO sessions(id,title,owner_user_id,device_id)
       VALUES ('legacy','Old recording','owner','workstation'),('spare','Second computer','owner','spare'),
       ('other','Other user','other','workstation'),('missing','Missing device','owner',null)`;
@@ -49,7 +46,6 @@ describe.skipIf(!fixture.enabled)('device maintenance projects (PostgreSQL)', ()
       ('spare','owner','spare','Spare',${createHash('sha256').update(token).digest('hex')},'{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 day')`;
     other=await device('other','workstation');
   },30000);
-  afterAll(fixture.close);
 
   it('backfills only account devices, enrolls new devices and keeps the same project through rotation',async()=>{
     expect(local).not.toBe(other);

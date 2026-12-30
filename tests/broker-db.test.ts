@@ -9,19 +9,17 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { NextRequest } from 'next/server';
-import { expectStatus, type Routes } from './route-request';
-import { isolatedPostgres } from './isolated-postgres';
+import { expectStatus, loginPair, type Routes } from './route-request';
+import { postgresSuite } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
-
-const fixture = isolatedPostgres('broker');
 
 const OWNER_QQ = '200001';
 const STRANGER_QQ = '300003';
 const GROUP = '700001';
 
-describe.skipIf(!fixture.enabled)('PCP broker: AstrBot identity, policy, grants and recording (database)', () => {
+postgresSuite('broker', 'PCP broker: AstrBot identity, policy, grants and recording (database)', fixture => {
   let routes: Routes;
   let lib: {
     db: typeof import('../src/lib/db')['db'];
@@ -102,7 +100,6 @@ describe.skipIf(!fixture.enabled)('PCP broker: AstrBot identity, policy, grants 
       sync: await import('../src/app/api/v1/service/sync/route'),
     } as unknown as Routes;
   });
-  afterAll(fixture.close);
 
   it('an unsigned, wrongly signed, tampered, stale or replayed stamp gets 401', async () => {
     const raw = body(stamp(), 'hi');
@@ -281,8 +278,7 @@ describe.skipIf(!fixture.enabled)('PCP broker: AstrBot identity, policy, grants 
       expect(fs.existsSync(path.join(dir, rows[0].blob_sha256.slice(0, 2), rows[0].blob_sha256))).toBe(true);
       const { GET } = await import('../src/app/api/v1/attachments/[id]/content/route');
       const { createWebSession, SESSION_COOKIE } = await import('../src/lib/web-session');
-      const owner = await createWebSession('usr_owner');
-      const alice = await createWebSession('usr_alice');
+      const [owner, alice] = await loginPair(createWebSession, 'usr_owner', 'usr_alice');
       const get = (cookie = '') => GET(new NextRequest('https://pcp.example.test/media', { headers: { cookie } }), { params: { id: rows[0].id } });
       await expectStatus(get(), 401);
       await expectStatus(get(`${SESSION_COOKIE}=${alice.sessionValue}`), 403);

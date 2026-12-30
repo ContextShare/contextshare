@@ -3,14 +3,12 @@
  *
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { browserFor, expectStatus, routeCaller, type Browser, type Routes } from './route-request';
-import { isolatedPostgres } from './isolated-postgres';
+import { describe, it, expect, beforeAll } from 'vitest';
+import { browserFor, expectStatus, routeCaller, loginPair, type Browser, type Routes } from './route-request';
+import { postgresSuite } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
-const fixture = isolatedPostgres('service_sync');
-
-describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and recall (database)', () => {
+postgresSuite('service_sync', 'service credentials, turn grants, sync and recall (database)', fixture => {
   let call: ReturnType<typeof routeCaller>;
   let lib: {
     db: typeof import('../src/lib/db')['db'];
@@ -51,8 +49,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
       ('msg_b1', 'ses_bob_notes', 1, 'user', 'bob secret plan', now()),
       ('msg_a1', 'ses_alice_notes', 1, 'user', 'alice remembers the blue door', now())`);
 
-    adminBrowser = await browserFor('usr_admin');
-    aliceBrowser = await browserFor('usr_alice');
+    [adminBrowser, aliceBrowser] = await loginPair(browserFor, 'usr_admin', 'usr_alice');
     astrbot = (await createServiceCredential('astrbot ingress', ['astrbot:'], null, { kind: 'ingress' })).token;
     other = (await createServiceCredential('other channel', ['discord:'], null)).token;
 
@@ -67,8 +64,6 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
       agentMessages: await import('../src/app/api/v1/agent/sessions/[id]/messages/route'),
     } as unknown as Routes);
   });
-
-  afterAll(fixture.close);
 
   it('only admins can mint service credentials; the token is shown once', async () => {
     await expectStatus(call('creds', 'POST', { body: { name: 'x', principal_prefixes: ['telegram:'] } }), 401);

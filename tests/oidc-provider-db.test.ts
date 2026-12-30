@@ -3,6 +3,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { KeyLike } from 'jose';
 import { NextRequest } from 'next/server';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { expectStatus, loginPair, type Login as Session } from './route-request';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = isolatedPostgres('provider');
@@ -19,7 +20,6 @@ const change = { revision: 0, clientId: 'replacement', clientSecret: randomBytes
 const endpoint = origin+'/api/v1/profile/provider';
 const sessionCookie = '__Host-pcp_session';
 const trialCookie = '__Host-pcp_oidc';
-type Session = {sessionValue:string; csrfValue:string};
 
 describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreSQL', () => {
   let sql: TestSql;
@@ -79,8 +79,7 @@ describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreS
     await sql`UPDATE oidc_provider_settings SET revision=0, encrypted_config=NULL, required_group=NULL`;
     await sql`DELETE FROM web_sessions`;
     await sql`DELETE FROM events`;
-    admin = await web.createWebSession('owner');
-    member = await web.createWebSession('member');
+    [admin, member] = await loginPair(web.createWebSession, 'owner', 'member');
     sub='owner'; authTime=undefined; groups=['users','ops']; rotate=false;
   });
 
@@ -91,8 +90,7 @@ describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreS
     return body ? api.POST(req) : api.GET(req);
   }
   async function trial(body:unknown=change) {
-    const response = await request(admin,body);
-    expect(response.status).toBe(200);
+    const response = await expectStatus(request(admin,body), 200);
     const {url} = await response.json();
     const query = new URL(url).searchParams;
     expect(query.get('prompt')).toBe('login');
