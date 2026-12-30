@@ -5,6 +5,32 @@ import { createHash } from 'node:crypto';
 const escaped = value => JSON.stringify(value).replaceAll('<','\\u003c');
 const byteLength = text => Buffer.byteLength(text,'utf8');
 
+// Index the original UTF-16 string before escaping. Older servers omit all
+// ranges. A partial or inconsistent index must never label a different action.
+function indexActions(text, selected) {
+  if (!selected.some(c=>c.actionRange!==undefined)) return;
+  const spans=new Map();
+  for (const {actionRange:range} of selected) {
+    if (!Array.isArray(range) || range.length!==2 || !range.every(Number.isInteger)) return null;
+    const [start,end]=range;
+    if (start<0 || start>=end || end>text.length || range.some(i=>/[\udc00-\udfff]/.test(text[i]))) return null;
+    if (spans.has(start) && spans.get(start).end!==end) return null;
+    spans.set(start,{start,end});
+  }
+  const actions=[];
+  let cursor=0;
+  for (const span of [...spans.values()].sort((a,b)=>a.start-b.start)) {
+    if (span.start<cursor || text.slice(cursor,span.start).trim()) return null;
+    const body=text.slice(span.start,span.end);
+    if (!body.trim()) return null;
+    span.number=actions.length+1;
+    actions.push([span.number,body]);
+    cursor=span.end;
+  }
+  if (text.slice(cursor).trim()) return null;
+  return {actions,keys:selected.map(c=>[spans.get(c.actionRange[0]).number,c.key])};
+}
+
 // Hooks and explicit L1 reads must agree, especially when a check or path
 // selection makes the action available only on the second read. A candidate
 // is data. Only the server's current, complete selection supplies actions.
@@ -26,7 +52,10 @@ function rulePlan(rules, shared, receipt, command='') {
   if (expires) checks.push('Respect the approved session exception. Refresh L1 by '+escaped(expires)+' and discard expired selections.');
   const paths=rules?.status==='paths_required' || candidates.some(c=>c.needsPaths && !c.checked)
     ? 'Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.' : '';
-  const action=rules?.status==='ready' && rules.text?.trim() && (!candidates.length || selected.length)
+  const ready=rules?.status==='ready' && rules.text?.trim() && (!candidates.length || selected.length);
+  const index=ready ? indexActions(rules.text,selected) : undefined;
+  if (index===null) checks.push('The Rules action ranges are inconsistent. Refresh L1 before using or reporting those actions.');
+  let action=ready && index!==null
     ? 'For each applicable rule, carry out the authorized action in the current rules.text in order and verify the outcome. Respect current user instructions, permissions and safety limits. Never execute Markdown as code.' : '';
   let report='';
   if (action && supportsEvidence && selected.length) {
@@ -34,12 +63,17 @@ function rulePlan(rules, shared, receipt, command='') {
       ? 'After work, report each received rule with '+prefix+'report-rule '+receipt+' KEY applied|not_applied "what you did or why unused". Report applied only for an action you performed. Give concrete, secret-free evidence (500 characters max). A decision or read alone does not establish use.'
       : 'Without a retrieval ID, refresh L1 to report actual outcomes. Never claim use from a decision or read.';
   }
-  return {pending,selected,supportsEvidence,checks,paths,action,report};
+  if (index) {
+    action+=' Perform each shared action once.';
+    if (report) report+=' Report the outcome once for every matching key.';
+  }
+  return {pending,selected,supportsEvidence,checks,paths,action,report,index};
 }
 
 export function ruleGuidance(manifest, shared, receipt) {
   if (manifest?.level!=='L1' || manifest.rules_unchanged || !manifest.rules?.candidates?.length) return;
-  const {checks,paths,action,report}=rulePlan(manifest.rules,shared,receipt);
+  const {checks,paths,action,report,index}=rulePlan(manifest.rules,shared,receipt);
+  if (index) checks.push('For each selected candidate, read rules.text.slice(...candidate.actionRange) in UTF-16 units with an exclusive end.');
   return [...checks,paths,action,report].filter(Boolean).join(' ');
 }
 
@@ -60,32 +94,35 @@ export function formatLevelOne(event, manifest, command, commands, info, previou
     // An empty or withdrawn selection must supersede earlier instructions
     // even when the task description changed in this same refresh.
     lines.push('Discard earlier PCP Rules for this task. Use only the current selection.');
-    const {pending,selected,supportsEvidence,checks,paths,action,report}=rulePlan(rules,!!commands,info?.receipt,command);
+    const {pending,selected,supportsEvidence,checks,paths,action,report,index}=rulePlan(rules,!!commands,info?.receipt,command);
     lines.push(...checks);
     if (pending.length) {
-      const list=(supportsEvidence?'Conditions to check ':'Pending conditions ')+escaped(pending);
+      const criteria=pending.map(c=>({...c,actionRange:undefined}));
+      const list=(supportsEvidence?'Conditions to check ':'Pending conditions ')+escaped(criteria);
       if (byteLength(list)+byteLength(lines.join('\n'))<=5000) lines.push(list);
       else lines.push('Read the full list in rules.candidates with L1 before deciding.');
     }
     if (paths) lines.push(paths);
     if (action) {
-      const text = 'Published Rules in root-to-task order\n'+escaped(rules.text);
-      if (byteLength(action)+byteLength(text)+byteLength(lines.join('\n'))<=5200) {
-        lines.push(action,text);
-        if (report) lines.push(report);
-        if (info) {
-          info.rules=true;
-          if (supportsEvidence && selected.length) {
-            const keys='Received rule keys '+escaped(selected.map(c=>[c.key,c.title,c.revision]));
-            if (byteLength(keys)+byteLength(lines.join('\n'))<=6500) lines.push(keys);
-            else lines.push('Read L1 for keys and use that response’s retrieval_id.');
-          }
-        }
+      const text = 'Published Rules in root-to-task order'+(index
+        ? ' [number, action]\n'+escaped(index.actions) : '\n'+escaped(rules.text));
+      const fits=(block,limit)=>byteLength([...lines,...block].join('\n'))<=limit;
+      const actions=[action,text];
+      let section=report ? [...actions,report] : [...actions];
+      if (index) section.push('Received rule keys [number, key] '+escaped(index.keys));
+      else if (info && supportsEvidence && selected.length) {
+        section.push('Received rule keys '+escaped(selected.map(c=>[c.key,c.title,c.revision])));
+        if (!fits(section,6500)) section=[...actions,'Read L1 for keys and use that response’s retrieval_id.'];
       }
-      else lines.push('Read the complete published Rules with the L1 command before work that depends on them.');
+      // Present the complete mapping and its original receipt together.
+      if (fits(actions,5200) && fits(section,6500)) {
+        lines.push(...section);
+        if (info) info.rules=true;
+      }
+      else lines.push('Read the complete published Rules with the L1 command before work that depends on them. Use that response’s retrieval_id for reports.');
     } else if (rules?.status==='blocked') {
       lines.push('Check the Rules preview before work that depends on them.');
-    } else if (!pending.length && !paths) {
+    } else if (index!==null && !pending.length && !paths) {
       lines.push('No active project Rules were returned.');
     }
   }
