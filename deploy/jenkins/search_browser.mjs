@@ -1,11 +1,11 @@
 // Only the private network created by approval_test.sh. The node fixture
 // seeds its own index. The actual browser only ever contacts PCP.
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { chromium } from 'playwright-core';
+import { host, verifyRuntime, signIn, fixturePage, role, randomSecret, hash } from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const target = process.env.PCP_TEST_SEARCH_URL;
 const id = /^http:\/\/(pcp-approval-\d+-\d+)-search:9200$/.exec(target ?? '')?.[1];
 let database;
@@ -25,7 +25,6 @@ const sid = 'ses_' + randomUUID(), foreign = 'ses_' + randomUUID();
 const word = 'maple' + randomUUID().replaceAll('-', '').slice(0, 10);
 const phrase = word + ' and ' + word.toUpperCase();
 const title = 'Field notes on red leaves';
-const role = (root, kind, name) => root.getByRole(kind, {name, exact: true});
 const nav = page => role(page, 'navigation', 'Primary');
 const input = page => role(nav(page), 'combobox', 'Find on page');
 const matchCount = page => role(nav(page), 'status', 'Page matches');
@@ -51,14 +50,8 @@ async function newPage(phone = false, session = owner, proof = csrf) {
   const context = await browser.newContext(phone
     ? {viewport: {width: 320, height: 720}, isMobile: true, hasTouch: true}
     : {viewport: {width: 1280, height: 820}});
-  const cookie = {url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax'};
-  await context.addCookies([
-    {...cookie, name: '__Host-pcp_session', value: session, httpOnly: true},
-    {...cookie, name: '__Host-pcp_csrf', value: proof},
-  ]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(15000);
-  page.on('pageerror', () => errors.push('page failure'));
+  await signIn(context, { session, csrf: proof });
+  const page = await fixturePage(context, errors, 15000, 'page failure');
   page.on('request', req => {
     if (req.url().startsWith(target) || new URL(req.url()).port === '9200') errors.push('direct index request');
   });
@@ -66,8 +59,7 @@ async function newPage(phone = false, session = owner, proof = csrf) {
 }
 async function checkIndexOperations() {
   const uid = 'search-admin-' + randomUUID();
-  const session = randomBytes(32).toString('hex'), proof = randomBytes(32).toString('hex');
-  const hash = value => createHash('sha256').update(value).digest('hex');
+  const session = randomSecret(), proof = randomSecret();
   await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
     VALUES (${uid},'https://id.test',${uid},'Search administrator',true)`;
   try {
@@ -161,9 +153,7 @@ async function checkFind(page, enhanced, mobile = false) {
 }
 
 try {
-  const health = await (await fetch(api('health'), {redirect: 'error', signal: AbortSignal.timeout(10000)})).json();
-  assert.equal(health.build.target, 'jenkins-ci');
-  assert.equal(health.build.commit, process.env.GIT_COMMIT);
+  await verifyRuntime(10000);
   sql = postgres(database.href, {max: 1, connect_timeout: 5, onnotice() {}});
   await sql`INSERT INTO sessions(id,title,owner_user_id,last_message_at) VALUES
     (${sid},${title},'reviewer',now()), (${foreign},'Private foreign title','other',now())`;

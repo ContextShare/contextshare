@@ -1,30 +1,19 @@
 // Run only against the disposable Jenkins app. Never read or mutate a real account.
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import {
+  host, fixtureDatabase, signIn, fixturePage, role, button as btn, randomSecret as secret, hash as sha,
+} from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const api = host + '/api/v1/';
-const {PCP_TEST_DATABASE_URL, GIT_COMMIT, PCP_UI_SESSION, PCP_UI_CSRF, PCP_ADMIN_TOKEN} = process.env;
-const target = new URL(PCP_TEST_DATABASE_URL);
-assert.equal(process.env.PCP_UI_BASE,host);
-assert.equal(target.protocol,'postgresql:');
-assert.match(target.host,/^pcp-approval-\d+-\d+-db:5432$/);
-assert.equal(target.pathname,'/pcp_test');
-assert.ok(!target.hash && !target.search && GIT_COMMIT && PCP_UI_SESSION && PCP_UI_CSRF && PCP_ADMIN_TOKEN);
-const health = await (await fetch(api+'health',{redirect:'error'})).json();
-assert.equal(health.build.target,'jenkins-ci');
-assert.equal(health.build.commit,GIT_COMMIT);
-const sql = postgres(target.href,{max:1,onnotice(){}});
+const { PCP_UI_SESSION, PCP_UI_CSRF, PCP_ADMIN_TOKEN } = process.env;
+assert.ok(PCP_UI_SESSION && PCP_UI_CSRF && PCP_ADMIN_TOKEN);
+const { sql } = await fixtureDatabase({ connectTimeout: null });
 const browser = await chromium.launch({args:['--no-sandbox']});
 const uid = 'settings-'+randomUUID();
-const secret = () => randomBytes(32).toString('hex');
 const session = secret(), csrf = secret();
-const sha = s => createHash('sha256').update(s).digest('hex');
 const errors = [];
-const role = (e,r,name) => e.getByRole(r,{name,exact:true});
-const btn = (e,n) => role(e,'button',n);
 const sidebar = p => role(p,'navigation','Settings');
 const panel = p => role(p,'region','Selected settings');
 const link = (p,n) => role(sidebar(p),'link',n);
@@ -32,18 +21,11 @@ let phase = 'setup';
 async function pageFor(width,admin=false,recovery=false) {
   const context = await browser.newContext({viewport:{width,height:810},hasTouch:width===320,isMobile:width===320});
   if (!recovery) {
-    const cookie = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
-    await context.addCookies([
-      {...cookie,name:'__Host-pcp_session',value:admin?session:PCP_UI_SESSION,httpOnly:true},
-      {...cookie,name:'__Host-pcp_csrf',value:admin?csrf:PCP_UI_CSRF},
-    ]);
+    await signIn(context, { session: admin ? session : PCP_UI_SESSION, csrf: admin ? csrf : PCP_UI_CSRF });
   } else {
     await context.addInitScript(token=>localStorage.setItem('ui_token',token),PCP_ADMIN_TOKEN);
   }
-  const page = await context.newPage();
-  page.on('pageerror',()=>errors.push('client exception'));
-  page.setDefaultTimeout(12000);
-  return page;
+  return fixturePage(context, errors, 12000, 'client exception');
 }
 async function fits(page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Horizontal overflow');

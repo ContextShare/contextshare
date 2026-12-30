@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import {
+  host, fixtureDatabase, signIn, fixturePage, role, randomSecret as token, hash,
+} from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const api = host+'/api/v1/task-bridges';
-const { PCP_TEST_DATABASE_URL: database, PCP_UI_BASE, GIT_COMMIT } = process.env;
 const owner = 'bridge_'+randomUUID();
 const reader = 'tsk_'+owner+'_reader', source = 'tsk_'+owner+'_source';
 const root = reader+'_root', sibling = reader+'_sibling', other = source+'_root';
@@ -13,28 +13,18 @@ const readerTitle = 'Reader '+owner.slice(-8), sourceTitle = 'Source '+'S'.repea
 const errors = [];
 let phase = 'isolated runtime';
 
-const role = (scope,kind,name) => scope.getByRole(kind,{name,exact:true});
 const panel = page => role(page,'region','Task bridges');
 const button = (page,name) => role(panel(page),'button',name);
 const review = page => role(panel(page),'link','Review in Approvals');
 const state = (page,name) => role(panel(page),'heading',name).waitFor();
-const token = () => randomBytes(32).toString('hex');
-const hash = value => createHash('sha256').update(value).digest('hex');
 const desktop = {session:token(),csrf:token()}, phone = {session:token(),csrf:token()};
 
 async function open(browser,identity,touch) {
   const context = await browser.newContext(touch
     ? {viewport:{width:320,height:740},isMobile:true,hasTouch:true,colorScheme:'dark'}
     : {viewport:{width:1280,height:800}});
-  const base = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
-  await context.addCookies([
-    {...base,name:'__Host-pcp_session',value:identity.session,httpOnly:true},
-    {...base,name:'__Host-pcp_csrf',value:identity.csrf},
-  ]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(12000);
-  page.on('pageerror',error => errors.push(error.name));
-  return page;
+  await signIn(context, identity);
+  return fixturePage(context, errors);
 }
 
 async function send(url,method,body) {
@@ -224,12 +214,7 @@ async function verify(browser,sql) {
 }
 
 async function main() {
-  assert.match(database ?? '', /^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
-  assert.ok(GIT_COMMIT && PCP_UI_BASE===host);
-  const health = await (await fetch(host+'/api/v1/health',{redirect:'error',signal:AbortSignal.timeout(7000)})).json();
-  assert.equal(health.build.target,'jenkins-ci');
-  assert.equal(health.build.commit,GIT_COMMIT);
-  const sql = postgres(database,{max:1,connect_timeout:5,onnotice() {}});
+  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
   let browser,seeded = false;
   try {
     phase = 'private fixture owner, browser sessions and task trees';

@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import { host, fixtureDatabase, signIn, fixturePage, role, button } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
 // Only run in the same disposable app and isolated network as Approval CI.
-const host = 'http://127.0.0.1:3000';
 const api = host + '/api/v1/rules/tasks';
 const library = host + '/api/v1/rules/library';
-const dbUrl = process.env.PCP_TEST_DATABASE_URL;
 const owner = process.env.PCP_UI_SESSION;
 const other = process.env.PCP_OTHER_SESSION;
 const suffix = randomUUID();
@@ -97,8 +95,6 @@ async function seed(sql) {
   });
 }
 
-const role = (page, kind, name) => page.getByRole(kind, { name, exact: true });
-const button = (page, name) => role(page, 'button', name);
 // The mobile picker also displays the selected title, but has its own accessible name.
 const projectOption = page => role(page, 'region', 'Your projects').getByRole('button', { name: title('project') });
 const promptFor = (page, which) => button(page, 'View prompt for ' + title(which));
@@ -134,14 +130,11 @@ async function open(browser, phone) {
   const ctx = await browser.newContext(phone
     ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }
     : { viewport: { width: 1280, height: 850 } });
-  const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
-  await ctx.addCookies([
-    { ...cookie, name: '__Host-pcp_session', value: phone ? process.env.PCP_PHONE_SESSION : owner, httpOnly: true },
-    { ...cookie, name: '__Host-pcp_csrf', value: phone ? process.env.PCP_PHONE_CSRF : process.env.PCP_UI_CSRF },
-  ]);
-  const page = await ctx.newPage();
-  page.on('pageerror', err => errors.push(err.name));
-  page.setDefaultTimeout(12000);
+  await signIn(ctx, {
+    session: phone ? process.env.PCP_PHONE_SESSION : owner,
+    csrf: phone ? process.env.PCP_PHONE_CSRF : process.env.PCP_UI_CSRF,
+  });
+  const page = await fixturePage(ctx, errors);
   await page.goto(host + '/rules');
   await button(page, 'Project library').click();
   await page.getByText('Delivery on', { exact: true }).waitFor();
@@ -963,12 +956,8 @@ async function verify(browser, sql) {
 }
 
 async function main() {
-  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(dbUrl));
   assert.ok(owner && other && process.env.PCP_UI_CSRF && process.env.PCP_PHONE_CSRF && process.env.PCP_PHONE_SESSION);
-  const health = await (await fetch(host + '/api/v1/health', { redirect: 'error', signal: AbortSignal.timeout(5000) })).json();
-  assert.equal(health.build.target, 'jenkins-ci');
-  assert.equal(health.build.commit, process.env.GIT_COMMIT);
-  const sql = postgres(dbUrl, { max: 1, connect_timeout: 5 });
+  const { sql } = await fixtureDatabase({ healthTimeout: 5000, notices: true });
   let browser;
   try {
     phase = 'synthetic task publications';

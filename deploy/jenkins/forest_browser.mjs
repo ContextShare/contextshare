@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import { host, fixtureDatabase, signIn, fixturePage, role, button } from './browser_fixture.mjs';
 
 // Only use the disposable database, loopback app and browser cookies created by approval_test.sh.
-const host = 'http://127.0.0.1:3000';
 const endpoint = host + '/api/v1/stats/forest';
-const { PCP_TEST_DATABASE_URL: database, PCP_UI_SESSION: owner, PCP_OTHER_SESSION: other,
-  PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF, PCP_UI_BASE, GIT_COMMIT } = process.env;
+const { PCP_UI_SESSION: owner, PCP_OTHER_SESSION: other,
+  PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF } = process.env;
 const token = randomUUID();
 const key = name => 'tsk_forest_' + token + '_' + name;
 const title = name => 'Forest ' + name + ' ' + token.slice(0, 8);
@@ -111,8 +110,6 @@ async function checkScope() {
   assert.deepEqual(refs.sort(order), expected.sort(order));
 }
 
-const role = (parent, kind, name) => parent.getByRole(kind, {name, exact: true});
-const button = (parent, name) => role(parent, 'button', name);
 const inspect = (parent, name) => button(parent, 'Inspect ' + title(name));
 const forest = page => role(page, 'region', 'Task forest');
 const graph = page => role(forest(page), 'group', 'Task dependency graph');
@@ -136,14 +133,8 @@ async function open(browser, phone) {
   const context = await browser.newContext(phone
     ? {viewport: {width: 320, height: 740}, isMobile: true, hasTouch: true}
     : {viewport: {width: 1280, height: 850}});
-  const cookie = {url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax'};
-  await context.addCookies([
-    {...cookie, name: '__Host-pcp_session', value: phone ? PCP_PHONE_SESSION : owner, httpOnly: true},
-    {...cookie, name: '__Host-pcp_csrf', value: phone ? PCP_PHONE_CSRF : PCP_UI_CSRF},
-  ]);
-  const page = await context.newPage();
-  page.on('pageerror', () => errors.push('page error'));
-  page.setDefaultTimeout(15000);
+  await signIn(context, { session: phone ? PCP_PHONE_SESSION : owner, csrf: phone ? PCP_PHONE_CSRF : PCP_UI_CSRF });
+  const page = await fixturePage(context, errors, 15000, 'page error');
   await page.bringToFront();
   await page.goto(host + '/stats');
   await graph(page).waitFor();
@@ -770,12 +761,8 @@ async function verify(browser, sql) {
 }
 
 async function main() {
-  assert.match(database ?? '', /^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
-  assert.ok(owner && other && PCP_UI_CSRF && PCP_PHONE_SESSION && PCP_PHONE_CSRF && GIT_COMMIT && PCP_UI_BASE === host);
-  const health = await (await fetch(host + '/api/v1/health', {redirect: 'error', signal: AbortSignal.timeout(7000)})).json();
-  assert.equal(health.build.target, 'jenkins-ci');
-  assert.equal(health.build.commit, GIT_COMMIT);
-  const sql = postgres(database, {max: 1, connect_timeout: 5, onnotice() {}});
+  assert.ok(owner && other && PCP_UI_CSRF && PCP_PHONE_SESSION && PCP_PHONE_CSRF);
+  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
   let browser, seeded = false;
   try {
     phase = 'synthetic task fixtures';

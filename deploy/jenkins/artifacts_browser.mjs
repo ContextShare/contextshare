@@ -1,32 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import { host, fixtureDatabase, signIn, fixturePage, role } from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const {
-  PCP_TEST_DATABASE_URL, PCP_UI_SESSION, PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF,
-  PCP_OTHER_SESSION, PCP_TEST_BLOB_HASH: hash, PCP_TEST_BLOB_BYTES: size, GIT_COMMIT,
+  PCP_UI_SESSION, PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF,
+  PCP_OTHER_SESSION, PCP_TEST_BLOB_HASH: hash, PCP_TEST_BLOB_BYTES: size,
 } = process.env;
-const url = new URL(PCP_TEST_DATABASE_URL);
-assert.equal(process.env.PCP_UI_BASE, host);
-assert.match(url.host, /^pcp-approval-\d+-\d+-db:5432$/);
-assert.equal(url.protocol, 'postgresql:');
-assert.equal(url.username, 'postgres');
-assert.equal(url.pathname, '/pcp_test');
-assert.ok(!url.search && !url.hash && GIT_COMMIT && PCP_UI_SESSION && PCP_UI_CSRF &&
-  PCP_PHONE_SESSION && PCP_PHONE_CSRF && PCP_OTHER_SESSION);
+assert.ok(PCP_UI_SESSION && PCP_UI_CSRF && PCP_PHONE_SESSION && PCP_PHONE_CSRF && PCP_OTHER_SESSION);
 assert.match(hash, /^[0-9a-f]{64}$/);
 assert.ok(Number(size)>0 && Number(size)<1024);
 const api = host + '/api/v1/';
-const health = await (await fetch(api+'health', {redirect: 'error'})).json();
-assert.equal(health.build.target, 'jenkins-ci');
-assert.equal(health.build.commit, GIT_COMMIT);
-
-const sql = postgres(url.toString(), {max: 1});
+const { sql } = await fixtureDatabase({ connectTimeout: null, notices: true });
 const sid = 'ses_' + randomUUID(), mid = 'msg_' + randomUUID();
 const title = 'Files for release review';
-const role = (page, kind, name) => page.getByRole(kind, {name, exact: true});
 const click = (page, label) => role(page, 'button', label).click();
 const errors = [];
 let stage = 'synthetic file references';
@@ -329,14 +316,8 @@ async function check(phone) {
   const context = await browser.newContext(phone
     ? {viewport:{width:320, height:740}, hasTouch:true, isMobile:true}
     : {viewport:{width:1360, height:860}});
-  const cookie = {url:'https://127.0.0.1:3000/', secure:true, sameSite:'Lax'};
-  await context.addCookies([
-    {...cookie, name:'__Host-pcp_session', value:phone ? PCP_PHONE_SESSION : PCP_UI_SESSION, httpOnly:true},
-    {...cookie, name:'__Host-pcp_csrf', value:phone ? PCP_PHONE_CSRF : PCP_UI_CSRF},
-  ]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(12000);
-  page.on('pageerror', () => errors.push('browser exception'));
+  await signIn(context, { session: phone ? PCP_PHONE_SESSION : PCP_UI_SESSION, csrf: phone ? PCP_PHONE_CSRF : PCP_UI_CSRF });
+  const page = await fixturePage(context, errors, 12000, 'browser exception');
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1);
   let storageReads = 0;
   page.on('request', req => { if (req.url() === api + 'artifacts/storage') storageReads++; });

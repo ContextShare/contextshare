@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import postgres from 'postgres';
+import { host, fixtureDatabase, hash, randomSecret } from './browser_fixture.mjs';
 
 // Run from the verified release archive in the job-private Chromium container.
 // The existing synthetic reviewer is the only account with Rules delivery on.
-const host = 'http://127.0.0.1:3000';
-const {PCP_TEST_DATABASE_URL:database, PCP_UI_BASE, GIT_COMMIT, PCP_UI_SESSION, PCP_UI_CSRF} = process.env;
+const {PCP_UI_SESSION, PCP_UI_CSRF} = process.env;
 const api = part => host+'/api/v1/'+part;
-const hash = value => createHash('sha256').update(value).digest('hex');
 const bytes = value => Buffer.byteLength(JSON.stringify(value),'utf8');
 const tag = randomUUID(), native = randomUUID(), runId = randomUUID(), requestId = randomUUID();
 const id = label => 'tsk_levels_'+tag+'_'+label;
@@ -21,7 +19,7 @@ const project = 'levels-'+tag, repository = 'git:example.test/owner/'+project;
 const rule = 'Use the synthetic project convention '+tag+'.';
 const [reader,source,standalone] = [randomUUID(),randomUUID(),randomUUID()].map(i=>'ses_'+i);
 const deviceId = 'ci-levels-'+tag.slice(0,8), instanceId = 'levels-'+tag, externalKey = deviceId+':codex:'+native;
-const token = 'pcpi_'+randomBytes(32).toString('hex');
+const token = 'pcpi_'+randomSecret();
 const stateDir = '/tmp/context-levels-'+tag;
 const configFile = stateDir+'/instance.json';
 const cfg = {baseUrl:host,token,stateDir,configFile,deviceId,instanceId};
@@ -340,12 +338,8 @@ async function cleanup(sql) {
 }
 
 async function main() {
-  assert.match(database ?? '',/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
-  assert.ok(PCP_UI_SESSION && PCP_UI_CSRF && GIT_COMMIT && PCP_UI_BASE===host);
-  const health = await (await fetch(api('health'),{redirect:'error',signal:AbortSignal.timeout(7000)})).json();
-  assert.equal(health.build.target,'jenkins-ci');
-  assert.equal(health.build.commit,GIT_COMMIT);
-  const sql = postgres(database,{max:1,connect_timeout:5,onnotice() {}});
+  assert.ok(PCP_UI_SESSION && PCP_UI_CSRF);
+  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
   let seeded=false;
   try {
     phase='isolated writer and context fixtures';

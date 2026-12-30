@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import { host, fixtureDatabase, signIn, fixturePage, role, button } from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
-const {PCP_TEST_DATABASE_URL: database, PCP_UI_SESSION: session, PCP_UI_CSRF: csrf, PCP_UI_BASE, GIT_COMMIT} = process.env;
+const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
 const tag = randomUUID();
 const id = 'tsk_checklist_'+tag;
 const closed = id+'_closed';
@@ -25,27 +24,18 @@ const updated = description.replace('[ ] Review','[x] Review');
 const errorNames = [];
 let phase = 'isolated runtime';
 
-const role = (page,kind,name) => page.getByRole(kind,{name,exact:true});
 const field = page => role(page,'textbox','Description');
 const rules = page => role(page,'link','View task rules');
 const files = page => role(page,'link','View task files');
 const filePath = '/artifacts?task_id='+encodeURIComponent(id);
 const panel = page => role(page,'region','Task description');
-const button = (page,label) => role(page,'button',label);
 
 async function open(browser,phone) {
   const context = await browser.newContext(phone
     ? {viewport:{width:320,height:740},isMobile:true,hasTouch:true,colorScheme:'dark'}
     : {viewport:{width:1280,height:800}});
-  const base = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
-  await context.addCookies([
-    {...base,name:'__Host-pcp_session',value:session,httpOnly:true},
-    {...base,name:'__Host-pcp_csrf',value:csrf},
-  ]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(12000);
-  page.on('pageerror',error => errorNames.push(error.name));
-  return page;
+  await signIn(context, { session, csrf });
+  return fixturePage(context, errorNames);
 }
 
 async function counts(page,open,finished) {
@@ -88,9 +78,7 @@ async function toggle(page,touch=false) {
 async function concurrentEdits(browser,sql) {
   phase = 'two editors start with the same description';
   const first = await open(browser,false);
-  const second = await first.context().newPage();
-  second.setDefaultTimeout(12000);
-  second.on('pageerror',error => errorNames.push(error.name));
+  const second = await fixturePage(first.context(), errorNames);
   await Promise.all([first.goto(task),second.goto(task)]);
   await Promise.all([full(first,updated),full(second,updated)]);
   const endpoint = host+'/api/v1/tasks/'+id;
@@ -578,16 +566,40 @@ async function checkLiveDrawer(browser,phone) {
   live = false;
   await page.locator('aside[aria-label="Task detail panel"]:not([data-presence])').waitFor();
   assert.equal(await drawer.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(248, 250, 252)');
+  phase = 'cancel inline rename without dismissing the drawer, '+(phone?'phone':'desktop');
+  let renames = 0;
+  await page.route(host+'/api/v1/tasks/'+id,route=>{
+    if (route.request().method()!=='PATCH') return route.fallback();
+    renames++;
+    return route.fulfill({status:403,json:{error:'Unexpected rename'}});
+  });
+  const title = button(drawer,name);
+  if (phone) await title.tap();
+  else await title.press('Enter');
+  const edit = role(drawer,'textbox','Task title');
+  await edit.and(page.locator(':focus')).waitFor();
+  await edit.fill('Discard this draft');
+  await edit.press('Escape');
+  await title.waitFor();
+  assert.equal(await edit.count(),0);
+  if (!phone) {
+    phase = 'resize the task drawer from the keyboard';
+    const handle = role(drawer,'separator','Resize task detail panel');
+    const initial = Number(await handle.getAttribute('aria-valuenow'));
+    await handle.press('ArrowLeft');
+    assert.equal(Number(await handle.getAttribute('aria-valuenow')),initial+16);
+    await handle.press('Home');
+    assert.equal(Number(await handle.getAttribute('aria-valuenow')),initial);
+  }
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({state:'detached'});
+  assert.equal(renames,0);
   await page.context().close();
 }
 
 async function main() {
-  assert.match(database ?? '', /^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
-  assert.ok(session && csrf && GIT_COMMIT && PCP_UI_BASE===host);
-  const health = await (await fetch(host+'/api/v1/health',{redirect:'error',signal:AbortSignal.timeout(7000)})).json();
-  assert.equal(health.build.target,'jenkins-ci');
-  assert.equal(health.build.commit,GIT_COMMIT);
-  const sql = postgres(database,{max:1,connect_timeout:5,onnotice() {}});
+  assert.ok(session && csrf);
+  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
   let browser,seeded = false;
   try {
     phase = 'owned synthetic task fixtures';

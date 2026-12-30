@@ -6,12 +6,10 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
+import { host, verifyRuntime, signIn } from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const api = path => host + '/api/v1/' + path;
-const health = await (await fetch(api('health'), { redirect: 'error' })).json();
-assert.equal(health.build.target, 'jenkins-ci');
-assert.equal(health.build.commit, process.env.GIT_COMMIT);
+await verifyRuntime();
 const load = name => import(pathToFileURL(resolve('adapters/codex/lib/' + name + '.mjs')));
 const { trackActivity, refreshActivity } = await load('bound-presence');
 const { runLifecycle } = await load('lifecycle');
@@ -70,11 +68,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
   page.setDefaultTimeout(15000);
-  const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
-  await page.context().addCookies([
-    { ...cookie, name: '__Host-pcp_session', value: process.env.PCP_UI_SESSION, httpOnly: true },
-    { ...cookie, name: '__Host-pcp_csrf', value: process.env.PCP_UI_CSRF },
-  ]);
+  await signIn(page.context(), { session: process.env.PCP_UI_SESSION, csrf: process.env.PCP_UI_CSRF });
   await page.goto(host + '/dashboard?session=' + run.remoteId);
   const header = page.locator('header').filter({ hasText: title });
   const row = page.locator('aside button[aria-current=true]').filter({ hasText: title });

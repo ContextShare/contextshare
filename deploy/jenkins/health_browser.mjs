@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import { host, fixtureDatabase, signIn, fixturePage, role, button, text } from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
-const dbUrl = process.env.PCP_TEST_DATABASE_URL;
 const owner = process.env.PCP_UI_SESSION;
 const csrf = process.env.PCP_UI_CSRF;
 const other = process.env.PCP_OTHER_SESSION;
@@ -16,9 +14,6 @@ const endpoint = host + '/api/v1/sessions/' + sid + '/health';
 const dashboard = host + '/dashboard?session=' + sid;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const key = n => digest(sid) + ':' + n;
-const role = (where, type, name) => where.getByRole(type, { name, exact: true });
-const button = (where, name) => role(where, 'button', name);
-const text = (where, name) => where.getByText(name, { exact: true });
 const errors = [];
 let phase = 'disposable runtime identity';
 
@@ -65,14 +60,8 @@ async function verify(browser, sql) {
   assert.equal(initial.owner, null);
   assert.equal(initial.activity, 'turn_complete');
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 850 } });
-  const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
-  await ctx.addCookies([
-    { ...cookie, name: '__Host-pcp_session', value: owner, httpOnly: true },
-    { ...cookie, name: '__Host-pcp_csrf', value: csrf },
-  ]);
-  const page = await ctx.newPage();
-  page.on('pageerror', error => errors.push(error.name));
-  page.setDefaultTimeout(12000);
+  await signIn(ctx, { session: owner, csrf });
+  const page = await fixturePage(ctx, errors);
   const section = role(page, 'region', 'Session health');
   const dialog = role(page, 'dialog', 'Session outcome');
   const save = button(dialog, 'Save outcome');
@@ -160,12 +149,8 @@ async function verify(browser, sql) {
 }
 
 async function main() {
-  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(dbUrl));
   assert.ok(owner && other && csrf);
-  const health = await (await fetch(host + '/api/v1/health', { redirect: 'error', signal: AbortSignal.timeout(5000) })).json();
-  assert.equal(health.build.target, 'jenkins-ci');
-  assert.equal(health.build.commit, process.env.GIT_COMMIT);
-  const sql = postgres(dbUrl, { max: 1, connect_timeout: 5 });
+  const { sql } = await fixtureDatabase({ healthTimeout: 5000, notices: true });
   let browser;
   try {
     phase = 'synthetic recording';

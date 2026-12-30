@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { role, button } from './browser_fixture.mjs';
 
-const role = (view,kind,name) => view.getByRole(kind,{name,exact:true});
-const button = (view,name) => role(view,'button',name);
 const table = page => role(page,'table','Published rules');
 
 export async function checkLayout(page) {

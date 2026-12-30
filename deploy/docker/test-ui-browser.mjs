@@ -724,7 +724,8 @@ async function projects({ page, admin, check, stage, shot }) {
   await role(role(page, 'navigation', 'Settings'), 'link', 'Projects').click();
   await page.waitForURL('**/settings#projects');
   const unassigned = role(page, 'region', 'Unassigned tasks');
-  await role(unassigned, 'searchbox', 'Search unassigned tasks').fill('tsk_ui_unlinked');
+  const search = role(unassigned, 'searchbox', 'Search unassigned tasks');
+  await search.fill('tsk_ui_unlinked');
   const task = role(unassigned, 'checkbox', 'Select Review offline workspace');
   await task.check();
   const target = role(unassigned, 'combobox', 'Primary project');
@@ -732,10 +733,44 @@ async function projects({ page, admin, check, stage, shot }) {
   await target.selectOption(maintenance);
   await button(unassigned, 'Assign project').click();
   await role(unassigned, 'list', 'Tasks to assign').waitFor();
+  await focused(role(unassigned, 'heading', 'Assign project · 1'));
+  const confirm = button(unassigned, 'Confirm Assign project');
   check('unassigned task review identifies the task and destination before any write',
     await unassigned.getByText('tsk_ui_unlinked', {exact:true}).isVisible() &&
-    await button(unassigned, 'Confirm Assign project').isEnabled() && await fits(page));
+    await confirm.isEnabled() && await fits(page));
   await button(unassigned, 'Cancel').click();
+  stage('assignment review selection and account changes');
+  await search.fill('Review offline workspace');
+  check('changing the search clears selection and destination even when the same row matches',
+    !await task.isChecked() && await target.inputValue() === '');
+  await task.check();
+  await target.selectOption(maintenance);
+  await button(unassigned, 'Assign project').click();
+  // Simulate a sign-in change in the same turn as confirmation, before a focus
+  // or storage event can clear the preview. Never let a write reach the fixture.
+  const path = '**/api/v1/tasks/*/projects';
+  let writes = 0;
+  const block = route => { writes++; return route.fulfill({status:403, json:{error:'Unexpected assignment'}}); };
+  await page.route(path, block);
+  try {
+    await confirm.evaluate(el => {
+      const previous = localStorage.getItem('ui_token');
+      localStorage.setItem('ui_token', 'changed-fixture-identity');
+      try { el.click(); }
+      finally {
+        if (previous === null) localStorage.removeItem('ui_token');
+        else localStorage.setItem('ui_token', previous);
+      }
+    });
+    await unassigned.getByRole('alert').filter({hasText:'Your sign-in changed'}).waitFor();
+    check('a stale confirmation drops private rows without writing',
+      writes === 0 && await task.count() === 0 && await confirm.count() === 0 && await target.count() === 0);
+    await button(unassigned, 'Refresh').click();
+    await task.waitFor();
+    check('fresh assignment review starts with no selection', !await task.isChecked() && await target.inputValue() === '');
+  } finally {
+    await page.unroute(path, block);
+  }
   await button(page, 'Unassigned sessions').click();
   const sessions = role(page, 'region', 'Unassigned sessions');
   await role(sessions, 'searchbox', 'Search unassigned sessions').fill('ses_ui_owned');

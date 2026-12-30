@@ -1,11 +1,11 @@
 // Uses only the disposable Approval runtime. No provider tests or dispatch.
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import postgres from 'postgres';
+import { randomUUID } from 'node:crypto';
+import {
+  host, fixtureDatabase, signIn, fixturePage, role, button, region, text, randomSecret as random, hash,
+} from './browser_fixture.mjs';
 import { chromium } from 'playwright-core';
 
-const host = 'http://127.0.0.1:3000';
-const dbUrl = process.env.PCP_TEST_DATABASE_URL;
 const issuer = 'https://notifications.example.test';
 const owner = 'notification-' + randomUUID();
 const other = 'notification-' + randomUUID();
@@ -13,13 +13,7 @@ const admin = 'notification-admin-' + randomUUID();
 const tasks = [1, 2].map(() => 'tsk_notifications_' + randomUUID());
 const marker = 'Other inbox ' + randomUUID();
 const otherTask = 'tsk_notifications_' + randomUUID();
-const random = () => randomBytes(32).toString('hex');
-const hash = value => createHash('sha256').update(value).digest('hex');
 const cookies = [owner, owner, other, admin].map(user => ({ user, session: random(), csrf: random() }));
-const role = (root, kind, name) => root.getByRole(kind, { name, exact: true });
-const button = (root, name) => role(root, 'button', name);
-const text = (root, name) => root.getByText(name, { exact: true });
-const region = (root, name) => role(root, 'region', name);
 const label = (root, name) => root.getByLabel(name, { exact: true });
 const nav = page => role(page, 'navigation', 'Primary');
 const bell = page => button(nav(page), 'Notifications');
@@ -44,22 +38,12 @@ async function seed(db) {
   });
 }
 
-async function login(ctx, index) {
-  const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
-  await ctx.addCookies([
-    { ...cookie, name: '__Host-pcp_session', value: cookies[index].session, httpOnly: true },
-    { ...cookie, name: '__Host-pcp_csrf', value: cookies[index].csrf },
-  ]);
-}
-
 async function open(browser, mobile, sender = false) {
   const ctx = await browser.newContext(mobile
     ? { viewport: { width: 320, height: 720 }, colorScheme: 'dark', isMobile: true, hasTouch: true }
     : { viewport: { width: 1280, height: 850 }, colorScheme: 'light' });
-  await login(ctx, sender ? 3 : mobile ? 1 : 0);
-  const page = await ctx.newPage();
-  page.setDefaultTimeout(10000);
-  page.on('pageerror', () => errors.push('page error'));
+  await signIn(ctx, cookies[sender ? 3 : mobile ? 1 : 0]);
+  const page = await fixturePage(ctx, errors, 10000, 'page error');
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== host) return route.abort();
@@ -529,7 +513,7 @@ async function mobileChecks(browser) {
   phase = 'rotating browser login and account isolation';
   await bell(page).tap();
   await role(popup, 'link', 'Open task').first().waitFor();
-  await login(page.context(), 2);
+  await signIn(page.context(), cookies[2]);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await button(nav(page), 'Account: Other Reviewer').waitFor();
   await popup.waitFor({ state:'hidden' });
@@ -555,12 +539,7 @@ async function mobileChecks(browser) {
 }
 
 async function main() {
-  assert.ok(process.env.PCP_UI_BASE === host && process.env.GIT_COMMIT);
-  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(dbUrl));
-  const health = await (await fetch(host + '/api/v1/health', {redirect:'error', signal:AbortSignal.timeout(5000)})).json();
-  assert.equal(health.build.target, 'jenkins-ci');
-  assert.equal(health.build.commit, process.env.GIT_COMMIT);
-  const sql = postgres(dbUrl, { max:1, connect_timeout:5, onnotice() {} });
+  const { sql, health } = await fixtureDatabase({ healthTimeout: 5000 });
   let browser;
   let seeded = false;
   try {

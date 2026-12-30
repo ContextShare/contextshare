@@ -1,22 +1,18 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import {
+  host, fixtureDatabase, signIn, fixturePage, role, button, region, text as exact, randomSecret, hash,
+} from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const endpoint = host+'/api/v1/stats/context-usage';
-const { PCP_TEST_DATABASE_URL:database, PCP_UI_BASE, GIT_COMMIT, PCP_OTHER_SESSION } = process.env;
+const { PCP_OTHER_SESSION } = process.env;
 const owner = 'ctx_'+randomUUID(), task = 'tsk_'+owner, empty = task+'_empty';
 const [home,steady,unknown,locked,minimal,below] = Array.from({length:6},()=> 'ses_'+randomUUID());
 const earlier = Array.from({length:5},()=> 'ses_'+randomUUID());
-const session = randomBytes(32).toString('hex'), csrf = randomBytes(32).toString('hex');
-const hash = value => createHash('sha256').update(value).digest('hex');
+const session = randomSecret(), csrf = randomSecret();
 const errors = [];
 let phase = 'isolated runtime';
-const role = (parent,kind,name) => parent.getByRole(kind,{name,exact:true});
-const region = (parent,name) => role(parent,'region',name);
-const button = (parent,name) => role(parent,'button',name);
-const exact = (parent,label) => parent.getByText(label,{exact:true});
 
 async function seed(sql) {
   await sql.begin(async tx => {
@@ -191,14 +187,8 @@ async function verify(browser,touch,sql) {
   const context = await browser.newContext({locale:'en-US',...(touch
     ? {viewport:{width:320,height:740},isMobile:true,hasTouch:true,colorScheme:'dark'}
     : {viewport:{width:1280,height:850}})});
-  const base = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
-  await context.addCookies([
-    {...base,name:'__Host-pcp_session',value:session,httpOnly:true},
-    {...base,name:'__Host-pcp_csrf',value:csrf},
-  ]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(12000);
-  page.on('pageerror',error=>errors.push(error.name));
+  await signIn(context, { session, csrf });
+  const page = await fixturePage(context, errors);
   const activate = async element => touch ? element.tap() : element.click();
   const device = touch ? 'phone' : 'desktop';
   phase = device+' byte-weighted overview and warning reasons';
@@ -512,12 +502,8 @@ async function verify(browser,touch,sql) {
 }
 
 async function main() {
-  assert.match(database ?? '',/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/);
-  assert.ok(GIT_COMMIT && PCP_UI_BASE===host && PCP_OTHER_SESSION);
-  const health = await (await fetch(host+'/api/v1/health',{redirect:'error',signal:AbortSignal.timeout(7000)})).json();
-  assert.equal(health.build.target,'jenkins-ci');
-  assert.equal(health.build.commit,GIT_COMMIT);
-  const sql = postgres(database,{max:1,connect_timeout:5,onnotice() {}});
+  assert.ok(PCP_OTHER_SESSION);
+  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
   let browser,seeded = false;
   try {
     phase = 'private owner and core usage evidence';

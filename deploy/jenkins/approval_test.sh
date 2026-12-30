@@ -229,6 +229,7 @@ run_check() {
   docker run --rm --name "$PW" --network "container:$APP" --shm-size=512m --memory=2g --cpus=2 \
     -e PCP_UI_BASE -e PCP_PLAYWRIGHT_MODULES=/checks/node_modules -e NODE_PATH=/checks/node_modules \
     --mount "type=bind,src=$PWD/reports/codex,dst=/verified,readonly" -v "$PWD/$script:/checks/run.mjs:ro" \
+    --mount "type=bind,src=$PWD/deploy/jenkins/browser_fixture.mjs,dst=/checks/browser_fixture.mjs,readonly" \
     "$@" "$ID:browser" sh -ec '
       cd /verified
       sha256sum --check SHA256SUMS
