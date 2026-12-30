@@ -2,6 +2,7 @@ import { authorizeTopic } from '@/lib/board-access';
 import { NextResponse, NextRequest } from 'next/server';
 import { authenticateUi } from '@/lib/ui-auth';
 import { visibleSessionsFilter } from '@/lib/session-access';
+import { chatGPTResumeUrl } from '@/lib/chatgpt-session';
 import { db } from '@/lib/db';
 import { topics, sessions, events, sessionHealthRevisions, sessionSpawns } from '@/lib/schema';
 import { createId } from '@/lib/auth';
@@ -33,6 +34,7 @@ export async function GET(request: NextRequest) {
         project_id: sessions.projectId,
         device_id: sessions.deviceId,
         agent_name: sessions.agentName,
+        resume_url: chatGPTResumeUrl(authResult.actor),
         title: sessions.title,
         public: sessions.public,
         mode: sessions.mode,
@@ -52,8 +54,9 @@ export async function GET(request: NextRequest) {
       .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt));
 
     const visible = new Set(allSessions.map(s => s.id));
-    const rows = allSessions.map((session) => ({
+    const rows = allSessions.map(({resume_url, ...session}) => ({
       ...session,
+      ...(resume_url ? {resume_url} : {}),
       parent_session_id: session.parent_session_id && visible.has(session.parent_session_id) ? session.parent_session_id : null,
     }));
     return NextResponse.json({ sessions: rows }, { headers: { 'Cache-Control': 'private, no-store' } });

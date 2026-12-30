@@ -38,7 +38,7 @@ function publications(owner: string) {
 
 // An authorized device must not inherit a different project, a sharing
 // boundary or another account's topic just because a label matched.
-function allowedParent(owner: string) {
+export function allowedParent(owner: string) {
   return sql`t.owner_user_id=${owner} AND t.parent_id IS NULL AND NOT t.completed
     AND (t.topic_id IS NULL OR EXISTS (SELECT FROM topics c WHERE c.id=t.topic_id AND NOT c.archived
       AND c.owner_user_id=${owner}))

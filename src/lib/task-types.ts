@@ -84,6 +84,7 @@ export interface TaskSession {
   project_id: string | null;
   project_name: string | null;
   session_url: string;
+  resume_url?: string;
   sync_state: 'synced' | 'queued' | 'failed' | 'conflict' | 'never';
   sync_cursor: number;
   sync_confirmed_at: string | null;

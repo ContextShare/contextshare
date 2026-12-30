@@ -10,6 +10,19 @@ its authorization model and the remaining design work.
 
 ## Resume on another device
 
+For an [imported ChatGPT conversation](chatgpt-import.md), choose **Resume
+in ChatGPT** on the recording or in the task’s session list. The owner
+can open the original conversation in a new tab and sign in to ChatGPT
+there. The recording stays in ContextShare. The link is available only for
+an active, private ChatGPT Web session with its original owner and mapping.
+
+The transcript shows the model, original message time and tool names when
+reported. **Imported** marks the fallback time when the original timestamp
+is unavailable. With Stats enabled, reported token counts and timings also
+appear alongside the message. Missing measurements stay blank.
+
+### Connected local agents
+
 1. Connect the destination to the **same PCP account** and enable sync. For
    Codex, install [0.4.14](releases/codex-0.4.14.md) or newer and restart it.
 2. For routine handoffs select **Copy task ID** in the board, task details

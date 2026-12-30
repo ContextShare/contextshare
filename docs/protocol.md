@@ -902,7 +902,12 @@ to list the pages and confirm a project link for a task-only folder.
 ## ChatGPT import
 
 See the [browser import contract](protocol-connections.md#chatgpt-browser-import)
-for token management and append-only imports of visible conversations.
+for browser credentials and owner imports through
+`POST /api/v1/chatgpt-import/history`. The two paths share conversation
+IDs, message receipts and optional measurements.
+
+An owner can set an [automatic approval policy](protocol-connections.md#automatic-approval)
+for new questions and revisions. The owner can inspect each decision in History.
 
 ## Component data and owner changes
 

@@ -11,6 +11,7 @@ import { updateSessionSchema } from '@/lib/validations';
 import { uniqueSessionTitle } from '@/lib/session-store';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { resumePreview } from '@/lib/session-continuation';
+import { chatGPTResumeUrl } from '@/lib/chatgpt-session';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,10 +27,13 @@ export async function GET(
     const denied = await authorizeSession(authResult.actor, params.id, 'Unable to get session');
     if (denied) return authErrorResponse(denied);
 
+    const withResume = request.nextUrl.searchParams.get('resume') === '1';
     const [session] = await db
       .select({
         id: sessions.id,
         taskId: sessions.taskId,
+        agentName: sessions.agentName,
+        resumeUrl: withResume ? chatGPTResumeUrl(authResult.actor) : sql<null>`NULL`,
         topicId: sessions.topicId,
         title: sessions.title,
         public: sessions.public,
@@ -51,8 +55,14 @@ export async function GET(
       return NextResponse.json({ error: 'Unable to get session: session review / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
     }
 
-    const {taskId,...detail}=session;
-    if (request.nextUrl.searchParams.get('resume')==='1' && authResult.actor.kind==='user' && session.ownerUserId===authResult.userId) {
+    const {taskId,agentName,resumeUrl,...detail}=session;
+    if (withResume && agentName==='chatgpt-web') {
+      // A missing or stale conversation map must never fall back to the
+      // local agent continuation flow.
+      return NextResponse.json(resumeUrl ? {...detail,resume:{type:agentName,url:resumeUrl}} : detail,
+        {headers:{'Cache-Control':'private, no-store'}});
+    }
+    if (withResume && authResult.actor.kind==='user' && session.ownerUserId===authResult.userId) {
       const preview=await resumePreview(session.id,authResult.userId,taskId);
       if (preview) {
         const [parent]=await db.execute(sql`SELECT id,title FROM tasks WHERE id=${taskId} AND owner_user_id=${authResult.userId}`);

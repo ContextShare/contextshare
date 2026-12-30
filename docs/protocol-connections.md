@@ -426,6 +426,24 @@ A preview expires after five minutes. Confirmation consumes it once and
 locks each question for a fresh eligibility check. Never add another item or
 change the proposed order. Review a new preview if the list changes.
 
+### Automatic approval
+
+`GET /api/v1/approvals` includes `auto_approval` for eligible OIDC owners.
+Send `POST /api/v1/approvals` with `action` set to `set_auto_approval`,
+the last `version`, `enabled` and `threshold`. The threshold accepts
+0.001 through 1 in steps of 0.001. A stale version requires a fresh read.
+
+The policy applies to new questions and revisions. A unique highest
+confidence wins when one minus that confidence is strictly below the
+threshold. At 0.5, a 50% choice stays open. The board still ranks open
+questions by overall uncertainty. Mark a question `manual_only` or an
+option `requires_text` for an individual reply. Security and destructive
+decisions always require review.
+
+Inspect `source` set to `auto_approval` on the decision and `auto_answer`
+in history. Both retain the threshold, version, confidence and uncertainty.
+The usual decision claim and acknowledgment are still required.
+
 ### Waiting agent
 
 `POST /api/v1/plugin/approvals` requires the original enrolled upload device.
@@ -483,25 +501,64 @@ the matching pages. Opening a preview never answers a question.
 
 ## ChatGPT browser import
 
-`GET /chatgpt-import` lists the signed-in owner's token metadata. An OIDC
-session and CSRF header are required for writes. `POST /chatgpt-import` takes
+`GET /api/v1/chatgpt-import` lists the signed-in owner's token metadata. An OIDC
+session and CSRF header are required for writes. `POST /api/v1/chatgpt-import` takes
 an optional name (up to 80 characters) and `expires_in` of `1h`, `24h`, `7d` or
 `30d` (default). A 201 response includes the new plaintext token once.
-`PATCH /chatgpt-import` with `{token_id, revoke:true}` revokes that owner's token.
+`PATCH /api/v1/chatgpt-import` with `{token_id, revoke:true}` revokes that owner's token.
 Only a digest is stored. All responses are private and uncached.
 
-`POST /agent/chatgpt` accepts an import-only bearer token. The JSON body
-contains a UUID `conversation_id`, optional `title` and `project_label`, and
-1–20 `messages` with UUID `id`, `role` (`user` or `assistant`) and text `content`.
-If the conversation belongs to a project with no readable name, use
-`project_label_unavailable: true` in place of `project_label`. This
-preserves the import without applying the unlabeled default. Omit both
-fields for a conversation outside any project.
-The maximum is 100,000 characters per message and 500 KiB per request.
-The server rejects malformed UTF-8 before recording any message digest.
-The server assigns a private task and session on first import. It filters
-duplicate message IDs across tabs and replacement tokens. A reply contains
-`{ok:true, session_id, accepted}`, where `accepted` counts only new messages.
-Reusing a message ID with changed text or role returns 409. Revoked or
-expired credentials return 401. Other session or task IDs are never accepted.
+`POST /api/v1/agent/chatgpt` authenticates a browser adapter using its dedicated
+import-only bearer token. A signed-in owner can submit the same JSON through
+`POST /api/v1/chatgpt-import/history` with an OIDC session and CSRF header. This
+second path needs no import token. Both endpoints determine the owner from
+the authenticated request and reject supplied account, task or session IDs.
+
+Send a UUID `conversation_id` and 1–20 `messages` in chronological order.
+Use at most 500 KiB of UTF-8 JSON per request. Omit unavailable fields.
+The optional conversation fields are listed below.
+
+| Field | Meaning |
+| --- | --- |
+| `title` | Displayed conversation name, up to 200 characters. |
+| `project_label` | Displayed folder name, up to 256 characters. Supply `project_label_unavailable: true` instead if a folder name is unreadable. Omit both outside a folder. |
+| `project_id` | ChatGPT folder identifier formed from `g-p-` followed by 32 hexadecimal digits or a UUID. Omit any URL slug. |
+| `source_url` | Only `https://chatgpt.com/c/<conversation_id>` with the matching lowercase UUID is accepted. The owner’s resume link is derived from the private mapping. |
+| `created_at`, `updated_at` | Source instants in ISO 8601 format with a time zone. |
+| `active_leaf_id` | UUID of the selected branch tip. Omit this when only part of the branch is visible. |
+
+Every message needs a UUID `id`, `role` (`user`, `assistant` or `tool`) and
+nonempty text `content` up to 100,000 characters. A tool result also needs
+`tool_call_id` or `tool_name`. Supply a UUID `parent_id` to preserve a branch,
+`model` for the recorded model (up to 128 characters), and `provider_timestamp`
+for a known source instant. Missing model names and provider times stay unset.
+
+`tool_calls` accepts up to 64 observed activities per message. Each has a
+`name` (1–100 characters), optional stable `id` (1–128 characters), optional
+`state` (`running`, `complete`, `failed`, `cancelled` or `unknown`), and optional
+`start_ms`, `end_ms` and `duration_ms`. Keep the original order when IDs are
+unavailable. Exclude arguments, credentials and raw API payloads. Report a
+tool result in a separate `tool` message without counting its call twice.
+
+Optional message measurements include `duration_ms` and a `usage` object
+with one or more of `input_tokens`, `output_tokens`, `cached_tokens`,
+`reasoning_tokens` and `total_tokens`. Send only measured counters, each a
+nonnegative integer up to 2,147,483,647. Cached and reasoning counts are
+subsets of input and output respectively. Total equals input plus output
+when all three are present. Timestamps range from 2000-01-01 to 2100-01-01 UTC.
+Tool instants use integer Unix milliseconds. Durations range from 0 to
+2,678,400,000 milliseconds and must agree with any supplied interval.
+When Stats is disabled the importer retains tool identities and outcomes
+and omits timing measurements and token counts.
+
+The first import creates a private `chatgpt-web` session paired to a new
+task. A matching explicit folder mapping takes precedence. Other named
+folders get a private parent with the displayed name. Missing names use
+`chat-gpt-web`. Later batches preserve manual titles and assignments.
+
+The reply is `{ok:true, session_id, accepted}`. Only new messages count as
+accepted. Retries across tabs, authentication methods and replacement tokens
+can fill in missing details. Existing message positions, owner edits and
+deletions survive. A changed role or text for an existing ID returns 409 and
+rolls back the whole batch. Revoked or expired import credentials return 401.
 See [browser setup](chatgpt-import.md) for installation and scope.

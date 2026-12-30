@@ -23,9 +23,7 @@ export function importError(cause: unknown) {
   return importResponse({code:'INTERNAL_ERROR', error:'Unable to complete the ChatGPT import request.'}, 500);
 }
 
-export const uuid = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i).toLowerCase();
-export const label = (limit: number) => z.string().trim().min(1).max(limit)
-  .refine(s=>!/[\x00-\x1f\x7f\ud800-\udfff]/u.test(s));
+export { uuid, label, importSchema, importMessage } from './chatgpt-contract';
 
 export async function readImportBody<T extends z.ZodTypeAny>(request: Request, schema: T, limit = 4096): Promise<z.output<T>> {
   const invalid = new ImportFailure(400, 'INVALID_REQUEST', 'Check the ChatGPT import request format.');

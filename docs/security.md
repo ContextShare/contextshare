@@ -365,6 +365,13 @@ a generic authenticated link and never accept choices. Treat every response
 as data, preserve native consent and stop for local reconciliation if delivery
 is uncertain. See [the protocol](protocol-connections.md#approval-decisions).
 
+Only an OIDC owner may opt into automatic decisions for that account.
+New normal questions use the policy version active when the revision is
+saved. Ties, security or destructive changes, explicit manual review and
+required text stay open. Changes never settle an earlier pending question.
+Every automatic answer follows the same claim and acknowledgment protocol.
+It grants no native permission or authority to another account.
+
 Every question revision is immutable. Opening a page, selecting a past
 revision or requesting a branch never selects an answer. Both the CLI
 and server enforce page size, content and pin checks. The CLI accepts
@@ -404,6 +411,13 @@ cannot detect arbitrary private information. Never open confidential chats
 with import enabled unless the destination account may store them. Site
 administrators can read sessions under the normal access policy. Grouped
 tasks can be discoverable through existing context-sharing policies.
+
+The signed-in history importer validates the same bounded message schema
+before sending a batch. It requires CSRF and checks the exact active OIDC
+session and membership again inside the write transaction. The browser
+reads the selected export locally. Only the selected branch’s visible text
+and supported metadata enter requests. Source resume links are derived
+from the private conversation mapping and shown to the owner only.
 
 ## Private project instructions and task files
 

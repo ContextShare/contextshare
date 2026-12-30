@@ -1,29 +1,24 @@
-import { eq, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { channelToolKind } from '../../adapters/openclaw/lib/tool-kinds.mjs';
+import { knownActionName } from './action-detail-contract.mjs';
 import { createId } from './auth';
-import { ImportFailure, label, uuid } from './chatgpt-import-http';
+import { importMessage, importSchema, type Batch } from './chatgpt-contract';
+import { resolveChatGPTGroup } from './chatgpt-import-groups';
+import { ImportFailure } from './chatgpt-import-http';
 import { lockImportToken, markImportUsed } from './chatgpt-import-tokens';
+import { componentEnabled } from './component-settings';
 import { db } from './db';
 import { lastImportOrdinal } from './import-receipts';
-import { events, messages, sessions, tasks } from './schema';
-import { uniqueSessionTitle } from './session-store';
+import { events, messages, sessions, sessionStats, tasks } from './schema';
+import { lockTitleAllocation, uniqueSessionTitle } from './session-store';
 import type { LifecycleTx } from './session-writer-lock';
-import { resolveTaskGroup } from './task-grouping';
 import { nextSiblingPosition } from './task-store';
 import { sha256Hex } from './web-session';
 
-export const importSchema = z.object({
-  conversation_id:uuid,
-  title:label(200).optional(),
-  project_label:label(256).optional(),
-  project_label_unavailable:z.literal(true).optional(),
-  messages:z.array(z.object({
-    id:uuid,
-    role:z.enum(['user','assistant']),
-    content:z.string().min(1).max(100000).refine(s=>!/[\x00\ud800-\udfff]/u.test(s)),
-  }).strict()).min(1).max(20),
-}).strict().refine(b=>!(b.project_label_unavailable && b.project_label));
-type Batch = z.infer<typeof importSchema>;
+export { importSchema, type Batch };
+type Message = Batch['messages'][number];
+type Call = NonNullable<Message['tool_calls']>[number];
 type Destination = { id:string; topicId:string | null };
 
 async function destination(tx: LifecycleTx, owner: string, actor: string, batch: Batch): Promise<Destination> {
@@ -45,16 +40,17 @@ async function destination(tx: LifecycleTx, owner: string, actor: string, batch:
   }
 
   const taskId = createId('tsk'), id = createId('ses');
+  // Resolve the parent under the same lock used for title allocation. Include
+  // a newly created root in the names reserved for the session/task pair.
+  await lockTitleAllocation(tx);
+  const group = await resolveChatGPTGroup(tx,owner,actor,batch);
   const title = await uniqueSessionTitle(tx,batch.title ?? 'ChatGPT conversation',{pairedTaskId:taskId});
-  // A project with a missing or unusable heading is still a project. Keep
-  // its sync independent of the default used for unlabelled conversations.
-  const group = batch.project_label_unavailable ? null : await resolveTaskGroup(tx,owner,{label:batch.project_label});
-  const common = {ownerUserId:owner,title,generatedTitle:title,topicId:group?.topicId ?? null};
-  const parentId = group?.id ?? null;
+  const common = {ownerUserId:owner,title,generatedTitle:title,topicId:group.topicId};
+  const parentId = group.id;
   const position = await nextSiblingPosition(tx,common.topicId,parentId);
   await tx.execute(sql`SELECT set_config('pcp.actor',${actor},true)`);
   await tx.insert(tasks).values({...common,id:taskId,parentId,position});
-  await tx.insert(sessions).values({...common,id,taskId,contextTitle:title,sessionClass:'trusted',agentName:'chatgpt'});
+  await tx.insert(sessions).values({...common,id,taskId,contextTitle:title,sessionClass:'trusted',agentName:'chatgpt-web'});
   await tx.execute(sql`INSERT INTO chatgpt_conversations(owner_id,conversation_id,session_id)
     VALUES(${owner},${batch.conversation_id}::uuid,${id})`);
   await tx.insert(events).values({id:createId('evt'),sessionId:id,topicId:common.topicId,actor,
@@ -62,46 +58,214 @@ async function destination(tx: LifecycleTx, owner: string, actor: string, batch:
   return {id,topicId:common.topicId};
 }
 
-async function append(tx: LifecycleTx, session: Destination, actor: string, batch: Batch) {
-  const sessionId = session.id, topicId = session.topicId;
-  const ids = batch.messages.map(m=>sql`${m.id}::uuid`);
-  const receipts = await tx.execute<{message_id:string; digest:string}>(sql`
-    SELECT message_id,digest FROM chatgpt_import_receipts
-    WHERE session_id=${sessionId} AND message_id IN (${sql.join(ids,sql`,`)})`);
-  const seen = new Map(receipts.map(r=>[r.message_id,r.digest]));
-  const fresh = [];
-  for (const message of batch.messages) {
-    const digest = sha256Hex(JSON.stringify([message.role,message.content]));
-    const prior = seen.get(message.id);
-    if (prior === digest) continue;
-    if (prior) throw new ImportFailure(409,'MESSAGE_CONFLICT','An imported message changed. Check the conversation.');
-    seen.set(message.id,digest);
-    fresh.push({...message,digest});
-  }
-  if (!fresh.length) return 0;
+const digest = (m: Message) => sha256Hex(JSON.stringify([m.role,m.content]));
+// The original UUID stays in the private receipt. Stats joins on the same
+// opaque external key as other recorded messages.
+const externalId = (id: string) => sha256Hex('chatgpt:'+id)+':0';
 
-  const ordinal = await lastImportOrdinal(tx,sessionId);
-  const now = new Date();
-  await tx.insert(messages).values(fresh.map((m,i)=>({
-    id:createId('msg'),sessionId,topicId,ordinal:ordinal+i+1,role:m.role,content:m.content,
-    provider:'chatgpt',observedAt:now,createdAt:now,externalMessageId:'chatgpt:'+m.id,
-  })));
-  const rows = fresh.map((m,i)=>sql`(${sessionId},${m.id}::uuid,${m.digest},${ordinal+i+1})`);
-  await tx.execute(sql`INSERT INTO chatgpt_import_receipts(session_id,message_id,digest,ordinal)
-    VALUES ${sql.join(rows,sql`,`)}`);
-  await tx.update(sessions).set({lastMessageAt:now,updatedAt:now}).where(eq(sessions.id,sessionId));
-  await tx.insert(events).values({id:createId('evt'),sessionId,topicId,actor,action:'message.appended',
-    detailsJson:{message_count:fresh.length,first_ordinal:ordinal+1}});
-  return fresh.length;
+function conflict(): never {
+  throw new ImportFailure(409,'MESSAGE_CONFLICT','An imported message changed. Check the conversation.');
+}
+
+function mergeCalls(saved: Call[], incoming: Call[]) {
+  const calls = [...saved];
+  for (const [offset,call] of incoming.entries()) {
+    let index = call.id ? calls.findIndex(item=>item.id===call.id) : -1;
+    // A rendered activity may acquire its provider ID only after it finishes.
+    const prior = calls[offset];
+    if (index<0 && prior?.name===call.name && (!prior.id || !call.id)) index=offset;
+    if (index<0) {
+      calls.push(call);
+      continue;
+    }
+    const old = calls[index];
+    const advance = !old.state || old.state==='unknown' ||
+      (old.state==='running' && call.state && call.state!=='unknown');
+    calls[index] = {...call,...old,...(advance && call.state ? {state:call.state} : {})};
+  }
+  return calls;
+}
+
+// Only fill missing fields. An old browser tab cannot reset a terminal call,
+// move the original timestamp, replace a known model, or edit any text.
+function enrich(saved: Message, incoming: Message) {
+  if (saved.content!==incoming.content || saved.role!==incoming.role) conflict();
+  const merged = {...incoming,...saved};
+  if (incoming.usage) merged.usage={...incoming.usage,...saved.usage};
+  if (incoming.tool_calls) merged.tool_calls=mergeCalls(saved.tool_calls ?? [],incoming.tool_calls);
+  const result = importMessage.safeParse(merged);
+  if (!result.success) conflict();
+  return result.data;
+}
+
+function withoutMetrics(message: Message): Message {
+  const {usage, duration_ms, tool_calls, ...body} = message;
+  if (!tool_calls) return body;
+  return {...body,tool_calls:tool_calls.map(({start_ms,end_ms,duration_ms,...call})=>call)};
+}
+
+function fields(message: Message) {
+  const {id,role,content,model,provider_timestamp,...metadataJson} = message;
+  const at = provider_timestamp ? new Date(provider_timestamp) : undefined;
+  return {externalMessageId:externalId(id),BaseModel:model,metadataJson,
+    ...(at ? {observedAt:at,providerTimestamp:at,createdAt:at} : {})};
+}
+
+function toolKind(name: string) {
+  const shared = channelToolKind(name);
+  if (shared) return shared;
+  if (name==='file_search') return 'search';
+  if (/^web(?:[._]|$)/.test(name)) return 'web';
+  if (/^image(?:[._]|$)|^view_image$/.test(name)) return 'image';
+  if (/^mcp__/.test(name)) return 'mcp';
+  if (/^collaboration\./.test(name)) return 'agent';
+  if (['agent','approval','plan','mcp'].includes(name)) return name;
+  return 'other';
+}
+
+type Recorded = {message:Message; messageId:string; ordinal:number};
+function measurements(sessionId: string, {message:m,messageId,ordinal}: Recorded) {
+  const messageKey = externalId(m.id);
+  const event = (index:number) => ({
+    sessionId,messageId,messageKey,eventKey:sha256Hex(JSON.stringify(['chatgpt-web',sessionId,m.id,index])),
+    sequence:(ordinal-1)*65+index,
+  });
+  const rows: (typeof sessionStats.$inferInsert)[] = [{
+    ...event(0),kind:'message',state:'complete',
+    startMs:m.provider_timestamp ? Date.parse(m.provider_timestamp) : null,durationMs:m.duration_ms,
+    inputTokens:m.usage?.input_tokens,outputTokens:m.usage?.output_tokens,cachedTokens:m.usage?.cached_tokens,
+    reasoningTokens:m.usage?.reasoning_tokens,totalTokens:m.usage?.total_tokens,
+  }];
+  for (const [index,call] of (m.tool_calls ?? []).entries()) {
+    rows.push({...event(index+1),kind:'tool',state:call.state ?? 'unknown',tool:toolKind(call.name),
+      startMs:call.start_ms,endMs:call.end_ms,durationMs:call.duration_ms,
+      detail:knownActionName(call.name) ? {name:call.name} : null});
+  }
+  return rows;
+}
+
+async function writeStats(tx: LifecycleTx, sessionId: string, changed: Recorded[]) {
+  const rows = changed.flatMap(record=>measurements(sessionId,record));
+  // Keep the same session cap as the optional Stats component. Enrichment
+  // replaces an existing measurement in place and never counts it twice.
+  const [count] = await tx.execute<{n:number}>(sql`SELECT count(*)::int AS n FROM session_stats
+    WHERE session_id=${sessionId} AND event_key NOT IN (${sql.join(rows.map(r=>sql`${r.eventKey}`),sql`,`)})`);
+  if (count.n+rows.length>50_000) return;
+  await tx.insert(sessionStats).values(rows).onConflictDoUpdate({
+    target:[sessionStats.sessionId,sessionStats.eventKey],
+    set:{state:sql`excluded.state`,startMs:sql`excluded.start_ms`,endMs:sql`excluded.end_ms`,
+      durationMs:sql`excluded.duration_ms`,inputTokens:sql`excluded.input_tokens`,
+      outputTokens:sql`excluded.output_tokens`,cachedTokens:sql`excluded.cached_tokens`,
+      reasoningTokens:sql`excluded.reasoning_tokens`,totalTokens:sql`excluded.total_tokens`},
+  });
+}
+
+async function append(tx: LifecycleTx, session: Destination, actor: string, batch: Batch, stats: boolean) {
+  const {id:sessionId,topicId} = session;
+  const unique = new Map<string,Message>();
+  for (const message of batch.messages) {
+    const incoming = stats ? message : withoutMetrics(message);
+    const saved = unique.get(message.id);
+    unique.set(message.id,saved ? enrich(saved,incoming) : incoming);
+  }
+  const ids = [...unique.keys()].map(id=>sql`${id}::uuid`);
+  const receipts = await tx.execute<{message_id:string; digest:string; ordinal:number}>(sql`
+    SELECT message_id,digest,ordinal FROM chatgpt_import_receipts
+    WHERE session_id=${sessionId} AND message_id IN (${sql.join(ids,sql`,`)})`);
+  const prior = new Map(receipts.map(r=>[r.message_id,r]));
+  const stored = receipts.length ? await tx.select().from(messages).where(and(
+    eq(messages.sessionId,sessionId),eq(messages.provider,'chatgpt'),
+    inArray(messages.ordinal,receipts.map(r=>r.ordinal)))).for('update') : [];
+  const byOrdinal = new Map(stored.map(m=>[m.ordinal,m]));
+  const start = await lastImportOrdinal(tx,sessionId);
+  const fresh: Recorded[] = [], changed: Recorded[] = [];
+  for (const message of unique.values()) {
+    const receipt = prior.get(message.id);
+    if (!receipt) {
+      fresh.push({message,messageId:createId('msg'),ordinal:start+fresh.length+1});
+      continue;
+    }
+    if (receipt.digest!==digest(message)) conflict();
+    const row = byOrdinal.get(receipt.ordinal);
+    // Never revive a removed or compacted message, or modify an owner's edit.
+    if (!row || row.role!==message.role || row.content!==message.content ||
+        (row.externalMessageId!=='chatgpt:'+message.id && row.externalMessageId!==externalId(message.id))) continue;
+    const saved = importMessage.safeParse({
+      ...(row.metadataJson as object),id:message.id,role:row.role,content:row.content,
+      ...(row.BaseModel ? {model:row.BaseModel} : {}),
+      ...(row.providerTimestamp ? {provider_timestamp:row.providerTimestamp.toISOString()} : {}),
+    });
+    if (!saved.success) continue;
+    const merged = enrich(saved.data,message);
+    if (isDeepStrictEqual(saved.data,merged)) continue;
+    await tx.update(messages).set(fields(merged)).where(eq(messages.id,row.id));
+    changed.push({message:merged,messageId:row.id,ordinal:row.ordinal});
+  }
+  if (fresh.length) {
+    const now = new Date();
+    await tx.insert(messages).values(fresh.map(({message:m,messageId:id,ordinal})=>({
+      id,sessionId,topicId,ordinal,role:m.role,content:m.content,
+      provider:'chatgpt',observedAt:now,createdAt:now,...fields(m),
+    })));
+    const rows = fresh.map(({message:m,ordinal})=>sql`(${sessionId},${m.id}::uuid,${digest(m)},${ordinal})`);
+    await tx.execute(sql`INSERT INTO chatgpt_import_receipts(session_id,message_id,digest,ordinal)
+      VALUES ${sql.join(rows,sql`,`)}`);
+    await tx.insert(events).values({id:createId('evt'),sessionId,topicId,actor,action:'message.appended',
+      detailsJson:{message_count:fresh.length,first_ordinal:start+1}});
+    changed.push(...fresh);
+  }
+  if (stats && changed.length) await writeStats(tx,sessionId,changed);
+  return {accepted:fresh.length,changed:changed.length>0,newTip:fresh.some(m=>m.message.id===batch.active_leaf_id)};
+}
+
+async function updateSource(tx: LifecycleTx, sessionId: string, batch: Batch,
+  {changed,newTip}: Awaited<ReturnType<typeof append>>) {
+  // The same snapshot can arrive in multiple chunks. Older chunks must not
+  // move the branch tip backwards or bump the session on every poll.
+  const links = await tx.execute(sql`WITH incoming AS (
+      SELECT session_id,coalesce(source_project_id,${batch.project_id ?? null}::text) AS project,
+        least(source_created_at,${batch.created_at ?? null}::timestamptz) AS started,
+        greatest(source_updated_at,${batch.updated_at ?? null}::timestamptz) AS updated,
+        CASE WHEN source_updated_at>${batch.updated_at ?? null}::timestamptz
+          OR (source_updated_at IS NOT NULL AND active_leaf_id IS NOT NULL
+            AND ${!batch.updated_at && !newTip}) THEN active_leaf_id
+          ELSE coalesce(${batch.active_leaf_id ?? null}::uuid,active_leaf_id) END AS leaf
+      FROM chatgpt_conversations WHERE session_id=${sessionId}
+    ) UPDATE chatgpt_conversations c SET source_project_id=i.project,source_created_at=i.started,
+      source_updated_at=i.updated,active_leaf_id=i.leaf FROM incoming i
+    WHERE c.session_id=i.session_id AND (c.source_project_id,c.source_created_at,c.source_updated_at,c.active_leaf_id)
+      IS DISTINCT FROM (i.project,i.started,i.updated,i.leaf) RETURNING c.session_id`);
+  if (!changed && !links.length) return;
+
+  // A legacy import may have used its upload time for every observation.
+  // Prefer provider dates as they become available, retaining local turns.
+  await tx.execute(sql`UPDATE sessions s SET
+    created_at=least(s.created_at,c.source_created_at,t.first_at,c.source_updated_at),
+    last_message_at=coalesce(greatest(c.source_updated_at,t.last_at),
+      c.source_created_at,t.observed,s.last_message_at),updated_at=now()
+    FROM chatgpt_conversations c,(
+      SELECT min(provider_timestamp) AS first_at,
+        max(CASE WHEN provider='chatgpt' THEN provider_timestamp
+          ELSE coalesce(provider_timestamp,observed_at) END) AS last_at,
+        max(observed_at) AS observed FROM messages WHERE session_id=${sessionId}
+    ) t WHERE c.session_id=${sessionId} AND c.session_id=s.id AND c.owner_id=s.owner_user_id`);
+}
+
+// Both entry points authenticate and lock their own principal before calling.
+// The owner and audit actor are always supplied by that transaction, never JSON.
+export async function importChatGPTForOwner(tx: LifecycleTx, owner: string, actor: string, batch: Batch) {
+  const session = await destination(tx,owner,actor,batch);
+  const stats = await componentEnabled('contextstats',owner,tx);
+  const result = await append(tx,session,actor,batch,stats);
+  await updateSource(tx,session.id,batch,result);
+  return {ok:true,session_id:session.id,accepted:result.accepted};
 }
 
 export async function importChatGPT(hash: string, batch: Batch) {
   return db.transaction(async tx => {
     const token = await lockImportToken(tx,hash);
-    const actor = 'chatgpt:'+token.id;
-    const session = await destination(tx,token.owner,actor,batch);
-    const accepted = await append(tx,session,actor,batch);
+    const result = await importChatGPTForOwner(tx,token.owner,'chatgpt:'+token.id,batch);
     await markImportUsed(tx,token.id);
-    return {ok:true,session_id:session.id,accepted};
+    return result;
   });
 }

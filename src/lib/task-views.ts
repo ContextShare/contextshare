@@ -1,5 +1,6 @@
 import { visibleTasksFilter, visibleTopicsFilter } from '@/lib/board-access';
 import { visibleSessionsFilter } from '@/lib/session-access';
+import { chatGPTResumeUrl } from './chatgpt-session';
 import { visibleProjectsFilter } from '@/lib/project-access';
 import type { UiActor } from './ui-auth';
 import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm';
@@ -330,6 +331,7 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
       last_message_at: sessions.lastMessageAt,
       project_id: sessions.projectId,
       agent_name: sessions.agentName,
+      resume_url: chatGPTResumeUrl(actor),
       device_id: sessions.deviceId,
       sync_state: syncReceipts.state,
       sync_cursor: syncReceipts.cursor,
@@ -362,6 +364,7 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
       run_count: Number(run[0]?.n ?? 0),
       hosted_machine: hostedMachine,
       agent_name: agentName,
+      ...(s.resume_url ? {resume_url:s.resume_url} : {}),
       last_updated: s.last_message_at ? s.last_message_at.toISOString() : null,
       project_id: s.project_id,
       project_name: projectName,
