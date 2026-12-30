@@ -285,7 +285,7 @@ function HistoryImport() {
           : cause instanceof Error && cause.message==='HISTORY_ORDER_SIZE'
             ? 'A single message leaves too little space to preserve its place in the conversation.'
             : 'Check your sign-in and the data.';
-        setStatus('Stopped after '+done+' batches. '+message+' Confirmed messages will be kept on retry.');
+        setStatus('Stopped after '+quantity(done,'batch')+'. '+message+' Confirmed messages will be kept on retry.');
         setBusy(false);
       }
     }
@@ -296,8 +296,8 @@ function HistoryImport() {
     <div className="space-y-3 py-3">
       {plan ? <>
         <p>{quantity(plan.conversations,'conversation')} · {quantity(plan.turns,'message')} · {quantity(batchCount,'batch')}</p>
-        {!!plan.skipped && <p>{plan.skipped} chats without visible text skipped.</p>}
-        {!!plan.redactions && <p>{plan.redactions} fields redacted.</p>}
+        {!!plan.skipped && <p>{quantity(plan.skipped,'chat')} without visible text skipped.</p>}
+        {!!plan.redactions && <p>{quantity(plan.redactions,'field')} redacted.</p>}
         <p className={muted}>Oldest first. Matching message IDs are checked for updates.</p>
         <button type="button" className={action} disabled={busy} onClick={submit}><Upload size={16} aria-hidden/>Confirm import</button>
       </> : <>
