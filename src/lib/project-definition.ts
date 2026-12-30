@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json } from './server-digest';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { z } from 'zod';
 import { createId } from './auth';
@@ -26,10 +26,10 @@ const workspaceKey = (ws: Directory) => ws.device_id + '\n' + workspacePath(ws.d
  * identity so field comparisons are independent of table and display order. */
 export function definitionRevision(row: ProjectRow, workspaces: WorkspaceRow[], aliases: string[]) {
   const values = workspaces.map(ws => JSON.stringify([ws.id, editableWorkspace(ws)])).sort();
-  return createHash('sha256').update(JSON.stringify([
+  return sha256Json([
     row.id, row.ownerUserId, row.archived, row.canonicalKey, row.displayName, row.description,
     row.gitRemotesJson, row.syncClockJson, [...aliases].sort(), values,
-  ])).digest('hex');
+  ]);
 }
 
 export class DefinitionError extends Error {

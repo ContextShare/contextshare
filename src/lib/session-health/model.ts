@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json } from '../server-digest';
 import type { SessionHealth, SessionOutcome } from './contract';
 
 export type Evidence = {
@@ -46,9 +46,9 @@ export function projectHealth(row: Evidence, waiting: boolean, latest?: Verdict)
   // without changing any transcript bytes. Reject stale forms, while keeping
   // stored owner verdicts independent of telemetry and transient presence.
   const advisory = row.turn === 'complete' ? declaredOutcome(row.marker) : null;
-  const revision = verified ? createHash('sha256').update(JSON.stringify([
+  const revision = verified ? sha256Json([
     evidence_hash, latest?.id ?? null, row.turn, advisory,
-  ])).digest('hex') : null;
+  ]) : null;
   return {
     session_id, task_completed, activity, verified, revision,
     agent: activity === 'turn_complete' ? advisory : null,

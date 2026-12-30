@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json as digest } from './server-digest';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { createId } from './auth';
 import { activeProjectRemotes, curatedProjectField, matchProjectDefinition, type ProjectDefinition } from './project-identity';
@@ -16,7 +16,6 @@ type Subject = {
 };
 type Hints = { project_key?:string; workspace_keys?:string[]; instanceId?:string };
 type Choice = { id:string; project_id:string; revision:string };
-const digest = (data:unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
 async function definitions(tx:LifecycleTx, userId:string, admin:boolean, lock:boolean) {
   const rows=await tx.execute<{

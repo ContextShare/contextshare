@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json } from './server-digest';
 import { sql } from 'drizzle-orm';
 import { db } from './db';
 import { bindReceipt, type measureRetrieval } from './context-retrieval';
@@ -31,7 +31,7 @@ const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8'
 // An event can be visible via the general activity log. Count distinct
 // sources within the account without recording their IDs or titles there.
 function sourceKey(owner: string, type: 'session' | 'task', id: string) {
-  return createHash('sha256').update(JSON.stringify([owner, type, id])).digest('hex');
+  return sha256Json([owner, type, id]);
 }
 
 /**

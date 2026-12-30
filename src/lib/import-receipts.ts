@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Hex } from './server-digest';
 import { sql } from 'drizzle-orm';
 import type { Tx } from './db';
 import type { importReceipts } from './schema';
@@ -11,7 +11,7 @@ export function receiptIndex(rows: Receipt[]) {
   const index = new Map(rows.map(r => [`${r.role}:${r.providerTimestamp.getTime()}:${r.contentSha256}`, r]));
   return (msg: {role: string; content: string; provider_timestamp?: string | null}) => {
     if (!index.size || !msg.provider_timestamp) return undefined;
-    const digest = createHash('sha256').update(msg.content).digest('hex');
+    const digest = sha256Hex(msg.content);
     return index.get(`${msg.role}:${Date.parse(msg.provider_timestamp)}:${digest}`);
   };
 }

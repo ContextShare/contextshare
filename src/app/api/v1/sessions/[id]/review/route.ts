@@ -1,5 +1,5 @@
 import { privateJson } from '@/lib/private-json';
-import { createHash } from 'node:crypto';
+import { sha256Json } from '@/lib/server-digest';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { messages, sessionHealthRevisions, sessions } from '@/lib/schema';
@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic';
 // Appends advance the ordinal. Edits, removals and rebinding advance the
 // existing evidence generation. A cursor can only optimize a permitted read.
 function cursor(id: string, generation: number | null, ordinal: number) {
-  return createHash('sha256').update(JSON.stringify([id, generation ?? 0, ordinal])).digest('hex');
+  return sha256Json([id, generation ?? 0, ordinal]);
 }
 
 export const GET = sessionEndpoint({

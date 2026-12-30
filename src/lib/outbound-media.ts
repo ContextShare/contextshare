@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import { sha256Hex as hash } from './server-digest';
 import sharp from 'sharp';
 import { fileTypeFromBuffer } from 'file-type';
 import { z } from 'zod';
@@ -11,7 +11,6 @@ export const outboundMediaSchema = z.object({
 }).strict();
 export type OutboundMediaInput = z.infer<typeof outboundMediaSchema>;
 export type DeliveryMedia = { name: string; mime_type: string; data: string; sha256: string };
-const hash = (bytes: Buffer) => crypto.createHash('sha256').update(bytes).digest('hex');
 const allowed = new Set(['audio/wav', 'audio/mpeg', 'audio/ogg', 'audio/flac', 'audio/mp4', 'audio/aac', 'video/mp4', 'video/webm']);
 
 /** PCP validates and records the exact bytes subsequently handed to AstrBot. */

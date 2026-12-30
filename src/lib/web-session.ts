@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import { sha256Hex } from './server-digest';
 import { and, eq, gt, lt } from 'drizzle-orm';
 import type { NextResponse } from 'next/server';
 import { db, type Tx } from './db';
@@ -25,9 +25,7 @@ export const SESSION_TTL_MS = 12 * HOUR_MS;
 export const RECOVERY_TTL_MS = HOUR_MS;
 export const OIDC_STATE_TTL_MS = 10 * 60 * 1000;
 
-export function sha256Hex(value: string) {
-  return crypto.createHash('sha256').update(value).digest('hex');
-}
+export { sha256Hex };
 
 export interface WebSessionUser {
   userId: string;

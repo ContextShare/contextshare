@@ -1,5 +1,6 @@
 import { oidcMember } from '@/lib/oidc-access';
-import { createHash, randomBytes } from 'crypto';
+import { randomBytes } from 'crypto';
+import { sha256Hex } from './server-digest';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from './db';
 import { tasks, sessions, pluginInstances, sessionWriterLocks, syncReceipts, events } from './schema';
@@ -11,7 +12,7 @@ import { createId } from './auth';
 import { pluginConfigSchema } from './plugin-contract';
 import { activeTaskBridges } from '@features/approval/server';
 import { appendToGroup } from './activity-groups';
-export const contextHash = (value: string) => createHash('sha256').update(value).digest('hex');
+export const contextHash = (value: string) => sha256Hex(value);
 export type ContextPolicy = {task_id:string;owner_user_id:string;instance_ids:string[];enabled:boolean;revision:number;launch_key:string|null};
 
 type Relation = 'lineage' | 'continuation' | 'sibling' | 'tree' | 'bridge' | 'direct' | 'project';

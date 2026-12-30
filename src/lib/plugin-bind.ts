@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
+import { sha256Hex } from './server-digest';
 import { count, gt, lt, sql } from 'drizzle-orm';
 import { createId, generateToken } from './auth';
 import { db } from './db';
 import { pluginBindRequests } from './schema';
 
 export const BIND_TTL_MS = 10 * 60 * 1000;
-export const bindCodeHash = (code: string) => createHash('sha256').update(code).digest('hex');
+export const bindCodeHash = (code: string) => sha256Hex(code);
 export function bindCodeValid(code: string) { return /^pcpb_[a-f0-9]{64}$/.test(code) || /^[A-F0-9]{4}(?:-[A-F0-9]{4}){2}$/.test(code); }
 
 type Enrollment = Pick<typeof pluginBindRequests.$inferInsert,

@@ -1,5 +1,5 @@
 import { privateJson } from '@/lib/private-json';
-import { createHash } from 'crypto';
+import { sha256Json } from '@/lib/server-digest';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
@@ -85,7 +85,7 @@ export const POST = pluginPost({
     let verified = false;
     if (b.expected_ids) {
       const expected = b.expected_ids.map(id => { const row = byExternal.get(id); return row ? [id, row.role, row.content] : null; });
-      verified = expected.every(row => row !== null) && createHash('sha256').update(JSON.stringify(expected)).digest('hex') === b.expected_hash;
+      verified = expected.every(row => row !== null) && sha256Json(expected) === b.expected_hash;
     }
     const snapshotHash = verified ? syncSnapshotHash(recorded) : null;
     const mismatch = Boolean(b.expected_ids && !verified);

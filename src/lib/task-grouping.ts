@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { sha256Hex } from './server-digest';
 import { sql } from 'drizzle-orm';
 import { redactSecrets } from './ingest-export';
 import { oidcMember } from './oidc-access';
@@ -16,7 +17,7 @@ export type TaskGrouping = Mapping & {
 
 export function ruleDeliveryEnabled(owner: string): boolean {
   const mode = process.env.PCP_RULES_DELIVERY;
-  return !!owner && (mode === 'true' || mode === 'owner-sha256:' + createHash('sha256').update(owner).digest('hex'));
+  return !!owner && (mode === 'true' || mode === 'owner-sha256:' + sha256Hex(owner));
 }
 
 const key = (value: string) => value.trim().normalize('NFC').toLowerCase();

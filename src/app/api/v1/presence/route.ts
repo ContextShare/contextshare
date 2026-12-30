@@ -1,5 +1,5 @@
 import { visibleTasksFilter } from '@/lib/board-access';
-import { createHash } from 'node:crypto';
+import { sha256Json } from '@/lib/server-digest';
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic';
 // Fingerprint the visible catalog independently of reporter count and activity.
 function revision(rows: Map<string, readonly unknown[]>) {
   const ordered = Array.from(rows.keys()).sort().map(id => [id, ...rows.get(id)!]);
-  return createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
+  return sha256Json(ordered);
 }
 
 export async function GET(request: NextRequest) {

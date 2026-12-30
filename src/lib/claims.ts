@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { sha256Hex } from './server-digest';
 import { and, count, eq, gt } from 'drizzle-orm';
 import { db } from './db';
 import { claimAttempts, claims, identities, sessions } from './schema';
@@ -48,7 +49,7 @@ export function normalizeClaimCode(input: unknown): string | null {
 }
 
 export function hashClaimCode(normalized: string): string {
-  return crypto.createHash('sha256').update(`pcp-claim:${normalized}`).digest('hex');
+  return sha256Hex(`pcp-claim:${normalized}`);
 }
 
 export type CreateClaimResult =

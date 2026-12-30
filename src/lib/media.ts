@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { sha256Hex as digest } from './server-digest';
 import { canonicalVoice } from '@features/artifacts/voice';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -27,7 +28,6 @@ export function blobPath(hash: string) {
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new MediaError(400, 'INVALID_BLOB', 'invalid content hash');
   return path.join(blobRoot(), hash.slice(0, 2), hash);
 }
-const digest = (value: Buffer) => crypto.createHash('sha256').update(value).digest('hex');
 
 /** Decode with pixel/frame bounds and re-encode without EXIF, GPS or profiles. */
 export async function normalizeMedia(inputs: MediaInput[]): Promise<StoredMedia[]> {

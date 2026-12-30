@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json } from './server-digest';
 import { sql } from 'drizzle-orm';
 import { accountDevice, type Connection } from './plugin-auth';
 import { workspacePath, type ProjectDefinition } from './project-identity';
@@ -20,7 +20,7 @@ export function eligibleWorkspace(ws:Root, curated=false) {
 export const LOCAL_DISK = '<local-disk>';
 
 export function workspaceRootKey(instanceId:string,path:string) {
-  return createHash('sha256').update(JSON.stringify([instanceId,path])).digest('hex');
+  return sha256Json([instanceId,path]);
 }
 
 // Advertise only known roots for this owner's account upload device. The

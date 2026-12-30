@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json } from './server-digest';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { compactions, events, messages, messageSyncKeys, sessions } from './schema';
@@ -49,7 +49,7 @@ export async function importSessionDocument(id: string, document: SessionDocumen
     ]);
     const incoming = [...document.messages].sort((a, b) => a.ordinal - b.ordinal).map(message => ({
       ...message,
-      key: `document:${createHash('sha256').update(JSON.stringify([document.sid, message.ordinal, message.role, message.content])).digest('hex')}`,
+      key: `document:${sha256Json([document.sid, message.ordinal, message.role, message.content])}`,
     }));
     const claimed = new Set(incoming.map(message => knownRows.get(message.key)).filter(Boolean));
     const available = new Map<string, string[]>();

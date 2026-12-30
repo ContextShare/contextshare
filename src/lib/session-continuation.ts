@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Json } from './server-digest';
 import { eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { createId } from './auth';
@@ -71,6 +71,6 @@ export async function resumePreview(id:string,owner:string,taskId:string|null,au
   // source metadata and turns returned in this preview, including their order.
   const visible = [id,taskId,automatic.title,automatic.summary,row.recent];
   return {...row,preview_only:true,
-    revision:createHash('sha256').update(JSON.stringify(visible)).digest('hex'),
+    revision:sha256Json(visible),
     ...(automatic.verify ? {handoff_revision:row.revision} : {})};
 }

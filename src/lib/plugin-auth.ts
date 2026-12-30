@@ -1,5 +1,5 @@
 import { oidcMember } from '@/lib/oidc-access';
-import { createHash } from 'crypto';
+import { sha256Hex } from './server-digest';
 import { and, eq, gt, or, sql, isNull } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import type { ZodType, ZodTypeDef } from 'zod';
@@ -9,7 +9,7 @@ import { pluginConfigSchema } from './plugin-contract';
 import { pluginInstances, users, sessions, connectionSessions } from './schema';
 
 export const CONNECTION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const instanceTokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
+export const instanceTokenHash = (token: string) => sha256Hex(token);
 export function pluginError(code: string, status: number) {
   return NextResponse.json({ code, error: `Unable to sync connection: connection authorization / request - ${code}` }, { status });
 }
