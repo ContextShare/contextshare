@@ -525,3 +525,19 @@ publishing imported drafts or enabling grouping. On rollback, stop new
 imports and edits, preserve the additive tables and restore the matching
 application and component versions together. Retain all new decisions,
 message receipts and original instruction history.
+
+## Core 0.4.68
+
+After migration 070, apply `071_approval_preview_projects` with Approval
+0.2.6 and Artifacts 0.3.4. Verify the checksum `approval_preview_projects_v1`,
+one primary key on the approval ID and cascading deletion from the
+question. The project ID deliberately has no cascading foreign key. A
+removed project must never turn a private project folder into a task-only
+folder. Earlier links in question history retain their ownership checks.
+
+The migration creates an empty table. It never assigns existing folders.
+Confirm the exact project for a task-only folder in Artifacts. Repeat
+initialization on a restored copy and verify both the project link and the
+original page digests. During rollback, keep the table and disable access
+to approval previews until a matching application and component set is
+running. Earlier readers cannot enforce these new project associations.

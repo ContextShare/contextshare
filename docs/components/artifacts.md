@@ -71,13 +71,19 @@ one in history. The folder is named `approval/<approval UUID>/` under the
 project recorded on the waiting session. If the session has no project,
 open the task and use **Projects → Edit** to select your primary project
 before the first HTML upload. A single explicit project works too.
-Only an active project you own qualifies. With no matching project the
-folder appears under the task. No message attachment is required.
+The project must be active and yours. An administrator reviewing a
+question on their own task can also use a linked, unowned legacy project.
+Without an eligible link the folder appears under the task.
 
-The first upload fixes the folder location. Later changes to the primary
-project leave earlier folders in place. Removing the original task link
-hides a task-linked project folder. Linking a project later leaves existing
-task-only folders under the task.
+For an existing task-only folder, open **Link to project** and check the
+project name and ID. Choose **Cancel** or press Escape to leave the folder
+in place. **Confirm link** associates every revision with this project.
+The files, decision and session stay unchanged. **Open project** opens the
+project and the breadcrumb lists its other approval folders.
+
+Changing the primary project leaves earlier folders in place. Removing the
+original task link hides a task-linked folder. You cannot move a linked
+folder by selecting a different project.
 
 Open a file such as `revision-2-bounded.html` to review the page or inspect
 its source. The filename uses the numeric revision and option ID. The row
@@ -89,8 +95,8 @@ copy in the folder.
 The service stores these read-only pages separately from editable task
 files. They use the same isolated viewer. They never create a Git commit,
 public URL or file on the project checkout. Access requires the owner’s
-browser session, the original task and session binding, continued ownership
-of any assigned project, and both Approval and Artifacts enabled. Moving
+browser session, the original task and session binding, the original
+project access and both Approval and Artifacts enabled. Moving
 the session or archiving the project hides the folder. Permanently deleting
 the session removes the saved pages with the question.
 
@@ -141,6 +147,12 @@ its saved pins. Folder responses contain metadata only. Read a page with
 the pinned task endpoint below, including `version=1`, `sha256` and
 `approval_id`. Editing, downloading and restoring these pages through the
 task file API are unavailable.
+
+An eligible task-only folder includes `folder.pin_project` with an ID and
+display name. After confirmation send `POST` to the same single-folder URL
+with `{"project_id":"<shown ID>","confirm":true}`. Repeat requests for the
+same link return the folder. A changed destination returns 409. An
+inaccessible folder returns 404.
 
 | Path under `/api/v1/artifacts/tasks` | Operation |
 | --- | --- |

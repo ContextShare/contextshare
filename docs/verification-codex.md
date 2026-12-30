@@ -1,5 +1,26 @@
 # Codex verification records
 
+## December 30, 2026 · Core 0.4.68
+
+Approval 0.2.6 and Artifacts 0.3.4 support a one-time project link for
+existing task-only folders. The PostgreSQL cases cover concurrent requests,
+revoked access, ownership changes, archived projects, session moves,
+older history entries and an unowned project linked to an administrator’s
+own task. Replaying migration 071 kept the original pins.
+
+The combined Linux suite passed 1,309 tests in 115 files, including 544
+database tests and 22 task-file cases. Both production builds and TypeScript
+passed. Chromium passed 737 shared checks. On a phone the reviewer
+cancelled a link, confirmed the same destination and opened the old page.
+Both original file references and the earlier decision survived.
+
+Curl verified 401 without sign-in, 403 without CSRF, 400 for extra fields
+or missing confirmation, 409 for a changed destination and 200 for a
+same-project retry. The project list returned the original folder.
+The published Codex 0.4.31 download matched both release checksums,
+all 74 source entries and the installed plugin files.
+
+
 ## December 30, 2026 · Core 0.4.67
 
 Approval 0.2.5 keeps a new preview folder with the explicit task project

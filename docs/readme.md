@@ -315,6 +315,9 @@ when the server recommends 0.4.5.
 
 Open **Approvals** after signing in. Review one decision or preview
 eligible recommendations. Use **Revision** to see past options, comments
-and pinned examples. Check **History** for acknowledgments. See the
+and pinned examples. Check **History** for acknowledgments. Open
+**Approval folder** to find the pages by question ID. For a folder
+without a project, [confirm its project](components/artifacts.md#approval-previews)
+once you have checked the destination. See the
 [board guide](components/approval.md#open-the-pilot)
 and [Codex command](approval-adapter.md).

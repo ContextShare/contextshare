@@ -371,9 +371,14 @@ and server enforce page size, content and pin checks. The CLI accepts
 only explicitly selected sibling HTML files. An API response cannot
 supply a local filename. Each project folder and preview read checks the
 original owner's current access. Where a task supplies the folder project,
-reads and later page uploads require the original active project, ownership
-and an explicit link to the task. The server keeps this project reference
-private in approval history. The HTML viewer uses an isolated frame
+reads and later page uploads require that same active project, its original
+ownership status and the explicit task link. Unowned legacy projects
+require a current administrator who owns both the question and task.
+A transfer or loss of access hides the folder. Earlier project links in
+approval history continue to require direct ownership. The owner can
+confirm the destination of a task-only folder in the browser. This
+requires a fresh scope check and CSRF validation, preserves prior
+revisions and cannot move an existing link. The HTML viewer uses an isolated frame
 with scripting and networking disabled. Only use fictional preview data.
 
 The latest message link carries only a question ID. On each open, a single

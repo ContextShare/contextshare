@@ -896,6 +896,8 @@ the owner inbox at `/api/v1/approvals`, its signed-in latest message view at
 `/api/v1/plugin/approvals`. A browser login and the original active writer
 have distinct roles. See [pinned demo options](components/approval.md#compare-sample-interfaces)
 and [revision branches and uploads](protocol-connections.md#approval-revisions-and-html-uploads).
+Use [private approval folders](protocol-components.md#private-approval-folders)
+to list the pages and confirm a project link for a task-only folder.
 
 ## ChatGPT import
 

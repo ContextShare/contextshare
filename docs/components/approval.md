@@ -33,9 +33,12 @@ encoded request within 64 KiB. Both Approval and Artifacts must be enabled.
 Choose **Approval folder** to see all uploaded pages for that question
 under [Artifacts → Approval previews](artifacts.md#approval-previews).
 The folder uses the waiting session’s project. If the session has none,
-the first upload can use the task’s explicit primary or sole project
-when you own it and it is active. Otherwise, look under the task.
-Each page stays attached to its own revision.
+the first upload can use the task’s primary or sole linked project.
+The project must be active and yours. Administrators can also use an
+unowned legacy project linked to their own task. Otherwise, look under
+the task. To associate an existing task-only folder, select **Link to
+project**, review the name and ID, then choose **Confirm link**.
+Each page stays attached to its own revision. A link cannot be moved.
 To keep the same design on a later revision, retain that option’s `demo`
 pin and omit its `--preview` flag. A fresh approval needs its own upload.
 

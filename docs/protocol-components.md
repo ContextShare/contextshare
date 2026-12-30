@@ -402,9 +402,17 @@ pins for that request. Use the exact task, file, version, digest and
 `approval_id` on the pinned read. A fresh owner and scope check guards
 both calls. The folder’s project comes from the session or, for a session
 with no project, from an explicit primary or sole task project at first
-upload. A task-derived project must remain active, owned and linked.
-A task-only folder keeps a null project ID. Neither an agent credential
-nor the folder name grants access.
+upload. A task-derived project must remain active and linked, with the
+original ownership status. An administrator can use an unowned legacy
+project on their own task. An agent credential grants no folder access.
+
+For an eligible task-only folder, the response includes
+`folder.pin_project` with `id` and `name`. The original owner can confirm
+that project by sending `POST` to the single-folder URL with the current
+CSRF header and `{"project_id":"<shown ID>","confirm":true}`. This returns
+the same folder with its linked project. Retrying the same link is safe.
+A stale candidate returns 409. Inaccessible folders return 404. The
+request cannot move a linked folder or update the question.
 The [upload contract](protocol-connections.md#approval-revisions-and-html-uploads)
 is restricted to the original active approval writer.
 

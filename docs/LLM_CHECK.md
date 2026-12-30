@@ -54,6 +54,13 @@ Run this checklist before declaring any modification round complete.
 - [ ] Branch is correct (work on feature branch if repo has non-main branches)
 
 ## Current round log
+
+- 2026-12-30 UTC · Core 0.4.68 with Approval 0.2.6 and Artifacts 0.3.4
+  passed 765 application and 544 database tests in 115 files. Verified
+  migration 071, confirmation on a phone and the preservation of both
+  preview revisions and the original decision. See the
+  [verification record](verification-codex.md) for access and retry checks.
+
 - 2026-12-30 UTC · Core 0.4.66 with Rules 0.4.7, Approval 0.2.4, Artifacts
   0.3.3 and CDK 0.4.2 passed 764 application and 532 database checks
   on Linux. All 115 suites ran without skips. Verified migration replay,

@@ -144,8 +144,11 @@ Chrome file permission is needed for this command.
 Leave `demo` off an option you upload. A verified `waiting` event includes
 the private `board` and `approval_folder` links. The folder appears under
 the project as `approval/<request UUID>/`. If the session has no project,
-the first upload can use the task’s explicit primary or sole active project
-when you own it. Otherwise the folder stays under the task. See the
+the first upload can use the task’s primary or only explicit project.
+It must be active and owned by the reviewer. Administrators can also
+use an unowned legacy project linked to their own task. If the folder
+stays under the task, its owner can choose **Link to project** later.
+Review the destination before confirming. See the
 [folder rules](components/artifacts.md#approval-previews).
 Use **Open approval** to return to the question.
 The [isolated viewer](components/artifacts.md#preview-a-design) allows

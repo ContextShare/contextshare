@@ -953,8 +953,15 @@ the approval removes its pages. The Artifacts folder is a view of these
 records. It has no separately writable path or upload directory.
 
 For a session without a project, the first uploaded page can bind the
-folder to the task’s explicit primary or sole project. The server records
-that project ID privately on the corresponding history entry. Later reads
-require the original task link and current project ownership. The original
-question and session bindings stay intact. Older task-only folders keep
-their location.
+folder to the task’s explicit primary or sole project. For a task-only
+folder the owner may later confirm a single eligible project. The table
+`approval_preview_projects` stores one row per linked approval. Its
+`legacy_unowned` flag distinguishes projects with no owner from owned
+projects. Reads and uploads check the same link and ownership status.
+Only administrators can use unowned projects on their own tasks.
+
+The row belongs to the approval. Project deletion leaves the ID in
+place and the folder inaccessible. Existing history entries with
+`preview_project_id` continue to require direct ownership. Linking keeps
+the original question, revisions, session and previously issued page
+references intact.

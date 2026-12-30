@@ -23,12 +23,12 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
-Core 0.4.66 uses ContextShare CDK 0.4.2, Conditional Rules 0.4.7,
-Approval 0.2.4 and Artifacts 0.3.3. Publish the pinned library and
+Core 0.4.68 uses ContextShare CDK 0.4.2, Conditional Rules 0.4.8,
+Approval 0.2.6 and Artifacts 0.3.4. Publish the pinned library and
 compatible component packages before the core rollout. The restored
-database must include migrations 066 through 070 for Markdown rules,
-owner-defined task parents, browser imports, branch labels and private
-HTML previews. Verify the migration records, SMTP settings and notification
+database must include migrations 066 through 071 for Markdown rules,
+owner-defined task parents, browser imports, branch labels, private
+HTML previews and project links. Verify the migration records, SMTP settings and notification
 triggers before switching traffic. Check that old rule snapshots survive
 replay and that preview files remain visible only to their owner.
 
