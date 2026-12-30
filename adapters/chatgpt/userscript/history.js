@@ -152,12 +152,45 @@
   // A rejected update to an acknowledged turn still needs a fresh receipt.
   // Keep this obligation in memory, separate from the earlier receipts.
   const rejected = new Set();
-  const acknowledged = (key,ordered=false)=>!rejected.has(key) && (ordered ? received.get(key) : received.has(key));
+  const acknowledged = (key,ordered=false)=>!rejected.has(key) && (ordered ? received.get(key)?.ordered : received.has(key));
+
+  // Share two markers per visit across all message IDs. Older receipts still
+  // protect ordering and deduplication, but cannot appear in a new report.
+  const receiptMarkers = ()=>({plain:{ordered:false},ordered:{ordered:true}});
+  const rechecking = receiptMarkers();
+  const idleStatus = 'No new visible messages.';
+  let confirmed = receiptMarkers(), reportChat, completedHistory;
+
+  function clearReport() {
+    if (!reportChat) return;
+    confirmed = receiptMarkers();
+    reportChat = completedHistory = undefined;
+  }
+
+  function receiptSummary() {
+    if (!config?.enabled || !reportChat || current!==reportChat || chat()?.id!==reportChat) return '';
+    if (!signedIn()) {
+      clearReport();
+      return '';
+    }
+    let count = 0;
+    for (const [key,receipt] of received) {
+      if ((receipt===confirmed.plain || receipt===confirmed.ordered) &&
+          key.startsWith(current+'/') && !rejected.has(key)) count++;
+    }
+    const history = completedHistory ? 'History sync finished for '+completedHistory+
+      (completedHistory===1?' chat.':' chats.') : '';
+    const messages = count ? count+(count===1?' message':' messages')+' confirmed in this chat.' : '';
+    return [history,messages].filter(Boolean).join(' ');
+  }
 
   function showStatus() {
     const progress = batch ? 'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ' : '';
     const waiting = handoff && !batch ? 'Checking this tab’s history queue.' : status;
-    window.alert('ContextShare · '+progress+(config?.enabled && tabError || waiting));
+    const detail = config?.enabled && tabError || waiting;
+    const summary = receiptSummary();
+    const message = summary && detail===idleStatus ? summary : [detail,summary].filter(Boolean).join(' ');
+    window.alert('ContextShare · '+progress+message);
   }
 
   function rejectionReason(http,code) {
@@ -386,6 +419,7 @@
     if (!historyPageReady()) {
       return window.alert('History sync needs Tampermonkey tab access and a normal signed-in ChatGPT page.');
     }
+    completedHistory = undefined;
     const panel = historySidebar();
     if (!all) return confirmBatch(historyChats(sidebarRows(panel)));
     if (!panel) return window.alert('Open a single ChatGPT history sidebar and try again.');

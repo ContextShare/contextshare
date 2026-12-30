@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.13
+// @version      1.1.14
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -437,7 +437,10 @@
   function collect(route,{main,modern,mounted,incompleteImage}) {
     // Require a visible account control and a normal conversation. Do not read
     // authentication state, provider APIs, browser storage or other chats.
-    if (!signedIn()) return waitForHistory('Waiting for a signed-in ChatGPT conversation.');
+    if (!signedIn()) {
+      clearReport();
+      return waitForHistory('Waiting for a signed-in ChatGPT conversation.');
+    }
     if (!main || (walk && !modern)) return waitForHistory('Waiting for the open ChatGPT conversation to render.');
     if (Array.from(main.querySelectorAll(streaming)).some(rendered) ||
         (modern && Array.from(document.querySelectorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"]')).some(rendered))) {
@@ -618,7 +621,11 @@
     }
     const paths = batch.paths.slice(1);
     if (paths.length) openNext({...batch,paths});
-    else endBatch('History sync finished for '+batch.total+' chats.');
+    else {
+      reportChat = current;
+      completedHistory = batch.total;
+      endBatch(idleStatus);
+    }
   }
 
   function queue(delay=500) {
@@ -632,6 +639,7 @@
       endBatch('History sync stopped because the active ChatGPT page changed.');
     }
     const route = chat();
+    if (!document.hidden && route?.id!==reportChat) clearReport();
     if (batch && !moving && !suspended && !document.hidden) checkHistoryPage();
     if (pausedPath) return;
     // Track every turn before streaming checks, request limits or batching.
@@ -652,7 +660,7 @@
     const route = chat();
     if (!config?.enabled || !route || route.id !== current) { navigate(); return; }
     if (awaitingTab() || moving || pausedPath || request || stopped === current || (batch && (!sameConfiguration() || !checkHistoryPage()))) return;
-    status = 'No new visible messages.';
+    status = idleStatus;
     const view = bindTurns(route,true);
     const next = collect(route,view);
     if (!next) {
@@ -689,6 +697,13 @@
   }
 
   function send(route,next,body) {
+    // An active leaf or metadata update can repeat an acknowledged ID.
+    // Keep its ordering support, but require another receipt before counting it.
+    for (const {id} of body.messages) {
+      const key = route.id+'/'+id;
+      const receipt = received.get(key);
+      if (receipt) received.set(key,receipt.ordered ? rechecking.ordered : rechecking.plain);
+    }
     const job = {};
     request = job;
     status = 'Syncing visible messages.';
@@ -702,11 +717,12 @@
         result?.ok === true && typeof result.session_id === 'string' && result.session_id &&
         Number.isInteger(result.accepted) && result.accepted >= 0 && result.accepted <= body.messages.length) {
         const order = /^X-ContextShare-ChatGPT-Order:[ \t]*following_message_ids[ \t]*$/im.test(response.responseHeaders);
+        reportChat = route.id;
         for (const message of body.messages) {
           const {id} = message;
           if (received.has(route.id+'/'+id)) supplements.delete(id);
           else rememberMetadata(message);
-          received.set(route.id+'/'+id,order);
+          received.set(route.id+'/'+id,order ? confirmed.ordered : confirmed.plain);
           rejected.delete(route.id+'/'+id);
           previews.delete(id);
         }
@@ -714,7 +730,7 @@
         importedChats.add(route.id);
         projectWait = undefined;
         retryAt = failures = 0;
-        status = 'The visible messages synced.';
+        status = idleStatus;
         queue();
       } else if (response?.status === 401) {
         const history = Boolean(batch);
@@ -792,6 +808,7 @@
   }
 
   function reset(value) {
+    clearReport();
     endBatch('History sync stopped because the configuration changed.');
     abort();
     supplements.clear();
@@ -812,7 +829,10 @@
         if (window.confirm('Stop syncing and remove this token from Tampermonkey? Disconnecting preserves imported messages. Revoke the token in ContextShare settings.') && sameConfiguration()) save();
       });
     }
-    menu('Status',showStatus);
+    menu('Status',()=>{
+      sameConfiguration();
+      showStatus();
+    });
     if (!config?.enabled) { status = config?'Sync is paused.':'Not configured.'; return; }
     menu('Sync this chat now',syncCurrent);
     menu('Sync visible history (oldest first)',()=>startBatch(false));
@@ -851,6 +871,7 @@
   },true);
   window.addEventListener('pagehide',()=>{
     suspended = true;
+    clearReport();
     if (handoff) handoff.cancelled = true;
     if (scan) stopScan('Sidebar scan stopped because the page closed.');
     abort();

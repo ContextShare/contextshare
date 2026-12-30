@@ -49,6 +49,12 @@ chats. A later visit with sync enabled can still import earlier turns.
    Check **ContextShare · Status** and then **Sessions** in ContextShare.
    Use a fictional test message for the first check.
 
+In version 1.1.14, **Status** shows how many distinct messages ContextShare
+confirmed during this visit to the open chat. An existing message counts
+once, even after a retry. A pending or rejected update needs a new receipt
+before it counts. The last chat also shows how many chats finished syncing.
+These counts stay in the tab and clear when you switch chats or disconnect.
+
 The supplied script is restricted to `https://chatgpt.com/` and sends
 imports only to `https://pcp.trance-0.com/`. A different installation
 requires a reviewed script with its own matching destination, permission
