@@ -7,6 +7,7 @@ import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react
 import { formatDate } from './format';
 import { Message } from './types';
 import { Attachment, MessageMedia } from './message-media';
+import { ChatGPTMessageInfo } from './chatgpt-message';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
@@ -18,6 +19,7 @@ interface MessageListProps extends Pick<TranscriptTools, 'spotlight' | 'action'>
   onChanged: () => void;
   hasCompactions?: boolean;
   busyReview: boolean;
+  statsEnabled: boolean;
   children?: React.ReactNode;
 }
 
@@ -37,7 +39,7 @@ function isUserRole(role: string) {
  * Compaction/system messages span the full width. Scrolls independently within
  * its parent container. Multi-select, inline edit, and bulk delete remain.
  */
-export function MessageList({ sessionId, messages, onChanged, hasCompactions = false, busyReview, spotlight, action, children }: MessageListProps) {
+export function MessageList({ sessionId, messages, onChanged, hasCompactions = false, busyReview, statsEnabled, spotlight, action, children }: MessageListProps) {
   const artifactsEnabled = useComponentEnabled('contextartifacts');
   const [media, setMedia] = useState<Record<string, Attachment[]>>({});
   const [mediaError, setMediaError] = useState('');
@@ -371,17 +373,14 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                       {artifactsEnabled && media[message.id] && <MessageMedia items={media[message.id]} />}</>
                     )}
 
-                    {/* Meta footer — only for non-user messages (user/human has no LLM provider) */}
-                    {!isEditing && !isUser && (
+                    {!isEditing && (message.provider === 'chatgpt'
+                      ? <ChatGPTMessageInfo message={message} stats={statsEnabled} />
+                      : isUser ? <p className="mt-2 text-xs text-sky-50">{formatDate(observedOf(message))}</p>
+                      : (
                       <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                         {(message.provider || 'unknown')}/{modelOf(message)} &middot; {formatDate(observedOf(message))}
                       </p>
-                    )}
-                    {!isEditing && isUser && (
-                      <p className="mt-2 text-xs text-sky-50">
-                        {formatDate(observedOf(message))}
-                      </p>
-                    )}
+                    ))}
                     {focused && spotlight && <div ref={operation}>
                       {spotlight.detail}
                     </div>}

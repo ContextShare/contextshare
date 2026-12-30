@@ -39,7 +39,7 @@ export const SessionTranscript = memo(function SessionTranscript(props: Props) {
       {error ? <div role="alert" className="text-sm text-amber-800 dark:text-amber-300">
         {error} <button type="button" className="underline" onClick={refresh}>Refresh messages</button>
       </div> : <MessageList sessionId={sessionId} messages={messages} onChanged={onChanged}
-        hasCompactions={compactions > 0} busyReview={busy} spotlight={spotlight} action={action}>
+        hasCompactions={compactions > 0} busyReview={busy} statsEnabled={props.enabled} spotlight={spotlight} action={action}>
         <CompactionList key={refreshKey} sessionId={sessionId} onLoaded={setCompactions} />
       </MessageList>}
     </div>

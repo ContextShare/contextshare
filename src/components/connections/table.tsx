@@ -6,11 +6,11 @@ import { canConfigure, connectionStatus, when, type Editor, type Instance, type 
 
 const cell = 'px-3 py-3 sm:px-4';
 const columns = (): Column[] => [
-  { key: 'name', header: 'Connection', className: cell },
-  { key: 'status', header: 'Status', className: cell + ' hidden w-36 lg:table-cell' },
-  { key: 'sync', header: <span className="inline-flex items-center gap-1">Last sync <ArrowDown size={14} aria-hidden /></span>,
+  { key: 'name', header: 'Connection', min: 144, className: cell },
+  { key: 'status', header: 'Status', min: 120, className: cell + ' hidden w-36 lg:table-cell' },
+  { key: 'sync', label: 'Last sync', min: 116, header: <span className="inline-flex items-center gap-1">Last sync <ArrowDown size={14} aria-hidden /></span>,
     className: cell + ' hidden w-36 sm:table-cell', sort: 'descending' },
-  { key: 'actions', header: 'Actions', className: cell + ' w-[7.5rem] text-right lg:w-52' },
+  { key: 'actions', header: 'Actions', min: 138, className: cell + ' w-[7.5rem] text-right lg:w-52' },
 ];
 
 function LastSync({ value }: { value: string | null }) {
@@ -74,7 +74,7 @@ export function ConnectionsTable({ instances, release, highlight, busy, editor, 
     }
   }, [editor, busy]);
   return <div className={panel + ' overflow-hidden'}>
-    <Table label="Connections" columns={columns()} busy={busy}
+    <Table label="Connections" storageKey="pcp_connections_columns" columns={columns()} busy={busy}
       caption="Most recent confirmed sync first. Select a name to rename a connection."
       className="w-full table-fixed text-left text-sm"
       headClassName={quiet + ' bg-slate-50 text-xs dark:bg-slate-800'}

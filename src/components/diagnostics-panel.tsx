@@ -15,12 +15,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, ChevronRight, RefreshCw, XCircle } from 'lucide-react';
+import { Pager } from '@cdk/pager';
+import { Table } from '@cdk/table';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { SearchIndexStatus, TaskIndex } from '@features/search/widgets';
 import { SessionDiagnostics } from './session-health/diagnostics';
+import { ContextHelp } from './context-help';
 
 type Feature = {
   id: string;
@@ -304,12 +307,12 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className={LABEL}>Recent activity</p>
-            <h2 id="event-log-heading" className="text-lg font-semibold text-slate-950 dark:text-white">Event log</h2>
+            <div className="flex items-center gap-1">
+              <h2 id="event-log-heading" className="text-lg font-semibold text-slate-950 dark:text-white">Event log</h2>
+              <ContextHelp label="Event log" help="Every recorded write, newest first. Search covers actions, actors, session titles, and event details." />
+            </div>
           </div>
         </div>
-        <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">
-          Every recorded write, newest first. Search covers actions, actors, session titles, and event details.
-        </p>
         <label className="mb-3 block">
           <span className="sr-only">Search event log</span>
           <input
@@ -332,29 +335,25 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
 
         {events !== null && events.length > 0 && (
           <div ref={eventScroll} tabIndex={0} role="region" aria-label="Event entries" className="max-h-[min(28rem,60vh)] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
-            <table className="w-full table-fixed text-left text-sm">
-              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-white text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-                <tr>
-                  {/* Below lg, allocate all 100% so the expanded cell's colSpan cannot widen hidden columns. */}
-                  <th className="hidden w-[24%] px-3 py-2 font-semibold sm:table-cell lg:w-52">When</th>
-                  <th className="w-2/5 px-3 py-2 font-semibold sm:w-1/4 lg:w-1/5 2xl:w-72">Action</th>
-                  <th className="hidden w-[14%] px-3 py-2 font-semibold lg:table-cell 2xl:w-56">Actor</th>
-                  <th className="hidden w-[21%] px-3 py-2 font-semibold md:table-cell 2xl:w-96">Session</th>
-                  <th className="w-3/5 px-3 py-2 font-semibold sm:w-[51%] md:w-[30%] lg:w-auto">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {events.map((row) => (
-                  <EventEntry key={row.id} row={row} query={highlightedQuery} />
-                ))}
-              </tbody>
-            </table>
+            <Table label="Event log" storageKey="pcp_event_log_columns" scrollContainer="parent"
+              className="w-full table-fixed text-left text-sm" busy={eventLoading}
+              headClassName="sticky top-0 z-10 border-b border-slate-200 bg-white text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+              bodyClassName="divide-y divide-slate-100 dark:divide-slate-800"
+              columns={[
+                // Below lg, allocate all 100% so expanded rows cannot widen hidden columns.
+                { key: 'when', header: 'When', min: 94, sort: 'descending', className: 'hidden w-[24%] px-3 py-2 font-semibold sm:table-cell lg:w-52' },
+                { key: 'action', header: 'Action', min: 90, className: 'w-2/5 px-3 py-2 font-semibold sm:w-1/4 lg:w-1/5 2xl:w-72' },
+                { key: 'actor', header: 'Actor', min: 86, className: 'hidden w-[14%] px-3 py-2 font-semibold lg:table-cell 2xl:w-56' },
+                { key: 'session', header: 'Session', min: 98, className: 'hidden w-[21%] px-3 py-2 font-semibold md:table-cell 2xl:w-96' },
+                { key: 'details', header: 'Details', min: 110, className: 'w-3/5 px-3 py-2 font-semibold sm:w-[51%] md:w-[30%] lg:w-auto' },
+              ]}>
+              {events.map((row) => <EventEntry key={row.id} row={row} query={highlightedQuery} />)}
+            </Table>
           </div>
         )}
-        <div className="mt-3 flex items-center justify-between gap-2">
-          <button type="button" disabled={eventLoading || eventPage === 1} onClick={() => setEventPage(page => page - 1)} className="rounded-md border border-slate-200 px-3 py-1.5 text-sm disabled:opacity-40 dark:border-slate-700 dark:text-slate-200">Previous</button>
-          <span className="text-xs text-slate-500 dark:text-slate-400">{eventLoading ? 'Loading…' : `Page ${eventPage}`}</span>
-          <button type="button" disabled={eventLoading || !eventHasMore} onClick={() => setEventPage(page => page + 1)} className="rounded-md border border-slate-200 px-3 py-1.5 text-sm disabled:opacity-40 dark:border-slate-700 dark:text-slate-200">Next</button>
+        <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+          {eventLoading && <span role="status">Loading…</span>}
+          <Pager label="events" page={eventPage} hasMore={eventHasMore} busy={eventLoading} change={setEventPage} />
         </div>
       </section>
     </div>

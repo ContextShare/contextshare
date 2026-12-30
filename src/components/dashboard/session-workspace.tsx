@@ -5,6 +5,7 @@ import { sessionActivityLight } from '@/lib/presence';
 import { relativeTime } from '@/lib/relative-time';
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
 import { CopyTaskId } from '@/components/tasks/copy-task-id';
+import { ChatGPTResume } from '@/components/chatgpt-resume';
 import { AgentTree } from './agent-tree';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -257,6 +258,7 @@ export function SessionWorkspace({
                   <span className="hidden min-w-0 truncate text-xs text-slate-400 dark:text-slate-500 sm:inline">
                     {mode === 'locked'
                       ? 'Read-only — remote sync is locked.'
+                      : selectedSession.agent_name === 'chatgpt-web' ? 'ChatGPT Web'
                       : selectedSession.device_id
                         ? `Synced from ${selectedSession.device_id}${selectedSession.agent_name ? ` · ${selectedSession.agent_name}` : ''}`
                         : 'Local session — not synced with a remote device.'}
@@ -264,6 +266,7 @@ export function SessionWorkspace({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <ChatGPTResume session={selectedSession} />
                   {!selectedSession.archived && mode !== 'locked' && !busy && !reviewError &&
                     <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
                   <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Session connection" aria-label="Session connection">
@@ -347,7 +350,8 @@ export function SessionWorkspace({
                     >
                       <span className="truncate font-medium text-slate-800 dark:text-slate-100">{s.title}</span>
                       <span className="truncate text-xs text-slate-500 dark:text-slate-400">
-                        {s.device_id || 'unknown device'}{s.agent_name ? ` · ${s.agent_name}` : ''} · {relativeTime(s.last_message_at, now)}
+                        {s.agent_name === 'chatgpt-web' ? 'ChatGPT Web'
+                          : [s.device_id || 'unknown device',s.agent_name].filter(Boolean).join(' · ')} · {relativeTime(s.last_message_at, now)}
                       </span>
                     </button>
                   </li>

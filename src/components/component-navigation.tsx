@@ -27,7 +27,7 @@ export const components: readonly ComponentEntry[] = standalone ? [] : [
     ownerTaskLink: 'View task files',
     description: 'Edit task notes and browse session attachments' },
   { id: 'contextrules', label: 'Conditional Rules', icon: ListFilter, href: '/rules',
-    description: 'Manage project rules and inspect task prompts' },
+    description: 'Write Markdown conditions and actions, then review where agents applied them' },
 ];
 
 // A direct link keeps private notes reachable even when a folder has no

@@ -1,9 +1,9 @@
 'use client';
 
-import { Check, Copy, Download, KeyRound, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, Upload, Download, KeyRound, RefreshCw, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
-import { group, muted, sub } from './setting-row';
+import { group, muted, sub, SettingHelp } from './setting-row';
 
 type Token = {
   id:string;
@@ -18,14 +18,15 @@ const api = '/api/v1/chatgpt-import';
 const action = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800';
 const field = 'mt-1 min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base dark:border-slate-700 dark:bg-slate-950 sm:text-sm';
 
-async function request<T>(method:'GET'|'POST'|'PATCH',signal:AbortSignal,body?:object):Promise<T> {
-  const csrf = csrfCookie();
-  const response = await fetch(api,{
+async function request<T>(method:'GET'|'POST'|'PATCH',signal:AbortSignal,body?:object,
+  path = '', csrf = csrfCookie()):Promise<T> {
+  if (!csrf || csrf!==csrfCookie() || signal.aborted) throw Error();
+  const response = await fetch(api + path,{
     method, signal, cache:'no-store', redirect:'error',
     headers:{...uiAuthHeaders(),...(body && {'Content-Type':'application/json'})},
     body:body && JSON.stringify(body),
   });
-  if (!response.ok) throw Error();
+  if (!response.ok) throw Error(String(response.status));
   const data = await response.json();
   if (!csrf || csrf!==csrfCookie() || signal.aborted) throw Error();
   return data;
@@ -136,13 +137,14 @@ export function ChatGPTImportSettings() {
 
   return <section aria-labelledby="chatgpt-heading">
     <h1 id="chatgpt-heading" className="text-xl font-semibold">ChatGPT import</h1>
-    <p className={muted+' mt-1 max-w-prose'}>Sync the title, visible project name and messages shown in ChatGPT conversations you open, including earlier turns. These sessions are private on pcp.trance-0.com. Site administrators can read them. Pause sync before opening sensitive chats.</p>
+    <p className={muted+' mt-1 max-w-prose'}>Private to your account and site administrators. Pause sync before opening sensitive chats.</p>
+    <HistoryImport />
     <h2 className={sub}>Connect this browser</h2>
     <div className={group}>
       <div className="flex flex-wrap items-center justify-between gap-3 py-4">
         <div className="max-w-prose text-sm">
           <p className="font-medium">1. Install the script in Tampermonkey</p>
-          <p className={muted}>Review the script and its permissions before enabling it.</p>
+          <p className={muted}>Review permissions before enabling sync.</p>
         </div>
         <a href="/contextshare-chatgpt.user.js" target="_blank" rel="noopener noreferrer" className={action}>
           <Download size={16} aria-hidden/>Install userscript
@@ -176,8 +178,7 @@ export function ChatGPTImportSettings() {
       <div className="py-4 text-sm">
         <p className="font-medium">3. Enable sync on ChatGPT</p>
         <p className={muted+' max-w-prose'}>Open <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" className="underline">ChatGPT</a>.
-          In Tampermonkey, choose <strong>ContextShare · Configure</strong>, paste the import token and confirm.
-          Keep your ChatGPT credentials private. Use the same menu to check status or pause sync.</p>
+          In Tampermonkey, choose <strong>ContextShare · Configure</strong>. Paste only the import token and confirm.</p>
       </div>
     </div>
     {error && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{error}</p>}
@@ -204,4 +205,106 @@ export function ChatGPTImportSettings() {
       </li>)}
     </ul>
   </section>;
+}
+
+type Plan = ReturnType<typeof import('@/lib/chatgpt-history').historyPlan>;
+
+const quantity = (n:number, unit:string) => n+' '+unit+(n===1 ? '' : unit==='batch' ? 'es' : 's');
+
+function HistoryImport() {
+  const [plan,setPlan] = useState<Plan>();
+  const [status,setStatus] = useState('');
+  const [busy,setBusy] = useState(false);
+  const run = useRef<AbortController>();
+  const input = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const owner = useRef('');
+
+  function clear() {
+    run.current?.abort();
+    if (input.current) input.current.value = '';
+    if (file.current) file.current.value = '';
+    setPlan(undefined);
+    setStatus('');
+    setBusy(false);
+    owner.current = '';
+  }
+  useEffect(()=>{
+    window.addEventListener('pagehide',clear);
+    return ()=>{ run.current?.abort(); window.removeEventListener('pagehide',clear); };
+  },[]);
+
+  async function review() {
+    if (busy) return;
+    const controller = run.current = new AbortController();
+    owner.current = csrfCookie();
+    setBusy(true);
+    setStatus('Reading history…');
+    try {
+      const {historyPlan} = await import('@/lib/chatgpt-history');
+      const source = await file.current?.files?.[0]?.text() ?? input.current?.value ?? '';
+      if (controller.signal.aborted) return;
+      const result = historyPlan(source);
+      setPlan(result);
+      setStatus('');
+    } catch {
+      if (!controller.signal.aborted) setStatus('No import started. Check the JSON file, branch and message sizes.');
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  async function submit() {
+    if (!plan || busy) return;
+    const controller = run.current = new AbortController();
+    let accepted = 0, done = 0;
+    setBusy(true);
+    try {
+      for (const batch of plan.batches) {
+        setStatus('Importing batch '+(done+1)+' of '+plan.batches.length+'…');
+        const result = await request<{ok:boolean;accepted:number;session_id:string}>(
+          'POST',controller.signal,batch,'/history',owner.current);
+        if (!result.ok || !result.session_id || !Number.isInteger(result.accepted)) throw Error();
+        accepted += result.accepted;
+        done++;
+      }
+      clear();
+      setStatus('Imported '+quantity(accepted,'new message')+'. Checked '+plan.turns+' in '+quantity(plan.conversations,'conversation')+'.');
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        const message = cause instanceof Error && cause.message==='409'
+          ? 'An existing message changed or the session is locked.' : 'Check your sign-in and the data.';
+        setStatus('Stopped after '+done+' batches. '+message+' Confirmed messages will be kept on retry.');
+        setBusy(false);
+      }
+    }
+  }
+
+  return <details className={group+' mt-4 text-sm'} onToggle={e=>{ if (!e.currentTarget.open) clear(); }}>
+    <summary className="cursor-pointer py-3 font-semibold">Import history</summary>
+    <div className="space-y-3 py-3">
+      {plan ? <>
+        <p>{quantity(plan.conversations,'conversation')} · {quantity(plan.turns,'message')} · {quantity(plan.batches.length,'batch')}</p>
+        {!!plan.skipped && <p>{plan.skipped} chats without visible text skipped.</p>}
+        {!!plan.redactions && <p>{plan.redactions} fields redacted.</p>}
+        <p className={muted}>Oldest first. Matching message IDs are checked for updates.</p>
+        <button type="button" className={action} disabled={busy} onClick={submit}><Upload size={16} aria-hidden/>Confirm import</button>
+      </> : <>
+        <div className="flex flex-wrap items-center gap-1">
+          <label htmlFor="chatgpt-export" className="font-medium">conversations.json</label>
+          <SettingHelp label="history import" help="Choose an extracted ChatGPT export or paste visible conversation JSON below. Only the selected branch and available measurements are imported. Check for secrets first."/>
+        </div>
+        <input id="chatgpt-export" className="block w-full min-w-0" type="file" ref={file} disabled={busy}
+          accept=".json,application/json" onChange={()=>{ if (input.current) input.current.value=''; }}/>
+        <textarea ref={input} className={field+' py-2'} rows={2} disabled={busy} autoComplete="off" spellCheck={false}
+          aria-label="Conversation JSON" placeholder="Or paste conversation JSON" onChange={()=>{ if (file.current) file.current.value=''; }}/>
+        <button type="button" className={action} disabled={busy} onClick={review}>Review import</button>
+      </>}
+      {(busy || plan) && <button type="button" className={action+' ml-2'} onClick={()=>{
+        clear();
+        if (busy) setStatus('Stopped. Confirmed batches are saved. Reimport to resume.');
+      }}>Cancel</button>}
+      {status && <p role="status">{status}</p>}
+    </div>
+  </details>;
 }

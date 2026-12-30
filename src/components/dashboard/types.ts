@@ -15,6 +15,7 @@ export interface Session {
   project_id: string | null;
   device_id: string | null;
   agent_name: string | null;
+  resume_url?: string;
   title: string;
   public?: boolean;
   mode?: 'wild' | 'exact' | 'locked';
@@ -37,6 +38,7 @@ export interface Message {
   observed_at?: string;
   providerTimestamp?: string | null;
   provider_timestamp?: string | null;
+  metadataJson?: unknown;
 }
 
 export interface EventLog {
