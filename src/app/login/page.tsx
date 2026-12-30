@@ -2,12 +2,12 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FormEvent, Suspense, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Database, KeyRound, LogIn } from 'lucide-react';
 import { RecoveryLogin } from '@/components/profile/recovery-login';
 import { RememberDevice } from '@/components/profile/remember-device';
-import { SiteNav } from '@/components/site-nav';
-import { ErrorBanner, FormHeading } from '@/components/form-card';
+import { FormPageFrame } from '@/components/page-frame';
+import { ErrorBanner, FormHeading, formBackLink, formCard, formIntro, formSubmit } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { useFormChange } from '@/components/use-form-change';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -104,7 +104,7 @@ function LoginForm() {
 
   if (setup === 'first-run') {
     return (
-      <div className="w-full space-y-4 rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
+      <div className={'w-full space-y-4 ' + formCard}>
         <h1 className="flex items-center gap-2 text-xl font-semibold"><Database size={22} aria-hidden />Setup required</h1>
         <p className="text-sm leading-6 text-slate-600 dark:text-slate-300">
           Initialize the database on the Server status page before signing in.
@@ -119,7 +119,7 @@ function LoginForm() {
 
   const oidcCard = (
     <div className="space-y-4">
-    <div className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
+    <div className={formCard}>
       <FormHeading icon={LogIn} label="Sign in" title="Sign in with Casdoor" />
       {authError && (
         <ErrorBanner>
@@ -128,7 +128,7 @@ function LoginForm() {
       )}
       {authConfig.oidc_enabled ? (
         <>
-          <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+          <p className={formIntro}>
             Sign in with your organization’s identity provider to access your ContextShare account.
           </p>
           <form method="post" action="/auth/login" className="space-y-4">
@@ -154,10 +154,10 @@ function LoginForm() {
   return (
     <div className="w-full space-y-6">
       {(authError || !adminRequested) && oidcCard}
-    <form className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={submitToken}>
+    <form className={formCard} onSubmit={submitToken}>
       <FormHeading icon={KeyRound} label="Break-glass admin login" title="Enter admin token" />
 
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+      <p className={formIntro}>
         Use your configured admin token, or paste the first-login token PCP printed in the server logs if you have not replaced it.
       </p>
 
@@ -177,13 +177,13 @@ function LoginForm() {
 
       <div className="mt-5 flex flex-wrap gap-2">
         <button
-          className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
+          className={'inline-flex items-center gap-2 ' + formSubmit}
           disabled={loading}
           type="submit"
         >
           {loading ? 'Checking...' : 'Continue'} <ArrowRight size={16} />
         </button>
-        <Link className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" href="/">
+        <Link className={formBackLink} href="/">
           <ArrowLeft size={16} /> Back
         </Link>
       </div>
@@ -193,14 +193,5 @@ function LoginForm() {
 }
 
 export default function LoginPage() {
-  return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
-      <section className="mx-auto flex max-w-xl px-4 py-12 sm:px-6">
-        <Suspense fallback={<div className="text-sm text-slate-500 dark:text-slate-400">Loading login...</div>}>
-          <LoginForm />
-        </Suspense>
-      </section>
-    </main>
-  );
+  return <FormPageFrame loading="Loading login..."><LoginForm /></FormPageFrame>;
 }

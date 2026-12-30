@@ -2,10 +2,10 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FormEvent, Suspense, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { ArrowRight, Link2 } from 'lucide-react';
-import { SiteNav } from '@/components/site-nav';
-import { ErrorBanner, FormHeading } from '@/components/form-card';
+import { FormPageFrame } from '@/components/page-frame';
+import { ErrorBanner, FormHeading, formCard, formIntro, formSubmit } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { useFormChange } from '@/components/use-form-change';
 import { jsonMutation } from '@/lib/client-request';
@@ -61,9 +61,9 @@ function ClaimForm() {
   }
 
   return (
-    <form className="w-full rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={redeem}>
+    <form className={'w-full ' + formCard} onSubmit={redeem}>
       <FormHeading icon={Link2} label="Link an identity" title="Claim a chat session" />
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+      <p className={formIntro}>
         Signed in as <strong>{user.display_name}</strong>. Redeeming a claim code links that chat identity to this account and gives
         you its session; later sessions from the same identity become yours automatically. Only redeem codes you received in your own
         private chat. Codes work once and expire after 15 minutes.
@@ -78,7 +78,7 @@ function ClaimForm() {
       <TextField label="Claim code" value={code} onValueChange={setCode}
         autoComplete="off" className="font-mono" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" />
       <button
-        className="mt-5 inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
+        className={'mt-5 inline-flex items-center gap-2 ' + formSubmit}
         disabled={loading || !code.trim()}
         type="submit"
       >
@@ -89,14 +89,5 @@ function ClaimForm() {
 }
 
 export default function ClaimPage() {
-  return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
-      <section className="mx-auto flex max-w-xl px-4 py-12 sm:px-6">
-        <Suspense fallback={<div className="text-sm text-slate-500 dark:text-slate-400">Loading...</div>}>
-          <ClaimForm />
-        </Suspense>
-      </section>
-    </main>
-  );
+  return <FormPageFrame loading="Loading..."><ClaimForm /></FormPageFrame>;
 }

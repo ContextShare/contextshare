@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, FolderGit2, GitBranch, Loader2 } from 'lucide-react';
-import { SiteNav } from '@/components/site-nav';
+import { PageFrame } from '@/components/page-frame';
 import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { WorkspaceList } from '@/components/projects/workspace-list';
@@ -73,8 +73,7 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
   const remote = project?.git_remotes[0] || null;
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
+    <PageFrame>
       <section className="space-y-6 px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-center gap-4 text-sm text-slate-600 dark:text-slate-400">
           <Link href="/projects" className="inline-flex items-center gap-1 hover:underline"><ArrowLeft size={14} /> Sprint board</Link>
@@ -141,6 +140,6 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
           </>
         )}
       </section>
-    </main>
+    </PageFrame>
   );
 }

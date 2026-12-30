@@ -5,7 +5,7 @@ import { Markdown } from '@cdk/markdown';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Globe, MessageSquare } from 'lucide-react';
-import { SiteNav } from '@/components/site-nav';
+import { PageFrame } from '@/components/page-frame';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 
 interface PublicMessage {
@@ -71,8 +71,7 @@ export default function PublicSessionPage() {
   }, [sessionId]);
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
+    <PageFrame>
       <div className="px-4 py-8 sm:px-6">
         {loading ? (
           <div className="rounded-md border border-slate-200 bg-white p-6 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">Loading session...</div>
@@ -116,6 +115,6 @@ export default function PublicSessionPage() {
           </>
         ) : null}
       </div>
-    </main>
+    </PageFrame>
   );
 }

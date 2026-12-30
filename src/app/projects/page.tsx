@@ -7,7 +7,7 @@ import { Loader2 } from 'lucide-react';
 import { Pager } from '@cdk/pager';
 import { UnassignedWarning } from '@/components/projects/unassigned-warning';
 import { ErrorBanner } from '@/components/form-card';
-import { SiteNav } from '@/components/site-nav';
+import { PageFrame } from '@/components/page-frame';
 import { useLiveRefresh } from '@/components/presence';
 import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -307,8 +307,7 @@ export default function ProjectsPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
+    <PageFrame>
       <div className="flex items-start">
       <section ref={rows} className="min-w-0 flex-1 px-4 py-8 sm:px-6">
         {!user ? (
@@ -373,6 +372,6 @@ export default function ProjectsPage() {
       )}
       </div>
       {board && dialog}
-    </main>
+    </PageFrame>
   );
 }

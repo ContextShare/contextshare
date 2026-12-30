@@ -1,4 +1,4 @@
-import { SiteNav } from '@/components/site-nav';
+import { PageFrame } from '@/components/page-frame';
 import { APP_VERSION } from '@/lib/version';
 import { SetupStatusPanel } from './setup-status-panel';
 
@@ -7,8 +7,7 @@ export const metadata = { title: 'Server status · ContextShare', robots: { inde
 
 export default function ServerStatusPage() {
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
+    <PageFrame>
       <section className="mx-auto max-w-2xl px-4 py-10 sm:px-6 sm:py-14">
         <header className="mb-6 flex flex-wrap items-baseline justify-between gap-2">
           <h1 className="text-3xl font-semibold tracking-tight">Server status</h1>
@@ -19,6 +18,6 @@ export default function ServerStatusPage() {
           className="mt-5 inline-block text-sm text-primary-700 underline underline-offset-4 dark:text-primary-300"
           rel="noreferrer" target="_blank">Deployment guide</a>
       </section>
-    </main>
+    </PageFrame>
   );
 }

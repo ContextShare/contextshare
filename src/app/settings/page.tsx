@@ -15,8 +15,8 @@ import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, KeyRound } from 'lucide-react';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { SiteNav } from '@/components/site-nav';
-import { ErrorBanner, FormHeading } from '@/components/form-card';
+import { PageFrame } from '@/components/page-frame';
+import { ErrorBanner, FormHeading, formBackLink, formCard, formIntro, formSubmit } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { useFormChange } from '@/components/use-form-change';
@@ -71,8 +71,7 @@ export default function SettingsPage() {
 
   const personal = user?.method === 'oidc';
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
-      <SiteNav />
+    <PageFrame>
       {!user ? <p className="mx-auto max-w-7xl px-6 py-8 text-sm" role="status">Loading settings…</p> :
         <SettingsLayout key={user.user_id} personal={personal} admin={user.is_admin} recovery={user.method==='recovery'}>
           {(page, component) => {
@@ -99,7 +98,7 @@ export default function SettingsPage() {
             </>;
           }}
         </SettingsLayout>}
-    </main>
+    </PageFrame>
   );
 }
 
@@ -205,10 +204,10 @@ function RecoverySettings() {
   }
 
   return (
-    <form className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={updateToken}>
+    <form className={formCard} onSubmit={updateToken}>
       <FormHeading icon={KeyRound} label="Settings" title="Admin token" />
 
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+      <p className={formIntro}>
         Set a custom admin token after logging in with a valid token. Store it securely. PCP keeps only a salted hash.
       </p>
 
@@ -227,13 +226,13 @@ function RecoverySettings() {
 
       <div className="mt-5 flex flex-wrap gap-2">
         <button
-          className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
+          className={formSubmit}
           disabled={loading}
           type="submit"
         >
           {loading ? 'Saving...' : 'Update token'}
         </button>
-        <Link className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" href="/dashboard">
+        <Link className={formBackLink} href="/dashboard">
           <ArrowLeft size={16} /> Dashboard
         </Link>
       </div>
