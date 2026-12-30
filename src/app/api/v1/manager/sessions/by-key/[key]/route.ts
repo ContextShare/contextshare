@@ -1,10 +1,11 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { eq, sql } from 'drizzle-orm';
-import { verifyScopedToken } from '@/lib/middleware';
+import { managerRequest } from '@/lib/manager-route';
+import { coversSession } from '@/lib/scoped-token';
+import { findSessionByExternalKey } from '@/lib/manager-store';
+import { managerSessionKey } from '@/lib/manager-session-key';
 import { db } from '@/lib/db';
 import { importReceipts, messages, sessions, syncReceipts } from '@/lib/schema';
-import { logError } from '@/lib/logging';
-import { normalizeExternalKey } from '@/lib/external-key';
 import { syncReceiptJson, SYNC_STATES, upsertSyncReceipt, type SyncState } from '@/lib/sync-receipts';
 import { z } from 'zod';
 
@@ -24,43 +25,17 @@ export async function GET(
   request: NextRequest,
   { params }: { params: { key: string } },
 ) {
-  try {
-    const auth = await verifyScopedToken(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    }
-    const tok = auth.token;
-
-    if (!tok.permissions.read_all) {
-      return NextResponse.json(
-        { error: 'Unable to resolve session: scoped token permissions / read_all check - token lacks read_all', code: 'FORBIDDEN' },
-        { status: 403 },
-      );
-    }
-
-    let externalKey: string | null;
-    try {
-      externalKey = normalizeExternalKey(decodeURIComponent(params.key));
-    } catch (error) {
-      return NextResponse.json(
-        {
-          error: `Unable to resolve session: scoped token manager / external key validation - ${error instanceof Error ? error.message : 'invalid external key'}`,
-          code: 'VALIDATION_ERROR',
-        },
-        { status: 400 },
-      );
-    }
-
-    const [session] = await db
-      .select({ id: sessions.id, topicId: sessions.topicId, title: sessions.title, mode: sessions.mode })
-      .from(sessions)
-      .where(eq(sessions.externalKey, externalKey!));
-
-    const outOfScope =
-      !session ||
-      (tok.scope === 'folder' && session.topicId !== tok.folderId) ||
-      (tok.scope === 'session' && session.id !== tok.sessionId);
-    if (outOfScope) {
+  const consequence = 'Unable to resolve session';
+  return managerRequest(request, {
+    permission: 'read_all', consequence,
+    operation: 'external session lookup', cause: 'internal error occurred',
+    logCause: 'token verification, external key validation, or session lookup failed',
+  }, async token => {
+    const key = managerSessionKey(params.key, `${consequence}: scoped token manager / external key validation`);
+    if ('response' in key) return key.response;
+    const { externalKey } = key;
+    const session = await findSessionByExternalKey(externalKey);
+    if (!session || !coversSession(token, session.id, session.topicId)) {
       return NextResponse.json({ found: false, external_key: externalKey });
     }
 
@@ -85,18 +60,7 @@ export async function GET(
       last_ordinal: Number(cursor.last),
       sync: syncReceiptJson(receipt),
     });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to resolve session',
-      moduleProcess: 'scoped token manager / external session lookup',
-      cause: 'token verification, external key validation, or session lookup failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to resolve session: scoped token manager / external session lookup - internal error occurred', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 const receiptSchema = z.object({
@@ -120,26 +84,24 @@ export async function POST(
   { params }: { params: { key: string } },
 ) {
   const consequence = 'Unable to record sync receipt';
-  try {
-    const auth = await verifyScopedToken(request);
-    if ('error' in auth) return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    const token = auth.token;
-    if (!token.permissions.create_sessions) {
-      return NextResponse.json({ error: `${consequence}: scoped token permissions / create_sessions check - token lacks create_sessions`, code: 'FORBIDDEN' }, { status: 403 });
-    }
-    let externalKey: string | null;
-    try { externalKey = normalizeExternalKey(decodeURIComponent(params.key)); }
-    catch (error) { return NextResponse.json({ error: `${consequence}: external key validation - ${error instanceof Error ? error.message : 'invalid external key'}`, code: 'VALIDATION_ERROR' }, { status: 400 }); }
+  return managerRequest(request, {
+    permission: 'create_sessions', consequence,
+    operation: 'sync receipt', cause: 'internal error occurred',
+    logCause: 'receipt validation or persistence failed',
+  }, async token => {
+    const key = managerSessionKey(params.key, `${consequence}: external key validation`);
+    if ('response' in key) return key.response;
+    const { externalKey } = key;
     const parsed = receiptSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: `${consequence}: request validation - invalid receipt metadata`, code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, { status: 400 });
-    const [session] = await db.select({ id: sessions.id, topicId: sessions.topicId }).from(sessions).where(eq(sessions.externalKey, externalKey!)).limit(1);
-    if (!session || (token.scope === 'folder' && session.topicId !== token.folderId) || (token.scope === 'session' && session.id !== token.sessionId)) {
+    const [session] = await db.select({ id: sessions.id, topicId: sessions.topicId }).from(sessions).where(eq(sessions.externalKey, externalKey)).limit(1);
+    if (!session || !coversSession(token, session.id, session.topicId)) {
       return NextResponse.json({ error: `${consequence}: session lookup - session not found`, code: 'NOT_FOUND' }, { status: 404 });
     }
     const body = parsed.data;
     const receipt = await upsertSyncReceipt({
       sessionId: session.id,
-      sourceKey: externalKey!,
+      sourceKey: externalKey,
       provider: body.provider,
       deviceId: body.device_id,
       sourceFingerprint: body.source_fingerprint,
@@ -150,8 +112,5 @@ export async function POST(
       deploymentVersion: body.deployment_version,
     });
     return NextResponse.json({ ok: true, session_id: session.id, sync: syncReceiptJson(receipt) });
-  } catch (error) {
-    logError({ consequence, moduleProcess: 'scoped token manager / sync receipt', cause: 'receipt validation or persistence failed', error });
-    return NextResponse.json({ error: `${consequence}: scoped token manager / sync receipt - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }

@@ -1,9 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
-import { verifyScopedToken } from '@/lib/middleware';
+import { managerRequest } from '@/lib/manager-route';
+import { coversSession } from '@/lib/scoped-token';
 import { db } from '@/lib/db';
 import { topics, sessions } from '@/lib/schema';
-import { routeFailure } from '@/lib/route-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,20 +14,10 @@ export const dynamic = 'force-dynamic';
  * worker to route recording to a session.
  */
 export async function GET(request: NextRequest) {
-  try {
-    const auth = await verifyScopedToken(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    }
-    const tok = auth.token;
-
-    if (!tok.permissions.read_all) {
-      return NextResponse.json(
-        { error: 'Unable to read tree: scoped token permissions / read_all check - token lacks read_all', code: 'FORBIDDEN' },
-        { status: 403 },
-      );
-    }
-
+  return managerRequest(request, {
+    permission: 'read_all', consequence: 'Unable to read tree',
+    operation: 'tree query', cause: 'folder or session query failed',
+  }, async tok => {
     const folderRows = await db
       .select({ id: topics.id, title: topics.title, archived: topics.archived })
       .from(topics)
@@ -51,12 +40,7 @@ export async function GET(request: NextRequest) {
         ? []
         : folderRows;
 
-    let visibleSessions = sessionRows;
-    if (tok.scope === 'folder') {
-      visibleSessions = sessionRows.filter((s) => s.topic_id === tok.folderId);
-    } else if (tok.scope === 'session') {
-      visibleSessions = sessionRows.filter((s) => s.id === tok.sessionId);
-    }
+    const visibleSessions = sessionRows.filter(s => coversSession(tok, s.id, s.topic_id));
 
     const folders = visibleFolders
       .filter((f) => !f.archived)
@@ -73,8 +57,5 @@ export async function GET(request: NextRequest) {
       .map((s) => ({ id: s.id, title: s.title, last_message_at: s.last_message_at }));
 
     return NextResponse.json({ folders, uncategorized });
-  } catch (error) {
-    return routeFailure(error, 'Unable to read tree', 'scoped token manager / tree query',
-      'folder or session query failed');
-  }
+  });
 }

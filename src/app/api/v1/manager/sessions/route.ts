@@ -1,9 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { eq } from 'drizzle-orm';
-import { verifyScopedToken } from '@/lib/middleware';
+import { managerRequest } from '@/lib/manager-route';
 import { db } from '@/lib/db';
 import { sessions, topics, tasks } from '@/lib/schema';
-import { routeFailure } from '@/lib/route-error';
 import { createSessionRecord, findSessionByExternalKey, mintSessionTokenRecord, stampSessionIdentity } from '@/lib/manager-store';
 import { buildRecordingUrl, resolveAppBaseUrl } from '@/lib/recording-url';
 import { normalizeExternalKey } from '@/lib/external-key';
@@ -18,20 +17,11 @@ export const dynamic = 'force-dynamic';
  * returns it. A folder-scoped token is forced into its own folder.
  */
 export async function POST(request: NextRequest) {
-  try {
-    const auth = await verifyScopedToken(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    }
-    const tok = auth.token;
-
-    if (!tok.permissions.create_sessions) {
-      return NextResponse.json(
-        { error: 'Unable to create session: scoped token permissions / create_sessions check - token lacks create_sessions', code: 'FORBIDDEN' },
-        { status: 403 },
-      );
-    }
-
+  return managerRequest(request, {
+    permission: 'create_sessions', consequence: 'Unable to create session',
+    operation: 'create session transaction', cause: 'internal error occurred',
+    logCause: 'permission check, folder lookup, session insert, token mint, or audit event insert failed',
+  }, async tok => {
     const body = await request.json().catch(() => ({}));
     const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined;
     const mode: 'wild' | 'exact' = body.mode === 'exact' ? 'exact' : 'wild';
@@ -59,6 +49,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    async function sessionResponse(session: Pick<typeof sessions.$inferSelect, 'id' | 'topicId' | 'title' | 'mode'>, created: boolean) {
+      const minted = tok.permissions.mint_tokens ? await mintSessionTokenRecord({
+        sessionId: session.id, name: created ? 'manager' : 'session-manager', canRename: true, expiresIn: 'never',
+      }) : null;
+      return NextResponse.json({
+        success: true, created, session_id: session.id, title: session.title, folder_id: session.topicId,
+        mode: session.mode, access_token: minted?.token ?? null,
+        recording_url: buildRecordingUrl(resolveAppBaseUrl(request.nextUrl.origin), session.id),
+      });
+    }
+
     // An external key makes the create idempotent: a sync worker that retries
     // after a network failure must reuse its session rather than fork a new one.
     if (externalKey) {
@@ -71,21 +72,7 @@ export async function POST(request: NextRequest) {
           await stampSessionIdentity(existing.id, { agentName: agentName ?? undefined, deviceId: deviceId ?? undefined });
           if (taskId) await db.update(sessions).set({ taskId, updatedAt: new Date() }).where(eq(sessions.id, existing.id));
         }
-        let accessToken: string | null = null;
-        if (tok.permissions.mint_tokens) {
-          const minted = await mintSessionTokenRecord({ sessionId: existing.id, name: 'session-manager', canRename: true, expiresIn: 'never' });
-          if (minted) accessToken = minted.token;
-        }
-        return NextResponse.json({
-          success: true,
-          created: false,
-          session_id: existing.id,
-          title: existing.title,
-          folder_id: existing.topicId,
-          mode: existing.mode,
-          access_token: accessToken,
-          recording_url: buildRecordingUrl(resolveAppBaseUrl(request.nextUrl.origin), existing.id),
-        });
+        return sessionResponse(existing, false);
       }
     }
 
@@ -125,28 +112,6 @@ export async function POST(request: NextRequest) {
       deviceId,
       taskId,
     });
-
-    let accessToken: string | null = null;
-    if (tok.permissions.mint_tokens) {
-      const minted = await mintSessionTokenRecord({ sessionId, name: 'manager', canRename: true, expiresIn: 'never' });
-      if (minted) accessToken = minted.token;
-    }
-
-    const baseUrl = resolveAppBaseUrl(request.nextUrl.origin);
-
-    return NextResponse.json({
-      success: true,
-      created: true,
-      session_id: sessionId,
-      title: finalTitle,
-      folder_id: folderId,
-      mode,
-      access_token: accessToken,
-      recording_url: buildRecordingUrl(baseUrl, sessionId),
-    });
-  } catch (error) {
-    return routeFailure(error, 'Unable to create session', 'scoped token manager / create session transaction',
-      'internal error occurred',
-      'permission check, folder lookup, session insert, token mint, or audit event insert failed');
-  }
+    return sessionResponse({ id: sessionId, title: finalTitle, topicId: folderId, mode }, true);
+  });
 }

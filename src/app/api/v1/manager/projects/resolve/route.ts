@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireProjectToken } from '@/lib/project-access';
+import { projectRequest } from '@/lib/project-access';
 import { workspaceDeviceId } from '@/lib/project-validations';
 import { projectJson, projectWorkspacesFor, resolveProject, workspaceJson } from '@/lib/project-store';
-import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,9 +13,10 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(request: NextRequest) {
   const consequence = 'Unable to resolve project';
-  try {
-    const gate = await requireProjectToken(request, consequence, 'read');
-    if ('response' in gate) return gate.response;
+  return projectRequest(request, 'read', {
+    consequence, area: 'project manager API', operation: 'resolve',
+    cause: 'project lookup failed',
+  }, async () => {
     const q = request.nextUrl.searchParams;
     const input = { remote: q.get('remote'), directory: q.get('directory'), deviceId: q.get('device_id'), name: q.get('name') };
     if (!input.remote && !input.directory && !input.name) {
@@ -34,8 +34,5 @@ export async function GET(request: NextRequest) {
     if (!found) return NextResponse.json({ found: false });
     const workspaces = await projectWorkspacesFor([found.project.id]);
     return NextResponse.json({ found: true, matched_by: found.matchedBy, project: projectJson(found.project), workspaces: workspaces.map(workspaceJson) });
-  } catch (error) {
-    logError({ consequence, moduleProcess: 'project manager API / resolve', cause: 'project lookup failed', error });
-    return NextResponse.json({ error: `${consequence}: project manager API / resolve - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }

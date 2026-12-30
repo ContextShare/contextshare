@@ -1,9 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
-import { verifyScopedToken } from '@/lib/middleware';
+import { managerRequest } from '@/lib/manager-route';
 import { db } from '@/lib/db';
 import { messages, sessions } from '@/lib/schema';
-import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,16 +18,10 @@ function escapeLike(value: string): string {
  * cost — it uses Postgres ILIKE over the local message store.
  */
 export async function POST(request: NextRequest) {
-  try {
-    const auth = await verifyScopedToken(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    }
-    const tok = auth.token;
-    if (!tok.permissions.read_all) {
-      return NextResponse.json({ error: 'Unable to search: scoped token permissions / read_all check - token lacks read_all', code: 'FORBIDDEN' }, { status: 403 });
-    }
-
+  return managerRequest(request, {
+    permission: 'read_all', consequence: 'Unable to search',
+    operation: 'message retrieval', cause: 'message query failed',
+  }, async tok => {
     const body = await request.json().catch(() => ({}));
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     const terms = query.split(/\s+/).filter(Boolean).slice(0, 6);
@@ -76,8 +69,5 @@ export async function POST(request: NextRequest) {
         created_at: r.createdAt,
       })),
     });
-  } catch (error) {
-    logError({ consequence: 'Unable to search', moduleProcess: 'scoped token manager / message retrieval', cause: 'message query failed', error });
-    return NextResponse.json({ error: 'Unable to search: scoped token manager / message retrieval - message query failed', code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }

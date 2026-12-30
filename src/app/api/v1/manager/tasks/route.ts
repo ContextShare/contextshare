@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireProjectToken, validationError } from '@/lib/project-access';
+import { projectWrite } from '@/lib/project-access';
 import { managerTaskSchema } from '@/lib/project-validations';
 import { ensureTaskByExternalKey, linkTaskSession, TaskError } from '@/lib/task-store';
-import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,13 +12,13 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: NextRequest) {
   const consequence = 'Unable to upsert task';
-  try {
-    const gate = await requireProjectToken(request, consequence, 'write');
-    if ('response' in gate) return gate.response;
-    const parsed = managerTaskSchema.safeParse(await request.json().catch(() => null));
-    if (!parsed.success) return validationError(consequence, 'task sync / request validation', parsed.error.errors);
-    const body = parsed.data;
-
+  return projectWrite(request, {
+    consequence, area: 'task sync', operation: 'upsert task',
+    cause: 'task find-or-create failed',
+    onError: error => error instanceof TaskError ? NextResponse.json({
+      error: `${consequence}: ${error.message}`, code: 'INVALID_TASK_REFERENCE',
+    }, { status: error.status }) : undefined,
+  }, managerTaskSchema, async (body, actor) => {
     const { task, created } = await ensureTaskByExternalKey(
       {
         externalKey: body.external_key,
@@ -30,22 +29,16 @@ export async function POST(request: NextRequest) {
         expectedTurns: body.expected_turns,
         dueAt: body.due_at,
       },
-      gate.actor,
+      actor,
     );
 
     let sessionId: string | null = null;
     if (body.session_id) {
-      const linked = await linkTaskSession(task.id, body.session_id, gate.actor);
+      const linked = await linkTaskSession(task.id, body.session_id, actor);
       if (!linked) return NextResponse.json({ error: `${consequence}: task sync / session lookup - session_id does not exist`, code: 'NOT_FOUND' }, { status: 404 });
       sessionId = linked.id;
     }
 
     return NextResponse.json({ task_id: task.id, created, session_id: sessionId }, { status: created ? 201 : 200 });
-  } catch (error) {
-    if (error instanceof TaskError) {
-      return NextResponse.json({ error: `${consequence}: ${error.message}`, code: 'INVALID_TASK_REFERENCE' }, { status: error.status });
-    }
-    logError({ consequence, moduleProcess: 'task sync / upsert task', cause: 'task find-or-create failed', error });
-    return NextResponse.json({ error: `${consequence}: task sync / upsert task - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }

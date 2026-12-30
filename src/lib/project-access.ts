@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { ZodType } from 'zod';
 import { and, eq, exists, or, SQL } from 'drizzle-orm';
 import { db } from './db';
 import { projects, sessions } from './schema';
 import { verifyScopedToken } from './middleware';
+import { routeFailure } from './route-error';
 import type { ResolvedScopedToken } from './scoped-token';
 import { visibleSessionsFilter } from './session-access';
 import type { UiActor, UiAuthError } from './ui-auth';
@@ -65,4 +67,39 @@ export async function requireProjectToken(request: NextRequest, consequence: str
 
 export function validationError(consequence: string, moduleProcess: string, details: unknown) {
   return NextResponse.json({ error: `${consequence}: ${moduleProcess} - invalid request body`, code: 'VALIDATION_ERROR', details }, { status: 400 });
+}
+
+type ProjectAction = {
+  consequence: string;
+  area: string;
+  operation: string;
+  cause: string;
+  onError?: (error: unknown) => NextResponse | undefined;
+};
+
+/** Some reads (pending merges) need write authority. Never infer it from the HTTP method. */
+export async function projectRequest(
+  request: NextRequest, access: 'read' | 'write', action: ProjectAction,
+  handle: (actor: string) => Promise<NextResponse>,
+) {
+  const { consequence, area, operation, cause } = action;
+  try {
+    const gate = await requireProjectToken(request, consequence, access);
+    if ('response' in gate) return gate.response;
+    return await handle(gate.actor);
+  } catch (error) {
+    return action.onError?.(error) ?? routeFailure(error, consequence, `${area} / ${operation}`, 'internal error occurred', cause);
+  }
+}
+
+export function projectWrite<T>(
+  request: NextRequest, action: ProjectAction & { validation?: string }, schema: ZodType<T>,
+  handle: (body: T, actor: string) => Promise<NextResponse>,
+) {
+  return projectRequest(request, 'write', action, async actor => {
+    const parsed = schema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return validationError(action.consequence,
+      `${action.area} / ${action.validation ?? 'request'} validation`, parsed.error.errors);
+    return handle(parsed.data, actor);
+  });
 }

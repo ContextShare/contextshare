@@ -121,6 +121,13 @@ export interface ResolvedScopedToken {
   permissions: ScopedPermissions;
 }
 
+/** Check resource scope independently of the permission for the operation. */
+export function coversSession(token: ResolvedScopedToken, id: string, topicId: string | null) {
+  return token.scope === 'global'
+    || (token.scope === 'folder' && topicId === token.folderId)
+    || (token.scope === 'session' && id === token.sessionId);
+}
+
 /**
  * Resolve a raw bearer token against `scoped_tokens`. Returns null when the
  * token is unknown, revoked, or expired. Updates `last_used_at` on success.

@@ -1,8 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { verifyScopedToken } from '@/lib/middleware';
+import { managerRequest } from '@/lib/manager-route';
+import { coversSession } from '@/lib/scoped-token';
 import { mintSessionTokenRecord } from '@/lib/manager-store';
 import { sessionTopicId } from '@/lib/link-store';
-import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,26 +15,17 @@ interface Params { id: string; }
  * `manager/sessions` so a worker can re-open a previously created session.
  */
 export async function POST(request: NextRequest, { params }: { params: Params }) {
-  try {
-    const auth = await verifyScopedToken(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    }
-    const tok = auth.token;
-
-    if (!tok.permissions.mint_tokens) {
-      return NextResponse.json({ error: 'Unable to mint token: scoped token permissions / mint_tokens check - token lacks mint_tokens', code: 'FORBIDDEN' }, { status: 403 });
-    }
-
+  return managerRequest(request, {
+    permission: 'mint_tokens', consequence: 'Unable to mint token',
+    operation: 'mint token transaction', cause: 'internal error occurred',
+    logCause: 'permission check, session lookup, or token insert failed',
+  }, async tok => {
     const topicId = await sessionTopicId(params.id);
     if (topicId === undefined) {
       return NextResponse.json({ error: 'Unable to mint token: scoped token manager / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
     }
 
-    const covers = tok.scope === 'global'
-      || (tok.scope === 'folder' && topicId === tok.folderId)
-      || (tok.scope === 'session' && tok.sessionId === params.id);
-    if (!covers) {
+    if (!coversSession(tok, params.id, topicId)) {
       return NextResponse.json({ error: 'Unable to mint token: scoped token permissions / scope check - session outside token scope', code: 'FORBIDDEN' }, { status: 403 });
     }
 
@@ -61,8 +52,5 @@ export async function POST(request: NextRequest, { params }: { params: Params })
       purpose: resume ? 'resume' : 'recording',
       ...(resume ? { transcript_url: `/r/${encodeURIComponent(params.id)}/transcript` } : {}),
     }, { headers: { 'Cache-Control': 'private, no-store' } });
-  } catch (error) {
-    logError({ consequence: 'Unable to mint token', moduleProcess: 'scoped token manager / mint token transaction', cause: 'permission check, session lookup, or token insert failed', error });
-    return NextResponse.json({ error: 'Unable to mint token: scoped token manager / mint token transaction - internal error occurred', code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }
