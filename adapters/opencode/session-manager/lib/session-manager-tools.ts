@@ -5,6 +5,7 @@ import {
 } from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
 import type { BatchKind, BatchFilter, BatchProgress } from "./session-manager-batches.ts"
+import { sessionTime } from "./session-manager-display.ts"
 
 type ToolContext = Parameters<ReturnType<typeof tool>["execute"]>[1]
 
@@ -126,7 +127,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
               projectID: hit.projectID,
               source: hit.source,
               matches: hit.matches,
-              updated: new Date(hit.updated).toISOString().slice(0, 16).replace("T", " "),
+              updated: sessionTime(hit.updated),
               directory: hit.directory || null,
               snippet: hit.snippet,
             })),

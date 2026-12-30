@@ -2,7 +2,7 @@ import { pushTranscript } from "./pcp-project-sync.ts"
 import { runSessionBatch, selectSessions, type BatchFilter, type BatchKind, type BatchProgress } from "./session-manager-batches.ts"
 import {
   Index, DB, Identity, Registry, PCP, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice,
-  path, PLUGIN_ID, MAX_TURNS, RESCAN_INTERVAL_MS, EXPORT_DIR, normalize, withDatabase,
+  path, PLUGIN_ID, MAX_TURNS, RESCAN_INTERVAL_MS, EXPORT_DIR, withDatabase,
   type Logger, type IndexEntry,
 } from "./session-manager-common.ts"
 
@@ -15,42 +15,6 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
     const scanned = await scanAll()
     const diff = Index.reconcile(index, scanned, device.id)
     return { device, index, scanned: scanned.length, diff }
-  }
-
-  /**
-   * How much each project still owes, taken from the index.
-   *
-   * A project is matched to index entries by working directory, because that is
-   * exactly what `importSession` registers against the project row — no git or
-   * remote resolution is repeated here, so this stays cheap enough for a panel
-   * the dashboard polls. A pending transcript in a directory no project owns
-   * yet belongs to no project until its first import, and is counted by the
-   * Settings tab's totals instead.
-   */
-  async function projectBacklog(projects: DB.ProjectRow[]) {
-    const state = new Map<string, { pending: number; conflicts: number; imported: number }>()
-    const byDirectory = new Map<string, string>()
-    for (const project of projects) {
-      state.set(project.id, { pending: 0, conflicts: 0, imported: 0 })
-      for (const directory of [project.worktree, ...project.directories]) {
-        if (directory) byDirectory.set(normalize(directory), project.id)
-      }
-    }
-
-    const index = await Index.load().catch(() => null)
-    if (!index) return state
-
-    for (const entry of Object.values(index.entries)) {
-      if (entry.missing) continue
-      const projectID = entry.imported?.projectID ?? byDirectory.get(normalize(entry.directory))
-      const counts = projectID ? state.get(projectID) : undefined
-      if (!counts) continue
-
-      if (entry.conflict) counts.conflicts++
-      else if (entry.imported) counts.imported++
-      else if (entry.emptyAt !== entry.fingerprint) counts.pending++
-    }
-    return state
   }
 
   /**
@@ -269,7 +233,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
   }
 
   return {
-    scanIndex, sweep, projectBacklog, importSession, pushOne, planSync,
+    scanIndex, sweep, importSession, pushOne, planSync,
     importBatch, pushBatch, planArchive,
   }
 }

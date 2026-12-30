@@ -1,10 +1,11 @@
 import {
   Index, DB, Desktop, Registry, PCP, Progress, DirectorySync, Transfer, localDevice, path, fsp, PLUGIN_ID,
   RESCAN_INTERVAL_MS, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus,
-  EXPORT_DIR, reviewState, splitInput, withDatabase, type Plugin, type Logger,
+  EXPORT_DIR, reviewState, withDatabase, type Plugin, type Logger,
 } from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
 import { needsPush } from "./session-manager-batches.ts"
+import { panelEntries, panelSettings, pendingImports, projectMenu, rowAction, sessionTime, splitInput } from "./session-manager-display.ts"
 
 type JobResult = { summary: string; failed?: boolean; message?: string }
 
@@ -37,7 +38,7 @@ function importResult(summary: string, written: number, failed: number): JobResu
 }
 
 export function registerSessionPanel(operations: ReturnType<typeof createSessionOperations>, log: Logger, client: Parameters<Plugin>[0]["client"]) {
-  const { sweep, projectBacklog, importSession, planSync, importBatch, pushBatch, planArchive } = operations
+  const { sweep, importSession, planSync, importBatch, pushBatch, planArchive } = operations
   Registry.register({
     id: "session-manager",
     title: "Session Manager",
@@ -46,111 +47,10 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
       const syncConfig = await DirectorySync.config()
       const config = await PCP.resolveConfig()
       const index = await Index.load()
-      const counts = Index.stats(index)
-
-      // Transcripts that decoded to nothing are subtracted: they are neither
-      // imported nor importable, so counting them as owed leaves a figure that
-      // never reaches zero no matter how often the button is pressed.
-      const pending = counts.total - counts.imported - counts.empty
-      const unpushed = Object.values(index.entries).filter(needsPush).length
-
-      return [
-        { group: "Directory sync", expanded: true, key: "sync.directory", label: "Sync folder", type: "string", value: syncConfig.directory },
-        { group: "Directory sync", key: "sync.mode", label: "Sync mode", type: "select", value: syncConfig.mode,
-          options: [{ value: "manual", label: "Manual — no active merge" }, { value: "local", label: "Local only — merge local AI agent stores" }, { value: "directory", label: "Directory — merge configured folder only" }, { value: "auto", label: "Auto — local agents and optional directory" }],
-          description: "Directory layout: projects/<name-id>/imported/<session-id>/<device-revision>.json; retained conflicts, raw provider records and operation history are content-addressed under history/. One-time .tar.gz export is separate. The remote folder defaults to blank." },
-        { group: "Directory sync", key: "sync-directory", label: "Sync / read folder now", type: "action", action: "sync-directory" },
-        // Indexing is maintenance, so it lives with the settings rather than
-        // on the Info tab, which is for reading.
-        {
-          key: "scan",
-          label: "Rescan stores",
-          type: "action",
-          action: "scan",
-          description:
-            `Re-reads the Claude Code, Codex and dsh stores. Runs on its own after a session finishes and ` +
-            `every ${RESCAN_INTERVAL_MS / 60000} minutes; this forces one now. ` +
-            `Currently ${counts.total} transcripts, ${counts.imported} imported.`,
-        },
-        // Importing and pushing are the plugin's two bulk operations, and both
-        // were previously reachable only by asking a model to call the tool.
-        // They are the reason the settings page exists, so they belong here.
-        {
-          group: "Import from Claude Code, Codex and dsh",
-          expanded: true,
-          key: "import-all",
-          label: pending > 0 ? `Import ${pending} pending sessions` : "Import pending sessions",
-          type: "action",
-          action: "import-all",
-          description:
-            pending > 0
-              ? `${pending} indexed transcripts are not in opencode yet. Importing scans first, then writes ` +
-                `every one of them into opencode's database; sessions with fewer than two turns are skipped.`
-              : "Every indexed transcript is already in opencode. Rescan first if a new one should have appeared.",
-        },
-        // The offline destination. Unlike PCP this needs no server, which is
-        // what makes it the one usable as a backup or to carry work onto a
-        // machine that has nothing set up yet.
-        {
-          group: "Export to a local archive",
-          expanded: true,
-          key: "exportDir",
-          label: "Archive folder",
-          type: "string",
-          value: config.exportDir,
-          placeholder: EXPORT_DIR,
-          description: `Where the .tar.gz is written. Empty uses ${EXPORT_DIR}.`,
-        },
-        {
-          group: "Export to a local archive",
-          key: "archive-all",
-          label: "Export complete session history to .tar.gz",
-          type: "action",
-          action: "archive-all",
-          description:
-            "Exports native and imported OpenCode sessions, messages, tool records, events, source payloads and retained revisions. Unavailable source pointers remain recorded.",
-        },
-        {
-          group: "Export to a local archive",
-          key: "import-archive",
-          label: "Import from .tar.gz…",
-          type: "action",
-          action: "import-archive",
-          prompt: "Path to the archive. Leave empty for the newest one in the folder above.",
-          description:
-            "Imports a full-history version 2 archive. Stable record IDs merge duplicates; newer revisions update records while both histories are retained. Older text-only archives require a fresh export.",
-        },
-        {
-          group: "Export to PCP",
-          expanded: true,
-          key: "baseURL",
-          label: "PCP base URL",
-          type: "string",
-          value: config.baseURL,
-          placeholder: "https://…",
-        },
-        {
-          group: "Export to PCP",
-          key: "scopedToken",
-          label: "PCP scoped token",
-          type: "string",
-          value: config.scopedToken,
-          secret: true,
-          placeholder: "pcp_…",
-        },
-        {
-          group: "Export to PCP",
-          key: "export-all",
-          label: unpushed > 0 ? `Push ${unpushed} sessions to PCP` : "Push sessions to PCP",
-          type: "action",
-          action: "export-all",
-          description:
-            unpushed > 0
-              ? `${unpushed} transcripts have not reached PCP, or grew since they last did. Each resumes from ` +
-                `its own remote cursor, so only the new turns are uploaded.`
-              : "Every indexed transcript has reached PCP at its current length.",
-        },
-      ]
+      return panelSettings({
+        syncConfig, config, counts: Index.stats(index), unpushed: Object.values(index.entries).filter(needsPush).length,
+        exportDir: EXPORT_DIR, rescanMinutes: RESCAN_INTERVAL_MS / 60000,
+      })
     },
     async update(key, value) {
       const text = String(value).trim()
@@ -169,6 +69,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
     async status() {
       const index = await Index.load()
       const counts = Index.stats(index)
+      const pending = pendingImports(counts)
       const device = await localDevice()
 
       // The index only describes external transcripts, so its totals are not
@@ -188,7 +89,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
       return [
         { label: "sources", value: counts.total, tone: "muted" },
         { label: "imported", value: counts.imported, tone: counts.imported > 0 ? "ok" : "muted" },
-        { label: "pending", value: counts.total - counts.imported - counts.empty, tone: counts.total - counts.imported - counts.empty > 0 ? "warn" : "muted" },
+        { label: "pending", value: pending, tone: pending > 0 ? "warn" : "muted" },
         { label: "conflicts", value: counts.conflicts, tone: counts.conflicts > 0 ? "error" : "muted" },
         { label: "opencode sessions", value: live.sessions, tone: "ok" },
         { label: "native", value: native, tone: "muted" },
@@ -217,24 +118,13 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
         // Unreadable database: fall back to the flat list below.
       }
 
-      const backlog = await projectBacklog(projects)
+      const index = await Index.load().catch(() => null)
+      const { backlog, review } = panelEntries(projects, index ? Object.values(index.entries) : [])
 
       const mergeTargets = projects.map((project) => ({
         value: project.id,
         label: `${project.name} (${project.sessions})`,
       }))
-
-      // What still has to be reviewed: never imported, or changed since it was.
-      // Transcripts already found to hold nothing are listed too — they are the
-      // explanation for a pending count that stopped falling — but as their own
-      // "empty" state, so they never read as work owed.
-      const index = await Index.load().catch(() => null)
-      const review = index
-        ? Object.values(index.entries)
-            .filter((entry) => !entry.missing)
-            .filter((entry) => entry.conflict || !entry.imported)
-            .sort((a, b) => b.modified - a.modified)
-        : []
 
       return [
         {
@@ -272,7 +162,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
                 { label: "state", value: state, tone },
                 { label: "source", value: SOURCE_LABEL[entry.kind] ?? entry.kind },
                 { label: "size", value: entry.size < 1024 ? `${entry.size} B` : `${Math.round(entry.size / 1024)} KB` },
-                { label: "modified", value: new Date(entry.modified).toISOString().slice(0, 16).replace("T", " ") },
+                { label: "modified", value: sessionTime(entry.modified) },
                 { label: "device", value: entry.device || "—" },
               ],
               // An empty source has nothing to import, so it gets no button
@@ -322,37 +212,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
                 ? [{ label: "active", value: new Date(project.lastActivity).toISOString().slice(0, 10) }]
                 : []),
             ],
-            menu: [
-              {
-                type: "button" as const,
-                action: "open-project",
-                label: "Open in opencode",
-                input: project.id,
-              },
-              {
-                type: "prompt" as const,
-                action: "rename-project",
-                label: "Rename project…",
-                input: project.id,
-                prompt: `New name for "${project.name}"`,
-                value: project.name,
-              },
-              {
-                type: "prompt" as const,
-                action: "add-directory",
-                label: "Add folder or remote URL…",
-                input: project.id,
-                prompt: "Local folder path or remote URL to associate with this project",
-                value: "",
-              },
-              {
-                type: "select" as const,
-                action: "merge-project",
-                label: "Merge into…",
-                input: project.id,
-                options: mergeTargets.filter((target) => target.value !== project.id),
-              },
-            ],
+            menu: projectMenu(project, mergeTargets),
             }
           }),
           empty: "No projects yet — import some sessions first.",
@@ -380,7 +240,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
                     ? [{ label: "source title", value: session.sourceTitle }]
                     : []),
                   { label: "turns", value: String(session.turns) },
-                  { label: "updated", value: new Date(session.updated).toISOString().slice(0, 16).replace("T", " ") },
+                  { label: "updated", value: sessionTime(session.updated) },
                   ...(session.device ? [{ label: "device", value: session.device }] : []),
                 ],
                 link: { view: "session", arg: session.id },
@@ -412,7 +272,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
             { label: "project", value: hit.projectName },
             { label: "source", value: SOURCE_LABEL[hit.source] ?? hit.source },
             { label: "matches", value: String(hit.matches), tone: "ok" as const },
-            { label: "updated", value: new Date(hit.updated).toISOString().slice(0, 16).replace("T", " ") },
+            { label: "updated", value: sessionTime(hit.updated) },
           ],
           link: { view: "session", arg: hit.sessionID },
 
@@ -584,41 +444,34 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
        * so the branch is a first-class session rather than a transcript this
        * plugin reassembled.
        */
-      "fork-session": {
-        label: "Fork from this message",
-        hidden: true,
-        async run(input) {
-          const [sessionID, messageID] = splitInput(input)
-          if (!sessionID || !messageID) throw new Error("Pick a message to fork from")
+      "fork-session": rowAction("Fork from this message", "Pick a message to fork from", async (sessionID, messageID) => {
+        // The API is directory-scoped: a session in another project is only
+        // reachable when its own directory is named.
+        const directory = withDatabase("read", (db) => {
+          const row = db.prepare(`SELECT directory FROM "session" WHERE id = ?`).get(sessionID) as
+            | { directory: string | null }
+            | undefined
+          if (!row) throw new Error(`Unknown session: ${sessionID}`)
+          return row.directory ?? null
+        })
 
-          // The API is directory-scoped: a session in another project is only
-          // reachable when its own directory is named.
-          const directory = withDatabase("read", (db) => {
-            const row = db.prepare(`SELECT directory FROM "session" WHERE id = ?`).get(sessionID) as
-              | { directory: string | null }
-              | undefined
-            if (!row) throw new Error(`Unknown session: ${sessionID}`)
-            return row.directory ?? null
-          })
+        const response = await client.session.fork({
+          path: { id: sessionID },
+          body: { messageID },
+          ...(directory ? { query: { directory } } : {}),
+        })
+        if (response.error) {
+          const message =
+            typeof response.error === "string" ? response.error : JSON.stringify(response.error)
+          throw new Error(`Fork failed: ${message.slice(0, 200)}`)
+        }
 
-          const response = await client.session.fork({
-            path: { id: sessionID },
-            body: { messageID },
-            ...(directory ? { query: { directory } } : {}),
-          })
-          if (response.error) {
-            const message =
-              typeof response.error === "string" ? response.error : JSON.stringify(response.error)
-            throw new Error(`Fork failed: ${message.slice(0, 200)}`)
-          }
-
-          const forked = (response.data as { id?: string; title?: string } | undefined) ?? {}
-          log("info", `forked ${sessionID} at ${messageID} → ${forked.id ?? "?"}`)
-          return forked.id
-            ? `Forked into ${forked.title || forked.id}. Open it from the opencode session picker.`
-            : "Forked."
-        },
-      },
+        const forked = (response.data as { id?: string; title?: string } | undefined) ?? {}
+        log("info", `forked ${sessionID} at ${messageID} → ${forked.id ?? "?"}`)
+        return forked.id
+          ? `Forked into ${forked.title || forked.id}. Open it from the opencode session picker.`
+          : "Forked."
+      }),
 
       /**
        * Project edits, driven by the ⋯ menu on the Projects panel.
@@ -653,44 +506,26 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
         },
       },
 
-      "rename-project": {
-        label: "Rename project",
-        hidden: true,
-        async run(input) {
-          const [projectID, name] = splitInput(input)
-          if (!projectID || !name) throw new Error("Pick a project and enter a name")
-          withDatabase("write", (db) => DB.renameProject(db, projectID, name))
-          log("info", `renamed project ${projectID} to ${name}`)
-          return `Renamed to "${name}" — restart opencode to see it in the app.`
-        },
-      },
+      "rename-project": rowAction("Rename project", "Pick a project and enter a name", (projectID, name) => {
+        withDatabase("write", (db) => DB.renameProject(db, projectID, name))
+        log("info", `renamed project ${projectID} to ${name}`)
+        return `Renamed to "${name}" — restart opencode to see it in the app.`
+      }),
 
-      "add-directory": {
-        label: "Add folder",
-        hidden: true,
-        async run(input) {
-          const [projectID, directory] = splitInput(input)
-          if (!projectID || !directory) throw new Error("Pick a project and enter a folder or URL")
-          withDatabase("write", (db) => DB.addProjectDirectory(db, projectID, directory))
-          log("info", `added directory ${directory} to ${projectID}`)
-          return `Added ${directory} — restart opencode to see it in the app.`
-        },
-      },
+      "add-directory": rowAction("Add folder", "Pick a project and enter a folder or URL", (projectID, directory) => {
+        withDatabase("write", (db) => DB.addProjectDirectory(db, projectID, directory))
+        log("info", `added directory ${directory} to ${projectID}`)
+        return `Added ${directory} — restart opencode to see it in the app.`
+      }),
 
-      "merge-project": {
-        label: "Merge project",
-        hidden: true,
-        async run(input) {
-          const [fromID, intoID] = splitInput(input)
-          if (!fromID || !intoID) throw new Error("Pick a project to merge into")
-          const result = withDatabase("write", (db) => DB.mergeProjects(db, fromID, intoID))
-          log("info", `merged ${fromID} into ${intoID}`, { moved: result.moved })
-          return (
-            `Moved ${result.moved} sessions — backup at ${result.backup}. ` +
-            "Restart opencode to see the merge in the app."
-          )
-        },
-      },
+      "merge-project": rowAction("Merge project", "Pick a project to merge into", (fromID, intoID) => {
+        const result = withDatabase("write", (db) => DB.mergeProjects(db, fromID, intoID))
+        log("info", `merged ${fromID} into ${intoID}`, { moved: result.moved })
+        return (
+          `Moved ${result.moved} sessions — backup at ${result.backup}. ` +
+          "Restart opencode to see the merge in the app."
+        )
+      }),
     },
   })
 

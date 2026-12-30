@@ -145,30 +145,10 @@ function reviewState(entry: IndexEntry): (typeof REVIEW_STATE)[number] {
   return "pending"
 }
 
-/** Compare paths the way the two stores spell them: either slash, either case. */
-function normalize(directory: string): string {
-  return directory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
-}
-
-/**
- * Split a panel control's `"<input>=<value>"` argument.
- *
- * The dashboard prefixes a control's `input` onto the value the user supplied,
- * so a project id arrives joined to the new name. Only the first `=` separates
- * them: a value may legitimately contain more (a remote URL with a query).
- */
-function splitInput(input?: string): [string, string] {
-  if (!input) return ["", ""]
-  const at = input.indexOf("=")
-  if (at === -1) return [input.trim(), ""]
-  return [input.slice(0, at).trim(), input.slice(at + 1).trim()]
-}
-
-
 export {
   Index, DB, Identity, Desktop, Registry, PCP, Logs, Progress, Transfer, DirectorySync,
   LARGE_FILE_BYTES, readTurns, scanAll, localDevice, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS,
   RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS,
-  projectStatus, EXPORT_DIR, reviewState, normalize, splitInput, withDatabase,
+  projectStatus, EXPORT_DIR, reviewState, withDatabase,
 }
 export type { Plugin, Logger, IndexEntry }
