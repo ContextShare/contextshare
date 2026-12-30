@@ -10,6 +10,9 @@ const turns = [{ role: 'user', text: 'repeat' }, { role: 'user', text: 'repeat' 
 const sensitive = 'token=abcdef1234567890 Bearer abcdefghijklmnop'
 assert.equal(redactForPcp(sensitive), 'token=<REDACTED> Bearer <REDACTED>')
 assert.equal(redactForPcp(redactForPcp(sensitive)), redactForPcp(sensitive))
+for (const prefix of ['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_']) {
+  assert.equal(redactForPcp(prefix + 'a'.repeat(64)), '<REDACTED>')
+}
 const first = messagesWithIdentity(entry, turns)
 assert.notEqual(first[0].external_id, first[1].external_id)
 assert.deepEqual(messagesWithIdentity(entry, [...turns, { role: 'user', text: 'later' }]).slice(0, 3), first)

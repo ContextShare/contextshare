@@ -57,6 +57,9 @@ test("redaction replaces secret values, counts kinds and is idempotent", () => {
   for (const secret of ["abcdef1234567890", "eyJhbGciOi.abcdefgh", "ghp_abc", "sk-ant-api03", "hunter2secret", "sid=abc", "pcps_0123", "AAAA", "AKIAABCD", ":AAabcdef"]) {
     assert.ok(!text.includes(secret), `leaked ${secret}`);
   }
+  for (const prefix of ["pcpb_", "pcpc_", "pcpi_", "pcpm_", "pcps_", "pcp_cgpt_"]) {
+    assert.deepEqual(redactSecrets(prefix + "a".repeat(64)), { text: "<REDACTED>", redactions: ["pcp_token"] });
+  }
   assert.ok(text.includes("plain words stay"));
   assert.ok(redactions.length >= 10);
   assert.deepEqual(redactSecrets(text).redactions, [], "second pass finds nothing new");

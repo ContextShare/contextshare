@@ -26,7 +26,7 @@ test('redacts common secret shapes and counts by kind, never keeping values', ()
     'github_pat_' + 'B1'.repeat(30),
     'sk-ant-' + 'x9'.repeat(20),
     'xoxb-1234567890-abcdef',
-    'pcps_' + 'f'.repeat(64),
+    ...['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_'].map(prefix => prefix + 'f'.repeat(64)),
     'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop',
     'AKIAABCDEFGHIJKLMNOP',
     'Qk3vX9pL2mN8rT4wY7zA1bC5dE6fG0hJ2kL4mN6pQ8rS',
