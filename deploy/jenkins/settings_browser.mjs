@@ -5,25 +5,25 @@ import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
   selectedSettings as panel, settingsNav as sidebar, fitsScreen, expectResponse, waitForTexts, assertFields,
-  dismissWithEscape,
+  dismissWithEscape, accountRequest, reviewerIdentity,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
-const { PCP_UI_SESSION, PCP_UI_CSRF, PCP_ADMIN_TOKEN } = process.env;
-assert.ok(PCP_UI_SESSION && PCP_UI_CSRF && PCP_ADMIN_TOKEN);
+const reviewer = reviewerIdentity(false);
+assert.ok(reviewer.session && reviewer.csrf && process.env.PCP_ADMIN_TOKEN);
 const { sql } = await fixtureDatabase({ connectTimeout: null });
 const browser = await chromium.launch({args:['--no-sandbox']});
 const uid = 'settings-'+randomUUID();
-const session = secret(), csrf = secret();
+const administrator = { session: secret(), csrf: secret() };
 const errors = [];
 const link = (p,n) => role(sidebar(p),'link',n);
 let phase = 'setup';
 async function pageFor(width,admin=false,recovery=false) {
   const context = await browser.newContext({viewport:{width,height:810},hasTouch:width===320,isMobile:width===320});
   if (!recovery) {
-    await signIn(context, { session: admin ? session : PCP_UI_SESSION, csrf: admin ? csrf : PCP_UI_CSRF });
+    await signIn(context, admin ? administrator : reviewer);
   } else {
-    await context.addInitScript(token=>localStorage.setItem('ui_token',token),PCP_ADMIN_TOKEN);
+    await context.addInitScript(token=>localStorage.setItem('ui_token',token),process.env.PCP_ADMIN_TOKEN);
   }
   return fixturePage(context, errors, 12000, 'client exception');
 }
@@ -67,7 +67,7 @@ const entries = [
 try {
   await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
     VALUES (${uid},'https://id.test',${uid},'Settings administrator',true)`;
-  await addWebSession(sql, uid, { session, csrf }, 15);
+  await addWebSession(sql, uid, administrator, 15);
   phase = 'desktop general';
   const page = await pageFor(1024);
   const reads = [];
@@ -135,9 +135,8 @@ try {
   for (const [name] of adminEntries) assert.equal(await link(page,name).count(),0);
   assert.ok(!reads.includes('admin/settings'));
   for (const method of ['GET','PUT']) {
-    const res = await fetch(siteEndpoint,{method,redirect:'error',headers:{
-      cookie:'__Host-pcp_session='+PCP_UI_SESSION,'X-PCP-CSRF':PCP_UI_CSRF,'Content-Type':'application/json'},
-      body:method==='PUT'?JSON.stringify({revision:0,primary:'#123456',secondary:'#abcdef'}):undefined});
+    const res = await accountRequest(siteEndpoint, reviewer, method,
+      method === 'PUT' ? { revision: 0, primary: '#123456', secondary: '#abcdef' } : undefined);
     assert.equal(res.status,403);
   }
 
@@ -182,7 +181,7 @@ try {
   const saved = await saveSite(admin,'Save intervals');
   const intervals = { cutoffSeconds: 45, refreshSeconds: 3 };
   assertFields(saved, { ...intervals, primary: custom[0] }, 'saved');
-  const visible = await fetch(api+'presence',{headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION}}).then(r=>r.json());
+  const visible = await fetch(api+'presence',{redirect:'error',headers:{cookie:'__Host-pcp_session='+reviewer.session}}).then(r=>r.json());
   assertFields(visible, intervals, 'presence');
 
   phase = 'phone administrator persistence and reset';
@@ -260,9 +259,8 @@ try {
   await admin.goto(host+'/settings#artifacts');
   await verifyStorage(admin,true);
   await sql`UPDATE users SET is_admin=false WHERE id=${uid}`;
-  const revoked = await fetch(siteEndpoint,{method:'PUT',redirect:'error',headers:{
-    cookie:'__Host-pcp_session='+session,'X-PCP-CSRF':csrf,'Content-Type':'application/json'},
-    body:JSON.stringify({revision:reset.revision+1,primary:custom[0],secondary:custom[1]})});
+  const revoked = await accountRequest(siteEndpoint, administrator, 'PUT',
+    { revision: reset.revision + 1, primary: custom[0], secondary: custom[1] });
   assert.equal(revoked.status,403);
   const again = admin.waitForResponse(r=>r.url()===api+'artifacts/storage'&&r.ok());
   await btn(admin,'Refresh storage').click();

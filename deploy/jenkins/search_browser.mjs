@@ -6,7 +6,7 @@ import postgres from 'postgres';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, signedPage, addWebSession, role, primaryNav as nav, selectedSettings, settingsNav,
-  expectResponse, randomSecret, assertFields,
+  expectResponse, randomSecret, assertFields, accountRequest,
 } from './browser_fixture.mjs';
 
 const target = process.env.PCP_TEST_SEARCH_URL;
@@ -34,10 +34,7 @@ let browser, sql;
 let stage = 'identity';
 let disabled = false;
 async function apiRead(path, status, body, session = owner, proof = csrf, method = body ? 'POST' : 'GET') {
-  const response = await fetch(api(path), {method, redirect: 'error', signal: AbortSignal.timeout(12000),
-    headers: {'content-type': 'application/json', ...(session && {cookie: '__Host-pcp_session=' + session}),
-      ...(proof && {'X-PCP-CSRF': proof})},
-    body: body ? JSON.stringify(body) : undefined});
+  const response = await accountRequest(api(path), { session, csrf: proof }, method, body, 12000);
   assert.equal(response.status, status, 'Unexpected response from ' + path);
   assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   return response.json();

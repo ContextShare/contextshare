@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
   role, button, primaryNav, fitsScreen, expectResponse, help, pluginPost,
-  waitForTexts, assertAbsent, assertFields, assertTextMatches,
+  waitForTexts, assertAbsent, assertFields, assertTextMatches, accountRequest,
 } from './browser_fixture.mjs';
 
 const stateDir = '/tmp/stats-fixture';
@@ -665,12 +665,8 @@ async function approvalRefresh(page, data) {
   assert.ok(session && data.actions.some(row => row.lane === 'decision'), 'Expected the restored Approval fixture');
   assertFields(session, { failures: null, retries: null, tools: null });
   async function change(enabled) {
-    const response = await fetch(api('components'), {
-      method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { cookie: '__Host-pcp_session=' + process.env.PCP_PHONE_SESSION,
-        'x-pcp-csrf': process.env.PCP_PHONE_CSRF, 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'contextapproval', enabled }),
-    });
+    const response = await accountRequest(api('components'), reviewerIdentity(true), 'PATCH',
+      { id: 'contextapproval', enabled }, 5000);
     assert.equal(response.status, 200);
     assert.equal((await response.json()).components.find(item => item.id === 'contextapproval')?.enabled, enabled);
   }

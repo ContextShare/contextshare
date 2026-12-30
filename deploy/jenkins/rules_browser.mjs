@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, expectResponse, role, button, hash, help,
-  waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape,
+  waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -352,16 +352,13 @@ async function checkSessionException(page,sql) {
     VALUES('fixture',${recording},'upload',${localKey})`;
   await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
     VALUES(${recording},${writer},'plugin:fixture',now()+interval '15 minutes')`;
-  const response=await fetch(library,{method:'POST',headers:{
-    'Content-Type':'application/json',cookie:'__Host-pcp_session='+owner,'X-PCP-CSRF':process.env.PCP_UI_CSRF},
-    body:JSON.stringify({projectId:project,taskId:leaf,paths:[]})});
+  const response = await accountRequest(library, reviewerIdentity(false), 'POST', { projectId: project, taskId: leaf, paths: [] });
   assert.equal(response.status,200);
   const report=await response.json();
   const {assessment}=report.rules.find(row=>row.active?.title===title('addition'));
   assert.equal(assessment.applies,null);
-  const submitted=await fetch(host+'/api/v1/plugin/rules',{method:'POST',headers:{
-    'Content-Type':'application/json',authorization:'Bearer '+process.env.PCP_TEST_PLUGIN},
-    body:JSON.stringify({session_id:recording,task_id:leaf,run_id:writer,key:assessment.key,applies:true})});
+  const submitted = await pluginPost(process.env.PCP_TEST_PLUGIN, 'rules',
+    { session_id: recording, task_id: leaf, run_id: writer, key: assessment.key, applies: true });
   assert.equal(submitted.status,200);
   await button(page,'Refresh library').click();
   const row=await expand(page,'addition');
@@ -604,13 +601,11 @@ async function revisionChecks(page, active) {
   await button(row, 'Create draft').click();
   const pending = role(page, 'dialog', 'Edit draft');
   await role(pending, 'textbox', 'Rationale').fill('Old revision');
-  const newer = await fetch(library, {
-    method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(7000),
-    headers: {cookie: '__Host-pcp_session=' + process.env.PCP_PHONE_SESSION,
-      'X-PCP-CSRF': process.env.PCP_PHONE_CSRF, 'Content-Type': 'application/json'},
-    body: JSON.stringify({action: 'save', projectId: project, taskId: null, revision: 4, id: active.id,
-      title: title('cart'), text: 'Concurrent changes retained.', condition: 'When reviewing concurrent work.', paths: [], rationale: 'Separate browser session.'}),
-  });
+  const newer = await accountRequest(library, reviewerIdentity(true), 'PUT', {
+    action: 'save', projectId: project, taskId: null, revision: 4, id: active.id,
+    title: title('cart'), text: 'Concurrent changes retained.', condition: 'When reviewing concurrent work.',
+    paths: [], rationale: 'Separate browser session.',
+  }, 7000);
   assert.equal(newer.status, 200);
   assert.equal((await newer.json()).revision, 5);
   await change(page, button(pending, 'Save draft'), 409);

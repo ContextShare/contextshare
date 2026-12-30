@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import {
   host as baseUrl, api, fixtureTransaction, privateRead, signedPage, reviewerIdentity, fitsScreen, waitForResponse, hash,
-  waitForTexts, assertAbsent, assertFields, approvalWriter, expectResponse,
+  waitForTexts, assertAbsent, assertFields, approvalWriter, expectResponse, accountRequest,
 } from './browser_fixture.mjs';
 const stateDir = '/tmp/approval-fixture';
 const native_id = randomUUID(), run_id = randomUUID();
@@ -264,6 +264,28 @@ try {
   await readContext(process.env.PCP_OTHER_SESSION,404);
   await preview.getByRole('button',{name:'Refresh latest message'}).tap();
   await verifyContext(preview,question.title,messages[2]);
+  let contextReads = 0;
+  preview.on('request', request => {
+    if (request.url() === api('approvals/' + id + '/context')) contextReads++;
+  });
+  await preview.evaluate(() => {
+    window.dispatchEvent(new StorageEvent('storage', {key:'pcp_sidebar_w'}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow'));
+  });
+  await preview.evaluate(() => {
+    Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await preview.getByRole('article',{name:'Latest session message'}).waitFor({state:'detached'});
+  noTranscript(await preview.locator('main').textContent());
+  assert.equal(contextReads,0,'Preferences and initial pageshow must not read the transcript again');
+  await preview.evaluate(() => {
+    delete document.hidden;
+    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await verifyContext(preview,question.title,messages[2]);
+  assert.equal(contextReads,1,'Restoring the context page should make one fresh read');
   await preview.close();
   await phone.bringToFront();
   assert.equal(new URL(phone.url()).searchParams.get('id'),id);
@@ -512,11 +534,9 @@ try {
   // Exercise the same immutable demo links in terminal history. Only the
   // owner's browser may save files. The writer receives references alone.
   const filePath = api('artifacts/tasks/'+task_id);
-  const ownerHeaders = {cookie:'__Host-pcp_session='+process.env.PCP_UI_SESSION,
-    'x-pcp-csrf':process.env.PCP_UI_CSRF,'content-type':'application/json'};
+  const owner = reviewerIdentity(false);
   async function saveDemo(name, content) {
-    const response = await fetch(filePath,{method:'POST',headers:ownerHeaders,redirect:'error',
-      body:JSON.stringify({name,content})});
+    const response = await accountRequest(filePath, owner, 'POST', { name, content });
     assert.equal(response.status,200);
     const {file} = await response.json();
     return {asset_id:file.id,version:file.version,sha256:file.sha256};
@@ -537,8 +557,7 @@ try {
   ];
   const unsupported = await create('Client has no waiter','normal',[],'sql',previews);
   const branchId = await create('Previous designs','normal',['decision.wait.v1','decision.clarify.v1'],'sql',previews);
-  const edit = await fetch(filePath+'/'+sample.asset_id,{method:'PATCH',headers:ownerHeaders,redirect:'error',
-    body:JSON.stringify({version:1,content:'{}'})});
+  const edit = await accountRequest(filePath+'/'+sample.asset_id, owner, 'PATCH', { version: 1, content: '{}' });
   assert.equal(edit.status,200);
   const isolatedReads = [];
   phone.on('request', request => {
@@ -638,8 +657,8 @@ try {
   } finally {
     const {version} = (await readBoard()).auto_approval;
     if (version !== previous.version) {
-      const restored = await fetch(api('approvals'),{method:'POST',headers:ownerHeaders,redirect:'error',
-        signal:AbortSignal.timeout(5000),body:JSON.stringify({action:'set_auto_approval',...previous,version})});
+      const restored = await accountRequest(api('approvals'), owner, 'POST',
+        { action: 'set_auto_approval', ...previous, version }, 5000);
       assert.equal(restored.status,200);
       assert.deepEqual((await readBoard()).auto_approval,{...previous,version:version+1});
     }

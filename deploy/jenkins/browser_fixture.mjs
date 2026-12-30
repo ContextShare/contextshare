@@ -80,12 +80,26 @@ export async function privateRead(url, session, status = 200, timeout = 5000, ca
   return response;
 }
 
-export function pluginPost(token, path, body, timeout) {
-  return fetch(api('plugin/' + path), {
-    method: 'POST', redirect: 'error', ...(timeout !== undefined && { signal: AbortSignal.timeout(timeout) }),
-    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+// Keep both browser credentials and plugin tokens on the disposable API.
+function jsonRequest(url, method, headers, body, timeout) {
+  assert.ok(url.startsWith(api('')));
+  return fetch(url, {
+    method, redirect: 'error', ...(timeout !== undefined && { signal: AbortSignal.timeout(timeout) }),
+    headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
+}
+
+// Negative access checks may deliberately omit a cookie or supply an invalid proof.
+export function accountRequest(url, { session, csrf }, method, body, timeout) {
+  return jsonRequest(url, method, {
+    ...(session && { cookie: '__Host-pcp_session=' + session }),
+    ...(csrf && { 'X-PCP-CSRF': csrf }),
+  }, body, timeout);
+}
+
+export function pluginPost(token, path, body, timeout) {
+  return jsonRequest(api('plugin/' + path), 'POST', { authorization: 'Bearer ' + token }, body, timeout);
 }
 
 // Approval and notification scenarios both exercise a live approval writer.

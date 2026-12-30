@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import {
-  host, api, verifyRuntime, signIn, reviewerIdentity, privateRead, assertFields,
+  host, api, verifyRuntime, signIn, reviewerIdentity, privateRead, assertFields, accountRequest,
 } from './browser_fixture.mjs';
 
 await verifyRuntime();
@@ -124,14 +124,7 @@ try {
   // A session linked by another client need not have a heartbeat. The
   // drawer and the board's count should catch up without losing a draft.
   async function account(path, body) {
-    const response = await fetch(api(path), {
-      method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
-      headers: {
-        cookie: '__Host-pcp_session=' + process.env.PCP_UI_SESSION,
-        'X-PCP-CSRF': process.env.PCP_UI_CSRF, 'Content-Type': 'application/json',
-      },
-      body: body && JSON.stringify(body),
-    });
+    const response = await accountRequest(api(path), reviewerIdentity(false), body ? 'POST' : 'GET', body, 10000);
     assert.ok(response.ok, path + ' failed with ' + response.status);
     return response.json();
   }

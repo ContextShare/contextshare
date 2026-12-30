@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, waitForResponse, role, randomSecret as token,
-  assertFields, fitsHorizontally,
+  assertFields, fitsHorizontally, accountRequest,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/task-bridges';
@@ -24,9 +24,7 @@ function open(browser, identity, touch) {
 }
 
 async function send(url,method,body) {
-  const response = await fetch(url,{method,redirect:'error',signal:AbortSignal.timeout(7000),
-    headers:{cookie:'__Host-pcp_session='+desktop.session,'x-pcp-csrf':desktop.csrf,'content-type':'application/json'},
-    body:JSON.stringify(body)});
+  const response = await accountRequest(url, desktop, method, body, 7000);
   assert.equal(response.status,200);
   return await response.json();
 }

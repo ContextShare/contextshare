@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signedPage, reviewerIdentity, fitsScreen, primaryNav, role, help } from './browser_fixture.mjs';
+import { host, fixtureDatabase, signedPage, reviewerIdentity, accountRequest, fitsScreen, primaryNav, role, help } from './browser_fixture.mjs';
 
 const {
   PCP_UI_SESSION, PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF,
@@ -155,9 +155,7 @@ async function taskFiles(page, phone) {
     async function conflictWithPhone(version, draft, content) {
       await click(view, 'Open file '+name);
       await contents.fill(draft);
-      const response = await fetch(api+taskPath+'/'+file.id, {method:'PATCH', redirect:'error',
-        headers:{cookie:'__Host-pcp_session='+PCP_PHONE_SESSION, 'X-PCP-CSRF':PCP_PHONE_CSRF, 'Content-Type':'application/json'},
-        body:JSON.stringify({version, content})});
+      const response = await accountRequest(api+taskPath+'/'+file.id, reviewerIdentity(true), 'PATCH', { version, content });
       assert.equal(response.status, 200);
       await click(editor, 'Save file');
       await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
