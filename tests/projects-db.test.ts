@@ -98,6 +98,8 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
       mergeRequest: await import('../src/app/api/v1/conflicts/[id]/merge-request/route'),
       byKey: await import('../src/app/api/v1/manager/sessions/by-key/[key]/route'),
       managerToken: await import('../src/app/api/v1/manager/sessions/[id]/tokens/route'),
+      managerLinks: await import('../src/app/api/v1/manager/sessions/[id]/links/route'),
+      browserLinks: await import('../src/app/api/v1/sessions/[id]/links/route'),
     } as unknown as Routes;
   });
   afterAll(fixture.close);
@@ -135,6 +137,31 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
       });
     }
     expect((await call('mTasks', 'GET', { bearer: tokens.reader })).status).toBe(403);
+  });
+
+  it('shares undirected links without exposing an inaccessible endpoint or deleting through another path', async () => {
+    const a = { id: 'ses_alice' }, b = { id: 'ses_win_codex' }, other = { id: 'ses_win_dsh' };
+    const admin = { browser: adminBrowser }, alice = { browser: aliceBrowser };
+    const manager = { bearer: tokens.legacy }, folder = { bearer: tokens.folder };
+    const link = { to_session_id: b.id, label: 'Original' };
+    expect((await call('browserLinks', 'DELETE', { ...admin, body: null }, a)).status).toBe(400);
+    expect((await call('managerLinks', 'POST', { ...manager, body: { to_session_id: a.id } }, a)).status).toBe(400);
+    const create = await call('browserLinks', 'POST', { ...admin, body: link }, a);
+    expect(create).toMatchObject({ status: 200, body: { success: true, label: link.label, duplicate: false } });
+    const body = { link_id: create.body.id };
+    const reverse = await call('managerLinks', 'POST', { ...manager, body: { to_session_id: a.id } }, b);
+    expect(reverse.body).toEqual({ ...create.body, duplicate: true });
+    expect((await call('browserLinks', 'GET', alice, a)).body.links).toEqual([]);
+    expect((await call('browserLinks', 'POST', { ...alice, body: link }, a)).status).toBe(403);
+    await call('browserLinks', 'DELETE', { ...alice, body }, a);
+    await call('managerLinks', 'DELETE', { ...manager, body }, other);
+    await call('managerLinks', 'DELETE', { ...folder, body }, b);
+    expect((await call('managerLinks', 'GET', manager, b)).body.links)
+      .toMatchObject([{ id: body.link_id, other_session_id: a.id, other_title: 'alice owns this' }]);
+    expect((await call('browserLinks', 'GET', admin, a)).body.links)
+      .toMatchObject([{ id: body.link_id, other_session_id: b.id }]);
+    expect((await call('managerLinks', 'DELETE', { ...manager, body }, a)).body.deleted).toBe(true);
+    expect((await call('browserLinks', 'GET', admin, b)).body.links).toEqual([]);
   });
 
   it('mints a short-lived transcript token for cross-device resume', async () => {

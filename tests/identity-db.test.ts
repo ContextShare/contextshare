@@ -123,6 +123,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
       sessions: await import('../src/app/api/v1/sessions/route'),
       session: await import('../src/app/api/v1/sessions/[id]/route'),
       tokens: await import('../src/app/api/v1/sessions/[id]/tokens/route'),
+      scopedTokens: await import('../src/app/api/v1/tokens/route'),
       claims: await import('../src/app/api/v1/sessions/[id]/claims/route'),
       redeem: await import('../src/app/api/v1/claims/redeem/route'),
       topics: await import('../src/app/api/v1/topics/route'),
@@ -393,6 +394,34 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     expect((await call('transcript','GET','',{bearer},{sessionId:aliceSession})).res.status).toBe(200);
     expect((await call('transcript','GET','',{bearer},{sessionId:'another'})).res.status).toBe(403);
     expect((await call('agentMessages','POST','',{bearer,body:{messages:[{role:'user',content:'must not append'}]}},{id:aliceSession})).res.status).toBe(403);
+  });
+
+  it.each(['tokens', 'scopedTokens'])('keeps %s visibility, metadata and change history scoped', async route => {
+    const recording = route === 'tokens';
+    const send = (method: string, browser: Browser, body?: unknown) =>
+      call(route, method, '', { browser, body }, { id: browser === bob ? bobSession : aliceSession });
+    expect((await send('DELETE', alice, null)).res.status).toBe(400);
+    const name = 'Review credential';
+    const created = await send('POST', alice, recording ? { name } : { name, scope: 'session', session_id: aliceSession });
+    expect(created.body).toMatchObject({ name, expires_in: '7d', status: 'active' });
+    const list = async () => (await send('GET', alice)).body.tokens.find((row: {name: string}) => row.name === name);
+    const row = await list();
+    expect(row).toMatchObject(recording ? { can_rename_session: true } : { session_id: aliceSession, scope: 'session' });
+    expect(JSON.stringify(row)).not.toMatch(/token_hash|tokenHash|salt|token_prefix|tokenPrefix|access_token/);
+    expect(JSON.stringify(row)).not.toContain(created.body.token);
+    const token_id = row.id;
+    const edit = { token_id, name: 'Renamed', revoke: true };
+    for (const method of ['PATCH', 'DELETE']) expect((await send(method, bob, edit)).res.status).toBe(404);
+    expect((await send('PATCH', alice, { token_id })).res.status).toBe(400);
+    expect((await send('PATCH', alice, edit)).body).toEqual({ success: true, id: token_id, revoked: true });
+    expect((await send('DELETE', alice, { token_id })).body).toEqual({ success: true, id: token_id, deleted: true });
+    const audit = await lib.db.execute(lib.sql`SELECT action,details_json FROM events
+      WHERE actor='human' AND session_id=${aliceSession} AND details_json->>'token_id'=${token_id} ORDER BY action`);
+    expect(audit.map(row => row.action)).toEqual(recording
+      ? ['token.created', 'token.deleted', 'token.renamed', 'token.revoked']
+      : ['token.created', 'token.deleted', 'token.revoked']);
+    expect(audit[1].details_json).toEqual({ token_id, token_name: 'Renamed' });
+    if (recording) expect(audit[2].details_json).toEqual({ token_id, old_name: name, new_name: 'Renamed' });
   });
 
   it('logout revokes the server-side session', async () => {
