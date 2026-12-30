@@ -54,7 +54,9 @@ export function validateRuntimeConfig(env: ConfigEnv): { ok: boolean; issues: Co
   return { ok: issues.every((issue) => issue.severity !== 'error'), issues };
 }
 
-function isAbsoluteHttpUrl(value: string): boolean {
+/** A usable base URL must be an absolute http(s) URL. This rejects unexpanded
+ * templates like the literal `${VERCEL_URL}` mistakenly set in PCP_APP_URL. */
+export function isAbsoluteHttpUrl(value: string): boolean {
   if (!/^https?:\/\//i.test(value)) return false;
   try {
     new URL(value);

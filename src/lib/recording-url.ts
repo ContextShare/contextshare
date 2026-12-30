@@ -12,19 +12,9 @@
  * unit-tested without a database or a live request.
  */
 
-export const RECORDING_PATH_PREFIX = '/r/';
+import { isAbsoluteHttpUrl } from './config';
 
-/** A usable base URL must be an absolute http(s) URL. This rejects unexpanded
- * templates like the literal `${VERCEL_URL}` mistakenly set in PCP_APP_URL. */
-function isUsableBaseUrl(value: string): boolean {
-  if (!/^https?:\/\//i.test(value)) return false;
-  try {
-    new URL(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
+export const RECORDING_PATH_PREFIX = '/r/';
 
 /**
  * Resolve the public base URL of this deployment. Prefers `PCP_APP_URL` only when
@@ -38,7 +28,7 @@ function isUsableBaseUrl(value: string): boolean {
 export function resolveAppBaseUrl(requestOrigin?: string | null): string {
   const configured = (process.env.PCP_APP_URL || '').trim();
   const origin = (requestOrigin || '').trim();
-  const base = isUsableBaseUrl(configured) ? configured : origin;
+  const base = isAbsoluteHttpUrl(configured) ? configured : origin;
   return base.replace(/\/+$/, '');
 }
 
