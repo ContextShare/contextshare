@@ -54,10 +54,10 @@ export function Modal({ title, onClose, children, actions, widthClass = 'max-w-l
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || !panelRef.current) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
-    if (panel && !panel.contains(document.activeElement)) {
+    if (!panel.contains(document.activeElement)) {
       const preferred = panel.querySelector<HTMLElement>('[autofocus], [data-autofocus]');
       (preferred || focusables(panel).find((el) => el.dataset.modalClose === undefined) || panel).focus();
     }
@@ -65,19 +65,21 @@ export function Modal({ title, onClose, children, actions, widthClass = 'max-w-l
     document.body.style.overflow = 'hidden';
 
     function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape' && event.key !== 'Tab') return;
+      // A nested native dialog owns Escape and Tab, even while its controls are disabled.
+      if (panel.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         event.stopPropagation();
         onCloseRef.current();
         return;
       }
-      if (event.key !== 'Tab' || !panelRef.current) return;
-      const items = focusables(panelRef.current);
-      if (items.length === 0) { event.preventDefault(); panelRef.current.focus(); return; }
+      const items = focusables(panel);
+      if (items.length === 0) { event.preventDefault(); panel.focus(); return; }
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
-      if (event.shiftKey && (active === first || !panelRef.current.contains(active))) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && (active === last || !panelRef.current.contains(active))) { event.preventDefault(); first.focus(); }
+      if (event.shiftKey && (active === first || !panel.contains(active))) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && (active === last || !panel.contains(active))) { event.preventDefault(); first.focus(); }
     }
     document.addEventListener('keydown', onKey, true);
     return () => {
