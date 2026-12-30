@@ -4,6 +4,14 @@ const id = n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const path = n=>'/c/'+id(n);
 const origin = 'https://chatgpt.com';
 const revision = id(7);
+const receipts = '2 messages confirmed in this chat.';
+
+// Match the entire requested alert so private titles, IDs and tokens cannot slip through.
+const readStatus = page=>page.evaluate(()=>{
+  const {alerts} = window.fixture, index = alerts.length;
+  window.command('Status');
+  return alerts.splice(index,1)[0];
+});
 
 // The first sidebar row is deliberately oldest, so reversing the DOM would
 // visit the wrong chat. Both the sidebar and the older transcript overflow.
@@ -182,6 +190,8 @@ async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
       assert.deepEqual(post.body.messages,[first.body.messages[1]]);
     }
     await page.evaluate(()=>window.finishLeaf());
+    // The retried reply was already included in the first two-message receipt.
+    assert.equal(await readStatus(page),'ContextShare · Chat 1 of 2. '+receipts);
     await page.clock.runFor(10000);
     const resumed = await page.evaluate(()=>window.fixture);
     assert.equal(resumed.posts.length,retry.posts.length);
@@ -202,6 +212,7 @@ export async function verifyChatgptUserscript(browser,source) {
     await page.clock.pauseAt(new Date('2026-03-01T01:00:00Z'));
     await openChat(page,source,2);
     await page.clock.runFor(5000);
+    assert.equal(await readStatus(page),'ContextShare · '+receipts);
     const automatic = await page.evaluate(()=>window.fixture);
     assert.deepEqual(automatic.posts.map(p=>p.accepted),[2]);
     assert.deepEqual(automatic.routes,[]);
@@ -243,13 +254,17 @@ export async function verifyChatgptUserscript(browser,source) {
     const last = handoff(older,[path(2)]);
     await openChat(page,source,2,{tab:last,accepted:[...accepted,id(3),id(5)]});
     await page.clock.runFor(10000);
-    await page.evaluate(()=>window.command('Status'));
+    const finished = 'ContextShare · History sync finished for 2 chats. '+receipts;
+    assert.equal(await readStatus(page),finished);
+    await page.evaluate(()=>{ document.body.append(document.createElement('aside')); });
+    await page.clock.runFor(3000);
+    assert.equal(await readStatus(page),finished);
     const newer = await page.evaluate(()=>window.fixture);
     assert.deepEqual(newer.saved,[{}]);
     assert.deepEqual(newer.tabEvents,['read','saved','read']);
     assert.deepEqual(newer.routes,[]);
     assert.deepEqual(newer.posts,[{body:sent,valid:true,accepted:0,top:0}]);
-    assert.deepEqual([...start.alerts,...older.alerts,...newer.alerts],['ContextShare · History sync finished for 2 chats.']);
+    assert.deepEqual([...start.alerts,...older.alerts,...newer.alerts],[]);
     assert.ok([...start.posts,...older.posts].every(post=>post.valid));
     await verifyPausedHistory(page,source,next,accepted,older.posts);
     await verifyDelayedSidebar(page,source);

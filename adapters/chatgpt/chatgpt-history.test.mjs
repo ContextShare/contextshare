@@ -847,7 +847,7 @@ test('remounting the same verified Home does not restart collection on every ren
   assert.equal(app.requests.length,1);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
   app.respond();app.tick();
-  app.assertStatus(/finished for 1 chats/);
+  app.assertStatus(/finished for 1 chat\./);
 });
 
 test('cycling Home identities stop without sending, advancing or resuming from an unrelated render',()=>{
