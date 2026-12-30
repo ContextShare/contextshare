@@ -24,19 +24,21 @@ const locks: Record<AccountLock,SQL> = {
   notifications: sql`FOR NO KEY UPDATE OF u FOR SHARE OF w`,
 };
 
-/** Recheck the exact account and session after waiting for locks. The caller
- * checks membership, its required sign-in method, and the CSRF header on writes. */
+/** Recheck the exact account and session after waiting for locks. Strict
+ * membership requires the configured group even for admins. The caller checks
+ * membership, its required sign-in method, and the CSRF header on writes. */
 export async function activeAccount(tx: import('./session-writer-lock').LifecycleTx,
-  owner: string, cookieHash: string, lock: AccountLock) {
+  owner: string, cookieHash: string, lock: AccountLock, { strict = false }: { strict?: boolean } = {}) {
   const [current] = await tx.execute<{
     csrf_hash:string; allowed:boolean; admin:boolean; oidc:boolean;
-    component_preferences:unknown; stats:boolean; approval:boolean;
+    component_preferences:unknown; stats:boolean; approval:boolean; rules:boolean;
   }>(sql`
     WITH held AS MATERIALIZED (
       SELECT w.expires_at, w.csrf_hash, w.auth_method='oidc' AS oidc,
-        (u.is_admin AND w.auth_method='oidc') AS admin, ${oidcMember()} AS allowed,
+        (u.is_admin AND w.auth_method='oidc') AS admin, ${oidcMember({strict})} AS allowed,
         u.component_preferences,
         u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS stats,
+        u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS rules,
         u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb AS approval
       FROM users u JOIN web_sessions w ON w.user_id=u.id
       WHERE u.id=${owner} AND w.id_hash=${cookieHash} ${locks[lock]}
