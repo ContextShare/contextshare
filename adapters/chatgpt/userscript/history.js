@@ -4,7 +4,7 @@
   const loadingHistory = '[aria-busy="true"],[role="progressbar"],[data-testid="history-loading"]';
   let scan, pausedPath;
   const tabStorage = typeof GM_getTab==='function' && typeof GM_saveTab==='function';
-  let handoff, tabError;
+  let handoff, tabError, departure, pendingNotice;
   const awaitingTab = ()=>handoff || (tabStorage && !tab);
 
   // Serialize storage operations. Until a pending save settles, cancellation
@@ -29,7 +29,7 @@
     finishHandoff(op);
     // A save can have committed despite a lost callback or corrupt readback.
     // Best-effort cleanup never authorizes navigation or releases the gate.
-    if (tab && (op.outgoing || 'contextShareHistory' in tab)) discardQueue(tab);
+    if (!op.cleanup && tab && (op.outgoing || 'contextShareHistory' in tab)) discardQueue(tab);
     tab = undefined;
     if (config?.enabled && !document.hidden && !suspended) showStatus();
   }
@@ -103,19 +103,60 @@
       key===String(i) && typeof paths[i]==='string' && routeOf(paths[i]));
   }
 
-  function validQueue(job) {
+  function validQueue(job,{allowExpired=false}={}) {
     return job?.scroll===true && typeof job.revision==='string' && job.revision &&
-      Number.isSafeInteger(job.until) && job.until>=Date.now() &&
+      Number.isSafeInteger(job.until) && (allowExpired || job.until>=Date.now()) &&
       Number.isSafeInteger(job.total) && validPaths(job.paths) && job.total>=job.paths.length &&
       ['showSource','showCodeSource'].every(key=>!(key in job) || typeof job[key]==='boolean') &&
       Object.keys(job).every(key=>['paths','total','revision','until','scroll','showSource','showCodeSource'].includes(key));
   }
 
-  function sameQueue(saved,job) {
-    return validQueue(saved) && Object.keys(saved).length===Object.keys(job).length &&
+  function sameQueue(saved,job,options) {
+    return validQueue(saved,options) && Object.keys(saved).length===Object.keys(job).length &&
       Object.keys(job).every(key=>key==='paths' ?
         saved.paths.length===job.paths.length && job.paths.every((path,i)=>saved.paths[i]===path) :
         job[key]===saved[key]);
+  }
+
+  function notifyInterruption(message) {
+    if (document.hidden || suspended) {
+      pendingNotice = message;
+      return;
+    }
+    pendingNotice = undefined;
+    status = message;
+    window.alert('ContextShare · '+message);
+  }
+
+  function clearDeparture() {
+    clearTimeout(departure?.timer);
+    departure = undefined;
+  }
+
+  // A navigation may be declined or intercepted without throwing. Only a
+  // pagehide hands ownership of the saved list to another document.
+  function checkDeparture(job) {
+    if (!departure || batch!==job || suspended || document.hidden ||
+        Date.now()<departure.until || !sameConfiguration()) return;
+    endBatch('History sync stopped because the next chat did not open. Start history sync again to retry.',true);
+  }
+
+  function cancelDeparture(job,notice) {
+    clearDeparture();
+    const op = beginHandoff();
+    op.cleanup = true;
+    const done = ()=>{
+      if (notice && !op.cancelled && sameConfiguration() && config?.enabled) notifyInterruption(notice);
+    };
+    // The cached tab may be stale. Never remove a newer job or restore
+    // unrelated fields from before the navigation attempt.
+    readTab(op,()=>{
+      // A hidden tab may return after the job expired. It can still be removed.
+      if (sameQueue(tab.contextShareHistory,job,{allowExpired:true})) return removeQueue(op,done);
+      finishHandoff(op);
+      done();
+      queue();
+    });
   }
 
   function saveQueue(job) {
@@ -128,12 +169,20 @@
       }
       if (!sameQueue(tab.contextShareHistory,job)) return failHandoff(op);
       finishHandoff(op);
-      location.assign('https://chatgpt.com'+job.paths[0]);
+      status = 'Opening the next chat.';
+      const pending = departure = {until:Date.now()+30000};
+      pending.timer = setTimeout(()=>checkDeparture(job),30000);
+      try { location.assign('https://chatgpt.com'+job.paths[0]); }
+      catch {
+        pending.until = 0;
+        checkDeparture(job);
+      }
     });
   }
 
   function restoreBatch() {
     const op = beginHandoff();
+    op.hidden = document.hidden;
     readTab(op,()=>{
       if (!('contextShareHistory' in tab)) {
         finishHandoff(op);
@@ -143,8 +192,15 @@
       // Consume once, even when an expired or obsolete queue cannot resume.
       removeQueue(op,()=>{
         if (op.cancelled || op.from!==location.pathname || !sameConfiguration() || !config?.enabled ||
-            !validQueue(job) || config.revision!==job.revision || routeOf(job.paths[0]).id!==chat()?.id) return;
-        batch = job;
+            !validQueue(job) || config.revision!==job.revision) return;
+        const destination = routeOf(job.paths[0]).id;
+        if (op.hidden || document.hidden) {
+          if (!suspended && !temporary() && routeOf(location.pathname)?.id===destination) {
+            notifyInterruption('History sync stopped because the tab was hidden while opening a chat. Keep the tab visible and start history sync again.');
+          }
+          return;
+        }
+        if (destination===chat()?.id) batch = job;
       });
     });
   }

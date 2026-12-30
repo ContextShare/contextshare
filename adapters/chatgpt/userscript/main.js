@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.16
+// @version      1.1.17
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -590,15 +590,17 @@
     pausedPath = undefined;
   }
 
-  function endBatch(message) {
+  function endBatch(message,notify=false) {
+    pendingNotice = undefined;
     if (scan) return stopScan(message);
     if (handoff) handoff.cancelled = true;
     if (!batch) return;
+    const job = batch;
     clearHistory();
     batch = settledAt = walk = waitingSince = undefined;
     moving = false;
     status = message;
-    if (!handoff && tab?.contextShareHistory) removeQueue(beginHandoff());
+    if (departure) cancelDeparture(job,notify ? message : undefined);
   }
 
   function openNext(job) {
@@ -650,7 +652,8 @@
 
   function navigate(renderedTurnsChanged = false) {
     if (scan && !onScanPage(scan)) stopScan('Sidebar scan stopped because the active ChatGPT page changed.');
-    if (handoff && (handoff.from!==location.pathname || temporary() || document.hidden || suspended)) {
+    if (handoff && document.hidden) handoff.hidden = true;
+    if (handoff && (handoff.from!==location.pathname || temporary() || (document.hidden && batch) || suspended)) {
       endBatch('History sync stopped because the active ChatGPT page changed.');
     }
     const route = chat();
@@ -891,7 +894,10 @@
 
   GM_addValueChangeListener(storage,(_key,_old,_value,remote)=>{if (remote) sameConfiguration();});
   function resume() {
-    if (sameConfiguration() && config?.enabled) navigate(true);
+    if (!sameConfiguration() || !config?.enabled) return;
+    navigate(true);
+    if (departure) checkDeparture(batch);
+    if (pendingNotice) notifyInterruption(pendingNotice);
   }
   document.addEventListener('visibilitychange',resume);
   window.addEventListener('resize',()=>{
@@ -903,7 +909,10 @@
   window.addEventListener('pagehide',()=>{
     suspended = true;
     clearReport();
-    if (handoff) handoff.cancelled = true;
+    clearDeparture();
+    pendingNotice = undefined;
+    if (handoff?.cleanup) finishHandoff(handoff);
+    else if (handoff) handoff.cancelled = true;
     if (scan) stopScan('Sidebar scan stopped because the page closed.');
     abort();
     clearHistory();
