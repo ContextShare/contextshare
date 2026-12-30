@@ -370,7 +370,10 @@ revision or requesting a branch never selects an answer. Both the CLI
 and server enforce page size, content and pin checks. The CLI accepts
 only explicitly selected sibling HTML files. An API response cannot
 supply a local filename. Each project folder and preview read checks the
-original owner's current access. The HTML viewer uses an isolated frame
+original owner's current access. Where a task supplies the folder project,
+reads and later page uploads require the original active project, ownership
+and an explicit link to the task. The server keeps this project reference
+private in approval history. The HTML viewer uses an isolated frame
 with scripting and networking disabled. Only use fictional preview data.
 
 The latest message link carries only a question ID. On each open, a single

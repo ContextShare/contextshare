@@ -951,3 +951,10 @@ revision and option. Each row has a unique UUID and a checked SHA-256
 digest. Its approval supplies the owner, task, session and project. Deleting
 the approval removes its pages. The Artifacts folder is a view of these
 records. It has no separately writable path or upload directory.
+
+For a session without a project, the first uploaded page can bind the
+folder to the task’s explicit primary or sole project. The server records
+that project ID privately on the corresponding history entry. Later reads
+require the original task link and current project ownership. The original
+question and session bindings stay intact. Older task-only folders keep
+their location.

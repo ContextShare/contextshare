@@ -32,8 +32,10 @@ encoded request within 64 KiB. Both Approval and Artifacts must be enabled.
 
 Choose **Approval folder** to see all uploaded pages for that question
 under [Artifacts → Approval previews](artifacts.md#approval-previews).
-The folder follows the project recorded on the waiting session, or its
-task if there is no project. Each new page stays attached to its revision.
+The folder uses the waiting session’s project. If the session has none,
+the first upload can use the task’s explicit primary or sole project
+when you own it and it is active. Otherwise, look under the task.
+Each page stays attached to its own revision.
 To keep the same design on a later revision, retain that option’s `demo`
 pin and omit its `--preview` flag. A fresh approval needs its own upload.
 

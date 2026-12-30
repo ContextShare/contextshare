@@ -143,8 +143,11 @@ Chrome file permission is needed for this command.
 
 Leave `demo` off an option you upload. A verified `waiting` event includes
 the private `board` and `approval_folder` links. The folder appears under
-the project, or the task for a projectless question, as
-`approval/<request UUID>/`. Use **Open approval** to return to the question.
+the project as `approval/<request UUID>/`. If the session has no project,
+the first upload can use the task’s explicit primary or sole active project
+when you own it. Otherwise the folder stays under the task. See the
+[folder rules](components/artifacts.md#approval-previews).
+Use **Open approval** to return to the question.
 The [isolated viewer](components/artifacts.md#preview-a-design) allows
 local interaction and blocks scripting and network requests.
 

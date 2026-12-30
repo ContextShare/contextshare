@@ -1,6 +1,32 @@
 # Codex verification records
 
-## December 30, 2026 · Codex 0.4.31 candidate
+## December 30, 2026 · Core 0.4.67
+
+Approval 0.2.5 keeps a new preview folder with the explicit task project
+when the session has none. Tests covered a first upload on a revision,
+lost replies, removing or changing project links, ownership changes and
+access to an earlier question. Existing task-only folders stayed in place.
+
+Conditional Rules 0.4.8 shortens generated import labels. Tests compared
+history, activity, exports and decisions before and after migration 066,
+including an older draft with a new label in its second revision.
+
+The integrated build passed 1,303 checks across 115 files on Node 22,
+including 539 PostgreSQL tests and all 21 task-file storage cases. Both
+production builds and TypeScript passed. Browser checks exercised
+approvals, private downloads, conditional rules, mobile settings, task
+history and a fictional ChatGPT import. HTTP checks covered missing
+authentication, condition validation, repeated imports and revocation.
+
+## December 30, 2026 · Codex 0.4.31
+
+Jenkins build 222 deployed core 0.4.66 from `226cc4cf` after 1,296
+application and database tests, 79 standalone checks and 737 shared
+browser checks. The hosted Windows and Linux release jobs passed.
+The published installer archive and checksum file matched the Jenkins
+candidate. All 74 manifest entries matched the tagged source.
+The live health endpoint reported the deployment commit. Runtime checks
+covered migrations through 070 and a separate backup restore.
 
 The packaged waiter uploaded two small HTML examples in the isolated
 browser workflow. The phone opened the original prompt, asked for a change

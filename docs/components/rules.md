@@ -439,4 +439,10 @@ migration adds a revision. Review converted drafts before publishing.
 Historical snapshots themselves stay out of the editor, search, previews,
 exports and agent delivery.
 
+The library, search, activity and Markdown downloads use short titles for
+automatically named imports. A project discovered under a full address
+appears by its short name. Your own titles, action text and explicit
+project names remain as written. Display changes preserve previous
+decisions and the identity of each published revision.
+
 Operators migrating additional files can use the [instruction import guide](../instruction-import.md).

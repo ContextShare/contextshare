@@ -68,8 +68,16 @@ Choose **Approval previews** in Artifacts to browse questions with uploaded
 HTML pages. Use the same control on a project or in a task folder to limit
 the list. You can also choose **Approval folder** on a question, including
 one in history. The folder is named `approval/<approval UUID>/` under the
-project recorded on the waiting session. An unassigned session uses its
-task. No message attachment is required.
+project recorded on the waiting session. If the session has no project,
+open the task and use **Projects → Edit** to select your primary project
+before the first HTML upload. A single explicit project works too.
+Only an active project you own qualifies. With no matching project the
+folder appears under the task. No message attachment is required.
+
+The first upload fixes the folder location. Later changes to the primary
+project leave earlier folders in place. Removing the original task link
+hides a task-linked project folder. Linking a project later leaves existing
+task-only folders under the task.
 
 Open a file such as `revision-2-bounded.html` to review the page or inspect
 its source. The filename uses the numeric revision and option ID. The row

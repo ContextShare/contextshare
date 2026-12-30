@@ -400,7 +400,11 @@ folders per page. Supply a positive `page` and optionally one `project_id`
 or `task_id`. A single `approval_folder=UUID` returns metadata and file
 pins for that request. Use the exact task, file, version, digest and
 `approval_id` on the pinned read. A fresh owner and scope check guards
-both calls. Neither an agent credential nor the folder name grants access.
+both calls. The folder’s project comes from the session or, for a session
+with no project, from an explicit primary or sole task project at first
+upload. A task-derived project must remain active, owned and linked.
+A task-only folder keeps a null project ID. Neither an agent credential
+nor the folder name grants access.
 The [upload contract](protocol-connections.md#approval-revisions-and-html-uploads)
 is restricted to the original active approval writer.
 
