@@ -39,11 +39,6 @@ export interface AppendInput {
 
 export type StoreFailureCode = 'NOT_FOUND' | 'SESSION_ARCHIVED' | 'SESSION_LOCKED' | 'FORBIDDEN';
 
-// The two legacy session routes keep their own fallback for unlisted failures.
-export const legacyRecordingStatus: Partial<Record<StoreFailureCode, number>> = {
-  NOT_FOUND: 404, SESSION_ARCHIVED: 403, FORBIDDEN: 403,
-};
-
 export interface AppendSuccess {
   ok: true;
   /** One entry per input message; `duplicate` marks one that already existed. */

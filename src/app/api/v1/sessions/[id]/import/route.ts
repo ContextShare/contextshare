@@ -2,7 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { sessionRequest } from '@/lib/session-route';
 import { db } from '@/lib/db';
 import { messages } from '@/lib/schema';
-import { appendMessagesToSession, legacyRecordingStatus, recordCompaction, type StoreFailureCode } from '@/lib/recording-store';
+import { agentErrorBody } from '@/lib/agent-errors';
+import { appendMessagesToSession, recordCompaction, type StoreFailureCode } from '@/lib/recording-store';
 import { parseIngestPayload } from '@/lib/ingest';
 import { dedupeNewMessages } from '@/lib/import-merge';
 import { eq } from 'drizzle-orm';
@@ -14,7 +15,7 @@ const MAX_IMPORT_MESSAGES = 500;
 
 function importFailure(kind: 'compaction' | 'messages', code: StoreFailureCode) {
   return NextResponse.json({ error: `Unable to import ${kind}: session import / ${code}`, code },
-    { status: legacyRecordingStatus[code] || 500 });
+    { status: agentErrorBody(code).status });
 }
 
 /**

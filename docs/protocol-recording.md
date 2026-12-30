@@ -192,8 +192,11 @@ descriptor.
 
 ### POST `/sessions/:sessionId/messages`
 
-Appends messages to the session bound to the bearer token. Retained for
-back-compat; new agents should use `/api/v1/agent/sessions/:sessionId/messages`.
+Appends messages to the session bound to the bearer token. New agents should
+use `/api/v1/agent/sessions/:sessionId/messages`. Both endpoints and the
+signed-in paste importer return HTTP 403 with `SESSION_LOCKED` when the
+session is read-only because it is locked. The legacy endpoint keeps its original
+`FORBIDDEN` response when the session is archived.
 
 Body:
 

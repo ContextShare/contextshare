@@ -1,16 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { verifySessionToken } from '@/lib/middleware';
-import { appendMessagesToSession, legacyRecordingStatus } from '@/lib/recording-store';
+import { agentErrorBody } from '@/lib/agent-errors';
+import { appendMessagesToSession } from '@/lib/recording-store';
 import { routeFailure, validationError } from '@/lib/route-error';
 import { appendMessagesSchema } from '@/lib/validations';
 
 export const dynamic = 'force-dynamic';
-
-const FAILURE_MESSAGE: Record<string, string> = {
-  NOT_FOUND: 'Unable to append messages: AI session recording / session lookup - session not found',
-  SESSION_ARCHIVED: 'Unable to append messages: AI session recording / session state check - session is archived',
-  FORBIDDEN: 'Unable to rename session: AI session recording / token permission check - this token cannot suggest session titles',
-};
 
 /**
  * Legacy scoped message append: `POST /api/v1/sessions/<id>/messages`. Retained
@@ -38,10 +33,12 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     });
 
     if (!result.ok) {
-      return NextResponse.json(
-        { error: FAILURE_MESSAGE[result.code], code: result.code === 'SESSION_ARCHIVED' ? 'FORBIDDEN' : result.code },
-        { status: legacyRecordingStatus[result.code] },
-      );
+      const { status, body } = agentErrorBody(result.code);
+      const code = result.code === 'SESSION_ARCHIVED' ? 'FORBIDDEN' : result.code;
+      const error = result.code === 'FORBIDDEN'
+        ? 'Unable to rename session: AI session recording / token permission check - this token cannot suggest session titles'
+        : body.message;
+      return NextResponse.json({ error, code }, { status });
     }
 
     return NextResponse.json({
