@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildContextBlock, extractTurn, hasPriorConversation, textOf } from "../lib/turns.js";
 import { messageTimestamp, normalizeMessage } from "../lib/messages.js";
-import { setup, ownerCtx } from "./helpers.js";
+import { setup } from "./helpers.js";
 
 const prompt = { role: "user", content: "request", timestamp: 1767225600000 };
 const text = value => ({ type: "text", text: value });
@@ -191,23 +191,21 @@ test("inline image budget applies to the entire message before queueing", () => 
 });
 
 test("retry queue records only the redacted projection and retries with stable keys and matching media index", async () => {
-  const { pcp, hook, plugin, queue } = setup();
+  const { pcp, finish, plugin, queue } = setup();
   const messages = [
     { ...prompt, content: [text("<pcp_context>hidden</pcp_context> my token=hide123456"), image] },
     { ...assistant([{ type: "output_text", text: "[[reply_to: hidden]] OK" }]), provider: "https://hidden", model: "token=hide123456" },
   ];
   pcp.down = true;
-  hook("agent_end")({ messages, success: true }, ownerCtx());
-  await plugin.flush();
+  await finish({ messages, success: true });
   assert.equal(queue.items.length, 1);
   assert.doesNotMatch(JSON.stringify(queue.items), /hidden|hide123456/);
   pcp.down = false;
   queue.items[0].nextAt = 0;
   await plugin.flush();
-  hook("agent_end")({ messages, success: true }, ownerCtx());
-  await plugin.flush();
+  await finish({ messages, success: true });
   assert.equal(pcp.synced.size, 1);
-  const body = pcp.calls.find(c => c.pathname.endsWith("/sync")).body;
+  const body = pcp.callsFor("sync")[0].body;
   assert.equal(body.external_key, "oc:sid-1:1767225600000");
   assert.deepEqual(body.media, [{ message_index: 0, name: "image-1", data: png }]);
   assert.equal(body.messages[1].content, "OK");

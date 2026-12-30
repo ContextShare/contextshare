@@ -1,14 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { applyOwnerBinding, checkOwnerPrincipals, compilePatterns, DEFAULT_HTTP_SESSION_PATTERNS, isBrokerSessionKey, isHttpSessionKey, resolveTarget } from "../lib/session.js";
 import { redactSecrets } from "../lib/redact.js";
 import { batches, buildContextBlock, extractTurn } from "../lib/turns.js";
 import { DiskQueue } from "../lib/queue.js";
 import { createPlugin } from "../index.js";
-import { OWNER_LINKS, fakeApi, ownerCtx, setup } from "./helpers.js";
+import { OWNER_LINKS, fakeApi, ownerCtx, setup, temporaryFile } from "./helpers.js";
 
 const prefixes = ["telegram:", "openclaw-weixin:"];
 const target = (sessionKey, channel, senderId) => resolveTarget({ sessionKey, channel, senderId, identityLinks: OWNER_LINKS, allowedPrefixes: prefixes });
@@ -100,9 +98,8 @@ test("context block excludes the home session and stays bounded", () => {
 });
 
 // ------------------------------------------------------------------ queue.js
-test("disk queue: dedupe, bound, backoff, permanent drop, atomic persistence with mode 600", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcp-queue-"));
-  const file = path.join(dir, "q", "queue.json");
+test("disk queue: dedupe, bound, backoff, permanent drop, atomic persistence with mode 600", t => {
+  const file = temporaryFile(t, "pcp-queue-", "q", "queue.json");
   let clock = 1000;
   const warnings = [];
   const q = new DiskQueue({ file, maxItems: 3, maxAttempts: 2, now: () => clock, logger: { warn: (m) => warnings.push(m) } });
@@ -125,46 +122,45 @@ test("disk queue: dedupe, bound, backoff, permanent drop, atomic persistence wit
   fs.writeFileSync(file, "{not json");
   assert.equal(new DiskQueue({ file, now: () => clock, logger: { warn: (m) => warnings.push(m) } }).size, 0);
   assert.ok(warnings.some((w) => w.includes("discarded")) && warnings.some((w) => w.includes("unreadable")));
-  fs.rmSync(dir, { recursive: true });
 });
 
 // ------------------------------------------------------------- plugin hooks
 test("before_prompt_build injects bounded cross-channel context for a linked owner", async () => {
-  const { pcp, hook } = setup({ linked: true });
-  const result = await hook("before_prompt_build")({ prompt: "hi", messages: [{ role: "user", content: "earlier" }] }, ownerCtx("telegram"));
+  const { pcp, buildPrompt } = setup({ linked: true });
+  const result = await buildPrompt(ownerCtx("telegram"), "hi", [{ role: "user", content: "earlier" }]);
   assert.match(result.prependContext, /dentist/);
   assert.doesNotMatch(result.prependContext, /telegram home message/);
-  const grant = pcp.calls.find((c) => c.pathname.endsWith("/grants"));
+  const grant = pcp.callsFor("grants")[0];
   assert.equal(grant.body.principal, "telegram:100000001");
   assert.equal(grant.body.session_key, "agent:main:direct:owner");
   assert.equal(grant.body.issue_claim, undefined, "not a new session");
 });
 
 test("unlinked principal gets a grant but no injected context", async () => {
-  const { pcp, hook } = setup();
-  const result = await hook("before_prompt_build")({ prompt: "hi", messages: [{ role: "user", content: "earlier" }] }, ownerCtx("telegram"));
+  const { pcp, buildPrompt } = setup();
+  const result = await buildPrompt(ownerCtx("telegram"), "hi", [{ role: "user", content: "earlier" }]);
   assert.equal(result, undefined);
-  assert.equal(pcp.calls.filter((c) => c.pathname.endsWith("/recall")).length, 0);
+  assert.equal(pcp.callsFor("recall").length, 0);
 });
 
 test("PCP down or slow: the run continues without context inside the time budget", async () => {
-  const { pcp, hook, warnings } = setup({ linked: true, pluginConfig: { contextTimeoutMs: 200 } });
+  const { pcp, buildPrompt, warnings } = setup({ linked: true, pluginConfig: { contextTimeoutMs: 200 } });
   pcp.down = true;
-  assert.equal(await hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx()), undefined);
+  assert.equal(await buildPrompt(), undefined);
   pcp.down = false;
   pcp.delayMs = 1500;
   const started = Date.now();
-  assert.equal(await hook("before_prompt_build")({ prompt: "hi", messages: [{ role: "user", content: "x" }] }, { ...ownerCtx(), sessionKey: "agent:main:direct:999" }), undefined);
+  assert.equal(await buildPrompt({ ...ownerCtx(), sessionKey: "agent:main:direct:999" }, "hi", [{ role: "user", content: "x" }]), undefined);
   assert.ok(Date.now() - started < 1000, "bounded by contextTimeoutMs");
   assert.ok(warnings.some((w) => /Continuing without PCP context/.test(w)));
 });
 
 test("non-user triggers, HTTP runs and unattributed sessions never call PCP", async () => {
-  const { pcp, hook } = setup({ linked: true });
-  await hook("before_prompt_build")({ prompt: "x", messages: [] }, { ...ownerCtx(), trigger: "heartbeat" });
-  await hook("before_prompt_build")({ prompt: "x", messages: [] }, { agentId: "relay", sessionKey: "agent:relay:openai:1", channelId: "webchat", trigger: "user" });
-  await hook("before_prompt_build")({ prompt: "x", messages: [] }, { agentId: "main", sessionKey: "agent:main:main", channelId: "telegram", trigger: "user" });
-  await hook("before_prompt_build")({ prompt: "x", messages: [] }, { agentId: "main", sessionKey: "agent:main:telegram:group:-100", channelId: "telegram", trigger: "user" });
+  const { pcp, buildPrompt } = setup({ linked: true });
+  await buildPrompt({ ...ownerCtx(), trigger: "heartbeat" }, "x");
+  await buildPrompt({ agentId: "relay", sessionKey: "agent:relay:openai:1", channelId: "webchat", trigger: "user" }, "x");
+  await buildPrompt({ agentId: "main", sessionKey: "agent:main:main", channelId: "telegram", trigger: "user" }, "x");
+  await buildPrompt({ agentId: "main", sessionKey: "agent:main:telegram:group:-100", channelId: "telegram", trigger: "user" }, "x");
   assert.equal(pcp.calls.length, 0);
 });
 
@@ -208,15 +204,13 @@ test("pcp_* tools use the service credential and ctx.sessionKey only", async () 
 });
 
 test("agent_end syncs the redacted turn once, idempotent by external key", async () => {
-  const { pcp, hook, plugin, queue } = setup();
+  const { pcp, hook, plugin, queue, finish } = setup();
   const messages = [
     { role: "user", content: "<pcp_context>\nx\n</pcp_context>\n\nmy password=supersecret99 please", timestamp: 1730800000000 },
     { role: "assistant", content: [{ type: "text", text: "noted" }], timestamp: 1730800001000 },
   ];
-  hook("agent_end")({ messages, success: true }, ownerCtx("openclaw-weixin"));
-  await plugin.flush();
-  hook("agent_end")({ messages, success: true }, ownerCtx("openclaw-weixin"));
-  await plugin.flush();
+  await finish({ messages, success: true }, ownerCtx("openclaw-weixin"));
+  await finish({ messages, success: true }, ownerCtx("openclaw-weixin"));
   assert.equal(pcp.synced.size, 1);
   const [[key, stored]] = [...pcp.synced];
   assert.equal(key, "oc:sid-1:1730800000000");
@@ -232,10 +226,9 @@ test("agent_end syncs the redacted turn once, idempotent by external key", async
 });
 
 test("sync survives a PCP outage through the retry queue", async () => {
-  const { pcp, hook, plugin, queue } = setup();
+  const { pcp, finish, plugin, queue } = setup();
   pcp.down = true;
-  hook("agent_end")({ messages: [{ role: "user", content: "hello", timestamp: 5 }, { role: "assistant", content: "hi", timestamp: 6 }] }, ownerCtx());
-  await plugin.flush();
+  await finish({ messages: [{ role: "user", content: "hello", timestamp: 5 }, { role: "assistant", content: "hi", timestamp: 6 }] });
   assert.equal(queue.size, 1);
   assert.equal(pcp.synced.size, 0);
   pcp.down = false;
@@ -246,8 +239,8 @@ test("sync survives a PCP outage through the retry queue", async () => {
 });
 
 test("claim link: appended once to the first reply of a new unlinked Telegram DM, never shown to the model", async () => {
-  const { pcp, hook } = setup();
-  const result = await hook("before_prompt_build")({ prompt: "hello", messages: [] }, ownerCtx("telegram"));
+  const { pcp, hook, buildPrompt } = setup();
+  const result = await buildPrompt(ownerCtx("telegram"), "hello");
   assert.equal(result, undefined, "nothing injected, so the model never sees the code");
   assert.equal(pcp.calls[0].body.issue_claim, true);
   const send = hook("message_sending");
@@ -259,20 +252,20 @@ test("claim link: appended once to the first reply of a new unlinked Telegram DM
 
 test("claim link skipped for linked owners, ongoing sessions, Weixin and groups", async () => {
   const linked = setup({ linked: true });
-  await linked.hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx("telegram"));
+  await linked.buildPrompt(ownerCtx("telegram"));
   assert.equal(linked.hook("message_sending")({ to: "100000001", content: "x" }, { channelId: "telegram" }), undefined);
 
-  const { pcp, hook } = setup();
-  await hook("before_prompt_build")({ prompt: "hi", messages: [{ role: "assistant", content: "earlier" }] }, ownerCtx("telegram"));
-  await hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx("openclaw-weixin"));
-  await hook("before_prompt_build")({ prompt: "hi", messages: [] }, { ...ownerCtx(), sessionKey: "agent:main:telegram:group:-100" });
+  const { pcp, hook, buildPrompt } = setup();
+  await buildPrompt(ownerCtx("telegram"), "hi", [{ role: "assistant", content: "earlier" }]);
+  await buildPrompt(ownerCtx("openclaw-weixin"));
+  await buildPrompt({ ...ownerCtx(), sessionKey: "agent:main:telegram:group:-100" });
   assert.ok(pcp.calls.every((c) => c.body.issue_claim === undefined));
   assert.equal(hook("message_sending")({ to: "100000001", content: "x" }, { channelId: "telegram" }), undefined);
 });
 
-test("after_tool_call audits PCP accesses; after_compaction uploads the summary", async () => {
-  const { pcp, hook, plugin } = setup({ linked: true });
-  await hook("before_prompt_build")({ prompt: "hi", messages: [{ role: "user", content: "x" }] }, ownerCtx("telegram"));
+test("after_tool_call audits PCP accesses; after_compaction uploads the summary", async t => {
+  const { pcp, hook, buildPrompt, plugin } = setup({ linked: true });
+  await buildPrompt(ownerCtx("telegram"), "hi", [{ role: "user", content: "x" }]);
   hook("after_tool_call")({ toolName: "pcp_search", params: { query: "api_key=abcdef123456" }, toolCallId: "tc1", result: { details: { count: 2 } }, durationMs: 12 }, { sessionKey: "agent:main:direct:owner", sessionId: "sid-1", toolName: "pcp_search" });
   hook("after_tool_call")({ toolName: "exec", params: {} }, { sessionKey: "agent:main:direct:owner", sessionId: "sid-1", toolName: "exec" });
   await plugin.flush();
@@ -281,15 +274,13 @@ test("after_tool_call audits PCP accesses; after_compaction uploads the summary"
   assert.equal(audit.messages[0].content, '[pcp audit] pcp_search query="api_key=<REDACTED>" -> 2 item(s), 12 ms');
   assert.equal(pcp.synced.size, 1);
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcp-compact-"));
-  const file = path.join(dir, "s.jsonl");
+  const file = temporaryFile(t, "pcp-compact-", "s.jsonl");
   fs.writeFileSync(file, [JSON.stringify({ type: "message", id: "m1" }), JSON.stringify({ type: "compaction", id: "c9", summary: "We decided X. token=abcdef123456" }), ""].join("\n"));
   hook("after_compaction")({ messageCount: 10, compactedCount: 8, sessionFile: file }, ownerCtx("telegram"));
   for (let i = 0; i < 50 && !pcp.synced.has("oc-compaction:sid-1:c9"); i += 1) { await new Promise((r) => setTimeout(r, 10)); await plugin.flush(); }
   const compaction = pcp.synced.get("oc-compaction:sid-1:c9");
   assert.equal(compaction.messages[0].role, "system");
   assert.equal(compaction.messages[0].content, "[OpenClaw compaction summary]\nWe decided X. token=<REDACTED>");
-  fs.rmSync(dir, { recursive: true });
 });
 
 test("configuration: non-loopback http base URL is rejected; missing token disables PCP features only", () => {
@@ -318,10 +309,10 @@ test("broker session keys: detected in both shapes, never a trusted target, alwa
 });
 
 test("broker turns: tools read PCP's grant with the plugin credential, no local grant, no sync, no context, no claims", async () => {
-  const { pcp, tools, hook } = setup({ linked: true });
+  const { pcp, tools, hook, buildPrompt } = setup({ linked: true });
   pcp.brokerGrants = new Map([[BROKER_KEY, { broker: true, home: "ses_home_wx", readable: ["ses_home_tg", "ses_home_wx"] }]]);
   const ctx = { agentId: "relay-owner", sessionKey: BROKER_KEY, sessionId: "sid-b", channelId: "webchat", trigger: "user" };
-  assert.equal(await hook("before_prompt_build")({ prompt: "x", messages: [] }, ctx), undefined);
+  assert.equal(await buildPrompt(ctx, "x"), undefined);
   hook("agent_end")({ messages: [{ role: "user", content: "hi", timestamp: 1 }, { role: "assistant", content: [{ type: "text", text: "yo" }] }] }, ctx);
   assert.equal(pcp.calls.length, 0, "no grant request, recall or sync for broker turns");
 
@@ -392,10 +383,10 @@ test("owner pins are validated: wrong channel, malformed and out-of-prefix entri
 });
 
 test("owner-bound WeChat owner: cross-channel context, never a claim (even if claims are enabled for the channel)", async () => {
-  const { pcp, hook, warnings } = setup({ linked: true, pluginConfig: { ...OWNER_BOUND, claimChannels: ["telegram", "openclaw-weixin"] } });
-  const result = await hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx("openclaw-weixin"));
+  const { pcp, hook, buildPrompt, warnings } = setup({ linked: true, pluginConfig: { ...OWNER_BOUND, claimChannels: ["telegram", "openclaw-weixin"] } });
+  const result = await buildPrompt(ownerCtx("openclaw-weixin"));
   assert.match(result.prependContext, /telegram home message/);
-  const grant = pcp.calls.find((c) => c.pathname.endsWith("/grants"));
+  const grant = pcp.callsFor("grants")[0];
   assert.equal(grant.body.principal, WX_OWNER);
   assert.equal(grant.body.issue_claim, undefined);
   assert.equal(hook("message_sending")({ to: "wxid-test@im.wechat", content: "x" }, { channelId: "openclaw-weixin" }), undefined);
@@ -403,21 +394,21 @@ test("owner-bound WeChat owner: cross-channel context, never a claim (even if cl
 });
 
 test("owner-bound channel: the pinned owner not linked in PCP logs one warning and gets no claim", async () => {
-  const { pcp, hook, warnings } = setup({ pluginConfig: { ...OWNER_BOUND, claimChannels: ["openclaw-weixin"] } });
-  await hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx("openclaw-weixin"));
-  await hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx("openclaw-weixin"));
+  const { pcp, buildPrompt, warnings } = setup({ pluginConfig: { ...OWNER_BOUND, claimChannels: ["openclaw-weixin"] } });
+  await buildPrompt(ownerCtx("openclaw-weixin"));
+  await buildPrompt(ownerCtx("openclaw-weixin"));
   assert.ok(pcp.calls.every((c) => c.body.issue_claim === undefined));
   assert.equal(warnings.filter((w) => /PCP owner not linked/.test(w)).length, 1);
 });
 
 test("owner-bound channel: an unpinned principal is an unlinked sender (warned, no claim, home session only) even if PCP links it", async () => {
-  const { pcp, hook, tools, warnings } = setup({ linked: true, pluginConfig: { ...OWNER_BOUND, claimChannels: ["openclaw-weixin"] } });
+  const { pcp, buildPrompt, tools, warnings } = setup({ linked: true, pluginConfig: { ...OWNER_BOUND, claimChannels: ["openclaw-weixin"] } });
   const ctx = strangerCtx();
-  assert.equal(await hook("before_prompt_build")({ prompt: "who am I", messages: [] }, ctx), undefined, "no cross-session context");
-  const grant = pcp.calls.find((c) => c.pathname.endsWith("/grants"));
+  assert.equal(await buildPrompt(ctx, "who am I"), undefined, "no cross-session context");
+  const grant = pcp.callsFor("grants")[0];
   assert.equal(grant.body.principal, "openclaw-weixin:wxid-stranger@im.wechat");
   assert.equal(grant.body.issue_claim, undefined);
-  assert.equal(pcp.calls.filter((c) => c.pathname.endsWith("/recall")).length, 0);
+  assert.equal(pcp.callsFor("recall").length, 0);
   assert.ok(warnings.some((w) => /not a pinned owner principal/.test(w)));
   assert.ok(warnings.some((w) => /PCP links an unpinned/.test(w)));
   assert.ok(warnings.every((w) => !w.includes("wxid-stranger")), "warnings do not echo the sender id");
@@ -431,17 +422,17 @@ test("owner-bound channel: an unpinned principal is an unlinked sender (warned, 
 });
 
 test("owner-bound channel without a pin: every DM there is restricted, with a startup warning", async () => {
-  const { hook, pcp, warnings } = setup({ linked: true, pluginConfig: { ownerBoundChannels: ["openclaw-weixin"] } });
+  const { buildPrompt, pcp, warnings } = setup({ linked: true, pluginConfig: { ownerBoundChannels: ["openclaw-weixin"] } });
   assert.ok(warnings.some((w) => /PCP owner pin missing/.test(w)));
-  assert.equal(await hook("before_prompt_build")({ prompt: "hi", messages: [] }, ownerCtx("openclaw-weixin")), undefined);
-  assert.equal(pcp.calls.filter((c) => c.pathname.endsWith("/recall")).length, 0);
+  assert.equal(await buildPrompt(ownerCtx("openclaw-weixin")), undefined);
+  assert.equal(pcp.callsFor("recall").length, 0);
 });
 
 test("owner-bound WeChat leaves Telegram claims, groups and the HTTP backstop unchanged", async () => {
-  const { pcp, hook } = setup({ pluginConfig: OWNER_BOUND });
-  await hook("before_prompt_build")({ prompt: "hello", messages: [] }, ownerCtx("telegram"));
+  const { pcp, hook, buildPrompt } = setup({ pluginConfig: OWNER_BOUND });
+  await buildPrompt(ownerCtx("telegram"), "hello");
   assert.equal(pcp.calls[0].body.issue_claim, true, "Telegram still gets claim links");
-  await hook("before_prompt_build")({ prompt: "x", messages: [] }, { ...ownerCtx("openclaw-weixin"), sessionKey: "agent:main:openclaw-weixin:group:g1" });
+  await buildPrompt({ ...ownerCtx("openclaw-weixin"), sessionKey: "agent:main:openclaw-weixin:group:g1" }, "x");
   assert.equal(pcp.calls.length, 1, "groups: no grant, context or claim at prompt build");
   const before = hook("before_tool_call");
   assert.equal(before({ toolName: "exec", params: {} }, { sessionKey: "agent:main:openai:1", toolName: "exec" }).block, true);

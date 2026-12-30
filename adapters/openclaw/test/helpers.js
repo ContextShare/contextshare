@@ -1,12 +1,22 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createPlugin } from "../index.js";
 import { DiskQueue } from "../lib/queue.js";
 
 export const OWNER_LINKS = { owner: ["telegram:100000001", "openclaw-weixin:wxid-test@im.wechat"] };
 
+export function temporaryFile(t, prefix, ...parts) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, ...parts);
+}
+
 /** In-memory PCP service API with the same request/response shapes. */
-export function fakePcp({ linked = false } = {}) {
+function fakePcp({ linked, now, grantResponse }) {
   const state = {
     down: false, delayMs: 0, calls: [], grants: new Map(), synced: new Map(), messages: [], seq: 0,
+    callsFor: endpoint => state.calls.filter(c => c.pathname.endsWith("/" + endpoint)),
     sessions: [{ id: "ses_home_tg", title: "Chat telegram:100000001" }, { id: "ses_home_wx", title: "Chat openclaw-weixin:wxid-test@im.wechat" }],
   };
   state.messages.push({ session_id: "ses_home_wx", ordinal: 1, role: "user", content: "WeChat: remind me about the dentist on Friday", created_at: "2026-11-05T10:00:00Z" });
@@ -24,8 +34,9 @@ export function fakePcp({ linked = false } = {}) {
       const home = body.principal.startsWith("telegram:") ? "ses_home_tg" : "ses_home_wx";
       const grant = { principal: body.principal, home, readable: linked ? ["ses_home_tg", "ses_home_wx"] : [home] };
       state.grants.set(body.session_key, grant);
-      const claim = body.issue_claim && !linked ? { code: "CODE123", claim_url: "https://pcp.example.test/claim?code=CODE123", expires_at: new Date(Date.now() + 9e5).toISOString() } : null;
-      return json(200, { grant_id: `grt_${++state.seq}`, session_id: home, readable_session_ids: grant.readable, expires_at: new Date(Date.now() + 6e5).toISOString(), linked, claim });
+      const claim = body.issue_claim && !linked ? { code: "CODE123", claim_url: "https://pcp.example.test/claim?code=CODE123", expires_at: new Date(now() + 9e5).toISOString() } : null;
+      return json(200, { grant_id: `grt_${++state.seq}`, session_id: home, readable_session_ids: grant.readable,
+        expires_at: new Date(now() + 6e5).toISOString(), linked, claim, ...grantResponse });
     }
     // Broker grants are made by PCP itself; the plugin only presents the key.
     const grant = state.grants.get(body.session_key) || state.brokerGrants?.get(body.session_key);
@@ -63,12 +74,19 @@ export function fakeApi(pluginConfig = {}, { identityLinks = OWNER_LINKS } = {})
   return { api, hooks, tools, warnings, hook: (name) => hooks.get(name).handler };
 }
 
-export function setup({ linked = false, pluginConfig = {}, token = "pcps_test" } = {}) {
-  const pcp = fakePcp({ linked });
+export function setup({ linked = false, pluginConfig = {}, token = "pcps_test", file = null, now = Date.now, grantResponse } = {}) {
+  const pcp = fakePcp({ linked, now, grantResponse });
   const harness = fakeApi(pluginConfig);
-  const queue = new DiskQueue({ file: null, logger: harness.api.logger });
-  const plugin = createPlugin(harness.api, { fetch: pcp.fetch, token, queue, startTimer: false });
-  return { pcp, ...harness, queue, plugin };
+  const queue = new DiskQueue({ file, now, logger: harness.api.logger });
+  const plugin = createPlugin(harness.api, { fetch: pcp.fetch, token, queue, now, startTimer: false });
+  return {
+    pcp, ...harness, queue, plugin,
+    buildPrompt: (ctx = ownerCtx(), prompt = "hi", messages = []) => harness.hook("before_prompt_build")({ prompt, messages }, ctx),
+    finish(event, ctx = ownerCtx()) {
+      harness.hook("agent_end")(event, ctx);
+      return plugin.flush();
+    },
+  };
 }
 
 export const ownerCtx = (channelId = "telegram") => ({ agentId: "main", sessionKey: "agent:main:direct:owner", sessionId: "sid-1", channelId, trigger: "user" });

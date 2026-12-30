@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { test } from "node:test";
-import { createPlugin } from "../index.js";
 import { TurnMeasurements, usageOf } from "../lib/measurements.js";
-import { DiskQueue } from "../lib/queue.js";
 import { extractTurn } from "../lib/turns.js";
-import { fakeApi, fakePcp, ownerCtx } from "./helpers.js";
+import { setup, ownerCtx, temporaryFile } from "./helpers.js";
 
 const base = Date.UTC(2026, 2, 13);
 const user = { role: "user", content: "please check", timestamp: base };
@@ -145,25 +141,15 @@ test("hook observations stay scoped to one session and are consumed once", () =>
 
 function gateway({ config = {}, response = {}, linked = true, token = "pcps_test", file = null } = {}) {
   let now = base;
-  const pcp = fakePcp({ linked });
-  const api = fakeApi({ statsEnabled: true, contextEnabled: false, claimsEnabled: false, ...config });
-  const queue = new DiskQueue({ file, now: () => now });
-  const fetch = async (url, init) => {
-    const reply = await pcp.fetch(url, init);
-    if (!reply.ok || !url.pathname.endsWith("/grants")) return reply;
-    const grant = await reply.json();
-    return { ...reply, json: async () => ({ ...grant, stats_version: 1,
-      expires_at: new Date(now + 600_000).toISOString(), ...response }) };
-  };
-  const plugin = createPlugin(api.api, { fetch, token, queue, startTimer: false, now: () => now });
+  const fixture = setup({
+    linked, token, file, now: () => now, grantResponse: { stats_version: 1, ...response },
+    pluginConfig: { statsEnabled: true, contextEnabled: false, claimsEnabled: false, ...config },
+  });
   return {
-    ...api, plugin, pcp, queue, at(ms) { now = base + ms; },
-    start: (ctx = ownerCtx()) => api.hook("before_prompt_build")({ messages: [] }, ctx),
-    async finish(messages = [user, reply], ctx = ownerCtx()) {
-      api.hook("agent_end")({ messages, success: true, durationMs: now - base }, ctx);
-      await plugin.flush();
-    },
-    syncs: () => pcp.calls.filter(c => c.pathname.endsWith("/sync")).map(c => c.body),
+    ...fixture, at(ms) { now = base + ms; },
+    start: (ctx = ownerCtx()) => fixture.hook("before_prompt_build")({ messages: [] }, ctx),
+    finish: (messages = [user, reply], ctx) => fixture.finish({ messages, success: true, durationMs: now - base }, ctx),
+    syncs: () => fixture.pcp.callsFor("sync").map(c => c.body),
   };
 }
 
@@ -251,9 +237,7 @@ test("malformed optional telemetry never prevents sync or exposes the error payl
 });
 
 test("an offline queue replays only sanitized measurements for the same authorized home", async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contextshare-measurements-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir, "queue.json");
+  const file = temporaryFile(t, "contextshare-measurements-", "queue.json");
   const g = gateway({ file });
   await g.start();
   g.pcp.down = true;
