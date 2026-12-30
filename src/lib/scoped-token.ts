@@ -2,43 +2,11 @@ import { eq } from 'drizzle-orm';
 import { db } from './db';
 import { scopedTokens } from './schema';
 import { verifyToken } from './auth';
+import { PERMISSION_KEYS, type ScopedPermissions, type TokenScope } from './scoped-permissions';
 
-/**
- * Unified scoped-token vocabulary for the global token manager. A scoped token
- * generalizes the admin credential and the per-session token: it is bounded by
- * `scope` (global / folder / session) and carries fine-grained permission flags
- * so a consumer (e.g. the DSH sync worker) can hold least privilege.
- */
+export { PERMISSION_KEYS, type ScopedPermissions, type TokenScope };
 
-export type TokenScope = 'global' | 'folder' | 'session';
-
-export interface ScopedPermissions {
-  create_folders: boolean;
-  delete_folders: boolean;
-  create_sessions: boolean;
-  delete_sessions: boolean;
-  mint_tokens: boolean;
-  rename_sessions: boolean;
-  read_all: boolean;
-  /**
-   * Resolve and register projects and workspaces, attach sessions and sync
-   * their context, merge messages, and work AI merge tasks (migration 013).
-   * Global scope only. A stored token without this key (minted before 0.2.2)
-   * does not get it implicitly.
-   */
-  manage_projects: boolean;
-}
-
-export const PERMISSION_KEYS: readonly (keyof ScopedPermissions)[] = [
-  'create_folders',
-  'delete_folders',
-  'create_sessions',
-  'delete_sessions',
-  'mint_tokens',
-  'rename_sessions',
-  'read_all',
-  'manage_projects',
-] as const;
+const NO_PERMISSIONS = Object.fromEntries(PERMISSION_KEYS.map(key => [key, false])) as ScopedPermissions;
 
 export const FULL_PERMISSIONS: ScopedPermissions = {
   create_folders: true,
@@ -57,27 +25,21 @@ export function defaultPermissionsForScope(scope: TokenScope): ScopedPermissions
       return { ...FULL_PERMISSIONS };
     case 'folder':
       return {
-        create_folders: false,
-        delete_folders: false,
+        ...NO_PERMISSIONS,
         create_sessions: true,
         delete_sessions: true,
         mint_tokens: true,
         rename_sessions: true,
         read_all: true,
-        manage_projects: false,
       };
     case 'session':
-      return {
-        create_folders: false,
-        delete_folders: false,
-        create_sessions: false,
-        delete_sessions: false,
-        mint_tokens: false,
-        rename_sessions: false,
-        read_all: false,
-        manage_projects: false,
-      };
+      return { ...NO_PERMISSIONS };
   }
+}
+
+/** New API tokens start with every permission denied. Stored tokens may rely on scope defaults. */
+export function permissionsForCreation(input: Partial<ScopedPermissions> | undefined, scope: TokenScope) {
+  return normalizePermissions({ ...NO_PERMISSIONS, ...input }, scope);
 }
 
 /**

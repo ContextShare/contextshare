@@ -11,8 +11,7 @@ import { changeToken, tokenVisibility } from '@/lib/token-route';
 import { newTokenSecret } from '@/lib/token-store';
 import { createScopedTokenSchema } from '@/lib/validations';
 import { DEFAULT_EXPIRATION, resolveExpiresAt, tokenMetadata } from '@/lib/token-expiration';
-import { normalizePermissions } from '@/lib/scoped-token';
-import type { TokenScope } from '@/lib/scoped-token';
+import { normalizePermissions, permissionsForCreation, type TokenScope } from '@/lib/scoped-token';
 
 export const dynamic = 'force-dynamic';
 
@@ -75,7 +74,7 @@ export async function POST(request: NextRequest) {
     const tokenId = createId('stk');
     const now = new Date();
     const expiresAt = resolveExpiresAt(expiresIn, now);
-    const normalizedPermissions = normalizePermissions({ create_folders:false,delete_folders:false,create_sessions:false,delete_sessions:false,mint_tokens:false,rename_sessions:false,read_all:false,manage_projects:false,...permissions }, scope);
+    const normalizedPermissions = permissionsForCreation(permissions, scope);
 
     await db.insert(scopedTokens).values({
       id: tokenId,

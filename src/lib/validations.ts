@@ -2,6 +2,7 @@ import { mediaInputSchema } from './media';
 import { z } from 'zod';
 import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
 import { messageInputSchema } from './message-input';
+import { scopedPermissionsSchema, TOKEN_SCOPES } from './scoped-permissions';
 import { EXPIRATION_CHOICES } from './token-expiration';
 
 export { messageInputSchema };
@@ -114,21 +115,12 @@ export const successResponseSchema = z.object({
 
 // Scoped token schemas (global token manager). A folder-scoped token must name
 // a folder_id; a session-scoped token must name a session_id.
-export const scopedPermissionsSchema = z.object({
-  create_folders: z.boolean().optional(),
-  delete_folders: z.boolean().optional(),
-  create_sessions: z.boolean().optional(),
-  delete_sessions: z.boolean().optional(),
-  mint_tokens: z.boolean().optional(),
-  rename_sessions: z.boolean().optional(),
-  read_all: z.boolean().optional(),
-  manage_projects: z.boolean().optional(),
-});
+export { scopedPermissionsSchema };
 
 export const createScopedTokenSchema = z
   .object({
     name: z.string().min(1).max(100),
-    scope: z.enum(['global', 'folder', 'session']),
+    scope: z.enum(TOKEN_SCOPES),
     folder_id: z.string().min(1).optional(),
     session_id: z.string().min(1).optional(),
     permissions: scopedPermissionsSchema.optional(),
