@@ -215,33 +215,36 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     expect(await debug.readServiceDiagnostics()).toEqual({enabled:false,revision:1});
     expect(await runtimeDatabaseReady(client,version)).toBe(true);
     await client.begin(async tx => {
-      await tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned DROP NOT NULL`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned SET NOT NULL`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
+      type SchemaChange = () => PromiseLike<unknown>;
+      async function probe(label: string, change: SchemaChange, restore: SchemaChange) {
+        await change();
+        expect(await runtimeDatabaseReady(tx, version), 'Changed ' + label).toBe(false);
+        await restore();
+        expect(await runtimeDatabaseReady(tx, version), 'Restored ' + label).toBe(true);
+      }
+
+      await probe('legacy_unowned nullability',
+        () => tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned DROP NOT NULL`,
+        () => tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned SET NOT NULL`);
       // Original rules and Git mirrors must be able to omit the source-derived draft citation.
-      await tx`ALTER TABLE rule_revisions ALTER COLUMN citation SET NOT NULL`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE rule_revisions ALTER COLUMN citation DROP NOT NULL`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
-      await tx`ALTER TABLE rule_revisions RENAME COLUMN citation TO missing_citation`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE rule_revisions RENAME COLUMN missing_citation TO citation`;
-      await tx`ALTER TABLE rule_nodes RENAME CONSTRAINT rule_nodes_account_scope TO missing_account_scope`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE rule_nodes RENAME CONSTRAINT missing_account_scope TO rule_nodes_account_scope`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
-      await tx`ALTER TABLE ui_auth DISABLE TRIGGER pcp_finish_diagnostic_setup`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE ui_auth ENABLE TRIGGER pcp_finish_diagnostic_setup`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
-      await tx`ALTER TABLE notification_deliveries DISABLE TRIGGER pcp_notification_cancelled`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE notification_deliveries ENABLE TRIGGER pcp_notification_cancelled`;
-      await tx`ALTER TABLE sessions DISABLE TRIGGER pcp_session_creation_notification`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
-      await tx`ALTER TABLE sessions ENABLE TRIGGER pcp_session_creation_notification`;
-      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
+      await probe('citation nullability',
+        () => tx`ALTER TABLE rule_revisions ALTER COLUMN citation SET NOT NULL`,
+        () => tx`ALTER TABLE rule_revisions ALTER COLUMN citation DROP NOT NULL`);
+      await probe('citation column',
+        () => tx`ALTER TABLE rule_revisions RENAME COLUMN citation TO missing_citation`,
+        () => tx`ALTER TABLE rule_revisions RENAME COLUMN missing_citation TO citation`);
+      await probe('account scope constraint',
+        () => tx`ALTER TABLE rule_nodes RENAME CONSTRAINT rule_nodes_account_scope TO missing_account_scope`,
+        () => tx`ALTER TABLE rule_nodes RENAME CONSTRAINT missing_account_scope TO rule_nodes_account_scope`);
+      await probe('sign-in trigger',
+        () => tx`ALTER TABLE ui_auth DISABLE TRIGGER pcp_finish_diagnostic_setup`,
+        () => tx`ALTER TABLE ui_auth ENABLE TRIGGER pcp_finish_diagnostic_setup`);
+      await probe('notification cancellation trigger',
+        () => tx`ALTER TABLE notification_deliveries DISABLE TRIGGER pcp_notification_cancelled`,
+        () => tx`ALTER TABLE notification_deliveries ENABLE TRIGGER pcp_notification_cancelled`);
+      await probe('session creation trigger',
+        () => tx`ALTER TABLE sessions DISABLE TRIGGER pcp_session_creation_notification`,
+        () => tx`ALTER TABLE sessions ENABLE TRIGGER pcp_session_creation_notification`);
     });
   });
 

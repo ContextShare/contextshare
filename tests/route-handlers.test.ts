@@ -10,6 +10,7 @@ import { POST as dryRun } from '../src/app/api/v1/agent/sessions/[id]/ingest-dry
 import { PATCH as reviewConflict } from '../src/app/api/v1/conflicts/[id]/route';
 import { POST as managerSearch } from '../src/app/api/v1/manager/search/route';
 import { POST as managerMint } from '../src/app/api/v1/manager/sessions/[id]/tokens/route';
+import { GET as managerTree } from '../src/app/api/v1/manager/tree/route';
 import { POST as createCredential } from '../src/app/api/v1/service-credentials/route';
 import { DELETE, PATCH } from '../src/app/api/v1/tasks/[id]/route';
 import { POST as link } from '../src/app/api/v1/tasks/[id]/sessions/route';
@@ -17,11 +18,11 @@ import { TaskDescriptionConflict, TaskError } from '../src/lib/task-store';
 import { sha256Hex } from '../src/lib/web-session';
 
 const stub = vi.hoisted(() => ({
-  scoped: vi.fn(), conflict: vi.fn(),
+  scoped: vi.fn(), conflict: vi.fn(), ordered: vi.fn(),
   verify: vi.fn(), append: vi.fn(), compact: vi.fn(), existing: vi.fn(), lookup: vi.fn(), write: vi.fn(),
   references: vi.fn(), session: vi.fn(), update: vi.fn(), remove: vi.fn(), link: vi.fn(),
 }));
-vi.mock('../src/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: stub.existing }) }) } }));
+vi.mock('../src/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: stub.existing, orderBy: stub.ordered }) }) } }));
 vi.mock('../src/lib/middleware', () => ({ verifySessionToken: stub.verify, verifyScopedToken: stub.scoped }));
 vi.mock('../src/lib/conflict-access', () => ({ authorizeConflict: stub.conflict }));
 vi.mock('../src/lib/recording-store', () => ({ appendMessagesToSession: stub.append, recordCompaction: stub.compact }));
@@ -154,6 +155,35 @@ describe('route authorization before body parsing', () => {
     expect((await expectJson(managerMint(outside, context), 403)).error).toContain('session outside token scope');
     expect(outside.bodyUsed).toBe(false);
   });
+});
+
+it('keeps the manager tree scoped, ordered and free of archived rows and extra fields', async () => {
+  const read = () => managerTree(jsonRequest('/api/v1/manager/tree', 'GET', 'manager'));
+  stub.scoped.mockResolvedValueOnce({ token: { permissions: {} } });
+  expect((await expectJson(read(), 403)).error).toContain('token lacks read_all');
+  expect(stub.ordered).not.toHaveBeenCalled();
+
+  const mine = { id: 'mine', title: 'Mine' }, empty = { id: 'empty', title: 'Empty' };
+  const other = { id: 'other', title: 'Other' };
+  const first = { id: 'z', title: 'Earlier', last_message_at: '2026-01-01T00:00:00Z' };
+  const second = { id: 'a', title: 'Later', last_message_at: '2026-01-02T00:00:00Z' };
+  const outside = { ...first, id: 'outside' };
+  const loose = { id: 'loose', title: 'No folder', last_message_at: null };
+  const folder = { ...mine, sessions: [first, second] };
+  for (const scope of ['global', 'folder']) {
+    const token = { permissions: { read_all: true }, scope, folderId: scope === 'folder' ? mine.id : null };
+    stub.scoped.mockResolvedValueOnce({ token });
+    stub.ordered.mockResolvedValueOnce([mine, { id: 'old', title: 'Archived', archived: true }, other, empty])
+      .mockResolvedValueOnce([
+        { ...first, topic_id: mine.id }, { ...outside, topic_id: other.id },
+        { ...first, id: 'gone', topic_id: mine.id, archived: true },
+        { ...second, topic_id: mine.id }, { ...second, id: 'hidden', topic_id: 'old' },
+        { ...loose, topic_id: null }, { ...loose, id: 'deleted', topic_id: null, archived: true },
+      ]);
+    expect(await expectJson(read())).toEqual(scope === 'folder'
+      ? { folders: [folder], uncategorized: [] }
+      : { folders: [folder, { ...other, sessions: [outside] }, { ...empty, sessions: [] }], uncategorized: [loose] });
+  }
 });
 
 describe('task write routes', () => {
