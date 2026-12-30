@@ -7,7 +7,7 @@ import { db } from '@/lib/db';
 import { events, messages, sessionTokens, compactions, sessions, topics } from '@/lib/schema';
 import { sessionNotFound, sessionRequest } from '@/lib/session-route';
 import { validationError } from '@/lib/route-error';
-import { createId } from '@/lib/auth';
+import { humanEvent } from '@/lib/ui-event';
 import { updateSessionSchema } from '@/lib/validations';
 import { uniqueSessionTitle } from '@/lib/session-store';
 import { eq, sql } from 'drizzle-orm';
@@ -143,16 +143,13 @@ export async function PATCH(
 
     const nextTopicId = topic_id === undefined ? existing.topicId : topic_id;
 
-    await db.insert(events).values({
-      id: createId('evt'),
-      sessionId: params.id,
-      topicId: nextTopicId ?? existing.topicId,
-      action: archived === true ? 'session.archived' : archived === false ? 'session.restored'
-        : isPublic === true ? 'session.shared' : isPublic === false ? 'session.unshared' : 'session.updated',
-      actor: 'human',
-      detailsJson: { old_title: existing.title, new_title: finalTitle, old_topic_id: existing.topicId, new_topic_id: nextTopicId, archived: archived ?? existing.archived, public: isPublic ?? existing.public, mode: mode ?? existing.mode, principal: principal === undefined ? existing.principal : principal, class: sessionClass ?? existing.sessionClass },
-      createdAt: new Date(),
-    });
+    const action = archived === true ? 'session.archived' : archived === false ? 'session.restored'
+      : isPublic === true ? 'session.shared' : isPublic === false ? 'session.unshared' : 'session.updated';
+    await db.insert(events).values(humanEvent({ sessionId: params.id, topicId: nextTopicId ?? existing.topicId }, action, {
+      old_title: existing.title, new_title: finalTitle, old_topic_id: existing.topicId, new_topic_id: nextTopicId,
+      archived: archived ?? existing.archived, public: isPublic ?? existing.public, mode: mode ?? existing.mode,
+      principal: principal === undefined ? existing.principal : principal, class: sessionClass ?? existing.sessionClass,
+    }));
 
     return NextResponse.json({
       success: true, id: params.id, title: finalTitle,
@@ -184,14 +181,9 @@ export async function DELETE(
     await db.delete(sessions).where(eq(sessions.id, params.id));
 
     // Audit: log to the session's topic (or null) since the session itself is gone.
-    await db.insert(events).values({
-      id: createId('evt'),
-      sessionId: null,
-      action: 'session.deleted',
-      actor: 'human',
-      detailsJson: { session_id: params.id, title: existing.title, message_count: msgIds.length },
-      createdAt: new Date(),
-    });
+    await db.insert(events).values(humanEvent({ sessionId: null }, 'session.deleted', {
+      session_id: params.id, title: existing.title, message_count: msgIds.length,
+    }));
 
     return NextResponse.json({ success: true, id: params.id, deleted: true });
   });

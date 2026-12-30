@@ -1,6 +1,6 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
-import { createId } from './auth';
+import { humanEvent } from './ui-event';
 import { db } from './db';
 import { validationError } from './route-error';
 import { events, scopedTokens, sessionTokens } from './schema';
@@ -55,13 +55,11 @@ export async function changeToken(request: NextRequest, operation: 'update' | 'd
     error: `${consequence}: ${area} / token lookup - token not found${session ? ' for this session' : ''}`,
     code: 'NOT_FOUND',
   }, { status: 404 });
+  const resource = { sessionId: token.sessionId, topicId: 'folderId' in token ? token.folderId : null };
   const audit = (action: 'token.deleted' | 'token.revoked' | 'token.renamed', newName?: string) =>
-    db.insert(events).values({
-      id: createId('evt'), sessionId: token.sessionId, topicId: 'folderId' in token ? token.folderId : null,
-      action, actor: 'human', createdAt: new Date(),
-      detailsJson: newName === undefined ? { token_id: token.id, token_name: token.name }
-        : { token_id: token.id, old_name: token.name, new_name: newName },
-    });
+    db.insert(events).values(humanEvent(resource, action, newName === undefined
+      ? { token_id: token.id, token_name: token.name }
+      : { token_id: token.id, old_name: token.name, new_name: newName }));
 
   if (operation === 'delete') {
     const table = session ? sessionTokens : scopedTokens;

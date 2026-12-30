@@ -10,6 +10,7 @@ import { validationError } from '@/lib/route-error';
 import { changeToken, tokenVisibility } from '@/lib/token-route';
 import { newTokenSecret } from '@/lib/token-store';
 import { createScopedTokenSchema } from '@/lib/validations';
+import { humanEvent } from '@/lib/ui-event';
 import { DEFAULT_EXPIRATION, resolveExpiresAt, tokenMetadata } from '@/lib/token-expiration';
 import { normalizePermissions, permissionsForCreation, type TokenScope } from '@/lib/scoped-token';
 
@@ -76,28 +77,23 @@ export async function POST(request: NextRequest) {
     const expiresAt = resolveExpiresAt(expiresIn, now);
     const normalizedPermissions = permissionsForCreation(permissions, scope);
 
+    const sessionId = scope === 'session' ? session_id : null;
+    const folderId = scope === 'folder' ? folder_id : null;
     await db.insert(scopedTokens).values({
       id: tokenId,
       ...stored,
       name,
       scope,
-      folderId: scope === 'folder' ? folder_id : null,
-      sessionId: scope === 'session' ? session_id : null,
+      folderId, sessionId,
       permissionsJson: normalizedPermissions as never,
       revoked: false,
       createdAt: now,
       expiresAt,
     });
 
-    await db.insert(events).values({
-      id: createId('evt'),
-      sessionId: scope === 'session' ? session_id : null,
-      topicId: scope === 'folder' ? folder_id : null,
-      action: 'token.created',
-      actor: 'human',
-      detailsJson: { token_id: tokenId, token_name: name, scope, permissions: normalizedPermissions },
-      createdAt: now,
-    });
+    await db.insert(events).values(humanEvent({ sessionId, topicId: folderId }, 'token.created', {
+      token_id: tokenId, token_name: name, scope, permissions: normalizedPermissions,
+    }, now));
 
     return NextResponse.json({
       success: true,

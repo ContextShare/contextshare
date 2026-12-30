@@ -8,7 +8,7 @@ import { createServiceCredential, credentialShapeError } from '@/lib/service-aut
 import { resolveExpiresAt, tokenMetadata } from '@/lib/token-expiration';
 import { db } from '@/lib/db';
 import { events, serviceCredentials } from '@/lib/schema';
-import { createId } from '@/lib/auth';
+import { humanEvent } from '@/lib/ui-event';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,13 +50,9 @@ export async function POST(request: NextRequest) {
     const now = new Date();
     const expiresAt = resolveExpiresAt(parsed.data.expires_in ?? 'never', now);
     const { id, token } = await createServiceCredential(parsed.data.name, parsed.data.principal_prefixes, expiresAt);
-    await db.insert(events).values({
-      id: createId('evt'),
-      action: 'service_credential.created',
-      actor: 'human',
-      detailsJson: { credential_id: id, name: parsed.data.name, principal_prefixes: parsed.data.principal_prefixes, by: actor.userId },
-      createdAt: now,
-    });
+    await db.insert(events).values(humanEvent({}, 'service_credential.created', {
+      credential_id: id, name: parsed.data.name, principal_prefixes: parsed.data.principal_prefixes, by: actor.userId,
+    }, now));
     return NextResponse.json({ success: true, id, token, expires_at: expiresAt?.toISOString() ?? null }, { headers: { 'Cache-Control': 'private, no-store' } });
   });
 }
@@ -73,13 +69,7 @@ export async function DELETE(request: NextRequest) {
     if (rows.length === 0) {
       return NextResponse.json({ error: 'Unable to revoke service credential: service credential administration / lookup - credential not found', code: 'NOT_FOUND' }, { status: 404 });
     }
-    await db.insert(events).values({
-      id: createId('evt'),
-      action: 'service_credential.revoked',
-      actor: 'human',
-      detailsJson: { credential_id: id, by: actor.userId },
-      createdAt: new Date(),
-    });
+    await db.insert(events).values(humanEvent({}, 'service_credential.revoked', { credential_id: id, by: actor.userId }));
     return NextResponse.json({ success: true, id, revoked: true });
   });
 }

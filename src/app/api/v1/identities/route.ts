@@ -3,7 +3,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { uiRequest } from '@/lib/ui-route';
 import { db } from '@/lib/db';
 import { events, identities, users } from '@/lib/schema';
-import { createId } from '@/lib/auth';
+import { humanEvent } from '@/lib/ui-event';
 
 export const dynamic = 'force-dynamic';
 
@@ -54,13 +54,9 @@ export async function DELETE(request: NextRequest) {
         guarded ? eq(linkRevision, body.expected_revision) : undefined,
       )).returning({ userId: identities.userId });
       if (!link) return false;
-      await tx.insert(events).values({
-        id: createId('evt'),
-        action: 'identity.unlinked',
-        actor: 'human',
-        detailsJson: { principal, user_id: link.userId, by: actor.userId },
-        createdAt: new Date(),
-      });
+      await tx.insert(events).values(humanEvent({}, 'identity.unlinked', {
+        principal, user_id: link.userId, by: actor.userId,
+      }));
       return true;
     });
     if (!removed) {
