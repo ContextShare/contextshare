@@ -40,21 +40,30 @@
     try { GM_saveTab(clean,()=>{}); } catch { /* The tab remains stopped. */ }
   }
 
+  // Even the first cleanup read can be stale when its callback arrives.
+  // Check ownership again and remove from the newest snapshot.
+  function removeOwnedQueue(readOwned,remove) {
+    readOwned(()=>readOwned(remove));
+  }
+
   // The previous read may be stale, or the failed write may have corrupted
   // the list. A fresh per-write identifier distinguishes a replacement job.
   function discardLateWrite(op) {
     const deadline = Date.now()+10000;
-    let checked = false;
-    try {
-      GM_getTab(value=>{
-        // The same document can change routes while the timed-out save finishes.
-        if (checked || suspended || Date.now()>=deadline) return;
-        checked = true;
-        const saved = value?.contextShareHistory;
-        if (op.outgoing ? saved?.transfer===op.outgoing.transfer :
-            JSON.stringify(saved)===JSON.stringify(op.removing)) discardQueue(value);
-      });
-    } catch { /* The tab remains stopped. */ }
+    function readOwned(next) {
+      let checked = false;
+      try {
+        GM_getTab(value=>{
+          // The same document can change routes while the timed-out save finishes.
+          if (checked || suspended || Date.now()>=deadline) return;
+          checked = true;
+          const saved = value?.contextShareHistory;
+          if (op.outgoing ? saved?.transfer===op.outgoing.transfer :
+              JSON.stringify(saved)===JSON.stringify(op.removing)) next(value);
+        });
+      } catch { /* The tab remains stopped. */ }
+    }
+    removeOwnedQueue(readOwned,discardQueue);
   }
 
   function tabCall(op,invoke,done,late) {
@@ -161,15 +170,14 @@
     const done = ()=>{
       if (notice && !op.cancelled && sameConfiguration() && config?.enabled) notifyInterruption(notice);
     };
-    // The cached tab may be stale. Never remove a newer job or restore
-    // unrelated fields from before the navigation attempt.
-    readTab(op,()=>{
+    const readOwned = next=>readTab(op,()=>{
       // A hidden tab may return after the job expired. It can still be removed.
-      if (sameQueue(tab.contextShareHistory,job,{allowExpired:true})) return removeQueue(op,done);
+      if (sameQueue(tab.contextShareHistory,job,{allowExpired:true})) return next();
       finishHandoff(op);
       done();
       queue();
     });
+    removeOwnedQueue(readOwned,()=>removeQueue(op,done));
   }
 
   function saveQueue(job) {

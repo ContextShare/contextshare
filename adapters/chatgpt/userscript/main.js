@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.17
+// @version      1.1.18
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -73,7 +73,7 @@
   let config, timer, watch, observer, request, timeout, renderDeadline;
   let current, pending, stopped, suspended = false, retryAt = 0, failures = 0;
   let status = 'Not configured.';
-  let tab, batch, moving = false, settledAt, walk, waitingSince, projectWait;
+  let tab, batch, moving = false, settledAt, walk, waitingSince, replyPeak, projectWait;
 
   function routeOf(pathname) {
     const path = /^\/(?:g\/([a-zA-Z0-9_-]+)\/)?c\/([a-f\d-]+)\/?$/i.exec(pathname);
@@ -285,14 +285,19 @@
     if (Date.now()<renderDeadline) queue();
   }
 
-  function waitForHistory(message,retryOrdinary=false) {
+  function waitForHistory(message,retryOrdinary=false,replySize) {
     status = !batch && retryOrdinary ? message+' Reload this conversation if it stays incomplete.' : message;
     if (!batch) return retryOrdinary ? queue(1500) : undefined;
-    waitingSince ??= Date.now();
+    // Only growth counts. Remounts and a blinking cursor cannot keep a stale busy flag alive.
+    if (waitingSince===undefined || (replySize!==undefined && replySize>(replyPeak ?? -1))) {
+      waitingSince = Date.now();
+      replyPeak = replySize;
+    }
     if (Date.now()-waitingSince<30000) return queue();
     // A subsequent render must not immediately send the same partial page via
     // ordinary sync. A manual retry or a different chat can resume collection.
-    stopSync(message+' Check the loaded turns and expand any incomplete prompts before retrying.');
+    stopSync(message+(replySize===undefined ? ' Check the loaded turns and expand any incomplete prompts before retrying.' :
+      ' Check that ChatGPT has finished generating before retrying.'));
   }
 
   function returnHome(phase=walk.phase) {
@@ -443,6 +448,16 @@
     }
   }
 
+  // Count visible characters in the verified reply without copying or keeping the partial text.
+  function renderedLength(element) {
+    let length = 0;
+    for (const child of element.childNodes) {
+      if (child.nodeType===3) length += child.length ?? 0;
+      else if (child.nodeType===1 && shown(child)) length += renderedLength(child);
+    }
+    return length;
+  }
+
   function collect(route,{main,modern,mounted,incompleteImage}) {
     // Require a visible account control and a normal conversation. Do not read
     // authentication state, provider APIs, browser storage or other chats.
@@ -455,8 +470,13 @@
         (modern && Array.from(document.querySelectorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"]')).some(rendered))) {
       status = 'Waiting for the current reply to finish.';
       // The last change can be CSS only, outside the mutation filter.
-      return queue();
+      if (!batch) return queue();
+      const reply = mounted.at(-1);
+      const size = reply?.role==='assistant' ? reply.parts.reduce((n,part)=>n+renderedLength(part),0) : 0;
+      return waitForHistory(status,false,size);
     }
+    // A finished reply gives the normal history walk its own time to settle.
+    if (replyPeak!==undefined) waitingSince = replyPeak = undefined;
     if (incompleteImage) return waitForHistory('Waiting for a complete image prompt and its reply.',true);
     const message = missingContent(main,modern,mounted);
     if (message) return waitForHistory(message,true);
