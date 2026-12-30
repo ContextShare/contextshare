@@ -33,10 +33,10 @@ checksum mismatch stops staging immediately. A timeout also stops staging.
 Jenkins never substitutes an older package. Both release checks before
 backup and deployment resolve the heads again and verify them without waiting.
 
-Core 0.4.78 pins ContextShare CDK 0.4.8. Deploy that host before publishing
-Approval 0.2.11, Artifacts 0.3.9, Rules 0.4.15, Search 0.2.2 and Stats 0.6.7.
-The new packages use shared database fixtures. Private panels also use the
-new cancellable read hook. Jenkins checks the exact minimum for each
+Core 0.4.80 pins ContextShare CDK 0.4.9. Deploy that host before publishing
+Approval 0.2.12, Artifacts 0.3.10, Rules 0.4.16, Search 0.2.3 and Stats 0.6.8.
+The packages use shared account checks. Stats and Artifacts also share
+page visibility and sign-in handling. Jenkins checks the exact minimum for each
 package, including earlier versions during the transition. The restored
 database must include migrations 066 through 074 for Markdown rules,
 owner-defined task parents, browser imports, branch labels, private
