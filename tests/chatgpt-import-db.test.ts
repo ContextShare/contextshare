@@ -1,41 +1,28 @@
-import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { jsonRequest, type Login } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : null;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost','127.0.0.1','[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('chatgpt_import');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const prompt = (content = 'Question') => ({id:randomUUID(),role:'user',content});
 const conversation = () => ({conversation_id:randomUUID(),title:'  Conversation  ',
   messages:[prompt('  Question\r\n'),{...prompt('**Answer**\n'),role:'assistant'}]});
-type Login = {sessionValue:string; csrfValue:string};
 type Method = 'GET' | 'POST' | 'PATCH';
 
-describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => {
-  const name = 'pcp_test_chatgpt_'+randomUUID().replaceAll('-','');
+describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQL)', () => {
   const admin = randomBytes(32).toString('hex');
-  let raw:ReturnType<typeof postgres>, created=false, owner:Login, other:Login, recovery:Login;
+  let raw: TestSql, owner: Login, other: Login, recovery: Login;
   let manage:typeof import('../src/app/api/v1/chatgpt-import/route');
   let upload:typeof import('../src/app/api/v1/agent/chatgpt/route');
   let verifyUi:typeof import('../src/lib/ui-auth').authenticateUi;
   let verifyPlugin:typeof import('../src/lib/plugin-auth').authenticatePlugin;
 
   function web(method: Method, body?: object, login: Login | string = owner) {
-    const headers:Record<string,string> = {'content-type':'application/json'};
-    if (typeof login==='string') headers.authorization='Bearer '+login;
-    else {
-      headers.cookie='__Host-pcp_session='+login.sessionValue;
-      headers['x-pcp-csrf']=login.csrfValue;
-    }
-    return new NextRequest('https://pcp.test/api/v1/chatgpt-import',{method,headers,
-      body:body && JSON.stringify(body)});
+    return jsonRequest('/api/v1/chatgpt-import', method, login, body);
   }
   async function settings(method: Method, body?: object, login: Login | string = owner, status=200) {
     const response = await manage[method](web(method,body,login));
@@ -64,15 +51,10 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
     LEFT JOIN tasks t ON t.id=s.task_id LEFT JOIN tasks p ON p.id=t.parent_id WHERE s.id=${id}`)[0];
 
   beforeAll(async()=>{
-    if (!safe || !base || !target) throw Error('Requires a disposable test database');
-    const pg=postgres(base,{max:1});
-    try { await pg`CREATE DATABASE ${pg(name)}`; created=true; } finally { await pg.end(); }
-    target.pathname='/'+name;
-    for (const [k,v] of Object.entries({DATABASE_URL:target.href,PCP_RULES_ENABLED:'true',PCP_RULES_DELIVERY:'true',PCP_STATS_ENABLED:'true',
-      PCP_OIDC_REQUIRED_GROUP:'',PCP_OIDC_USE_ENV:'1',PCP_BREAK_GLASS_ADMIN_LOGIN:'1',PCP_ADMIN_TOKEN:admin,
-      PCP_INSTANCE_SECRET:randomBytes(32).toString('hex')})) vi.stubEnv(k,v);
-    execFileSync(process.execPath,['scripts/deploy-init.js'],{env:process.env,stdio:'pipe',timeout:20000});
-    raw=postgres(target.href,{onnotice(){}});
+    raw = await fixture.migrate({
+      PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'true', PCP_STATS_ENABLED: 'true',
+      PCP_OIDC_USE_ENV: '1', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: admin,
+    });
     expect(await raw`SELECT 1 FROM schema_migrations WHERE version='068_chatgpt_import'`).toHaveLength(1);
     expect(await raw`SELECT 1 FROM schema_migrations WHERE version='072_chatgpt_web_history'
       AND checksum='chatgpt_web_history_v1'`).toHaveLength(1);
@@ -89,13 +71,7 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
     verifyUi=(await import('../src/lib/ui-auth')).authenticateUi;
     verifyPlugin=(await import('../src/lib/plugin-auth')).authenticatePlugin;
   },30000);
-  afterAll(async()=>{
-    vi.unstubAllEnvs();
-    await raw?.end();
-    if (!created || !base) return;
-    const pg=postgres(base,{max:1});
-    try {await pg`DROP DATABASE ${pg(name)} WITH (FORCE)`;} finally {await pg.end();}
-  });
+  afterAll(fixture.close);
 
   it('requires fresh owner access and CSRF, shows a secret only on issue and persists only its hash',async()=>{
     await settings('GET',undefined,admin,403);

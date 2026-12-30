@@ -1,16 +1,12 @@
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { jsonRequest, type Login } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-const base=process.env.PCP_TEST_DATABASE_URL || '';
-const enabled=Boolean(base) && /test/i.test(new URL(base || 'postgres://x/none').pathname);
-const url=enabled?new URL(base):null;
-if(url){url.pathname+='_lifecycle';process.env.DATABASE_URL=url.toString();}
+const fixture = isolatedPostgres('session_lifecycle');
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>{
-  let raw:ReturnType<typeof postgres>;
-  let browser:{sessionValue:string;csrfValue:string},other:typeof browser;
+describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQL)',()=>{
+  let raw:TestSql;
+  let browser: Login, other: Login;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let sync:typeof import('../src/app/api/v1/plugin/sync/route');
   let policy:typeof import('../src/app/api/v1/tasks/[id]/context-policy/route');
@@ -19,19 +15,15 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
   let history:typeof import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   const token='pcpi_'+'a'.repeat(64),native=randomUUID();
   let run=randomUUID(),sessionId:string,taskId:string,readToken:string;
-  function req(body:unknown=undefined,auth:string|typeof browser=token,method='POST',query=''){
-    const headers:Record<string,string>={'content-type':'application/json'};
-    if(typeof auth==='string')headers.authorization=`Bearer ${auth}`;
-    else {headers.cookie=`__Host-pcp_session=${auth.sessionValue}`;headers['x-pcp-csrf']=auth.csrfValue;}
-    return new NextRequest(`https://pcp.test/api/v1/agent/context${query}`,{method,headers,...(body===undefined?{}:{body:JSON.stringify(body)})});
+  function req(body?: unknown, auth: string | Login = token, method = 'POST', query = '') {
+    return jsonRequest('/api/v1/agent/context' + query, method, auth, body);
   }
   const start=(runId=run,extra={})=>lifecycle.POST(req({native_id:native,run_id:runId,action:'start',...extra}));
   const issue=async()=>{const r=await grants.POST(req({native_id:native,run_id:run}));expect(r.status).toBe(200);return (await r.json()).access_token as string;};
   beforeAll(async()=>{
-    const admin=postgres(base,{max:1,onnotice:()=>{}}),name=url!.pathname.slice(1);
-    await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);await admin.unsafe(`CREATE DATABASE "${name}"`);await admin.end();
-    raw=postgres(url!.toString(),{max:5,onnotice:()=>{}});
-    for(let i=0;i<2;i++)execFileSync('node',['scripts/deploy-init.js'],{env:{...process.env,PCP_ADMIN_TOKEN:'x'.repeat(40)},stdio:'pipe'});
+    await fixture.create();
+    raw = fixture.connect(5);
+    for (let i = 0; i < 2; i++) fixture.deploy();
     expect((await raw`SELECT column_name FROM information_schema.columns WHERE table_name='topics' AND column_name='external_key'`)).toHaveLength(1);
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('u1','https://id.test','one','One'),('u2','https://id.test','two','Two')`;
@@ -41,7 +33,7 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     policy=await import('../src/app/api/v1/tasks/[id]/context-policy/route');grants=await import('../src/app/api/v1/plugin/context-grants/route');
     context=await import('../src/app/api/v1/agent/context/route');history=await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   },30000);
-  afterAll(async()=>{await raw?.end();});
+  afterAll(fixture.close);
   it('concurrent starts elect exactly one writer; retry resolves same session and task',async()=>{
     const challenger=randomUUID(), meta={title:'Verify concurrent writers'};
     const responses=await Promise.all([start(run,meta),start(challenger,meta)]);

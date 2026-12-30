@@ -34,7 +34,7 @@ export function isolatedPostgres(suite: string) {
     return target.href;
   }
 
-  async function create(env: Record<string, string> = {}) {
+  async function create(env: Record<string, string | undefined> = {}) {
     if (!base || !target || created) throw Error('A fresh disposable PostgreSQL test database is required');
     const admin = postgres(base, {max: 1});
     try {
@@ -45,9 +45,24 @@ export function isolatedPostgres(suite: string) {
     vi.stubEnv('DATABASE_URL', target.href);
   }
 
-  function connect() {
+  function connect(max?: number) {
     const url = assertIsolated();
-    return client ??= postgres(url, {onnotice() {}});
+    return client ??= postgres(url, {onnotice() {}, ...(max === undefined ? {} : {max})});
+  }
+
+  async function setup(env: Record<string, string> = {}) {
+    await create(env);
+    const sql = connect();
+    await (await import('../src/lib/setup-schema')).ensureDatabaseSchema();
+    return sql;
+  }
+
+  // Allow upgrade tests to replay deployment without changing the app's admin token.
+  function deploy(adminToken = 'x'.repeat(40)) {
+    assertIsolated();
+    execFileSync(process.execPath, ['scripts/deploy-init.js'], {
+      env: {...process.env, PCP_ADMIN_TOKEN: adminToken}, stdio: 'pipe', timeout: 20_000,
+    });
   }
 
   async function migrate(env: Record<string, string> = {}) {
@@ -55,8 +70,7 @@ export function isolatedPostgres(suite: string) {
       PCP_OIDC_REQUIRED_GROUP: '', PCP_ADMIN_TOKEN: randomBytes(32).toString('hex'),
       PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), ...env,
     });
-    assertIsolated();
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env:process.env, stdio:'pipe', timeout:20_000});
+    deploy(process.env.PCP_ADMIN_TOKEN);
     return connect();
   }
 
@@ -74,5 +88,5 @@ export function isolatedPostgres(suite: string) {
     }
   }
 
-  return {enabled: !!base, create, connect, migrate, assertIsolated, close};
+  return {enabled: !!base, create, connect, setup, deploy, migrate, assertIsolated, close};
 }

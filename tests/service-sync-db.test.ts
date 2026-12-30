@@ -1,31 +1,17 @@
 /**
  * Service credentials, turn grants, sync and recall against real PostgreSQL.
  *
- * Skipped unless PCP_TEST_DATABASE_URL points at a disposable database whose
- * name contains "test". This file uses its own `<name>_service` database
- * (created on the same server; needs CREATEDB) so it can run in parallel with
- * tests/identity-db.test.ts.
+ * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { request, type RequestOptions, type Routes } from './route-request';
+import { isolatedPostgres } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
-const BASE_DB = process.env.PCP_TEST_DATABASE_URL || '';
-const enabled = Boolean(BASE_DB) && /test/i.test(new URL(BASE_DB || 'postgres://x/none').pathname);
-const SERVICE_DB = (() => {
-  if (!enabled) return '';
-  const url = new URL(BASE_DB);
-  url.pathname = `${url.pathname}_service`;
-  return url.toString();
-})();
-if (enabled) process.env.DATABASE_URL = SERVICE_DB;
+const fixture = isolatedPostgres('service_sync');
 
-const ORIGIN = 'https://pcp.example.test';
-type Handler = (req: NextRequest, ctx: { params: Record<string, string> }) => Promise<Response>;
-
-describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (database)', () => {
-  let routes: Record<string, Record<string, Handler>>;
+describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and recall (database)', () => {
+  let routes: Routes;
   let lib: {
     db: typeof import('../src/lib/db')['db'];
     sql: typeof import('drizzle-orm')['sql'];
@@ -38,31 +24,15 @@ describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (da
   let adminBrowser = { session: '', csrf: '' };
   let aliceBrowser = { session: '', csrf: '' };
 
-  function request(url: string, opts: { method?: string; bearer?: string; body?: unknown; browser?: { session: string; csrf: string } } = {}) {
-    const headers: Record<string, string> = {};
-    if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
-    if (opts.browser) {
-      headers.cookie = `__Host-pcp_session=${opts.browser.session}`;
-      headers['x-pcp-csrf'] = opts.browser.csrf;
-    }
-    if (opts.body !== undefined) headers['content-type'] = 'application/json';
-    return new NextRequest(new URL(url, ORIGIN), { method: opts.method || 'POST', headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
-  }
-
-  async function call(route: string, method: string, opts: Parameters<typeof request>[1] = {}, params: Record<string, string> = {}) {
-    const res = await routes[route][method](request('/x', { ...opts, method }), { params });
+  async function call(route: string, method: string, opts: RequestOptions = {}, params: Record<string, string> = {}) {
+    const res = await routes[route][method](request('/x', { ...opts, method: method || 'POST' }), { params });
     return { status: res.status, body: await res.json() };
   }
 
   const grant = (bearer: string, body: Record<string, unknown>) => call('grants', 'POST', { bearer, body });
 
   beforeAll(async () => {
-    delete process.env.PCP_BREAK_GLASS_ADMIN_LOGIN;
-    const admin = postgres(BASE_DB, { max: 1, onnotice: () => undefined });
-    const name = new URL(SERVICE_DB).pathname.slice(1);
-    const exists = await admin`SELECT 1 FROM pg_database WHERE datname = ${name}`;
-    if (exists.length === 0) await admin.unsafe(`CREATE DATABASE "${name.replace(/"/g, '')}"`);
-    await admin.end();
+    await fixture.create({PCP_BREAK_GLASS_ADMIN_LOGIN: undefined});
 
     const { db } = await import('../src/lib/db');
     const { sql } = await import('drizzle-orm');
@@ -104,12 +74,10 @@ describe.skipIf(!enabled)('service credentials, turn grants, sync and recall (da
       search: await import('../src/app/api/v1/service/search/route'),
       sessions: await import('../src/app/api/v1/sessions/route'),
       agentMessages: await import('../src/app/api/v1/agent/sessions/[id]/messages/route'),
-    } as unknown as Record<string, Record<string, Handler>>;
+    } as unknown as Routes;
   });
 
-  afterAll(async () => {
-    // Leave the database for inspection; it is truncated on the next run.
-  });
+  afterAll(fixture.close);
 
   it('only admins can mint service credentials; the token is shown once', async () => {
     expect((await call('creds', 'POST', { body: { name: 'x', principal_prefixes: ['telegram:'] } })).status).toBe(401);

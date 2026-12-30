@@ -1,28 +1,21 @@
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
-const url = process.env.PCP_TEST_DATABASE_URL;
+const fixture = isolatedPostgres('profile');
 const actor = vi.hoisted(() => ({ kind: 'user', userId: 'me', isAdmin: true }));
 vi.mock('../src/lib/ui-auth', () => ({ authenticateUi: async () => ({ actor }) }));
 
-describe.skipIf(!url || !/test/i.test(new URL(url).pathname))('personal profile', () => {
-  let client: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('personal profile', () => {
+  let client: TestSql;
   let get: typeof import('../src/app/api/v1/profile/route').GET;
   const request = (recent = false) => get(new NextRequest('https://pcp.test/api/v1/profile?user_id=other' + (recent ? '&recent=1' : '')));
   beforeAll(async () => {
-    const admin = postgres(url!, { max: 1 });
-    const name = 'pcp_test_profile_' + randomUUID().replaceAll('-', '');
-    await admin`CREATE DATABASE ${admin(name)}`;
-    await admin.end();
-    const target = new URL(url!);
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_OIDC_REDIRECT_URI', 'https://pcp.test/auth/callback');
-    for (const key of ['CLIENT_ID', 'CLIENT_SECRET', 'REQUIRED_GROUP', 'ADMIN_GROUP']) vi.stubEnv('PCP_OIDC_' + key, 'fixture');
-    client = postgres(target.href, { onnotice: () => {} });
-    await (await import('../src/lib/setup-schema')).ensureDatabaseSchema();
+    client = await fixture.setup({
+      PCP_OIDC_REDIRECT_URI: 'https://pcp.test/auth/callback',
+      PCP_OIDC_CLIENT_ID: 'fixture', PCP_OIDC_CLIENT_SECRET: 'fixture',
+      PCP_OIDC_REQUIRED_GROUP: 'fixture', PCP_OIDC_ADMIN_GROUP: 'fixture',
+    });
     await client`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,created_at,last_login_at) VALUES
       ('me','https://auth.example.org','first','Member','2024-04-01T10:15:05Z','2026-10-02T07:55Z'),
       ('other','https://auth.example.org','second','Another','2025-01-01T00:00Z',null),
@@ -73,7 +66,7 @@ describe.skipIf(!url || !/test/i.test(new URL(url).pathname))('personal profile'
     vi.stubEnv('PCP_STATS_ENABLED', 'true');
     vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'true');
   });
-  afterAll(async () => { vi.unstubAllEnvs(); await client?.end(); });
+  afterAll(fixture.close);
   const expected = { account_url: 'https://auth.example.org/account', stats: {
     registered_at: '2024-04-01T10:15:05.000Z', last_login_at: '2026-10-02T07:55:00.000Z',
     sessions: 3, archived: 1, messages: 3, tasks: 2, completed_tasks: 1,

@@ -14,11 +14,8 @@ describe.skipIf(!fixture.enabled)('remembered sign-ins in isolated PostgreSQL', 
   const me = 'user-one';
   const token = randomBytes(32).toString('hex');
   beforeAll(async () => {
-    await fixture.create({PCP_OIDC_REQUIRED_GROUP: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token});
-    const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
-    await ensureDatabaseSchema();
+    sql = await fixture.setup({PCP_OIDC_REQUIRED_GROUP: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token});
     await (await import('../src/lib/admin-token')).storeAdminToken(token, 'env');
-    sql = fixture.connect();
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       (${me},'https://id.test','one','One',true),('other','https://id.test','two','Two',false)`;
     web = await import('../src/lib/web-session');

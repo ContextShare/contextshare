@@ -1,20 +1,17 @@
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { jsonRequest, type Login } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import * as crypto from 'node:crypto';
 import { createHash, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-const base = process.env.PCP_TEST_DATABASE_URL || '';
-const enabled = Boolean(base) && /test/i.test(new URL(base || 'postgres://x/none').pathname);
-const url = enabled ? new URL(base) : null;
-if (url) { url.pathname += '_plugins'; process.env.DATABASE_URL = url.toString(); }
+const fixture = isolatedPostgres('plugin_instances');
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
 const legacyConfig = { ...config, model: 'fixture-model', reasoning_effort: 'high' };
 const unknownConfig = { ...config, model: null, reasoning_effort: null };
 const native = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef', fingerprint = 'a'.repeat(64);
-describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (PostgreSQL)', () => {
-  let raw: ReturnType<typeof postgres>;
-  let browser: { sessionValue: string; csrfValue: string };
+describe.skipIf(!fixture.enabled)('owner scoped plugin settings and verified sync (PostgreSQL)', () => {
+  let raw: TestSql;
+  let browser: Login;
   let other: typeof browser;
   let instances: typeof import('../src/app/api/v1/plugin-instances/route');
   let checkin: typeof import('../src/app/api/v1/plugin/check-in/route');
@@ -28,10 +25,7 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
   let oauthToken: typeof import('../src/app/oauth/token/route');
   let token: string, instanceId: string;
   function req(body?: unknown, auth?: string | typeof browser, method = 'POST') {
-    const headers: Record<string,string> = {'content-type':'application/json'};
-    if (typeof auth === 'string') headers.authorization = `Bearer ${auth}`;
-    else if (auth) { headers.cookie = `__Host-pcp_session=${auth.sessionValue}`; headers['x-pcp-csrf']=auth.csrfValue; }
-    return new NextRequest('https://pcp.test/api/v1/plugin', {method,headers,...(body === undefined ? {} : {body:JSON.stringify(body)})});
+    return jsonRequest('/api/v1/plugin', method, auth, body);
   }
   function form(fields: Record<string,string>) {
     return new NextRequest('https://pcp.test/oauth/token', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(fields).toString()});
@@ -46,13 +40,9 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     return {id:(await approved.json()).instance_id,token:secret};
   }
   beforeAll(async()=>{
-    process.env.PCP_INSTANCE_SECRET='plugin-test-instance-secret-0123456789abcdef';
-    const admin=postgres(base,{max:1,onnotice:()=>{}});
-    const name=url!.pathname.slice(1).replace(/"/g,'');
-    await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-    await admin.unsafe(`CREATE DATABASE "${name}"`);await admin.end();
-    raw=postgres(url!.toString(),{max:2,onnotice:()=>{}});
-    for(let i=0;i<2;i++)execFileSync('node',['scripts/deploy-init.js'],{env:{...process.env,PCP_ADMIN_TOKEN:'x'.repeat(40)},stdio:'pipe'});
+    await fixture.create({PCP_INSTANCE_SECRET: 'plugin-test-instance-secret-0123456789abcdef'});
+    raw = fixture.connect(2);
+    for (let i = 0; i < 2; i++) fixture.deploy();
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();
     await raw`INSERT INTO users (id,oidc_issuer,oidc_sub,display_name) VALUES ('usr_plugin','https://idp.test','plugin','Plugin test'),('usr_other','https://idp.test','other','Other test')`;
     const {createWebSession}=await import('../src/lib/web-session');
@@ -61,7 +51,7 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     bindRequest=await import('../src/app/api/v1/plugin/bind/request/route');bindStatus=await import('../src/app/api/v1/plugin/bind/status/route');bindApprove=await import('../src/app/api/v1/plugin/bind/approve/route');bindPoll=await import('../src/app/api/v1/plugin/bind/poll/route');
     deviceAuthorization=await import('../src/app/oauth/device_authorization/route');oauthToken=await import('../src/app/oauth/token/route');
   },30000);
-  afterAll(async()=>{await raw?.end();});
+  afterAll(fixture.close);
   it('enrollment requires browser and CSRF; credential is hashed and owner isolated',async()=>{
     const body={label:'Fixture',device_id:'fixture',config};
     expect((await instances.POST(req(body))).status).toBe(401);
@@ -143,7 +133,7 @@ describe.skipIf(!enabled)('owner scoped plugin settings and verified sync (Postg
     expect(after).toEqual({...before,desired_config:{...legacy,model:null,reasoning_effort:null}});
     expect((await raw`SELECT desired_config FROM plugin_bind_requests WHERE device_id='bind-device'`)[0].desired_config).toEqual({...legacy,model:null,reasoning_effort:null});
     // Both deploy and runtime bootstrap preserve the normalized rows on repeat.
-    execFileSync('node',['scripts/deploy-init.js'],{env:{...process.env,PCP_ADMIN_TOKEN:'x'.repeat(40)},stdio:'pipe'});
+    fixture.deploy();
     expect((await raw`SELECT * FROM plugin_instances WHERE id=${instanceId}`)[0]).toEqual(after);
   });
   it('sorts by latest confirmed sync, then contact, creation and ID, with never-synced devices last',async()=>{

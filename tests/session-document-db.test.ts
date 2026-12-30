@@ -1,16 +1,11 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
-import { execFileSync } from 'node:child_process';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
-const base = process.env.PCP_TEST_DATABASE_URL || '';
-const enabled = Boolean(base) && /test/i.test(new URL(base || 'postgres://x/none').pathname);
-const url = new URL(base || 'postgres://x/none');
-url.pathname += '_documents';
-if (enabled) process.env.DATABASE_URL = url.toString();
+const fixture = isolatedPostgres('session_document');
 
-describe.skipIf(!enabled)('session JSON file transfer (disposable database)', () => {
-  let raw: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable database)', () => {
+  let raw: TestSql;
   let routes: typeof import('../src/app/api/v1/sessions/[id]/document/route');
   let alice: { sessionValue: string; csrfValue: string };
   let bob: typeof alice;
@@ -36,14 +31,9 @@ describe.skipIf(!enabled)('session JSON file transfer (disposable database)', ()
   }
 
   beforeAll(async () => {
-    delete process.env.PCP_BREAK_GLASS_ADMIN_LOGIN;
-    const admin = postgres(base, { max: 1, onnotice: () => undefined });
-    const name = url.pathname.slice(1).replace(/"/g, '');
-    await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-    await admin.unsafe(`CREATE DATABASE "${name}"`);
-    await admin.end();
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: { ...process.env, PCP_ADMIN_TOKEN: 'document-test-admin-token-32-characters' }, stdio: 'pipe' });
-    raw = postgres(url.toString(), { max: 2, onnotice: () => undefined });
+    await fixture.create({PCP_BREAK_GLASS_ADMIN_LOGIN: undefined});
+    fixture.deploy('document-test-admin-token-32-characters');
+    raw = fixture.connect(2);
     await raw`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
       ('alice', 'https://idp.test', 'alice', 'Alice', false), ('bob', 'https://idp.test', 'bob', 'Bob', false)`;
     const { createWebSession } = await import('../src/lib/web-session');
@@ -60,6 +50,7 @@ describe.skipIf(!enabled)('session JSON file transfer (disposable database)', ()
       SELECT 'large-' || n, 'large', n, 'user', 'message ' || n, now() FROM generate_series(1, 601) n`;
     routes = await import('../src/app/api/v1/sessions/[id]/document/route');
   });
+  afterAll(fixture.close);
 
   it('exports the full server content as a plain JSON download, including all pages', async () => {
     const exported = await call('GET', 'source');

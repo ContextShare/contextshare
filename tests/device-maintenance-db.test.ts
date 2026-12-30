@@ -1,30 +1,22 @@
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { jsonRequest, type Login } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-const base = process.env.PCP_TEST_DATABASE_URL || '';
-const url = base && /test/i.test(new URL(base).pathname) ? new URL(base) : null;
-if (url) {
-  url.pathname += '_device_maintenance';
-  process.env.DATABASE_URL = url.toString();
-}
+const fixture = isolatedPostgres('device_maintenance');
 
-describe.skipIf(!url)('device maintenance projects (PostgreSQL)', () => {
-  let raw: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('device maintenance projects (PostgreSQL)', () => {
+  let raw: TestSql;
   let db: typeof import('../src/lib/db').db;
   let local: string;
   let other: string;
-  let browser: { sessionValue:string; csrfValue:string };
+  let browser: Login;
   const token = 'pcpi_' + '4'.repeat(64);
   const admin = { kind:'user' as const, userId:'other', displayName:'Other', isAdmin:true };
   const violation = {code:'23514'};
   const migration = () => readFile('drizzle/061_device_maintenance.sql','utf8');
-  const request = (body:object, method='POST') => new NextRequest('https://pcp.test/api/v1/projects', {
-    method, body:JSON.stringify(body), headers:{'Content-Type':'application/json',
-      cookie:'__Host-pcp_session='+browser.sessionValue,'X-PCP-CSRF':browser.csrfValue},
-  });
+  const request = (body: object, method = 'POST') => jsonRequest('/api/v1/projects', method, browser, body);
   const device = async (owner:string, id:string) => {
     const rows = await raw`SELECT id FROM projects WHERE owner_user_id=${owner} AND maintenance_device_id=${id}`;
     expect(rows).toHaveLength(1);
@@ -32,13 +24,7 @@ describe.skipIf(!url)('device maintenance projects (PostgreSQL)', () => {
   };
 
   beforeAll(async()=>{
-    const pg = postgres(base,{max:1,onnotice:()=>{}});
-    const name=url!.pathname.slice(1);
-    if (!(await pg`SELECT FROM pg_database WHERE datname=${name}`).length) await pg`CREATE DATABASE ${pg(name)}`;
-    await pg.end();
-    raw=postgres(url!.toString(),{onnotice:()=>{}});
-    const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');
-    await ensureDatabaseSchema();
+    raw = await fixture.setup();
     db=(await import('../src/lib/db')).db;
     await raw`TRUNCATE users,projects,tasks,sessions,events,plugin_instances,task_versions CASCADE`;
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
@@ -63,7 +49,7 @@ describe.skipIf(!url)('device maintenance projects (PostgreSQL)', () => {
       ('spare','owner','spare','Spare',${createHash('sha256').update(token).digest('hex')},'{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 day')`;
     other=await device('other','workstation');
   },30000);
-  afterAll(async()=>{await raw?.end();});
+  afterAll(fixture.close);
 
   it('backfills only account devices, enrolls new devices and keeps the same project through rotation',async()=>{
     expect(local).not.toBe(other);
@@ -171,9 +157,7 @@ describe.skipIf(!url)('device maintenance projects (PostgreSQL)', () => {
     await expect(raw`UPDATE tasks SET owner_user_id='other' WHERE id='tsk_task'`).rejects.toMatchObject(violation);
     const {POST}=await import('../src/app/api/v1/plugin/lifecycle/route');
     const body={native_id:randomUUID(),run_id:randomUUID(),action:'start',resume_from:'ses_source',expected_parent:'tsk_task'};
-    const answer=await POST(new NextRequest('https://pcp.test/api/v1/plugin/lifecycle',{
-      method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body),
-    }));
+    const answer = await POST(jsonRequest('/api/v1/plugin/lifecycle', 'POST', token, body));
     expect(answer.status).toBe(409);
     expect((await answer.json()).code).toBe('MAINTENANCE_DEVICE_REQUIRED');
     await setTaskProjects('tsk_task',[],null,'human:owner');

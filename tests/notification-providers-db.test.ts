@@ -3,14 +3,13 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { NextRequest } from 'next/server';
+import { jsonRequest, type Login } from './route-request';
 import type postgres from 'postgres';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { encryptConnection, proof, type SmtpConnection } from '../src/lib/notifications/smtp-config';
 import type { NotificationHistoryGroup, NotificationInbox, NotificationsProviders } from '../src/lib/notification-types';
 
 const fixture = isolatedPostgres('providers');
-type Login = {sessionValue: string; csrfValue: string};
 type History = {history: NotificationHistoryGroup[]; next_cursor: string | null};
 const send = vi.hoisted(() => ({
   smtp: vi.fn<typeof import('../src/lib/notifications/smtp').sendSmtp>(),
@@ -31,15 +30,7 @@ const connection: SmtpConnection = {
   password: 'synthetic_password', sender: 'sender@example.test',
 };
 function request(method: string, login?: Login | string, body?: object, query = '') {
-  const headers = new Headers({'content-type': 'application/json'});
-  if (typeof login === 'string') headers.set('authorization', 'Bearer ' + login);
-  else if (login) {
-    headers.set('cookie', '__Host-pcp_session=' + login.sessionValue);
-    headers.set('x-pcp-csrf', login.csrfValue);
-  }
-  return new NextRequest('https://pcp.test/api/v1/notifications' + query, {
-    method, headers, body: body && JSON.stringify(body),
-  });
+  return jsonRequest('/api/v1/notifications' + query, method, login, body);
 }
 
 async function response<T>(pending: Promise<Response>, status = 200): Promise<T> {
@@ -66,10 +57,7 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
   let legacy: typeof import('../src/app/api/v1/notifications/route');
   let dispatch: typeof import('../src/lib/notification-dispatch').dispatchNotifications;
   beforeAll(async () => {
-    await fixture.create({PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), PCP_BREAK_GLASS_ADMIN_LOGIN: '0'});
-    db = fixture.connect();
-    const {ensureDatabaseSchema} = await import('../src/lib/setup-schema');
-    await ensureDatabaseSchema();
+    db = await fixture.setup({PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), PCP_BREAK_GLASS_ADMIN_LOGIN: '0'});
     await db`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,email,is_admin) VALUES
       ('owner','https://example.test','owner','Owner',${address},false),
       ('other','https://example.test','admin','Other',NULL,true)`;

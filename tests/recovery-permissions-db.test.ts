@@ -15,9 +15,7 @@ describe.skipIf(!fixture.enabled)('recovery session authority', () => {
   const expected = {code:'OIDC_SIGN_IN_REQUIRED'};
 
   beforeAll(async () => {
-    await fixture.create({PCP_ADMIN_TOKEN: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_OIDC_REQUIRED_GROUP: ''});
-    client = fixture.connect();
-    await (await import('../src/lib/setup-schema')).ensureDatabaseSchema();
+    client = await fixture.setup({PCP_ADMIN_TOKEN: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_OIDC_REQUIRED_GROUP: ''});
     await client`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('owner','https://id.test','one','Owner',true),('member','https://id.test','two','Member',false)`;
     web = await import('../src/lib/web-session');

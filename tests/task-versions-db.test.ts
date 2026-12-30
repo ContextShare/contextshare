@@ -1,27 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base && /test/i.test(new URL(base).pathname) ? new URL(base) : null;
-describe.skipIf(!url)('task history (PostgreSQL)', () => {
-  let raw: ReturnType<typeof postgres>;
+const fixture = isolatedPostgres('task_versions');
+describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
+  let raw: TestSql;
   let owner: {sessionValue: string; csrfValue: string}, member: typeof owner;
   let history: typeof import('../src/app/api/v1/tasks/[id]/versions/route');
   let revert: typeof import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
   let task: typeof import('../src/app/api/v1/tasks/[id]/route');
   beforeAll(async () => {
-    const admin = postgres(base!, {max:1});
-    const name = 'pcp_test_versions_' + randomUUID().replaceAll('-', '');
-    await admin`CREATE DATABASE ${admin(name)}`;
-    await admin.end();
-    url!.pathname = '/' + name;
-    process.env.DATABASE_URL = url!.toString();
-    raw = postgres(url!.toString(), {onnotice:()=>{}});
-    const {ensureDatabaseSchema} = await import('../src/lib/setup-schema');
-    await ensureDatabaseSchema();
+    raw = await fixture.setup();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','https://id.test','owner','Owner'),('member','https://id.test','member','Member')`;
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('a','First','owner'),('b','Second','owner'),('c','Third','owner')`;
@@ -33,7 +23,7 @@ describe.skipIf(!url)('task history (PostgreSQL)', () => {
     revert = await import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
     task = await import('../src/app/api/v1/tasks/[id]/route');
   }, 30000);
-  afterAll(async () => { await raw?.end(); });
+  afterAll(fixture.close);
   const headers = (user: typeof owner) => ({cookie:`__Host-pcp_session=${user.sessionValue}`, 'x-pcp-csrf':user.csrfValue});
   const patch = (id: string, body: Record<string, unknown>, user = owner) =>
     task.PATCH(new NextRequest('https://pcp.test/api/v1/tasks/' + id, {

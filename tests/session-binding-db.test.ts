@@ -1,27 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { jsonRequest } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base && new URL(base);
-const enabled = url && /test/i.test(url.pathname) && (['localhost','127.0.0.1','[::1]'].includes(url.hostname)
-  || /^pcp-dbtest-\d+-\d+-db$/.test(url.hostname));
+const fixture = isolatedPostgres('session_binding');
 const hash = (s:string) => createHash('sha256').update(s).digest('hex');
 const token = (id:string) => `pcpi_${hash(id)}`;
 const identity = () => ({native_id:randomUUID(),run_id:randomUUID()});
 const migration = readFileSync('drizzle/042_session_bindings.sql','utf8');
 
-describe.skipIf(!enabled)('immutable native thread registration (PostgreSQL)',()=>{
-  let raw:ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('immutable native thread registration (PostgreSQL)',()=>{
+  let raw:TestSql;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let sync:typeof import('../src/app/api/v1/plugin/sync/route');
   const duplicate = randomUUID();
-  const request = (id:string,body:object) => new NextRequest('https://pcp.test/api/v1/plugin/lifecycle',{
-    method:'POST',headers:{authorization:`Bearer ${token(id)}`,'content-type':'application/json'},body:JSON.stringify(body),
-  });
+  const request = (id: string, body: object) => jsonRequest('/api/v1/plugin/lifecycle', 'POST', token(id), body);
   const start = (id:string,body:object) => lifecycle.POST(request(id,{action:'start',title:'Check device binding',...body}));
   const upload = (id:string,body:object) => sync.POST(request(id,{fingerprint:'a'.repeat(64),messages:[],...body}));
   async function device(id:string,label=id,owner='u') {
@@ -29,15 +23,9 @@ describe.skipIf(!enabled)('immutable native thread registration (PostgreSQL)',()
       VALUES(${id},${label},${owner},${label},${hash(token(id))},'{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 day')`;
   }
   beforeAll(async()=>{
-    if (!url || !enabled) throw new Error('Cannot run binding tests: database setup requires local PostgreSQL');
-    const admin=postgres(url.toString(),{max:1});
-    const name='pcp_test_binding_'+randomUUID().replaceAll('-','');
-    await admin.unsafe(`CREATE DATABASE "${name}"`);
-    await admin.end();
-    url.pathname='/'+name;
-    process.env.DATABASE_URL=url.toString();
-    raw=postgres(url.toString(),{onnotice:()=>{}});
-    execFileSync('node',['scripts/deploy-init.js'],{env:{...process.env,PCP_ADMIN_TOKEN:'x'.repeat(40)},stdio:'pipe'});
+    await fixture.create();
+    raw = fixture.connect();
+    fixture.deploy();
     // Recreate the pre-042 state in this disposable database even after the
     // shared bootstrap starts installing the guard automatically.
     await raw`DROP TRIGGER IF EXISTS pcp_session_binding_guard ON sessions`;
@@ -64,7 +52,7 @@ describe.skipIf(!enabled)('immutable native thread registration (PostgreSQL)',()
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');
     sync=await import('../src/app/api/v1/plugin/sync/route');
   },30000);
-  afterAll(async()=>{await raw?.end();});
+  afterAll(fixture.close);
   it('preserves both historical writers and transcripts but blocks a third copy and identity edits',async()=>{
     for(const id of ['old1','old2']) {
       const run={native_id:duplicate,run_id:randomUUID()};

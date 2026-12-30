@@ -2,39 +2,27 @@
  * PCP broker against real PostgreSQL (design Phase 4 checks), through the real
  * route handlers. Synthetic principals only.
  *
- * Skipped unless PCP_TEST_DATABASE_URL points at a disposable database whose
- * name contains "test"; uses its own `<name>_broker` database (needs CREATEDB).
+ * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import type { Routes } from './route-request';
+import { isolatedPostgres } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
-const BASE_DB = process.env.PCP_TEST_DATABASE_URL || '';
-const enabled = Boolean(BASE_DB) && /test/i.test(new URL(BASE_DB || 'postgres://x/none').pathname);
-const BROKER_DB = (() => {
-  if (!enabled) return '';
-  const url = new URL(BASE_DB);
-  url.pathname = `${url.pathname}_broker`;
-  return url.toString();
-})();
-if (enabled) {
-  process.env.DATABASE_URL = BROKER_DB;
-  process.env.PCP_INSTANCE_SECRET = 'broker-test-instance-secret-0123456789abcdef';
-}
+const fixture = isolatedPostgres('broker');
 
 const OWNER_QQ = '200001';
 const STRANGER_QQ = '300003';
 const GROUP = '700001';
-type Handler = (req: NextRequest, ctx: { params: Record<string, string> }) => Promise<Response>;
 
-describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and recording (database)', () => {
-  let routes: Record<string, Record<string, Handler>>;
+describe.skipIf(!fixture.enabled)('PCP broker: AstrBot identity, policy, grants and recording (database)', () => {
+  let routes: Routes;
   let lib: {
     db: typeof import('../src/lib/db')['db'];
     sql: typeof import('drizzle-orm')['sql'];
@@ -72,10 +60,7 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
     call(route, { authorization: `Bearer ${bearer}` }, JSON.stringify(payload));
 
   beforeAll(async () => {
-    const admin = postgres(BASE_DB, { max: 1, onnotice: () => undefined });
-    const name = new URL(BROKER_DB).pathname.slice(1);
-    if ((await admin`SELECT 1 FROM pg_database WHERE datname = ${name}`).length === 0) await admin.unsafe(`CREATE DATABASE "${name.replace(/"/g, '')}"`);
-    await admin.end();
+    await fixture.create({PCP_INSTANCE_SECRET: 'broker-test-instance-secret-0123456789abcdef'});
 
     const { db } = await import('../src/lib/db');
     const { sql } = await import('drizzle-orm');
@@ -115,8 +100,9 @@ describe.skipIf(!enabled)('PCP broker: AstrBot identity, policy, grants and reco
       recall: await import('../src/app/api/v1/service/recall/route'),
       search: await import('../src/app/api/v1/service/search/route'),
       sync: await import('../src/app/api/v1/service/sync/route'),
-    } as unknown as Record<string, Record<string, Handler>>;
+    } as unknown as Routes;
   });
+  afterAll(fixture.close);
 
   it('an unsigned, wrongly signed, tampered, stale or replayed stamp gets 401', async () => {
     const raw = body(stamp(), 'hi');

@@ -1,25 +1,17 @@
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { jsonRequest, type Login } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
-const base=process.env.PCP_TEST_DATABASE_URL || '';
-const url=base && /test/i.test(new URL(base).pathname) ? new URL(base) : null;
-if (url) { url.pathname+='_assignment';process.env.DATABASE_URL=url.toString(); }
+const fixture = isolatedPostgres('project_assignment');
 
-type Browser={sessionValue:string;csrfValue:string};
 type Item={id:string;project_id:string|null;revision:string;blocked:string|null;candidates:string[]};
-describe.skipIf(!url)('assignment review, registration and board projects (PostgreSQL)',()=>{
-  let raw:ReturnType<typeof postgres>,browser:Browser,admin:Browser;
+describe.skipIf(!fixture.enabled)('assignment review, registration and board projects (PostgreSQL)',()=>{
+  let raw: TestSql, browser: Login, admin: Login;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let review:typeof import('../src/app/api/v1/projects/assignments/route');
   const token='pcpi_'+'3'.repeat(64);
-  const req=(auth:Browser|string,body?:object)=>{
-    const headers:Record<string,string>={'content-type':'application/json'};
-    if (typeof auth==='string') headers.authorization='Bearer '+auth;
-    else {headers.cookie='__Host-pcp_session='+auth.sessionValue;headers['x-pcp-csrf']=auth.csrfValue;}
-    return new NextRequest('https://pcp.test/api/v1/projects/assignments',
-      {headers,...(body ? {method:'POST',body:JSON.stringify(body)} : {})});
-  };
+  const req = (auth: Login | string, body?: object) =>
+    jsonRequest('/api/v1/projects/assignments', body ? 'POST' : 'GET', auth, body);
   const key=(path:string,instance='pin_p')=>createHash('sha256').update(JSON.stringify([instance,path])).digest('hex');
   const root=key('c:/repo'),nested=key('c:/repo/nested');
   const register=async (extra:object={})=>{
@@ -43,13 +35,7 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
     return result.json();
   };
   beforeAll(async()=>{
-    const pg=postgres(base,{max:1,onnotice:()=>{}});
-    const name=url!.pathname.slice(1);
-    if (!(await pg`SELECT FROM pg_database WHERE datname=${name}`).length) await pg`CREATE DATABASE ${pg(name)}`;
-    await pg.end();
-    raw=postgres(url!.toString(),{onnotice:()=>{}});
-    const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');
-    await ensureDatabaseSchema();
+    raw = await fixture.setup();
     await raw`TRUNCATE users,projects,tasks,sessions,events,plugin_instances,task_versions CASCADE`;
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
       VALUES ('u1','https://id.test','one','One',false),('u2','https://id.test','two','Two',true)`;
@@ -69,7 +55,7 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
       ('w1','p1','win-one','windows','C:/repo'),('w2','p2','win-one','windows','C:/repo/nested'),
       ('w3','p1','win-other','windows','C:/unrelated')`;
   },30000);
-  afterAll(async()=>{await raw?.end();});
+  afterAll(fixture.close);
 
   it('deduplicates device identity with one private all-drives default and stronger project evidence wins',async()=>{
     const [device]=await raw`SELECT id FROM projects WHERE owner_user_id='u1' AND maintenance_device_id='win-one'`;
@@ -156,12 +142,10 @@ describe.skipIf(!url)('assignment review, registration and board projects (Postg
     const {PATCH}=await import('../src/app/api/v1/tasks/[id]/projects/route');
     const {listBoard,taskDetail}=await import('../src/lib/task-views');
     const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
-    const assign=(id:string,project:string,condition:unknown=true) => PATCH(new NextRequest(
-      'https://pcp.test/api/v1/tasks/'+id+'/projects',{
-        method:'PATCH',headers:{cookie:'__Host-pcp_session='+browser.sessionValue,'x-pcp-csrf':browser.csrfValue,
-          'content-type':'application/json'},
-        body:JSON.stringify({project_ids:[project],primary_project_id:project,only_if_unassigned:condition}),
-      }),{params:{id}});
+    const assign = (id: string, project: string, condition: unknown = true) =>
+      PATCH(jsonRequest('/api/v1/tasks/' + id + '/projects', 'PATCH', browser, {
+        project_ids: [project], primary_project_id: project, only_if_unassigned: condition,
+      }), {params: {id}});
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES
       ('empty','No sessions','u1'),('mixed','Several devices','u1'),('hidden','Other account','u2')`;
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,device_id) VALUES

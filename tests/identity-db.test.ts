@@ -2,22 +2,18 @@
  * End-to-end identity checks against a real PostgreSQL database, calling the
  * Next.js route handlers directly with a stand-in Casdoor (stubbed fetch).
  *
- * Skipped unless PCP_TEST_DATABASE_URL points at a DISPOSABLE database whose
- * name contains "test" — the suite truncates every PCP table. Example:
- *
- *   PCP_TEST_DATABASE_URL=postgresql://pcp:pw@db:5432/pcp_test npm run test:run
+ * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import type { KeyLike } from 'jose';
+import { ORIGIN, request, type Browser, type RequestOptions, type Routes } from './route-request';
+import { isolatedPostgres } from './isolated-postgres';
 
-const TEST_DB = process.env.PCP_TEST_DATABASE_URL || '';
-const enabled = Boolean(TEST_DB) && /test/i.test(new URL(TEST_DB || 'postgres://x/none').pathname);
-if (enabled) process.env.DATABASE_URL = TEST_DB;
+const fixture = isolatedPostgres('identity');
 
 const ISSUER = 'https://idp.example.test';
-const ORIGIN = 'https://pcp.example.test';
 const ADMIN_TOKEN = 'break-glass-admin-token-for-tests-0123456789';
 const OIDC_ENV = {
   PCP_OIDC_ISSUER: ISSUER,
@@ -28,15 +24,12 @@ const OIDC_ENV = {
   PCP_OIDC_ADMIN_GROUP: 'trance-0/admin-pcp',
 };
 
-type Handler = (req: NextRequest, ctx: { params: Record<string, string> }) => Promise<Response>;
-interface Browser { session: string; csrf: string; }
-
-describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
+describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', () => {
   let privateKey: KeyLike;
   let jwks: unknown;
   // What the fake IdP puts in the next ID token.
   let nextIdentity: { sub: string; name: string; groups: string[]; nonce?: string; auth_time?: number } = { sub: '', name: '', groups: [] };
-  let routes: Record<string, Record<string, Handler>> = {};
+  let routes: Routes = {};
   let lib: {
     db: typeof import('../src/lib/db')['db'];
     sql: typeof import('drizzle-orm')['sql'];
@@ -47,25 +40,7 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
   let bob: Browser;
   let admin: Browser;
 
-  function request(url: string, opts: { method?: string; browser?: Browser; csrf?: boolean; bearer?: string; body?: unknown; cookies?: Record<string, string> } = {}) {
-    const headers: Record<string, string> = {};
-    const cookies: Record<string, string> = { ...(opts.cookies || {}) };
-    if (opts.browser) {
-      cookies['__Host-pcp_session'] = opts.browser.session;
-      if (opts.csrf !== false) headers['x-pcp-csrf'] = opts.browser.csrf;
-    }
-    const cookieHeader = Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ');
-    if (cookieHeader) headers.cookie = cookieHeader;
-    if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
-    if (opts.body !== undefined) headers['content-type'] = 'application/json';
-    return new NextRequest(new URL(url, ORIGIN), {
-      method: opts.method || 'GET',
-      headers,
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    });
-  }
-
-  async function call(route: string, method: string, url: string, opts: Parameters<typeof request>[1] = {}, params: Record<string, string> = {}) {
+  async function call(route: string, method: string, url: string, opts: RequestOptions = {}, params: Record<string, string> = {}) {
     const res = await routes[route][method](request(url, { ...opts, method }), { params });
     const body = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
     return { res, body };
@@ -101,9 +76,7 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
   }
 
   beforeAll(async () => {
-    Object.assign(process.env, OIDC_ENV);
-    delete process.env.PCP_BREAK_GLASS_ADMIN_LOGIN;
-    delete process.env.PCP_ADMIN_TOKEN;
+    await fixture.create({...OIDC_ENV, PCP_BREAK_GLASS_ADMIN_LOGIN: undefined, PCP_ADMIN_TOKEN: undefined});
 
     const pair = await generateKeyPair('RS256');
     privateKey = pair.privateKey;
@@ -155,11 +128,12 @@ describe.skipIf(!enabled)('identity, ownership and claims (database)', () => {
       topics: await import('../src/app/api/v1/topics/route'),
       transcript: await import('../src/app/r/[sessionId]/transcript/route'),
       agentMessages: await import('../src/app/api/v1/agent/sessions/[id]/messages/route'),
-    } as unknown as Record<string, Record<string, Handler>>;
+    } as unknown as Routes;
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     vi.unstubAllGlobals();
+    await fixture.close();
   });
 
   it('anonymous callers get 401 from UI APIs', async () => {

@@ -1,35 +1,27 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { NextRequest } from 'next/server';
+import { jsonRequest } from './route-request';
 import { randomUUID, createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base && /test/i.test(new URL(base).pathname) ? new URL(base) : null;
+const fixture = isolatedPostgres('delegations');
 const token = 'pcpi_'+'a'.repeat(64);
 const identity = () => ({native_id:randomUUID(),run_id:randomUUID()});
 type Agent = ReturnType<typeof identity>;
 type Assignment = Agent & {session_id:string;task_id:string};
 function request(body:object, credential=token) {
-  return new NextRequest('https://pcp.test/api/v1/plugin',{method:'POST',body:JSON.stringify(body),
-    headers:{authorization:`Bearer ${credential}`,'content-type':'application/json'}});
+  return jsonRequest('/api/v1/plugin', 'POST', credential, body);
 }
 
-describe.skipIf(!url)('dedicated delegations (PostgreSQL)',()=>{
-  let raw:ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('dedicated delegations (PostgreSQL)',()=>{
+  let raw:TestSql;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let complete:typeof import('../src/app/api/v1/plugin/delegations/complete/route');
   let sync:typeof import('../src/app/api/v1/plugin/sync/route');
   beforeAll(async()=>{
-    const admin=postgres(base!,{max:1});
-    const name='pcp_test_delegations_'+randomUUID().replaceAll('-','');
-    await admin`CREATE DATABASE ${admin(name)}`;
-    await admin.end();
-    url!.pathname='/'+name;
-    process.env.DATABASE_URL=url!.toString();
-    raw=postgres(url!.toString(),{onnotice:()=>{}});
-    execFileSync('node',['scripts/deploy-init.js'],{env:{...process.env,PCP_ADMIN_TOKEN:'x'.repeat(40)},stdio:'pipe'});
+    await fixture.create();
+    raw = fixture.connect();
+    fixture.deploy();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','https://id.test','one','Owner'),('other','https://id.test','two','Other')`;
     await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
@@ -39,7 +31,7 @@ describe.skipIf(!url)('dedicated delegations (PostgreSQL)',()=>{
     complete=await import('../src/app/api/v1/plugin/delegations/complete/route');
     sync=await import('../src/app/api/v1/plugin/sync/route');
   },30000);
-  afterAll(async()=>{await raw?.end();});
+  afterAll(fixture.close);
 
   async function start(agent:Agent=identity(), parent?:Agent):Promise<Assignment> {
     const {native_id,run_id}=agent;

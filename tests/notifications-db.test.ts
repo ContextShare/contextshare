@@ -1,16 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import { execFileSync } from 'node:child_process';
+import { jsonRequest, type Login } from './route-request';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const enabled = Boolean(base && /test/i.test(new URL(base).pathname));
+const fixture = isolatedPostgres('notifications');
 const subscriptions = ['session.connection_lost', 'session.completed', 'task.created', 'task.renamed', 'task.updated', 'task.moved'];
 
-describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
-  let raw: ReturnType<typeof postgres>;
-  type Login = { sessionValue: string; csrfValue: string };
+describe.skipIf(!fixture.enabled)('Bark notifications (PostgreSQL)', () => {
+  let raw: TestSql;
   let owner: Login, other: Login;
   let settings: typeof import('../src/app/api/v1/notifications/route');
   let plugin: typeof import('../src/app/api/v1/plugin/presence/route');
@@ -23,30 +21,13 @@ describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
   const deviceKey = 'bark-test-device-key';
 
   function request(method: string, auth?: Login | string, body?: object, csrf = true) {
-    const headers = new Headers({ 'Content-Type': 'application/json' });
-    if (typeof auth === 'string') headers.set('Authorization', `Bearer ${auth}`);
-    else if (auth) {
-      headers.set('Cookie', `__Host-pcp_session=${auth.sessionValue}`);
-      if (csrf) headers.set('X-PCP-CSRF', auth.csrfValue);
-    }
-    return new NextRequest('https://pcp.test/', { method, headers, body: body ? JSON.stringify(body) : undefined });
+    return jsonRequest('/', method, auth, body, csrf);
   }
 
   beforeAll(async () => {
-    const root = new URL(base!);
-    const name = `${root.pathname.slice(1)}_notifications`;
-    const admin = postgres(root.toString(), { onnotice: () => {} });
-    await admin`DROP DATABASE IF EXISTS ${admin(name)} WITH (FORCE)`;
-    await admin`CREATE DATABASE ${admin(name)}`;
-    await admin.end();
-    root.pathname = `/${name}`;
-    process.env.DATABASE_URL = root.toString();
-    process.env.PCP_INSTANCE_SECRET = secret;
-    raw = postgres(root.toString(), { onnotice: () => {} });
-    // Exercise the setup path first, then the Docker/production bootstrap path.
-    const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
-    await ensureDatabaseSchema();
-    execFileSync('node', ['scripts/deploy-init.js'], { env: { ...process.env, PCP_ADMIN_TOKEN: 'x'.repeat(40) }, stdio: 'pipe' });
+    // Exercise runtime setup first, then the deployment initializer.
+    raw = await fixture.setup({PCP_INSTANCE_SECRET: secret});
+    fixture.deploy();
     await raw`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name)
       VALUES ('owner', 'https://idp.test', 'owner', 'Owner'), ('other', 'https://idp.test', 'other', 'Other')`;
     const { createWebSession } = await import('../src/lib/web-session');
@@ -60,7 +41,7 @@ describe.skipIf(!enabled)('Bark notifications (PostgreSQL)', () => {
     ({ authorizeNotificationWorker: authorize } = await import('../src/lib/bark'));
   }, 30_000);
 
-  afterAll(async () => { await raw?.end(); });
+  afterAll(fixture.close);
 
   it('stores encrypted user preferences behind login and CSRF', async () => {
     expect((await settings.GET(request('GET'))).status).toBe(401);

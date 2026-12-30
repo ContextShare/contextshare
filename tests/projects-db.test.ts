@@ -3,54 +3,28 @@
  * Projects, workspaces, the sync conflict policy, merge tasks and their
  * authorization against real PostgreSQL, starting from a v0.2.1 database.
  *
- * Skipped unless PCP_TEST_DATABASE_URL points at a disposable database whose
- * name contains "test". Uses its own `<name>_projects` database (needs
- * CREATEDB), dropped and recreated each run so the upgrade path is real.
+ * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
-import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { NextRequest } from 'next/server';
-import postgres from 'postgres';
-import { execFileSync } from 'child_process';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { request, type RequestOptions, type Routes } from './route-request';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createRequire } from 'module';
-import path from 'path';
 import { standalone } from '../src/lib/component-mode';
 
 const suggestionRoutes = import.meta.glob('../src/app/api/v1/search/suggestions/route.ts');
 const categoryCounts = standalone ? {messaging:0} : {approvals:0,rules:0,stats:0,messaging:0,artifacts:0};
 
-const BASE_DB = process.env.PCP_TEST_DATABASE_URL || '';
-const enabled = Boolean(BASE_DB) && /test/i.test(new URL(BASE_DB || 'postgres://x/none').pathname);
-const PROJECT_DB = (() => {
-  if (!enabled) return '';
-  const url = new URL(BASE_DB);
-  url.pathname = `${url.pathname}_projects`;
-  return url.toString();
-})();
-if (enabled) process.env.DATABASE_URL = PROJECT_DB;
+const fixture = isolatedPostgres('projects');
 
-const ORIGIN = 'https://pcp.example.test';
-type Handler = (req: NextRequest, ctx: { params: Record<string, string> }) => Promise<Response>;
-
-describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, upgrade from 0.2.1)', () => {
-  let routes: Record<string, Record<string, Handler>>;
-  let raw: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (database, upgrade from 0.2.1)', () => {
+  let routes: Routes;
+  let raw: TestSql;
   const tokens: Record<string, string> = {};
   let adminBrowser = { session: '', csrf: '' };
   let aliceBrowser = { session: '', csrf: '' };
   const before: Record<string, number> = {};
 
-  function request(url: string, opts: { method?: string; bearer?: string; body?: unknown; browser?: { session: string; csrf: string } } = {}) {
-    const headers: Record<string, string> = {};
-    if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
-    if (opts.browser) {
-      headers.cookie = `__Host-pcp_session=${opts.browser.session}`;
-      headers['x-pcp-csrf'] = opts.browser.csrf;
-    }
-    if (opts.body !== undefined) headers['content-type'] = 'application/json';
-    return new NextRequest(new URL(url, ORIGIN), { method: opts.method || 'GET', headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
-  }
-
-  async function call(route: string, method: string, opts: Parameters<typeof request>[1] & { query?: string } = {}, params: Record<string, string> = {}) {
+  async function call(route: string, method: string, opts: RequestOptions & { query?: string } = {}, params: Record<string, string> = {}) {
     const res = await routes[route][method](request(`/x${opts.query || ''}`, { ...opts, method }), { params });
     return { status: res.status, body: res.status === 204 ? null : await res.json() };
   }
@@ -65,14 +39,8 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
   }
 
   beforeAll(async () => {
-    vi.stubEnv('PCP_SEARCH_URL','http://search.test');
-    delete process.env.PCP_BREAK_GLASS_ADMIN_LOGIN;
-    const admin = postgres(BASE_DB, { max: 1, onnotice: () => undefined });
-    const name = new URL(PROJECT_DB).pathname.slice(1).replace(/"/g, '');
-    await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-    await admin.unsafe(`CREATE DATABASE "${name}"`);
-    await admin.end();
-    raw = postgres(PROJECT_DB, { max: 2, onnotice: () => undefined });
+    await fixture.create({PCP_SEARCH_URL: 'http://search.test', PCP_BREAK_GLASS_ADMIN_LOGIN: undefined});
+    raw = fixture.connect(2);
 
     // A v0.2.1 database: the schema before migration 013, with imported data.
     const { SCHEMA_STATEMENTS, PROJECT_SCHEMA_STATEMENTS } = await import('../src/lib/setup-schema');
@@ -92,9 +60,7 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
     tokens.legacy = await mintScoped('stk_legacy', 'global', { read_all: true, mint_tokens: true, create_sessions: true, create_folders: false, delete_folders: false, delete_sessions: false, rename_sessions: false });
 
     // Upgrade with the deploy-time initializer, twice (idempotent), then the runtime path.
-    for (let i = 0; i < 2; i += 1) {
-      execFileSync('node', [path.join(__dirname, '../scripts/deploy-init.js')], { env: { ...process.env, DATABASE_URL: PROJECT_DB, PCP_ADMIN_TOKEN: 'x'.repeat(40) }, stdio: 'pipe' });
-    }
+    for (let i = 0; i < 2; i++) fixture.deploy();
     const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
     await ensureDatabaseSchema();
 
@@ -132,8 +98,9 @@ describe.skipIf(!enabled)('projects, workspaces and sync conflicts (database, up
       mergeRequest: await import('../src/app/api/v1/conflicts/[id]/merge-request/route'),
       byKey: await import('../src/app/api/v1/manager/sessions/by-key/[key]/route'),
       managerToken: await import('../src/app/api/v1/manager/sessions/[id]/tokens/route'),
-    } as unknown as Record<string, Record<string, Handler>>;
+    } as unknown as Routes;
   });
+  afterAll(fixture.close);
 
   it('upgrades a 0.2.1 database without losing or changing data, and records 013 once', async () => {
     for (const [table, n] of Object.entries(before)) {
