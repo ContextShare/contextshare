@@ -65,6 +65,19 @@ const RESCAN_INTERVAL_MS = 10 * 60 * 1000
  */
 const EXPORT_DIR = path.join(DATA_DIR, "session-exports")
 
+/** Finish all work synchronously so no pending operation outlives the handle. */
+function withDatabase<T>(
+  mode: "read" | "write",
+  use: (db: ReturnType<typeof DB.open>) => T & Exclude<T, PromiseLike<unknown>>,
+): T {
+  const db = mode === "read" ? DB.open(true) : DB.open()
+  try {
+    return use(db)
+  } finally {
+    db.close()
+  }
+}
+
 function summarize(entry: IndexEntry) {
   return {
     key: entry.key,
@@ -156,6 +169,6 @@ export {
   Index, DB, Identity, Desktop, Registry, PCP, Logs, Progress, Transfer, DirectorySync,
   LARGE_FILE_BYTES, readTurns, scanAll, localDevice, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS,
   RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS,
-  projectStatus, EXPORT_DIR, reviewState, normalize, splitInput,
+  projectStatus, EXPORT_DIR, reviewState, normalize, splitInput, withDatabase,
 }
 export type { Plugin, Logger, IndexEntry }

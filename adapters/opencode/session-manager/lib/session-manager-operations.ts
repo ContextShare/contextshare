@@ -2,7 +2,7 @@ import { pushTranscript } from "./pcp-project-sync.ts"
 import { runSessionBatch, type BatchProgress } from "./session-manager-batches.ts"
 import {
   Index, DB, Identity, Registry, PCP, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice,
-  path, PLUGIN_ID, MAX_TURNS, RESCAN_INTERVAL_MS, EXPORT_DIR, normalize,
+  path, PLUGIN_ID, MAX_TURNS, RESCAN_INTERVAL_MS, EXPORT_DIR, normalize, withDatabase,
   type Logger, type IndexEntry,
 } from "./session-manager-common.ts"
 
@@ -85,8 +85,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
     // The remote recorded in the transcript is what lets a session captured on
     // another device resolve onto the same project as its local counterparts.
     const target = await resolver.identify(entry.directory || directory)
-    const db = DB.open()
-    try {
+    return withDatabase("write", (db) => {
       // Already imported and unchanged, unless the caller insists.
       if (entry.imported && !force && !entry.conflict && DB.sessionExists(db, entry.imported.sessionID)) {
         return { key: entry.key, status: "skipped" as const, sessionID: entry.imported.sessionID }
@@ -152,9 +151,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
         projectSource: target.source,
         turns: turns.length,
       }
-    } finally {
-      db.close()
-    }
+    })
   }
 
   /**

@@ -1,7 +1,7 @@
 import {
   Index, DB, Desktop, Registry, PCP, Progress, DirectorySync, Transfer, localDevice, path, fsp, PLUGIN_ID,
   RESCAN_INTERVAL_MS, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus,
-  EXPORT_DIR, reviewState, splitInput, type Plugin, type Logger,
+  EXPORT_DIR, reviewState, splitInput, withDatabase, type Plugin, type Logger,
 } from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
 
@@ -148,12 +148,9 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
       // labelled, is what stops the two numbers from looking like a mismatch.
       let live = { sessions: 0, projects: 0, bySource: {} as Record<string, number> }
       try {
-        const db = DB.open(true)
-        try {
+        withDatabase("read", (db) => {
           live = DB.counts(db)
-        } finally {
-          db.close()
-        }
+        })
       } catch {
         // The database is unreadable (opencode mid-write, or not yet created).
       }
@@ -184,12 +181,9 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
       // appear next to imported ones instead of being invisible here.
       let projects: DB.ProjectRow[] = []
       try {
-        const db = DB.open(true)
-        try {
+        withDatabase("read", (db) => {
           projects = DB.listProjects(db)
-        } finally {
-          db.close()
-        }
+        })
       } catch {
         // Unreadable database: fall back to the flat list below.
       }
@@ -342,8 +336,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
            * `new-session` — so there is nothing to redirect to yet.
            */
           async children(projectID: string) {
-            const db = DB.open(true)
-            try {
+            return withDatabase("read", (db) => {
               return DB.listSessions(db, projectID).map((session) => ({
                 title: session.title || "(untitled)",
                 subtitle: session.directory || undefined,
@@ -363,9 +356,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
                 ],
                 link: { view: "session", arg: session.id },
               }))
-            } finally {
-              db.close()
-            }
+            })
           },
         },
       ]
@@ -380,13 +371,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
     search: {
       placeholder: 'Search every session… (use "quotes" for a phrase)',
       async run(query: string) {
-        const db = DB.open(true)
-        let hits: DB.SearchHit[]
-        try {
-          hits = DB.search(db, query, { limit: 60, matchesPerSession: 5 })
-        } finally {
-          db.close()
-        }
+        const hits = withDatabase("read", (db) => DB.search(db, query, { limit: 60, matchesPerSession: 5 }))
 
         return hits.map((hit) => ({
           title: hit.title,
@@ -622,17 +607,13 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
 
           // The API is directory-scoped: a session in another project is only
           // reachable when its own directory is named.
-          const db = DB.open(true)
-          let directory: string | null = null
-          try {
+          const directory = withDatabase("read", (db) => {
             const row = db.prepare(`SELECT directory FROM "session" WHERE id = ?`).get(sessionID) as
               | { directory: string | null }
               | undefined
             if (!row) throw new Error(`Unknown session: ${sessionID}`)
-            directory = row.directory ?? null
-          } finally {
-            db.close()
-          }
+            return row.directory ?? null
+          })
 
           const response = await client.session.fork({
             path: { id: sessionID },
@@ -677,13 +658,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
           const [projectID] = splitInput(input)
           if (!projectID) throw new Error("Pick a project to open")
 
-          const db = DB.open(true)
-          let project: DB.ProjectRow | undefined
-          try {
-            project = DB.listProjects(db).find((entry) => entry.id === projectID)
-          } finally {
-            db.close()
-          }
+          const project = withDatabase("read", (db) => DB.listProjects(db).find((entry) => entry.id === projectID))
           if (!project) throw new Error(`Unknown project: ${projectID}`)
 
           await Desktop.openProject(project.worktree)
@@ -698,12 +673,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
         async run(input) {
           const [projectID, name] = splitInput(input)
           if (!projectID || !name) throw new Error("Pick a project and enter a name")
-          const db = DB.open()
-          try {
-            DB.renameProject(db, projectID, name)
-          } finally {
-            db.close()
-          }
+          withDatabase("write", (db) => DB.renameProject(db, projectID, name))
           log("info", `renamed project ${projectID} to ${name}`)
           return `Renamed to "${name}" — restart opencode to see it in the app.`
         },
@@ -715,12 +685,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
         async run(input) {
           const [projectID, directory] = splitInput(input)
           if (!projectID || !directory) throw new Error("Pick a project and enter a folder or URL")
-          const db = DB.open()
-          try {
-            DB.addProjectDirectory(db, projectID, directory)
-          } finally {
-            db.close()
-          }
+          withDatabase("write", (db) => DB.addProjectDirectory(db, projectID, directory))
           log("info", `added directory ${directory} to ${projectID}`)
           return `Added ${directory} — restart opencode to see it in the app.`
         },
@@ -732,13 +697,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
         async run(input) {
           const [fromID, intoID] = splitInput(input)
           if (!fromID || !intoID) throw new Error("Pick a project to merge into")
-          const db = DB.open()
-          let result: DB.MergeResult
-          try {
-            result = DB.mergeProjects(db, fromID, intoID)
-          } finally {
-            db.close()
-          }
+          const result = withDatabase("write", (db) => DB.mergeProjects(db, fromID, intoID))
           log("info", `merged ${fromID} into ${intoID}`, { moved: result.moved })
           return (
             `Moved ${result.moved} sessions — backup at ${result.backup}. ` +

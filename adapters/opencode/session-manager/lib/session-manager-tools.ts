@@ -1,9 +1,13 @@
 import { resumeRemote } from "../../../core/pcp-client.mjs"
 import {
   Index, DB, Identity, Desktop, Registry, PCP, Transfer, LARGE_FILE_BYTES, readTurns, localDevice,
-  path, tool, PLUGIN_ID, summarize, type Plugin, type Logger,
+  path, tool, PLUGIN_ID, summarize, withDatabase, type Plugin, type Logger,
 } from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
+
+function jsonResult(title: string, value: unknown) {
+  return { title, output: JSON.stringify(value, null, 2) }
+}
 
 export function createSessionHooks(operations: ReturnType<typeof createSessionOperations>, log: Logger): Awaited<ReturnType<Plugin>> {
   const { scanIndex, sweep, importSession, pushOne, pendingImports, pendingPushes, importBatch, pushBatch, planArchive } = operations
@@ -32,30 +36,23 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           const counts = Index.stats(index)
           log("info", "scan complete", { total: counts.total, added: diff.added.length })
 
-          return {
-            title: `Indexed ${counts.total} sessions`,
-            output: JSON.stringify(
-              {
-                device: { id: device.id, hostname: device.hostname },
-                scanned,
-                // What this scan changed, kept separate from the index totals:
-                // spreading `counts` over these silently replaced `missing`
-                // with the index-wide figure, so the scan reported a number it
-                // had not just measured.
-                changed: {
-                  added: diff.added.length,
-                  grown: diff.grown.length,
-                  rewritten: diff.rewritten.length,
-                  unchanged: diff.unchanged.length,
-                  missing: diff.missing.length,
-                },
-                ...counts,
-                pending: [...diff.added, ...diff.grown, ...diff.rewritten].slice(0, 25),
-              },
-              null,
-              2,
-            ),
-          }
+          return jsonResult(`Indexed ${counts.total} sessions`, {
+            device: { id: device.id, hostname: device.hostname },
+            scanned,
+            // What this scan changed, kept separate from the index totals:
+            // spreading `counts` over these silently replaced `missing`
+            // with the index-wide figure, so the scan reported a number it
+            // had not just measured.
+            changed: {
+              added: diff.added.length,
+              grown: diff.grown.length,
+              rewritten: diff.rewritten.length,
+              unchanged: diff.unchanged.length,
+              missing: diff.missing.length,
+            },
+            ...counts,
+            pending: [...diff.added, ...diff.grown, ...diff.rewritten].slice(0, 25),
+          })
         },
       }),
 
@@ -78,40 +75,28 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           const terms = DB.parseQuery(args.query)
           if (terms.length === 0) throw new Error("Enter at least one term to search for")
 
-          const db = DB.open(true)
-          let hits: DB.SearchHit[]
-          try {
-            hits = DB.search(db, args.query, {
-              projectID: args.project,
-              source: args.source,
-              limit: args.limit,
-            })
-          } finally {
-            db.close()
-          }
+          const hits = withDatabase("read", (db) => DB.search(db, args.query, {
+            projectID: args.project,
+            source: args.source,
+            limit: args.limit,
+          }))
 
-          return {
-            title: hits.length ? `${hits.length} sessions match ${terms.map((t) => `"${t}"`).join(" + ")}` : "No matches",
-            output: JSON.stringify(
-              {
-                terms,
-                matched: hits.length,
-                sessions: hits.map((hit) => ({
-                  sessionID: hit.sessionID,
-                  title: hit.title,
-                  project: hit.projectName,
-                  projectID: hit.projectID,
-                  source: hit.source,
-                  matches: hit.matches,
-                  updated: new Date(hit.updated).toISOString().slice(0, 16).replace("T", " "),
-                  directory: hit.directory || null,
-                  snippet: hit.snippet,
-                })),
-              },
-              null,
-              2,
-            ),
-          }
+          const title = hits.length ? `${hits.length} sessions match ${terms.map((t) => `"${t}"`).join(" + ")}` : "No matches"
+          return jsonResult(title, {
+            terms,
+            matched: hits.length,
+            sessions: hits.map((hit) => ({
+              sessionID: hit.sessionID,
+              title: hit.title,
+              project: hit.projectName,
+              projectID: hit.projectID,
+              source: hit.source,
+              matches: hit.matches,
+              updated: new Date(hit.updated).toISOString().slice(0, 16).replace("T", " "),
+              directory: hit.directory || null,
+              snippet: hit.snippet,
+            })),
+          })
         },
       }),
 
@@ -143,14 +128,9 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
             .sort((a, b) => b.modified - a.modified)
 
           const limit = args.limit ?? 30
-          return {
-            title: `${rows.length} matching sessions`,
-            output: JSON.stringify(
-              { matched: rows.length, showing: Math.min(limit, rows.length), sessions: rows.slice(0, limit).map(summarize) },
-              null,
-              2,
-            ),
-          }
+          return jsonResult(`${rows.length} matching sessions`, {
+            matched: rows.length, showing: Math.min(limit, rows.length), sessions: rows.slice(0, limit).map(summarize),
+          })
         },
       }),
 
@@ -172,21 +152,14 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           const offset = args.offset ?? 0
           const limit = args.limit ?? 40
 
-          return {
-            title: entry.title,
-            output: JSON.stringify(
-              {
-                ...summarize(entry),
-                totalTurns: turns.length,
-                turns: turns.slice(offset, offset + limit).map((turn) => ({
-                  role: turn.role,
-                  text: turn.text.length > 4000 ? turn.text.slice(0, 4000) + "\n…[truncated]" : turn.text,
-                })),
-              },
-              null,
-              2,
-            ),
-          }
+          return jsonResult(entry.title, {
+            ...summarize(entry),
+            totalTurns: turns.length,
+            turns: turns.slice(offset, offset + limit).map((turn) => ({
+              role: turn.role,
+              text: turn.text.length > 4000 ? turn.text.slice(0, 4000) + "\n…[truncated]" : turn.text,
+            })),
+          })
         },
       }),
 
@@ -201,7 +174,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
         },
         async execute(args) {
           const { entry, result } = await importSession(args.key, args.force === true)
-          return { title: `${result.status}: ${entry.title}`, output: JSON.stringify(result, null, 2) }
+          return jsonResult(`${result.status}: ${entry.title}`, result)
         },
       }),
 
@@ -220,7 +193,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
         async execute() {
           const config = await PCP.resolveConfig()
           const result = await PCP.probe(config)
-          return { title: "PCP connected", output: JSON.stringify({ baseURL: config.baseURL, tree: result }, null, 2) }
+          return jsonResult("PCP connected", { baseURL: config.baseURL, tree: result })
         },
       }),
 
@@ -239,7 +212,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           const result = await pushOne(entry, config, args.force === true)
           await Index.save(index)
 
-          return { title: `${result.status}: ${entry.title}`, output: JSON.stringify(result, null, 2) }
+          return jsonResult(`${result.status}: ${entry.title}`, result)
         },
       }),
 
@@ -270,10 +243,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
             () => context.abort.aborted,
           )
 
-          return {
-            title: `Wrote ${result.sessions} sessions to ${path.basename(result.file)}`,
-            output: JSON.stringify(result, null, 2),
-          }
+          return jsonResult(`Wrote ${result.sessions} sessions to ${path.basename(result.file)}`, result)
         },
       }),
 
@@ -291,10 +261,9 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
 
           if (args.dryRun) {
             await Index.save(index)
-            return {
-              title: `${planned.length} sessions pending for PCP`,
-              output: JSON.stringify({ dryRun: true, pending: planned.length, sessions: planned.slice(0, 40).map(summarize) }, null, 2),
-            }
+            return jsonResult(`${planned.length} sessions pending for PCP`, {
+              dryRun: true, pending: planned.length, sessions: planned.slice(0, 40).map(summarize),
+            })
           }
 
           const { tally, results } = await pushBatch(
@@ -309,10 +278,9 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
             () => context.abort.aborted,
           )
 
-          return {
-            title: `Pushed ${tally.pushed} sessions to PCP`,
-            output: JSON.stringify({ planned: planned.length, ...tally, results: results.slice(0, 40) }, null, 2),
-          }
+          return jsonResult(`Pushed ${tally.pushed} sessions to PCP`, {
+            planned: planned.length, ...tally, results: results.slice(0, 40),
+          })
         },
       }),
 
@@ -333,22 +301,15 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
 
           if (args.dryRun) {
             await Index.save(index)
-            return {
-              title: `${planned.length} sessions pending`,
-              output: JSON.stringify(
-                {
-                  dryRun: true,
-                  pending: planned.length,
-                  byKind: planned.reduce<Record<string, number>>((acc, entry) => {
-                    acc[entry.kind] = (acc[entry.kind] ?? 0) + 1
-                    return acc
-                  }, {}),
-                  sessions: planned.slice(0, 40).map(summarize),
-                },
-                null,
-                2,
-              ),
-            }
+            return jsonResult(`${planned.length} sessions pending`, {
+              dryRun: true,
+              pending: planned.length,
+              byKind: planned.reduce<Record<string, number>>((acc, entry) => {
+                acc[entry.kind] = (acc[entry.kind] ?? 0) + 1
+                return acc
+              }, {}),
+              sessions: planned.slice(0, 40).map(summarize),
+            })
           }
 
           const { tally, failures } = await importBatch(
@@ -363,10 +324,9 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           )
           const counts = Index.stats(index)
 
-          return {
-            title: `Synced ${tally.imported + tally.merged + tally.branched} sessions`,
-            output: JSON.stringify({ planned: planned.length, ...tally, failures: failures.slice(0, 20), index: counts }, null, 2),
-          }
+          return jsonResult(`Synced ${tally.imported + tally.merged + tally.branched} sessions`, {
+            planned: planned.length, ...tally, failures: failures.slice(0, 20), index: counts,
+          })
         },
       }),
 
@@ -435,24 +395,17 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
               directories: [...group.directories],
             }))
 
-          return {
-            title: `${rows.length} projects across ${entries.length} sessions`,
-            output: JSON.stringify(
-              {
-                projects: rows.length,
-                sessions: entries.length,
-                mergedBy: rows.reduce<Record<string, number>>((acc, row) => {
-                  acc[row.mergedBy] = (acc[row.mergedBy] ?? 0) + 1
-                  return acc
-                }, {}),
-                multiDirectory: rows.filter((row) => row.directories.length > 1).length,
-                multiDevice: rows.filter((row) => row.devices.length > 1).length,
-                items: rows,
-              },
-              null,
-              2,
-            ),
-          }
+          return jsonResult(`${rows.length} projects across ${entries.length} sessions`, {
+            projects: rows.length,
+            sessions: entries.length,
+            mergedBy: rows.reduce<Record<string, number>>((acc, row) => {
+              acc[row.mergedBy] = (acc[row.mergedBy] ?? 0) + 1
+              return acc
+            }, {}),
+            multiDirectory: rows.filter((row) => row.directories.length > 1).length,
+            multiDevice: rows.filter((row) => row.devices.length > 1).length,
+            items: rows,
+          })
         },
       }),
 
@@ -471,20 +424,17 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           minSessions: tool.schema.number().int().min(1).optional().describe("Only register projects with at least this many sessions (default 1)."),
         },
         async execute(args) {
-          const db = DB.open(true)
-          let rows: Array<{ worktree: string; name: string | null; n: number }>
-          try {
-            rows = db
+          type Project = { worktree: string; name: string | null; n: number }
+          const rows = withDatabase("read", (db) =>
+            db
               .prepare(
                 `SELECT p.worktree AS worktree, p.name AS name, COUNT(s.id) AS n
                  FROM "project" p JOIN "session" s ON s.project_id = p.id
                  WHERE p.id != 'global'
                  GROUP BY p.id ORDER BY n DESC`,
               )
-              .all() as typeof rows
-          } finally {
-            db.close()
-          }
+              .all() as Project[],
+          )
 
           const minSessions = args.minSessions ?? 1
           const candidates = rows.filter((row) => row.n >= minSessions)
@@ -513,37 +463,23 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           const pending = live.filter((row) => !already.has(Desktop.toNative(row.worktree).toLowerCase()))
 
           if (args.dryRun) {
-            return {
-              title: `${pending.length} projects would be registered`,
-              output: JSON.stringify(
-                {
-                  dryRun: true,
-                  statePath: Desktop.globalStatePath(),
-                  alreadyRegistered: already.size,
-                  wouldAdd: pending.map((row) => ({ worktree: row.worktree, name: row.name, sessions: row.n })),
-                  skippedMissingWorktree: gone.map((row) => row.worktree),
-                },
-                null,
-                2,
-              ),
-            }
+            return jsonResult(`${pending.length} projects would be registered`, {
+              dryRun: true,
+              statePath: Desktop.globalStatePath(),
+              alreadyRegistered: already.size,
+              wouldAdd: pending.map((row) => ({ worktree: row.worktree, name: row.name, sessions: row.n })),
+              skippedMissingWorktree: gone.map((row) => row.worktree),
+            })
           }
 
           const result = await Desktop.registerProjects(live.map((row) => row.worktree))
           log("info", `registered ${result.added.length} desktop projects`, { total: result.total })
 
-          return {
-            title: `Registered ${result.added.length} projects (${result.total} total)`,
-            output: JSON.stringify(
-              {
-                ...result,
-                skippedMissingWorktree: gone.map((row) => row.worktree),
-                note: "Restart the opencode desktop app for these to appear.",
-              },
-              null,
-              2,
-            ),
-          }
+          return jsonResult(`Registered ${result.added.length} projects (${result.total} total)`, {
+            ...result,
+            skippedMissingWorktree: gone.map((row) => row.worktree),
+            note: "Restart the opencode desktop app for these to appear.",
+          })
         },
       }),
 
@@ -558,31 +494,19 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           const counts = Index.stats(index)
           const conflicts = Object.values(index.entries).filter((entry) => entry.conflict)
 
-          const db = DB.open(true)
-          let dbSessions = 0
-          let dbProjects = 0
-          try {
-            dbSessions = (db.prepare(`SELECT COUNT(*) c FROM "session"`).get() as { c: number }).c
-            dbProjects = (db.prepare(`SELECT COUNT(*) c FROM "project"`).get() as { c: number }).c
-          } finally {
-            db.close()
-          }
+          const opencode = withDatabase("read", (db) => ({
+            sessions: (db.prepare(`SELECT COUNT(*) c FROM "session"`).get() as { c: number }).c,
+            projects: (db.prepare(`SELECT COUNT(*) c FROM "project"`).get() as { c: number }).c,
+          }))
 
-          return {
-            title: `${counts.imported}/${counts.total} imported`,
-            output: JSON.stringify(
-              {
-                device: { id: device.id, hostname: device.hostname, platform: device.platform },
-                knownDevices: index.devices ?? {},
-                indexUpdatedAt: index.updatedAt ? new Date(index.updatedAt).toISOString() : null,
-                ...counts,
-                opencode: { sessions: dbSessions, projects: dbProjects },
-                conflicts: conflicts.slice(0, 20).map(summarize),
-              },
-              null,
-              2,
-            ),
-          }
+          return jsonResult(`${counts.imported}/${counts.total} imported`, {
+            device: { id: device.id, hostname: device.hostname, platform: device.platform },
+            knownDevices: index.devices ?? {},
+            indexUpdatedAt: index.updatedAt ? new Date(index.updatedAt).toISOString() : null,
+            ...counts,
+            opencode,
+            conflicts: conflicts.slice(0, 20).map(summarize),
+          })
         },
       }),
     },
