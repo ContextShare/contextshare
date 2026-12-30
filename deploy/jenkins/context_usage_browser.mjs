@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, role, button, region, text as exact, randomSecret, hash,
-  waitForTexts, assertAbsent, assertFields, assertTextMatches,
+  waitForTexts, assertAbsent, assertFields, assertTextMatches, fitsHorizontally,
 } from './browser_fixture.mjs';
 
 const endpoint = host+'/api/v1/stats/context-usage';
@@ -157,10 +157,7 @@ async function breakdown(scope) {
   assert.match(text,/5 distinct other tasks/);
   assert.match(text,/2 distinct other sessions/);
   assert.doesNotMatch(text,/omit-/);
-  assert.ok(await scope.evaluate(el => {
-    const box = el.getBoundingClientRect();
-    return box.left>=-1 && box.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+1;
-  }));
+  await fitsHorizontally(scope);
 }
 
 async function verifyDevice(browser,touch,sql) {
@@ -168,6 +165,12 @@ async function verifyDevice(browser,touch,sql) {
     locale: 'en-US', mobile: touch, ...(touch && { colorScheme: 'dark' }),
   });
   const activate = async element => touch ? element.tap() : element.click();
+  async function expectUsage(trigger, parameter, id, status) {
+    const response = page.waitForResponse(r => r.url().startsWith(endpoint) &&
+      new URL(r.url()).searchParams.get(parameter) === id);
+    await activate(trigger);
+    assert.equal((await response).status(), status);
+  }
   const device = touch ? 'phone' : 'desktop';
   phase = device+' byte-weighted overview and warning reasons';
   await page.bringToFront();
@@ -331,10 +334,7 @@ async function verifyDevice(browser,touch,sql) {
   await selected.getByText(/No context requests were recorded/).waitFor();
   await assertAbsent(history, selected.getByRole('status'), exact(selected,'Context breakdown'));
   phase = device+' locked session hides the panel';
-  const unavailable = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
-    new URL(response.url()).searchParams.get('session_id')===locked);
-  await activate(button(row('Locked recording'),'Details'));
-  assert.equal((await unavailable).status(),404);
+  await expectUsage(button(row('Locked recording'),'Details'), 'session_id', locked, 404);
   await selected.waitFor({state:'hidden'});
   assert.equal(await button(compare,'Retry').count(),0);
 
@@ -352,10 +352,7 @@ async function verifyDevice(browser,touch,sql) {
   await exact(taskPanel,'Drift evaluated in 1 of 2 sessions with recorded requests.').waitFor();
   assert.equal(await timeline(taskPanel).getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_task='+task);
   await breakdown(taskPanel,touch);
-  const refreshed = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
-    new URL(response.url()).searchParams.get('task_id')===task);
-  await activate(button(forest,'Refresh forest'));
-  assert.equal((await refreshed).status(),200);
+  await expectUsage(button(forest,'Refresh forest'), 'task_id', task, 200);
   await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
   await role(taskPanel,'group','Sessions by response size').waitFor();
   await selectTask('Unmeasured task');
@@ -446,10 +443,7 @@ async function verifyDevice(browser,touch,sql) {
   await showBreakdown(sessionPanel,touch);
   assert.match(await sessionPanel.getByRole('status').innerText(),/Possible drift in 1 of 1 session/);
   await page.unroute(review);
-  const retried = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
-    new URL(response.url()).searchParams.get('session_id')===home);
-  await activate(button(dock,'Refresh session stats'));
-  assert.equal((await retried).status(),200);
+  await expectUsage(button(dock,'Refresh session stats'), 'session_id', home, 200);
   await failed.waitFor({state:'hidden'});
   await role(dock,'searchbox','Filter session stats').waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();

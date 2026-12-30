@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
-  role, button, primaryNav, fitsScreen, expectResponse, help,
+  role, button, primaryNav, fitsScreen, expectResponse, help, pluginPost,
   waitForTexts, assertAbsent, assertFields, assertTextMatches,
 } from './browser_fixture.mjs';
 
@@ -28,9 +28,7 @@ await write(stateDir + '/settings.json', { instance_id: cfg.instanceId, device_i
   client_type: 'plugin', purpose: 'upload', session_id: null, config: { sync_enabled: true } });
 
 await verifyRuntime();
-const start = await fetch(api('plugin/lifecycle'), { method: 'POST', redirect: 'error',
-  headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-  body: JSON.stringify({ native_id, run_id, action: 'start', title: 'Timing demo' }) });
+const start = await pluginPost(token, 'lifecycle', { native_id, run_id, action: 'start', title: 'Timing demo' });
 assert.equal(start.status, 200);
 const bound = await start.json();
 const sid = bound.session_id;
@@ -124,9 +122,7 @@ assert.equal(events.reduce((sum, e) => sum + (e.usage?.total ?? 0), 0), 76);
 await read(null, 401);
 await read(process.env.PCP_OTHER_SESSION, 403);
 cli('off');
-const end = await fetch(api('plugin/lifecycle'), { method: 'POST', redirect: 'error',
-  headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-  body: JSON.stringify({ native_id, run_id, action: 'end' }) });
+const end = await pluginPost(token, 'lifecycle', { native_id, run_id, action: 'end' });
 assert.equal(end.status, 200);
 console.log('Verified active-run opt-in, packaged sync, exact counters, privacy, isolation and repeat delivery.');
 

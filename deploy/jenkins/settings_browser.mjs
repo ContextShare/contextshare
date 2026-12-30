@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
   selectedSettings as panel, settingsNav as sidebar, fitsScreen, expectResponse, waitForTexts, assertFields,
+  dismissWithEscape,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -118,8 +119,7 @@ try {
   const dialog = role(page,'dialog','Token manager');
   await dialog.waitFor();
   assert.equal(await btn(dialog,'Global (full access)').count(),0);
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({state:'hidden'});
+  await dismissWithEscape(page, dialog);
   assert.ok(!reads.includes('search/status'));
   await link(page,'Health & diagnostics').click();
   await role(panel(page),'heading','Health & diagnostics').waitFor();
@@ -176,8 +176,7 @@ try {
     return document.activeElement === control;
   }), 'Refresh navigation took focus away from the inactivity help button');
   await panel(admin).getByRole('tooltip').filter({hasText:'working heartbeat'}).waitFor();
-  await admin.keyboard.press('Escape');
-  await panel(admin).getByRole('tooltip').waitFor({state:'hidden'});
+  await dismissWithEscape(admin, panel(admin).getByRole('tooltip'));
   await cutoff(admin).fill('45');
   await interval(admin).fill('3');
   const saved = await saveSite(admin,'Save intervals');
@@ -288,8 +287,7 @@ try {
   const menu = btn(phone,'Settings menu');
   await menu.tap();
   await link(phone,'Search').waitFor();
-  await phone.keyboard.press('Escape');
-  await sidebar(phone).waitFor({state:'hidden'});
+  await dismissWithEscape(phone, sidebar(phone));
   await menu.tap();
   await link(phone,'Stats').tap();
   await role(panel(phone),'heading','Stats settings').waitFor();

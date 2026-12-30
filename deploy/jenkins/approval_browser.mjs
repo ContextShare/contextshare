@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import {
   host as baseUrl, api, fixtureTransaction, privateRead, signedPage, reviewerIdentity, fitsScreen, waitForResponse, hash,
-  waitForTexts, assertAbsent, assertFields,
+  waitForTexts, assertAbsent, assertFields, approvalWriter, expectResponse,
 } from './browser_fixture.mjs';
 const stateDir = '/tmp/approval-fixture';
 const native_id = randomUUID(), run_id = randomUUID();
@@ -21,12 +21,7 @@ const question = {
     {id:'index',label:'Full text',advantage:'Better recall',drawback:'Additional index',confidence:0.45},
   ], recommended_id:'sql',
 };
-async function plugin(path, body) {
-  const result = await fetch(api('plugin/' + path), {method:'POST',redirect:'error',signal:AbortSignal.timeout(7500),
-    headers:{authorization:'Bearer ' + token,'content-type':'application/json'},body:JSON.stringify(body)});
-  assert.equal(result.status, 200, path + ' failed with HTTP ' + result.status);
-  return result.json();
-}
+const plugin = approvalWriter(token);
 
 async function attempt(step, fn, ms = 25000) {
   const end = Date.now()+ms;
@@ -402,11 +397,8 @@ try {
   assert.equal(await linkProject.getAttribute('aria-expanded'),'false');
   assert.equal((await folderInfo(process.env.PCP_UI_SESSION,200)).folder.project_id,null);
   await linkProject.tap();
-  const [linked] = await Promise.all([
-    waitForResponse(folderPage, 'POST', folderApi),
-    folderPage.getByRole('button',{name:'Confirm link',exact:true}).tap(),
-  ]);
-  assert.equal(linked.status(),200);
+  await expectResponse(folderPage, 'POST', folderApi, 200,
+    () => folderPage.getByRole('button',{name:'Confirm link',exact:true}).tap());
   const projectLink = folderPage.getByRole('link',{name:'Open project',exact:true});
   assert.equal(await projectLink.getAttribute('href'),'/projects/'+fixtureProject);
   assert.equal(await folderPage.getByRole('link',{name:'Preview project / approval'}).getAttribute('href'),

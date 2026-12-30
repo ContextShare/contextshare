@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse,
-  role, button, region, help, waitForTexts, assertAbsent,
+  role, button, region, help, waitForTexts, assertAbsent, fitsHorizontally,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -49,10 +49,7 @@ async function full(page,value) {
     const el = document.querySelector('section[aria-label="Task description"] textarea');
     return el && el.clientHeight>120 && el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1;
   });
-  assert.ok(await panel(page).evaluate(el => {
-    const bounds = el.getBoundingClientRect();
-    return bounds.left>=-1 && bounds.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+1;
-  }));
+  await fitsHorizontally(panel(page));
 }
 
 async function toggle(page,touch=false) {

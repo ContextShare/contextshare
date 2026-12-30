@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, signIn, fitsScreen, primaryNav as nav, settingsNav,
   role, button, region, text, randomSecret as random, hash,
-  waitForTexts, assertAbsent,
+  waitForTexts, assertAbsent, approvalWriter, fitsHorizontally, dismissWithEscape,
 } from './browser_fixture.mjs';
 
 const issuer = 'https://notifications.example.test';
@@ -58,10 +58,7 @@ async function open(browser, mobile, sender = false) {
 
 async function fits(locator) {
   await locator.waitFor();
-  assert.ok(await locator.evaluate(el => {
-    const box = el.getBoundingClientRect();
-    return box.left >= -1 && box.right <= window.innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
-  }));
+  await fitsHorizontally(locator);
 }
 
 async function layout(page) {
@@ -152,8 +149,7 @@ async function configure(page) {
   assert.equal(await role(popup, 'link', 'Notification settings').getAttribute('href'), '/settings#notifications');
   await page.keyboard.press('Tab');
   assert.ok(await popup.evaluate(el => el.contains(document.activeElement)));
-  await page.keyboard.press('Escape');
-  await popup.waitFor({ state:'hidden' });
+  await dismissWithEscape(page, popup);
   assert.ok(await bell(page).evaluate(el => document.activeElement === el));
   phase = 'inbox outage and recovery';
   const outage = route => route.fulfill({ status:503, json:{ code:'NOTIFICATION_UNAVAILABLE' } });
@@ -227,8 +223,7 @@ async function configure(page) {
   assert.ok(!await label(tablet, 'Decision requested').isChecked());
   assert.ok(!await label(tablet, 'Task moved').isChecked());
   assert.ok(await label(tablet, 'Session created').isChecked());
-  await page.keyboard.press('Escape');
-  await tablet.waitFor({state:'hidden'});
+  await dismissWithEscape(page, tablet);
   await button(bark, 'Customize Phone').click();
   const phone = role(page, 'dialog', 'Customize Phone');
   assert.equal(await label(phone, 'Replace Bark device key').inputValue(), '');
@@ -261,8 +256,7 @@ async function configure(page) {
   assert.ok(await label(email, 'PCP upgraded').isChecked());
   assert.ok(!await label(email, 'Task created').isChecked());
   assert.equal(await email.locator('input[type="password"]').count(), 0);
-  await page.keyboard.press('Escape');
-  await email.waitFor({state:'hidden'});
+  await dismissWithEscape(page, email);
   await button(mail, 'Add recipient').click();
   await label(add, 'Recipient name').fill('Personal');
   await label(add, 'Email address').fill('personal@example.test');
@@ -321,15 +315,13 @@ async function activity(page, sql) {
     const events = region(scoped, 'Delivery events');
     await text(events, present).first().waitFor();
     await assertAbsent(text(events, absent), events.locator('button,input,textarea'));
-    await page.keyboard.press('Escape');
-    await editor.waitFor({state:'hidden'});
+    await dismissWithEscape(page, editor);
   }
   await button(panel(page), 'Customize Personal').click();
   const personal = role(page, 'dialog', 'Customize Personal');
   await button(personal, 'Delivery history').click();
   await text(personal, 'No deliveries recorded.').waitFor();
-  await page.keyboard.press('Escape');
-  await personal.waitFor({state:'hidden'});
+  await dismissWithEscape(page, personal);
   const inbox = region(panel(page), 'In-app');
   await button(inbox, 'Inbox').click();
   await button(inbox, 'Mark all read').waitFor();
@@ -414,15 +406,7 @@ async function approvalDelivery(page, sql) {
       { id: 'full', label: 'Full', confidence: 0.3, advantage: 'Complete', drawback: 'Slower' },
     ],
   };
-  async function plugin(endpoint, payload) {
-    const response = await fetch(host + '/api/v1/plugin/' + endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7500),
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    assert.equal(response.status, 200);
-    return response.json();
-  }
+  const plugin = approvalWriter(token);
   await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
     VALUES(${instance},${owner},${instance},'Notifications',${hash(token)},
       '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour')`;
@@ -489,15 +473,13 @@ async function mobileChecks(browser) {
   await fits(region(dialog, 'Delivery events'));
   await button(dialog, 'Settings').tap();
   assert.ok(!await label(dialog, 'Follow default subscriptions').isChecked());
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({state:'hidden'});
+  await dismissWithEscape(page, dialog);
   await button(panel(page), 'Customize Work').tap();
   const email = role(page, 'dialog', 'Customize Work');
   await fits(email);
   assert.equal(await label(email, 'Email address').inputValue(), 'work@example.test');
   assert.equal(await email.locator('input[type="password"]').count(), 0);
-  await page.keyboard.press('Escape');
-  await email.waitFor({state:'hidden'});
+  await dismissWithEscape(page, email);
 
   phase = 'rotating browser login and account isolation';
   await bell(page).tap();
@@ -516,8 +498,7 @@ async function mobileChecks(browser) {
   const add = role(page, 'dialog', 'Add email recipient');
   assert.equal(await label(add, 'Email address').inputValue(), '');
   assert.equal(await add.locator('input[type="password"]').count(), 0);
-  await page.keyboard.press('Escape');
-  await add.waitFor({state:'hidden'});
+  await dismissWithEscape(page, add);
   await bell(page).tap();
   const source = role(popup, 'link', 'Open task');
   await source.waitFor();

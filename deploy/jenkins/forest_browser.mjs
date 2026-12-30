@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, role, button,
+  fitsHorizontally, dismissWithEscape,
 } from './browser_fixture.mjs';
 
 // Only use the disposable database, loopback app and browser cookies created by approval_test.sh.
@@ -153,10 +154,7 @@ async function open(browser, phone) {
 
 async function noOverflow(page) {
   await fitsScreen(page);
-  assert.ok(await forest(page).evaluate(element => {
-    const rect = element.getBoundingClientRect();
-    return rect.left >= -1 && rect.right <= innerWidth + 1 && element.scrollWidth <= element.clientWidth + 1;
-  }));
+  await fitsHorizontally(forest(page));
 }
 
 async function checkLayout(diagram, reopened = false) {
@@ -248,8 +246,7 @@ async function checkPreview(page) {
   const area = await diagram.boundingBox(), popup = await hint.boundingBox();
   assert.ok(popup.x>=area.x && popup.x+popup.width<=area.x+area.width &&
     popup.y>=area.y && popup.y+popup.height<=area.y+area.height);
-  await page.keyboard.press('Escape');
-  await hint.waitFor({state:'hidden'});
+  await dismissWithEscape(page, hint);
   await marker.click();
   const card = button(diagram,'Collapse '+title('leaf'));
   await card.waitFor();

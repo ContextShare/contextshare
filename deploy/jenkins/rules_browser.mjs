@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, waitForResponse, role, button, hash, help,
-  waitForTexts, assertAbsent, assertFields,
+  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, expectResponse, role, button, hash, help,
+  waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -148,11 +148,7 @@ async function expand(page, name) {
 }
 
 async function change(page, action, status = 200) {
-  const [response] = await Promise.all([
-    waitForResponse(page, 'PUT', library),
-    action.click(),
-  ]);
-  assert.equal(response.status(), status);
+  const response = await expectResponse(page, 'PUT', library, status, () => action.click());
   assert.match(response.headers()['cache-control'] || '', /\bno-store\b/i);
   if (status === 200) {
     await page.getByRole('dialog').waitFor({state: 'hidden'});
@@ -291,8 +287,7 @@ async function projectRules(page) {
   await button(table,'Revision history for '+title('default')).click();
   const history=role(page,'dialog','Revision history');
   await history.locator('article[aria-current="true"]').getByText(defaultText,{exact:true}).waitFor();
-  await page.keyboard.press('Escape');
-  await history.waitFor({state:'hidden'});
+  await dismissWithEscape(page, history);
   await button(page,'Drafts & preview').click();
   await distinguishDrafts(page);
   for (const text of [mirrorText, sharedText, repository, mirrorHash, sharedHash]) {
@@ -387,9 +382,7 @@ async function checkSessionException(page,sql) {
     FROM rule_session_overrides WHERE session_id=${recording}`;
   assert.deepEqual(evidence,{ended:true,approved_by:'reviewer',applies:false});
   phase = 'separate rule decision, retrieval, plugin receipt and helpful vote';
-  const plugin = (path,body) => fetch(host+'/api/v1/plugin/'+path,{method:'POST',redirect:'error',
-    headers:{'Content-Type':'application/json',authorization:'Bearer '+process.env.PCP_TEST_PLUGIN},
-    body:JSON.stringify(body)});
+  const plugin = (path, body) => pluginPost(process.env.PCP_TEST_PLUGIN, path, body);
   const grant=await plugin('context-grants',{native_id:suffix,run_id:writer});
   assert.equal(grant.status,200);
   const {access_token:access}=await grant.json();

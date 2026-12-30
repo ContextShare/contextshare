@@ -74,6 +74,10 @@ async function taskFiles(page, phone) {
   const editor = role(view,'region','Task file editor');
   const filename = editor.getByLabel('Filename',{exact:true});
   const contents = editor.getByLabel('File contents',{exact:true});
+  async function saveFile(version, savedName = name) {
+    await click(editor, 'Save file');
+    await view.getByText('Saved '+savedName+' · Version '+version, {exact:true}).waitFor();
+  }
   await help(page, role(editor,'button','About document imports'), ['UTF-8', '64 KiB'], interaction);
   stage = 'import selected UTF-8 documentation as a local draft';
   async function selectDocument(name, buffer) {
@@ -103,8 +107,7 @@ async function taskFiles(page, phone) {
   await find.press('Escape');
   assert.equal(writes,0);
   assert.deepEqual(leaks,[]);
-  await click(editor,'Save file');
-  await view.getByText('Saved '+name+' · Version 1',{exact:true}).waitFor();
+  await saveFile(1);
   assert.equal(writes,1);
   assert.ok(await page.evaluate(term =>
     ![localStorage,sessionStorage].some(storage => JSON.stringify(storage).includes(term)),marker));
@@ -146,45 +149,38 @@ async function taskFiles(page, phone) {
   await contents.waitFor();
   assert.equal(await contents.inputValue(),text);
   await contents.fill(text+'\nRevised');
-  await click(editor,'Save file');
-  await view.getByText('Saved '+name+' · Version 2',{exact:true}).waitFor();
+  await saveFile(2);
   assert.equal(writes,2);
   if (!phone) {
+    async function conflictWithPhone(version, draft, content) {
+      await click(view, 'Open file '+name);
+      await contents.fill(draft);
+      const response = await fetch(api+taskPath+'/'+file.id, {method:'PATCH', redirect:'error',
+        headers:{cookie:'__Host-pcp_session='+PCP_PHONE_SESSION, 'X-PCP-CSRF':PCP_PHONE_CSRF, 'Content-Type':'application/json'},
+        body:JSON.stringify({version, content})});
+      assert.equal(response.status, 200);
+      await click(editor, 'Save file');
+      await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
+    }
     stage = 'concurrent saves retain the draft and the newer version';
-    await click(view,'Open file '+name);
-    await contents.fill(text+'\nMy draft');
-    const alternate = await fetch(api+taskPath+'/'+file.id,{method:'PATCH',redirect:'error',
-      headers:{cookie:'__Host-pcp_session='+PCP_PHONE_SESSION,'X-PCP-CSRF':PCP_PHONE_CSRF,'Content-Type':'application/json'},
-      body:JSON.stringify({version:2,content:'Other tab'})});
-    assert.equal(alternate.status,200);
-    await click(editor,'Save file');
-    await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
+    await conflictWithPhone(2, text+'\nMy draft', 'Other tab');
     assert.equal(await contents.inputValue(),text+'\nMy draft');
     await click(editor,'Save as new file');
     await filename.fill('draft.txt');
-    await click(editor,'Save file');
-    await view.getByText('Saved draft.txt · Version 1',{exact:true}).waitFor();
+    await saveFile(1, 'draft.txt');
     const current = await (await request(taskPath+'/'+file.id,token,200)).json();
     assert.equal(current.content,'Other tab');
     assert.equal(current.file.version,3);
 
     stage = 'reload a newer version, edit and save against the updated folder';
-    await click(view,'Open file '+name);
-    await contents.fill('Draft to discard');
-    const newer = await fetch(api+taskPath+'/'+file.id,{method:'PATCH',redirect:'error',
-      headers:{cookie:'__Host-pcp_session='+PCP_PHONE_SESSION,'X-PCP-CSRF':PCP_PHONE_CSRF,'Content-Type':'application/json'},
-      body:JSON.stringify({version:3,content:'Latest saved text'})});
-    assert.equal(newer.status,200);
-    await click(editor,'Save file');
-    await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
+    await conflictWithPhone(3, 'Draft to discard', 'Latest saved text');
     page.once('dialog', dialog => dialog.accept());
     await click(editor,'Reload saved version');
     await editor.getByText('Version 4 · Saved',{exact:true}).waitFor();
     assert.equal(await contents.inputValue(),'Latest saved text');
     assert.equal(await editor.getByRole('alert').count(),0);
     await contents.fill('Edited after reload');
-    await click(editor,'Save file');
-    await view.getByText('Saved '+name+' · Version 5',{exact:true}).waitFor();
+    await saveFile(5);
     const updated = await (await request(taskPath+'/'+file.id,token,200)).json();
     assert.equal(updated.file.version,5);
     assert.equal(updated.content,'Edited after reload');
@@ -230,8 +226,7 @@ async function taskFiles(page, phone) {
   assert.ok(await role(editor,'button',trigger).isDisabled());
   assert.equal(writes,initial);
   await contents.fill(text+'\nReviewed');
-  await click(editor,'Save file');
-  await view.getByText('Saved '+name+' · Version '+(head+1),{exact:true}).waitFor();
+  await saveFile(head+1);
   await first(view,head+1);
   await click(history,'Apply version 1');
   assert.equal(writes,initial+1);

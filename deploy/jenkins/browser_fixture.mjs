@@ -80,6 +80,23 @@ export async function privateRead(url, session, status = 200, timeout = 5000, ca
   return response;
 }
 
+export function pluginPost(token, path, body, timeout) {
+  return fetch(api('plugin/' + path), {
+    method: 'POST', redirect: 'error', ...(timeout !== undefined && { signal: AbortSignal.timeout(timeout) }),
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+// Approval and notification scenarios both exercise a live approval writer.
+export function approvalWriter(token) {
+  return async (path, body) => {
+    const response = await pluginPost(token, path, body, 7500);
+    assert.equal(response.status, 200, path + ' failed with HTTP ' + response.status);
+    return response.json();
+  };
+}
+
 // Each test selects its own synthetic identity, context and error collection.
 export function signIn(context, { session, csrf }) {
   const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
@@ -107,6 +124,18 @@ export async function signedPage(browser, errors, identity, {
 
 export async function fitsScreen(page, tolerance = 1, message = 'Horizontal overflow') {
   assert.ok(await page.evaluate(extra => document.documentElement.scrollWidth <= innerWidth + extra, tolerance), message);
+}
+
+export async function fitsHorizontally(locator) {
+  assert.ok(await locator.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.left >= -1 && box.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
+  }), 'Panel or contents exceed the available width');
+}
+
+export async function dismissWithEscape(page, locator) {
+  await page.keyboard.press('Escape');
+  await locator.waitFor({ state: 'hidden' });
 }
 
 export const waitForResponse = (page, method, url) =>

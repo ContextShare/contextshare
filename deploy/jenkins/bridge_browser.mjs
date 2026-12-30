@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, waitForResponse, role, randomSecret as token,
+  fitsHorizontally,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/task-bridges';
@@ -64,10 +65,7 @@ async function direction(page) {
   assert.deepEqual(await pair.locator('code').allTextContents(),[reader,source]);
   assert.equal(await role(pair,'link',readerTitle).getAttribute('href'),'/tasks/'+reader);
   assert.equal(await role(pair,'link',sourceTitle).getAttribute('href'),'/tasks/'+source);
-  assert.ok(await panel(page).evaluate(el => {
-    const box = el.getBoundingClientRect();
-    return box.left>=-1 && box.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+1;
-  }));
+  await fitsHorizontally(panel(page));
 }
 
 async function submit(page,label,touch,status=200) {
