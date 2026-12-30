@@ -152,8 +152,10 @@ additive):
   `class text NOT NULL DEFAULT 'unattributed'` (CHECK `trusted`/`unattributed`/`group`)
 - Indexes on the new foreign keys and lookup columns
 
-Applied by `scripts/deploy-init.js` at container start and by
-`ensureDatabaseSchema()`; `tests/identity.test.ts` checks the three copies match.
+Both `scripts/deploy-init.js` and `ensureDatabaseSchema()` use the original
+identity migration. Jenkins checks the bootstrap order in
+`tests/schema-parity.test.ts` and verifies account behavior in
+`tests/identity.test.ts`.
 
 Rollout notes:
 - Every existing session becomes `unattributed` and unowned, i.e. visible to
@@ -556,3 +558,15 @@ Keep the legacy ordering, including final notification reconciliation.
 
 On rollback, pause imports and automatic answers. Keep the added records,
 source timestamps, decisions and message receipts for a compatible release.
+
+## Core 0.4.70
+
+No new migration is required. The bootstrap registry reads 73 repeatable
+table, index and column statements from nine existing files in `drizzle/`.
+Keep those files in the deployment package. A missing file, an unexpected
+statement count or unsupported syntax stops setup. Add new schema changes
+in a new migration and keep historical SQL and receipt names intact.
+
+Jenkins checks the original statement boundaries, content and order for
+both startup and setup. The order differs for sync receipts and plugin
+binding. Triggers and one-time updates retain their separate execution paths.
