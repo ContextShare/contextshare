@@ -13,10 +13,10 @@ import { TaskDescriptionConflict, TaskError } from '../src/lib/task-store';
 import { sha256Hex } from '../src/lib/web-session';
 
 const stub = vi.hoisted(() => ({
-  verify: vi.fn(), append: vi.fn(), compact: vi.fn(), lookup: vi.fn(), write: vi.fn(),
+  verify: vi.fn(), append: vi.fn(), compact: vi.fn(), existing: vi.fn(), lookup: vi.fn(), write: vi.fn(),
   references: vi.fn(), session: vi.fn(), update: vi.fn(), remove: vi.fn(), link: vi.fn(),
 }));
-vi.mock('../src/lib/db', () => ({ db: {} }));
+vi.mock('../src/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: stub.existing }) }) } }));
 vi.mock('../src/lib/middleware', () => ({ verifySessionToken: stub.verify }));
 vi.mock('../src/lib/recording-store', () => ({ appendMessagesToSession: stub.append, recordCompaction: stub.compact }));
 vi.mock('../src/lib/web-session', async () => ({
@@ -84,6 +84,23 @@ describe('agent recording routes', () => {
       .toMatchObject({ code: 'SESSION_LOCKED', error: expect.stringContaining('locked') });
     stub.append.mockResolvedValue({ ok: false, code: 'SESSION_ARCHIVED' });
     expect((await expectJson(legacyAppend(post({ messages }), context), 403)).code).toBe('FORBIDDEN');
+  });
+
+  it.each(['ai:key', 'human:import'])('deduplicates a mixed import without renaming from %s', async actor => {
+    const prior = { role:'user', content:'seen' }, fresh = { role:'assistant', content:'reply' };
+    const body = { messages:[prior, fresh, fresh], compaction:{ summary:'summary' }, suggested_session_title:'Ignored' };
+    stub.verify.mockResolvedValue({ success:true, tokenId:'key', canRenameSession:false });
+    login();
+    stub.session.mockResolvedValue(null);
+    stub.existing.mockResolvedValue([prior]);
+    stub.compact.mockResolvedValue({ ok:true });
+    stub.append.mockResolvedValue({ ok:true, messages:[{ id:'new', ordinal:2 }], duplicates:0 });
+    const result = await expectJson(actor === 'ai:key' ? ingest(post(body), context) :
+      paste(jsonRequest('/api/v1/sessions/one/import', 'POST', member(), {payload:JSON.stringify(body)}), context));
+    expect(result.imported).toEqual({ messages:1, compactions:1, events:2, duplicates_skipped:2 });
+    expect(stub.compact.mock.invocationCallOrder[0]).toBeLessThan(stub.append.mock.invocationCallOrder[0]);
+    expect(stub.append.mock.calls[0][0]).toMatchObject({ actor, messages:[fresh], canRenameSession:actor === 'human:import' });
+    expect(stub.append.mock.calls[0][0].suggestedTitle).toBeUndefined();
   });
 
   it('reports the same locked-session denial when pasting a summary', async () => {
