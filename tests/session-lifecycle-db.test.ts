@@ -237,6 +237,33 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${(await nested.json()).task_id}`)[0].parent_id).toBe(id);
     expect(await raw`SELECT id FROM tasks WHERE completed AND id IN ('parent',${id},'sibling')`).toEqual([{id:'sibling'}]);
   });
+  it('inherits through 32 owned tasks, rejects grant overflow and stops at another owner', async () => {
+    const identity = {native_id: randomUUID(), run_id: randomUUID()};
+    const response = await lifecycle.POST(req({...identity, action:'start', title:'Check context inheritance limits'}));
+    expect(response.status).toBe(200);
+    const id = (await response.json()).task_id as string;
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id)
+      SELECT 'depth-'||n,'Level '||n,'u1',CASE WHEN n>1 THEN 'depth-'||(n-1) END FROM generate_series(1,32) n`;
+    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+      VALUES ('depth-1','u1',false,'[]')`;
+    const settings = async () => (await policy.GET(req(undefined,browser,'GET'),{params:{id}})).json();
+    const grant = () => grants.POST(req(identity));
+
+    await raw`UPDATE tasks SET parent_id='depth-31' WHERE id=${id}`;
+    expect(await settings()).toMatchObject({inherited:true,policy:{enabled:false,instance_ids:[]}});
+    expect(await (await grant()).json()).toEqual({enabled:false});
+
+    await raw`UPDATE tasks SET parent_id='depth-32' WHERE id=${id}`;
+    expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true}});
+    const overflow = await grant();
+    expect(overflow.status).toBe(409);
+    expect(await overflow.json()).toMatchObject({code:'CONTEXT_TREE_TOO_DEEP'});
+
+    await raw`UPDATE tasks SET parent_id='depth-31' WHERE id=${id}`;
+    await raw`UPDATE tasks SET owner_user_id='u2' WHERE id='depth-20'`;
+    expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true}});
+    expect(await (await grant()).json()).toMatchObject({enabled:true,access_token:expect.any(String)});
+  });
   it('checks session project membership against all linked projects and keeps stale precedence',async()=>{
     const {taskDetail}=await import('../src/lib/task-views');
     const actor={kind:'user' as const,userId:'u1',isAdmin:false,displayName:'One'};
