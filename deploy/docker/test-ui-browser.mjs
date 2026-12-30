@@ -739,6 +739,26 @@ async function taskCreation(page, check) {
 }
 
 async function projects({ page, admin, check, stage, shot }) {
+  // Each search remounts its table to clear selection. The column widths
+  // belong to the table and survive the change of rows.
+  async function filterRows(region, field, value, column) {
+    const handle = role(region, 'separator', 'Resize ' + column + ' column');
+    if (page.viewportSize().width < 1024) {
+      await field.fill(value);
+      await region.getByRole('table').waitFor();
+      check(column + ' table fits without desktop controls', !await handle.count() && await fits(page));
+      return;
+    }
+    await handle.press('ArrowRight');
+    await region.locator('colgroup').waitFor({state:'attached'});
+    const width = await handle.getAttribute('aria-valuenow');
+    await field.fill(value);
+    await handle.and(page.locator('[aria-valuenow="' + width + '"]')).waitFor();
+    await region.locator('colgroup').waitFor({state:'attached'});
+    check(column + ' width survives filtering', Number(width) > 0 && await fits(page));
+    await handle.press('Home');
+    await region.locator('colgroup').waitFor({state:'detached'});
+  }
   stage('Projects task board');
   await role(primary(page), 'link', 'ContextShare home').click();
   await page.waitForURL('**/projects');
@@ -792,7 +812,7 @@ async function projects({ page, admin, check, stage, shot }) {
   await page.waitForURL('**/settings#projects');
   const unassigned = role(page, 'region', 'Unassigned tasks');
   const search = role(unassigned, 'searchbox', 'Search unassigned tasks');
-  await search.fill('tsk_ui_unlinked');
+  await filterRows(unassigned, search, 'tsk_ui_unlinked', 'Task');
   const task = role(unassigned, 'checkbox', 'Select Review offline workspace');
   await task.check();
   const target = role(unassigned, 'combobox', 'Primary project');
@@ -840,7 +860,7 @@ async function projects({ page, admin, check, stage, shot }) {
   }
   await button(page, 'Unassigned sessions').click();
   const sessions = role(page, 'region', 'Unassigned sessions');
-  await role(sessions, 'searchbox', 'Search unassigned sessions').fill('ses_ui_owned');
+  await filterRows(sessions, role(sessions, 'searchbox', 'Search unassigned sessions'), 'ses_ui_owned', 'Session');
   await role(sessions, 'link', 'Member owned session').waitFor();
   check('session review excludes maintenance on a different or unknown device',
     await sessions.locator('option').filter({hasText:'win-ui-check'}).count() === 0 && await fits(page));
@@ -848,7 +868,7 @@ async function projects({ page, admin, check, stage, shot }) {
   stage('project definitions and selection');
   await button(page, 'Project definitions').click();
   const definitions = role(page, 'region', 'Project definitions');
-  await role(definitions, 'searchbox', 'Filter project definitions').fill('prj_ui');
+  await filterRows(definitions, role(definitions, 'searchbox', 'Filter project definitions'), 'prj_ui', 'Project');
   const table = role(definitions, 'table', 'Project definitions');
   await table.waitFor();
   const edit = role(table, 'link', 'Edit circtime');
