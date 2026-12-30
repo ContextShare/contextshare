@@ -281,7 +281,8 @@ for component in rules forest search task_checklist bridge context_usage context
     -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT
 done
 run_check deploy/jenkins/chatgpt_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_DATABASE_URL -e GIT_COMMIT \
-  -v "$PWD/adapters/chatgpt/userscript:/checks/chatgpt-userscript:ro"
+  -v "$PWD/adapters/chatgpt/userscript:/checks/chatgpt-userscript:ro" \
+  -v "$PWD/deploy/jenkins/chatgpt_script_browser.mjs:/checks/chatgpt_script_browser.mjs:ro"
 run_check deploy/jenkins/settings_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_DATABASE_URL -e GIT_COMMIT -e PCP_ADMIN_TOKEN
 run_check deploy/jenkins/notifications_browser.mjs -e PCP_TEST_DATABASE_URL -e GIT_COMMIT
 docker exec "$APP" node deploy/jenkins/verify_runtime.js

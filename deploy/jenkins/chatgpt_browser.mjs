@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assembleUserscript } from './chatgpt-userscript/assemble.mjs';
+import { verifyChatgptUserscript } from './chatgpt_script_browser.mjs';
 import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, expectResponse,
@@ -42,6 +43,9 @@ try {
   assert.equal((await mutate(endpoint,'POST',{cookie:headers.cookie},{})).status,403);
   assert.equal((await mutate(incoming,'POST',headers,batch)).status,401);
   browser = await chromium.launch({headless:true});
+  phase = 'assembled userscript on an isolated synthetic page';
+  await verifyChatgptUserscript(browser, source);
+  console.log('Verified offline userscript page load, sidebar scan, ordered handoff and duplicate receipts in one tab.');
   for (const width of sizes) {
     phase = 'personal Settings on '+width+'px';
     const page = await signedPage(browser, errors, { session, csrf }, {
@@ -148,7 +152,9 @@ try {
   console.log('Verified installer, one-time token display, CSRF, import deduplication, revocation and 320px layout.');
 } catch (error) {
   // Keep responses and browser arguments out of CI logs.
-  console.error('ChatGPT import verification failed during '+phase+' ('+error.name+').');
+  const line = error.stack?.match(/chatgpt_script_browser\.mjs:(\d+):/);
+  const where = line ? ' at userscript check line '+line[1] : '';
+  console.error('ChatGPT import verification failed during '+phase+where+' ('+error.name+').');
   process.exitCode = 1;
 } finally {
   await browser?.close();
