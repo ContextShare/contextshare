@@ -907,6 +907,10 @@ for browser credentials and owner imports through
 IDs, message receipts and optional measurements. A split upload may send
 `following_message_ids` so Dashboard can show earlier turns before a
 verified message while preserving the recording cursor.
+For longer gaps, the signed-in form can check the positions of known
+messages with `check_message_ids` before uploading the missing turns.
+
+## Automatic approval policy
 
 An owner can set an [automatic approval policy](protocol-connections.md#automatic-approval)
 for new questions and revisions. The owner can inspect each decision in History.

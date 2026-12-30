@@ -96,6 +96,17 @@ function fromArchive(row: Fields): Batch | undefined {
 }
 
 const input = z.union([z.array(z.record(z.unknown())),z.record(z.unknown()).transform(v=>[v])]);
+const checkLimit = 64;
+const orderCheck = z.object({
+  conversation_id:uuid,
+  check_message_ids:z.array(uuid).min(1).max(checkLimit).refine(ids=>new Set(ids).size===ids.length),
+}).strict();
+export type HistoryCheck = z.infer<typeof orderCheck>;
+export const signedInHistoryRequest = z.union([importSchema,orderCheck]);
+const checkedPositions = z.object({
+  ok:z.literal(true),
+  matched:z.array(z.number().int().min(0).max(checkLimit-1)).max(checkLimit),
+}).strict();
 
 /** Build the entire plan before starting any network request. Preserve turn
  * order and stable ordering of undated conversations supplied by the caller. */
@@ -132,7 +143,10 @@ export function historyPlan(source: string) {
   const time = (c: Batch) => Date.parse(c.created_at ?? c.messages.find(m=>m.provider_timestamp)?.provider_timestamp
     ?? c.updated_at ?? '') || Infinity;
   const batches: Batch[] = [];
+  const orderRanges: {first:number;end:number;following:string[]}[] = [];
   for (const {messages,following_message_ids,...header} of conversations.sort((a,b)=>time(a)-time(b))) {
+    const first = batches.length;
+    let needsCheck = false;
     let batch: Batch = {...header,messages:[]};
     const empty = size(batch);
     let bytes = empty;
@@ -144,6 +158,9 @@ export function historyPlan(source: string) {
       if (!batch.messages.some(m=>ids.includes(m.id))) {
         while (ids.length && bytes + size({following_message_ids:ids}) - 1 > maxBatchBytes) ids.pop();
         if (ids.length) batch.following_message_ids = ids;
+      }
+      if (messages.length-offset+(following_message_ids?.length ?? 0)>(batch.following_message_ids?.length ?? 0)) {
+        needsCheck = true;
       }
       batches.push(batch);
     }
@@ -159,6 +176,61 @@ export function historyPlan(source: string) {
       batch.messages.push(turn);
     }
     finish(messages.length);
+    if (needsCheck) orderRanges.push({first,end:batches.length,following:following_message_ids ?? []});
   }
-  return {batches,conversations:conversations.length,turns,skipped,redactions};
+  return {batches,orderRanges,conversations:conversations.length,turns,skipped,redactions};
+}
+
+// A gap can span any number of upload batches. After confirmation, check only
+// the later IDs for ranges whose immediate lookahead could miss an overlap.
+// Keep each input conversation separate, even across repeated archive rows.
+export async function historyUploadBatches(plan: ReturnType<typeof historyPlan>,
+  check: (request: HistoryCheck) => Promise<unknown>) {
+  const {batches,orderRanges} = plan;
+  if (!orderRanges.length) return batches;
+  const result: (Batch | Batch[])[] = batches.slice();
+  for (const {first,end,following} of orderRanges) {
+    const conversation_id = batches[first].conversation_id;
+    const candidates = new Set<string>(following);
+    // A first batch with no room for a hint might split. Its right-hand
+    // messages can then serve as references for the new left-hand batch.
+    const start = batches[first].following_message_ids ? first+1 : first;
+    for (let i=start;i<end;i++) {
+      for (const message of batches[i].messages) candidates.add(message.id);
+    }
+    const ids = Array.from(candidates), known = new Set<string>();
+    for (let i=0;i<ids.length;i+=checkLimit) {
+      const check_message_ids = ids.slice(i,i+checkLimit);
+      const {matched} = checkedPositions.parse(await check({conversation_id,check_message_ids}));
+      for (const position of matched) {
+        if (position>=check_message_ids.length) throw Error('Invalid history order position');
+        known.add(check_message_ids[position]);
+      }
+    }
+    if (!known.size) continue;
+
+    // Work backward in memory so each earlier batch can reference its nearest
+    // live successor. Upload forward to preserve recording order on new imports.
+    let later = following.filter(id=>known.has(id));
+    function place(batch: Batch): Batch[] {
+      const {messages,following_message_ids,...header} = batch;
+      const hints = later.filter(id=>!messages.some(m=>m.id===id));
+      if (hints.length && !following_message_ids?.includes(hints[0])) {
+        const bytes = size({...header,messages});
+        while (hints.length && bytes+size({following_message_ids:hints})-1>maxBatchBytes) hints.pop();
+        if (!hints.length) {
+          if (messages.length===1) throw Error('HISTORY_ORDER_SIZE');
+          const split = Math.floor(messages.length/2);
+          const right = place({...header,messages:messages.slice(split)});
+          return [...place({...header,messages:messages.slice(0,split)}),...right];
+        }
+        batch = {...header,messages,following_message_ids:hints};
+      }
+      const here = messages.filter(m=>known.has(m.id)).map(m=>m.id);
+      later = [...new Set([...here,...later])].slice(0,maxBatchMessages);
+      return [batch];
+    }
+    for (let i=end-1;i>=first;i--) result[i] = place(batches[i]);
+  }
+  return result.flat();
 }

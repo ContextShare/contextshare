@@ -514,6 +514,15 @@ import-only bearer token. A signed-in owner can submit the same JSON through
 second path needs no import token. Both endpoints determine the owner from
 the authenticated request and reject supplied account, task or session IDs.
 
+Before sending a long conversation, the signed-in history form can check
+where new messages belong. Send only `conversation_id` and `check_message_ids`
+to the history endpoint. The latter holds 1–64 distinct message UUIDs.
+The response `{ok:true, matched:[…]}` gives the zero-based positions of
+live, unchanged messages in the same owner's private conversation. This
+check creates no session and returns no stored IDs or message text.
+Imports recheck each ordering hint before using it. The browser adapter's
+bearer credential cannot perform this lookup.
+
 Send a UUID `conversation_id` and 1–20 `messages` in chronological order.
 Use at most 500 KiB of UTF-8 JSON per request. Omit unavailable fields.
 The optional conversation fields are listed below.

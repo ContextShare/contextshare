@@ -4,6 +4,7 @@ import { channelToolKind } from '../../adapters/openclaw/lib/tool-kinds.mjs';
 import { knownActionName } from './action-detail-contract.mjs';
 import { createId } from './auth';
 import { importMessage, importSchema, type Batch } from './chatgpt-contract';
+import type { HistoryCheck } from './chatgpt-history';
 import { resolveChatGPTGroup } from './chatgpt-import-groups';
 import { ImportFailure } from './chatgpt-import-http';
 import { lockImportToken, markImportUsed } from './chatgpt-import-tokens';
@@ -21,13 +22,13 @@ type Message = Batch['messages'][number];
 type Call = NonNullable<Message['tool_calls']>[number];
 type Destination = { id:string; topicId:string | null };
 
-async function destination(tx: LifecycleTx, owner: string, actor: string, batch: Batch): Promise<Destination> {
+async function existingDestination(tx: LifecycleTx, owner: string, conversationId: string) {
   // Serialize first import across browser tabs and replacement tokens. The
   // private conversation map is the only way to address an existing session.
-  const key = JSON.stringify([owner,batch.conversation_id]);
+  const key = JSON.stringify([owner,conversationId]);
   await tx.execute(sql`SELECT pg_advisory_xact_lock(52,hashtext(${key}))`);
   const [link] = await tx.execute<{session_id:string}>(sql`SELECT session_id FROM chatgpt_conversations
-    WHERE owner_id=${owner} AND conversation_id=${batch.conversation_id}::uuid`);
+    WHERE owner_id=${owner} AND conversation_id=${conversationId}::uuid`);
   if (link) {
     const [session] = await tx.execute<Destination>(sql`
       SELECT s.id,s.topic_id AS "topicId" FROM sessions s
@@ -38,7 +39,11 @@ async function destination(tx: LifecycleTx, owner: string, actor: string, batch:
     if (writer.length) throw new ImportFailure(409,'SESSION_LOCKED','A registered writer manages this conversation.');
     return session;
   }
+}
 
+async function destination(tx: LifecycleTx, owner: string, actor: string, batch: Batch): Promise<Destination> {
+  const existing = await existingDestination(tx,owner,batch.conversation_id);
+  if (existing) return existing;
   const taskId = createId('tsk'), id = createId('ses');
   // Resolve the parent under the same lock used for title allocation. Include
   // a newly created root in the names reserved for the session/task pair.
@@ -160,15 +165,8 @@ async function writeStats(tx: LifecycleTx, sessionId: string, changed: Recorded[
   });
 }
 
-async function append(tx: LifecycleTx, session: Destination, actor: string, batch: Batch, stats: boolean) {
-  const {id:sessionId,topicId} = session;
-  const unique = new Map<string,Message>();
-  for (const message of batch.messages) {
-    const incoming = stats ? message : withoutMetrics(message);
-    const saved = unique.get(message.id);
-    unique.set(message.id,saved ? enrich(saved,incoming) : incoming);
-  }
-  const ids = [...unique.keys(),...(batch.following_message_ids ?? [])].map(id=>sql`${id}::uuid`);
+async function recordedMessages(tx: LifecycleTx, sessionId: string, requested: string[]) {
+  const ids = requested.map(id=>sql`${id}::uuid`);
   const receipts = await tx.execute<{message_id:string; digest:string; ordinal:number}>(sql`
     SELECT message_id,digest,ordinal FROM chatgpt_import_receipts
     WHERE session_id=${sessionId} AND message_id IN (${sql.join(ids,sql`,`)})`);
@@ -177,13 +175,42 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     eq(messages.sessionId,sessionId),eq(messages.provider,'chatgpt'),
     inArray(messages.ordinal,receipts.map(r=>r.ordinal)))).for('update') : [];
   const byOrdinal = new Map(stored.map(m=>[m.ordinal,m]));
-  const start = await lastImportOrdinal(tx,sessionId);
-  const fresh: (Recorded & {before?:number})[] = [], changed: Recorded[] = [];
   function original(id: string) {
     const receipt = prior.get(id);
     const row = receipt && byOrdinal.get(receipt.ordinal);
     if (row && (row.externalMessageId==='chatgpt:'+id || row.externalMessageId===externalId(id))) return row;
   }
+  function anchor(id: string) {
+    const row = original(id);
+    if (row && prior.get(id)?.digest===digest(row)) return row.ordinal;
+  }
+  return {prior,original,anchor};
+}
+
+// Only the signed-in owner can ask about positions in their own list. Never
+// create a destination on a check or return identifiers from private receipts.
+export async function checkChatGPTOrder(tx: LifecycleTx, owner: string, check: HistoryCheck) {
+  const session = await existingDestination(tx,owner,check.conversation_id);
+  const matched: number[] = [];
+  if (session) {
+    const {anchor} = await recordedMessages(tx,session.id,check.check_message_ids);
+    check.check_message_ids.forEach((id,index)=>{ if (anchor(id)!==undefined) matched.push(index); });
+  }
+  return {ok:true,matched};
+}
+
+async function append(tx: LifecycleTx, session: Destination, actor: string, batch: Batch, stats: boolean) {
+  const {id:sessionId,topicId} = session;
+  const unique = new Map<string,Message>();
+  for (const message of batch.messages) {
+    const incoming = stats ? message : withoutMetrics(message);
+    const saved = unique.get(message.id);
+    unique.set(message.id,saved ? enrich(saved,incoming) : incoming);
+  }
+  const ids = [...unique.keys(),...(batch.following_message_ids ?? [])];
+  const {prior,original,anchor} = await recordedMessages(tx,sessionId,ids);
+  const start = await lastImportOrdinal(tx,sessionId);
+  const fresh: (Recorded & {before?:number})[] = [], changed: Recorded[] = [];
   // Every run of new rows precedes the next verified overlap, if there
   // is one. Store only the local ordinal, never a provider ID or position.
   let pending = 0;
@@ -217,8 +244,8 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     // sending its content twice. Only a live, unedited receipt qualifies.
     for (const id of batch.following_message_ids ?? []) {
       if (pending===fresh.length) break;
-      const row = original(id);
-      if (row && prior.get(id)?.digest===digest(row)) placeBefore(row.ordinal);
+      const ordinal = anchor(id);
+      if (ordinal!==undefined) placeBefore(ordinal);
     }
     const now = new Date();
     await tx.insert(messages).values(fresh.map(({message:m,messageId:id,ordinal,before})=>({
