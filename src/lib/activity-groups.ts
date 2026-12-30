@@ -11,3 +11,15 @@ export function activityGroups<T>(definitions: { id: string; title: string }[], 
   }
   return [...groups.values()].sort((a, b) => b.latest - a.latest || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
 }
+
+/** Group the caller's visible rows in input order. A null topic means Uncategorized. */
+export function sessionsByTopic<T extends { topic_id: string | null }>(rows: readonly T[]) {
+  const groups = new Map<string | null, T[]>();
+  for (const row of rows) {
+    const key = row.topic_id ?? null;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
+}

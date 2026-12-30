@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { sessionsByTopic } from '@/lib/activity-groups';
 import { managerEndpoint } from '@/lib/manager-route';
 import { coversSession } from '@/lib/scoped-token';
 import { db } from '@/lib/db';
@@ -39,21 +40,11 @@ export const GET = managerEndpoint({
       ? []
       : folderRows;
 
-  const visibleSessions = sessionRows.filter(s => coversSession(tok, s.id, s.topic_id));
-
-  const folders = visibleFolders
-    .filter((f) => !f.archived)
-    .map((f) => ({
-      id: f.id,
-      title: f.title,
-      sessions: visibleSessions
-        .filter((s) => s.topic_id === f.id && !s.archived)
-        .map((s) => ({ id: s.id, title: s.title, last_message_at: s.last_message_at })),
-    }));
-
-  const uncategorized = visibleSessions
-    .filter((s) => s.topic_id == null && !s.archived)
-    .map((s) => ({ id: s.id, title: s.title, last_message_at: s.last_message_at }));
-
-  return NextResponse.json({ folders, uncategorized });
+  const byTopic = sessionsByTopic(sessionRows.filter(s => coversSession(tok, s.id, s.topic_id) && !s.archived));
+  function entries(topicId: string | null) {
+    return (byTopic.get(topicId) ?? []).map(({ id, title, last_message_at }) => ({ id, title, last_message_at }));
+  }
+  const folders = visibleFolders.filter(f => !f.archived)
+    .map(({ id, title }) => ({ id, title, sessions: entries(id) }));
+  return NextResponse.json({ folders, uncategorized: entries(null) });
 });
