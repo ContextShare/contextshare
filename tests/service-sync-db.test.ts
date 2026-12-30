@@ -4,7 +4,7 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { browserFor, expectStatus, routeCaller, loginPair, type Browser, type Routes } from './route-request';
+import { browserFor, expectStatus, expectJson, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
 import { postgresSuite } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
@@ -59,6 +59,7 @@ postgresSuite('service_sync', 'service credentials, turn grants, sync and recall
       grants: await import('../src/app/api/v1/service/grants/route'),
       sync: await import('../src/app/api/v1/service/sync/route'),
       recall: await import('../src/app/api/v1/service/recall/route'),
+      attachment: await import('../src/app/api/v1/service/attachments/content/route'),
       search: await import('../src/app/api/v1/service/search/route'),
       sessions: await import('../src/app/api/v1/sessions/route'),
       agentMessages: await import('../src/app/api/v1/agent/sessions/[id]/messages/route'),
@@ -113,6 +114,17 @@ postgresSuite('service_sync', 'service credentials, turn grants, sync and recall
     await expectStatus(call('agentMessages', 'POST', { bearer: openclaw, body: { messages: [{ role: 'user', content: 'x' }] } }, { id: 'ses_alice_notes' }), 401);
   });
 
+  it('authenticates before reading the service body and distinguishes size, syntax and schema failures', async () => {
+    const { POST } = await import('../src/app/api/v1/service/recall/route');
+    const send = (bearer: string, rawBody: string) => request('/api/v1/service/recall', {method: 'POST', bearer, rawBody});
+    const denied = send('invalid', '{');
+    await expectStatus(POST(denied), 401);
+    expect(denied.bodyUsed).toBe(false);
+    for (const [raw, status, code] of [
+      ['{', 400, 'INVALID_BODY'], [' '.repeat(12 * 1024 * 1024 + 1), 413, 'INVALID_BODY'], ['{}', 400, 'VALIDATION_ERROR'],
+    ] as const) expect((await expectJson(POST(send(openclaw, raw)), status)).code).toBe(code);
+  });
+
   it('a credential may only assert principals of its own platforms', async () => {
     const res = await expectStatus(directGrant(openclaw, 'agent:main:qq', 'astrbot:qq:1'), 403);
     expect(res.body.code).toBe('PRINCIPAL_NOT_ALLOWED');
@@ -150,6 +162,30 @@ postgresSuite('service_sync', 'service credentials, turn grants, sync and recall
     const found = await channel('search', { session_key: 'agent:main:weixin:aaa', query: 'heron' });
     expect(found.body.results.map((r: { session_id: string }) => r.session_id)).toEqual([tgHome]);
     expect((await channel('search', { session_key: 'agent:main:weixin:aaa', query: 'secret plan' })).body.results).toEqual([]);
+    await expectStatus(channel('recall', { session_key: 'agent:main:weixin:aaa', session_id: 'ses_bob_notes' }), 403);
+    const reads = await lib.db.execute(lib.sql`SELECT action, details_json AS details FROM events
+      WHERE session_id=${wx.body.session_id} AND action IN ('grant.recall','grant.search')
+      AND actor LIKE 'service:%' AND details_json->>'grant_id'=${wx.body.grant_id}`);
+    const grant_id = wx.body.grant_id;
+    expect(reads).toHaveLength(3);
+    expect(reads).toEqual(expect.arrayContaining([
+      {action: 'grant.recall', details: {grant_id, session_ids: wx.body.readable_session_ids.length, returned: recalled.body.messages.length}},
+      {action: 'grant.search', details: {grant_id, returned: 1}},
+      {action: 'grant.search', details: {grant_id, returned: 0}},
+    ]));
+  });
+
+  it('checks grant visibility before reporting attachment type and preserves media rejection codes', async () => {
+    const session_key = 'agent:main:telegram:111';
+    await lib.db.execute(lib.sql`INSERT INTO attachments(id,session_id,message_id,external_key,blob_sha256,upload_sha256,size_bytes,mime_type,filename)
+      SELECT id,sid,mid,id,repeat('a',64),repeat('b',64),4,'audio/wav','test.wav' FROM (VALUES
+        ('own-voice','ses_alice_notes','msg_a1'), ('other-voice','ses_bob_notes','msg_b1')) a(id,sid,mid)`);
+    for (const [attachment_id,status] of [['own-voice',415], ['other-voice',403], ['absent',403]] as const) {
+      await expectStatus(call('attachment','POST',{bearer: openclaw, body: {session_key, attachment_id}}),status);
+    }
+    const rejected = await expectStatus(channel('sync', {session_key, external_key: 'bad-image',
+      messages: [{role:'user',content:'image'}], media: [{message_index:0,name:'test.png',data:'YWJj'}]}),415);
+    expect(rejected.body.code).toBe('MEDIA_DECODE_FAILED');
   });
 
   it('owner-bound WeChat: the linked owner reads Telegram, QQ (relay-owner) and WeChat turns both ways; another WeChat principal reads only its own', async () => {
