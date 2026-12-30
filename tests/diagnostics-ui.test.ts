@@ -1,6 +1,5 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectFragments, renderHtml } from './render-html';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { personalRecordings } from '@/components/session-health/diagnostics';
 import { SessionOutcomeReview } from '@/components/session-health/review';
@@ -8,22 +7,19 @@ import * as health from '@/components/session-health/use-health';
 import type { SignedInUser } from '@/lib/client-auth';
 import type { SessionHealth } from '@/lib/session-health/contract';
 
-beforeEach(() => { vi.stubGlobal('React', React); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Health and diagnostics', () => {
   function panel(method: SignedInUser['method']) {
     const user: SignedInUser = {user_id:'member', method, is_admin: method !== 'oidc',
       display_name:'Reader', session_expires_at:null, server_time:'2026-01-02T00:00:00Z'};
-    return renderToStaticMarkup(React.createElement(DiagnosticsPanel,{ user }));
+    return renderHtml(DiagnosticsPanel, { user });
   }
 
   it('keeps the common diagnostics and event log separate from private owner assessments', () => {
     for (const method of ['oidc','break_glass','recovery'] as const) {
       const html = panel(method);
-      expect(html).toContain('Health &amp; diagnostics');
-      expect(html).toContain('Event log');
-      expect(html).toContain('aria-label="About Event log"');
+      expectFragments(html, 'Health &amp; diagnostics', 'Event log', 'aria-label="About Event log"');
       expect(html).not.toContain('Every recorded write');
       expect(html).toContain('Installed version');
       expect(html).not.toMatch(/Features in this build|Database|Environment/);
@@ -45,9 +41,8 @@ describe('Health and diagnostics', () => {
     const row: SessionHealth = {session_id:'mine', verified:true, activity:'waiting_approval', owner:'done',
       agent:'ready_for_review', revision:'a'.repeat(64), owner_at:null, superseded:false, task_completed:false};
     vi.spyOn(health,'useHealth').mockReturnValue({status:'ready',items:new Map([['mine',row]]),refresh:vi.fn()});
-    const html = renderToStaticMarkup(React.createElement(SessionOutcomeReview, {id:'mine',messages:[],reload:vi.fn()}));
-    expect(html).toContain('Session outcome');
-    expect(html).toContain('Open Approval');
+    const html = renderHtml(SessionOutcomeReview, {id:'mine',messages:[],reload:vi.fn()});
+    expectFragments(html, 'Session outcome', 'Open Approval');
     expect(html).not.toMatch(/Session health|Refresh session health|Agent suggests|Owner ·|Waiting for approval/);
   });
 });

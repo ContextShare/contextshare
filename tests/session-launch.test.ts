@@ -1,6 +1,5 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { renderHtml } from './render-html';
 import { POST as issue } from '../src/app/api/v1/tasks/[id]/launch/route';
 import { POST as redeem } from '../src/app/api/v1/plugin/task-launch/route';
 import { CopyTaskId } from '../src/components/tasks/copy-task-id';
@@ -19,20 +18,18 @@ describe('local-only agent startup', () => {
   });
 
   it('offers a task ID with no desktop link or executable payload', () => {
-    vi.stubGlobal('React', React);
-    const render = (id: string) => renderToStaticMarkup(React.createElement(CopyTaskId, {id}));
+    const render = (id: string) => renderHtml(CopyTaskId, {id});
     expect(render('tsk_example')).toContain('Copy task ID');
     expect(render('tsk_example')).not.toContain('href=');
     expect(render('tsk_example\nrun a command')).toBe('');
   });
 
   it('shows local resources and legacy executable URIs only as text', () => {
-    vi.stubGlobal('React', React);
-    const html = renderToStaticMarkup(React.createElement(ResourcesPanel, {
+    const html = renderHtml(ResourcesPanel, {
       busy: false, onAdd: async () => false, onRemove: vi.fn(),
       resources: ['codex://threads/x', 'file:///x', 'javascript:alert(1)', 'https://example.org/'].map(url =>
         ({ id:url, url, title:'Reference', kind:'doc' as const, source:'human' as const, created_at:'' })),
-    }));
+    });
     expect(html.match(/href="[^"]*"/g)).toEqual(['href="https://example.org/"']);
   });
 });

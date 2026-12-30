@@ -1,6 +1,5 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectFragments, renderHtml } from './render-html';
 import { standalone } from '@/lib/component-mode';
 import { Landing } from '@/components/home/landing';
 import HomePage from '@/app/page';
@@ -9,18 +8,17 @@ import { SiteFooter } from '@/components/site-footer';
 import { fetchSetupStatus } from '@/lib/setup-status';
 
 vi.mock('@/components/site-nav', () => ({ SiteNav: () => null }));
-beforeEach(() => { vi.stubGlobal('React', React); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Workspace homepage', () => {
   it('offers a public example, sign-in and documentation without loading private data', () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const html = renderToStaticMarkup(React.createElement(HomePage));
-    expect(html).toContain('aria-label="Sample project"');
-    expect(html).toContain('href="/login?next=%2Fprojects"');
-    expect(html).toContain('href="/login?next=%2Fdashboard"');
-    expect(html).toContain('1 of 3 complete');
+    const html = renderHtml(HomePage, {});
+    expectFragments(html,
+      'aria-label="Sample project"', 'href="/login?next=%2Fprojects"',
+      'href="/login?next=%2Fdashboard"', '1 of 3 complete',
+    );
     expect(html).not.toMatch(/data-markdown|README|Setup status|Initialize database|iframe|<script|<pre /);
     expect(fetch).not.toHaveBeenCalled();
     for (const destination of ['', 'adapter-install.html', 'task-context.html', 'session-lifecycle.html#resume-on-another-device', 'security.html']) {
@@ -29,24 +27,23 @@ describe('Workspace homepage', () => {
   });
 
   it('limits shortcuts and sample views to installed, available tools', () => {
-    const html = renderToStaticMarkup(React.createElement(Landing, { available: ['contextrules'] }));
+    const html = renderHtml(Landing, { available: ['contextrules'] });
     expect(html.includes('href="/login?next=%2Frules"')).toBe(!standalone);
     expect(html.includes('>Rules</button>')).toBe(!standalone);
     expect(html).not.toMatch(/%2F(?:approvals|artifacts|search|stats)|>Approvals<\/button>/);
-    const core = renderToStaticMarkup(React.createElement(Landing, { available: [] }));
-    expect(core).toContain('>Sessions</button>');
-    expect(core).toContain('href="/login?next=%2Fsettings%23projects"');
-    expect(core).toContain('href="/login?next=%2Fsettings%23general"');
+    const core = renderHtml(Landing, { available: [] });
+    expectFragments(core,
+      '>Sessions</button>', 'href="/login?next=%2Fsettings%23projects"',
+      'href="/login?next=%2Fsettings%23general"',
+    );
     expect(core).not.toMatch(/%2F(?:rules|approvals|artifacts|search|stats)|>Rules<\/button>/);
   });
 
   it('keeps setup on the separate, footer-linked status page without a diagnostics panel', () => {
-    const footer = renderToStaticMarkup(React.createElement(SiteFooter));
+    const footer = renderHtml(SiteFooter, {});
     expect(footer).toContain('href="/server-status"');
-    const html = renderToStaticMarkup(ServerStatusPage());
-    expect(html).toContain('Server status');
-    expect(html).toContain('First run');
-    expect(html).toContain('Setup status');
+    const html = renderHtml(ServerStatusPage, {});
+    expectFragments(html, 'Server status', 'First run', 'Setup status');
     expect(html).not.toMatch(/Deployment configuration|Initialize database/);
   });
 });

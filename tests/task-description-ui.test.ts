@@ -1,12 +1,10 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { expectFragments, renderHtml } from './render-html';
 import { checklistCounts, TaskDescription } from '../src/components/tasks/detail/task-description';
 import { descriptionSnapshots, TaskDescriptionHistory } from '../src/components/tasks/detail/task-description-history';
 import { TaskVersionHistory } from '../src/components/tasks/detail/task-version-history';
 
 describe('Task descriptions', () => {
-  beforeAll(() => { vi.stubGlobal('React', React); });
   afterAll(() => { vi.unstubAllGlobals(); });
 
   it('recognizes checklist lines with CRLF, indentation, optional bullets and mixed case', () => {
@@ -19,36 +17,35 @@ describe('Task descriptions', () => {
 
   it('shows a full editable checklist, escapes input and withholds the Rules link before authorization', () => {
     const stored = '[x] First\n[ ] <script>literal</script>\n[ ] Last';
-    const html = renderToStaticMarkup(React.createElement(TaskDescription, {id:'task',stored,onSave:async () => true}));
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('Collapse description');
-    expect(html).toContain('2 open');
-    expect(html).toContain('1 finished');
-    expect(html).toContain('&lt;script&gt;literal&lt;/script&gt;');
+    const html = renderHtml(TaskDescription, {id:'task',stored,onSave:async () => true});
+    expectFragments(html,
+      'aria-expanded="true"', 'Collapse description',
+      '2 open', '1 finished',
+      '&lt;script&gt;literal&lt;/script&gt;',
+    );
     expect(html).not.toContain('View task rules');
     expect(html).not.toContain('View task files');
     expect(html).not.toContain('readonly');
   });
 
   it('leaves a plain short description unexpanded and without false action counts', () => {
-    const html = renderToStaticMarkup(React.createElement(TaskDescription, {
+    const html = renderHtml(TaskDescription, {
       id:'task', stored:'Mention [ ] in prose.', onSave:async () => true,
-    }));
+    });
     expect(html).toContain('Mention [ ] in prose.');
     expect(html).not.toContain('Action items');
     expect(html).not.toContain('Collapse description');
   });
 
   it('offers separate history buttons without exposing private text or write controls', () => {
-    const history = renderToStaticMarkup(React.createElement(TaskDescriptionHistory,{taskId:'sensitive-id'}));
-    const task = renderToStaticMarkup(React.createElement(TaskVersionHistory,{
+    const history = renderHtml(TaskDescriptionHistory, {taskId:'sensitive-id'});
+    const task = renderHtml(TaskVersionHistory, {
       taskId:'sensitive-id',updatedAt:'private time',disabled:false,onSaved:async()=>{},
-    }));
+    });
     expect(history).toContain('Task description history');
     expect(task).toContain('Task version history');
     for (const trigger of [history,task]) {
-      expect(trigger).toContain('<button');
-      expect(trigger).toContain('aria-haspopup="dialog"');
+      expectFragments(trigger, '<button', 'aria-haspopup="dialog"');
       expect(trigger).not.toMatch(/sensitive-id|private time|<textarea|<dialog|<details|Restore this|Apply this description|Apply task version|Edit task/);
     }
   });

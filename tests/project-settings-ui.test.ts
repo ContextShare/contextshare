@@ -1,6 +1,5 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectFragments, renderHtml } from './render-html';
 import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
 import { ProjectSettings } from '../src/components/projects/project-settings';
 import { ProjectApprovalLink } from '../src/components/projects/project-definitions';
@@ -15,7 +14,6 @@ import { buildForest } from '../src/components/tasks/board/forest';
 import type { RowContext } from '../src/components/tasks/board/types';
 import type { TaskItem } from '../src/lib/task-types';
 
-beforeEach(() => { vi.stubGlobal('React', React); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 function row(id:string, project_ids:string[], parent_id:string|null=null): TaskItem {
@@ -41,20 +39,18 @@ describe('Project settings', () => {
   });
 
   it('separates task review from definitions and unassigned recordings', () => {
-    const html=renderToStaticMarkup(React.createElement(ProjectSettings,{user}));
-    expect(html).toContain('Project definitions');
-    expect(html).toContain('Unassigned sessions');
-    expect(html).toContain('Search unassigned tasks');
+    const html=renderHtml(ProjectSettings, {user});
+    expectFragments(html, 'Project definitions', 'Unassigned sessions', 'Search unassigned tasks');
     expect(html).not.toContain('Search unassigned sessions');
   });
 
   it('links only active owned projects to private approval folders from settings and project detail', () => {
     const project = {id:'project:one',display_name:'Example',editable:true,owner_user_id:'owner',archived:false} as ProjectSummary;
     const render = (row=project,account=user) => [
-      renderToStaticMarkup(React.createElement(ProjectApprovalLink,{project:row,user:account})),
-      renderToStaticMarkup(React.createElement(DefinitionEditor,{user:account,reload:async()=>true,detail:{
+      renderHtml(ProjectApprovalLink, {project:row,user:account}),
+      renderHtml(DefinitionEditor, {user:account,reload:async()=>true,detail:{
         project:{...row,aliases:[]},revision:'1',sessions:[],conflicts:[],workspaces:[],
-      }})),
+      }}),
     ];
     const hidden = (pages:string[]) => pages.forEach(html=>expect(html).not.toContain('approval_folder='));
     hidden(render());
@@ -78,7 +74,7 @@ describe('Project settings', () => {
   it('warns only about tasks missing all project links, independent of category and primary', () => {
     const loose={...row('loose',[]),topic_id:'top'};
     const multi=row('multi',['p1','p2']);
-    const warn=(tasks:TaskItem[]) => renderToStaticMarkup(React.createElement(UnassignedWarning,{tasks}));
+    const warn=(tasks:TaskItem[]) => renderHtml(UnassignedWarning, {tasks});
     expect(unassignedTasks([loose,multi])).toEqual([loose]);
     expect(warn([multi])).toBe('');
     expect(warn([loose,multi])).toContain('1 task has');
@@ -88,10 +84,10 @@ describe('Project settings', () => {
   it('groups assigned children under each matching project with a gear only in project view', () => {
     const tasks=[row('No assignment',[]),row('Tagged child',['p1','p2'],'No assignment')];
     const projects=['p1','p2'].map(id=>({id,canonical_key:id,display_name:id}));
-    const render=(view:'category'|'project') => renderToStaticMarkup(React.createElement(BoardGroups,{
+    const render=(view:'category'|'project') => renderHtml(BoardGroups, {
       view, forest:buildForest(tasks), allTasks:tasks, categories:[], selectedId:null, selectedKey:null,
       collapsedMap:{}, ctx:{projects} as RowContext, onSelectCategory:vi.fn(),onRenameCategory:vi.fn(),onDropCategory:vi.fn(),
-    }));
+    });
     const project=render('project');
     expect(project.match(/>Tagged child</g)).toHaveLength(2);
     expect(project).not.toContain('No assignment');
