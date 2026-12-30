@@ -233,6 +233,29 @@ async function verify(browser,sql) {
   assert.equal(await page.locator('select[aria-label="Sort by"]').inputValue(),'started');
   assert.equal(await page.locator('select[aria-label="Sort direction"]').inputValue(),'asc');
 
+  phase = 'independent active and archived task pages';
+  const source = sorted.tasks.find(t => t.id === id);
+  const tasks = Array.from({length:62}, (_,i) => ({
+    ...source, id: 'tsk_paging_'+i, title: 'Paging fixture '+(i+1), parent_id: null, completed: i>=31,
+  }));
+  const list = host+'/api/v1/tasks?sort=started&dir=asc';
+  await page.route(list, route => route.fulfill({json:{...sorted,tasks}}));
+  await page.reload();
+  await button(page,'Paging fixture 1').waitFor();
+  const activePages = role(page,'navigation','Active task pages');
+  await button(activePages,'Next page').click();
+  await button(page,'Paging fixture 31').waitFor();
+  const archived = page.locator('details').filter({hasText:'Archived (31)'});
+  await archived.locator('summary').click();
+  await button(archived,'Paging fixture 32').waitFor();
+  await button(role(archived,'navigation','Archived task pages'),'Next page').click();
+  await button(archived,'Paging fixture 62').waitFor();
+  assert.equal(await button(page,'Paging fixture 31').count(),1);
+  await button(activePages,'Previous page').click();
+  await button(page,'Paging fixture 1').waitFor();
+  assert.equal(await button(archived,'Paging fixture 62').count(),1);
+  await page.unroute(list);
+
   phase = 'restricted task with no rule access';
   const denied = page.waitForResponse(r => r.request().method()==='HEAD' &&
     r.url()===host+'/api/v1/rules/library?task_id='+closed);
@@ -586,6 +609,7 @@ async function checkLiveDrawer(browser,phone) {
     phase = 'resize the task drawer from the keyboard';
     const handle = role(drawer,'separator','Resize task detail panel');
     const initial = Number(await handle.getAttribute('aria-valuenow'));
+    assert.equal(initial,480);
     await handle.press('ArrowLeft');
     assert.equal(Number(await handle.getAttribute('aria-valuenow')),initial+16);
     await handle.press('Home');
@@ -594,6 +618,31 @@ async function checkLiveDrawer(browser,phone) {
   await page.keyboard.press('Escape');
   await drawer.waitFor({state:'detached'});
   assert.equal(renames,0);
+  if (!phone) {
+    phase = 'dashboard separator and saved panel widths';
+    await page.goto(host+'/dashboard');
+    const timer = role(page,'timer','Time until ContextShare sign-in expires');
+    await timer.filter({hasText:/^\d+:\d\d:\d\d$/}).waitFor();
+    const handle = role(page,'separator','Resize session sidebar');
+    await handle.press('ArrowRight');
+    assert.equal(await handle.getAttribute('aria-valuenow'),'336');
+    const bounds = await handle.boundingBox();
+    await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x+bounds.width/2+32,bounds.y+bounds.height/2);
+    await page.mouse.up();
+    await handle.and(page.locator('[aria-valuenow="368"]')).waitFor();
+    await page.waitForFunction(() => localStorage.getItem('pcp_sidebar_w') === '368');
+    await page.goto(host+'/settings#general');
+    const slider = role(page,'slider','Session sidebar');
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Session sidebar"]')?.value === '368');
+    assert.equal(await role(page,'slider','Task details').inputValue(),'480');
+    await slider.press('ArrowRight');
+    await page.goto(host+'/dashboard');
+    await handle.and(page.locator('[aria-valuenow="369"]')).waitFor();
+    await handle.press('Home');
+    assert.equal(await handle.getAttribute('aria-valuenow'),'320');
+  }
   await page.context().close();
 }
 

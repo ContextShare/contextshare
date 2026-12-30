@@ -356,14 +356,16 @@ async function privateMcpPrompt({ page, check, stage }) {
     await blocked('ses_ui_owned');
     check('no automatic retry', await page.evaluate(() => navigator.clipboard.attempts === 1));
     await button(prompt, 'Copy').click();
-    await button(prompt, 'Copied').waitFor();
+    await page.waitForFunction(() => navigator.clipboard.matched && navigator.clipboard.attempts === 2);
     check('explicit retry copies the displayed prompt without minting another token',
-      issued === 1 && await page.evaluate(() => navigator.clipboard.matched && navigator.clipboard.attempts === 2));
+      issued === 1);
 
     stage('MCP prompt dismissal on session and account changes');
     await page.goBack();
     await page.locator('header h2').filter({ hasText: 'Unowned admin-only session' }).waitFor();
     await prompt.waitFor({ state: 'detached' });
+    if (!await page.evaluate(() => navigator.clipboard?.matched && navigator.clipboard.attempts === 2))
+      throw new Error('Synthetic clipboard missing after session navigation');
     await blocked('ses_ui_admin');
     await page.evaluate(() => {
       const prior = localStorage.getItem('ui_token');
@@ -382,6 +384,7 @@ async function privateMcpPrompt({ page, check, stage }) {
     await page.unroute(path, fake);
     await page.evaluate(() => { delete navigator.clipboard; });
   }
+  await page.reload();
 }
 
 async function profile({ page, check, stage, admin }) {
