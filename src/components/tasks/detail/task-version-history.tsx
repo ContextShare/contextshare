@@ -4,7 +4,8 @@ import { useId, useState } from 'react';
 import { useDialog } from '@/components/use-dialog';
 import { HistoryConflictError, HistoryPopup } from '@cdk/history';
 import { button, control, primary, quiet } from '@cdk/styles';
-import { useTaskHistoryHeaders } from './use-task-history-headers';
+import { readTaskVersions, taskVersionsUrl, useTaskHistoryHeaders } from './use-task-history-headers';
+import { sendPrivateJson } from '@/lib/client-request';
 import { taskRevisionSchema } from '@/lib/task-validations';
 import {
   changedTaskFields, taskRevisionKeys, type TaskRevision, type TaskRevisionFields, type TaskRevisionPage,
@@ -134,22 +135,12 @@ function TaskVersionEditor({item,close,save,refresh}:{
 export function TaskVersionHistory({taskId,updatedAt,disabled,onSaved}:Props) {
   const [editor,setEditor] = useState<Review>();
   const headers = useTaskHistoryHeaders();
-  const endpoint = '/api/v1/tasks/'+encodeURIComponent(taskId)+'/versions';
-  async function read(before:string|null,signal?:AbortSignal):Promise<TaskRevisionPage> {
-    const query = new URLSearchParams({field:'task'});
-    if (before) query.set('before',before);
-    const response = await fetch(endpoint+'?'+query,{headers:headers(),cache:'no-store',redirect:'error',signal});
-    if (!response.ok) throw Error();
-    const data:TaskRevisionPage = await response.json();
-    headers();
-    return data;
-  }
+  const read = (before:string|null,signal?:AbortSignal) =>
+    readTaskVersions<TaskRevisionPage>(headers,taskId,'task',before,signal);
   async function save(item:Review,expected_revision:string,draft?:TaskRevisionFields) {
     if (disabled || item.read_only) throw Error();
-    const response = await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
-      headers:{...headers(),'Content-Type':'application/json'},
-      body:JSON.stringify({confirm:true,version_id:item.id,expected_revision,draft}),
-    });
+    const response = await sendPrivateJson(taskVersionsUrl(taskId),'POST',
+      {confirm:true,version_id:item.id,expected_revision,draft},headers());
     headers();
     if (response.status===409) return false;
     if (!response.ok || !(await response.json()).success) throw Error();

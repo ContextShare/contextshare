@@ -2,7 +2,7 @@
 
 import { useCallback } from 'react';
 import { HistoryPopup } from '@cdk/history';
-import { useTaskHistoryHeaders } from './use-task-history-headers';
+import { readTaskVersions, useTaskHistoryHeaders } from './use-task-history-headers';
 
 type Change = { id:string; actor:string; created_at:string; previous:string|null; saved:string|null };
 type Page = { changes:Change[]; next:string|null; read_only?:boolean };
@@ -35,14 +35,7 @@ export function descriptionSnapshots(page:Page, first:boolean, stored?:string) {
 export function TaskDescriptionHistory({taskId,stored,disabled,onEdit,onRestore}:Props) {
   const headers = useTaskHistoryHeaders();
   const loadPage = useCallback(async (before:string|null,signal:AbortSignal) => {
-    const query = new URLSearchParams({field:'description'});
-    if (before) query.set('before',before);
-    const response = await fetch('/api/v1/tasks/'+encodeURIComponent(taskId)+'/versions?'+query, {
-      headers:headers(), cache:'no-store', redirect:'error', signal,
-    });
-    if (!response.ok) throw Error();
-    const page = await response.json();
-    headers();
+    const page = await readTaskVersions<Page>(headers,taskId,'description',before,signal);
     return descriptionSnapshots(page,!before,stored);
   },[taskId,stored,headers]);
 

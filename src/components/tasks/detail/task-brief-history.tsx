@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { HistoryConflictError, HistoryPopup, type HistoryPage } from '@cdk/history';
 import { useTaskHistoryHeaders } from './use-task-history-headers';
+import { sendPrivateJson } from '@/lib/client-request';
 
 type Brief = {goal:string; constraints:string; acceptance:string; sources:string[]};
 type Publication = {revision:number; body:Brief};
@@ -71,9 +72,7 @@ export function TaskBriefHistory({taskId,disabled}:{taskId:string;disabled:boole
 
   async function apply(item:Version) {
     if (disabled || readOnly || stale || item.revision>=head) throw new HistoryConflictError(changed);
-    const response=await fetch(url,{method:'PUT',cache:'no-store',redirect:'error',
-      headers:{...headers(),'Content-Type':'application/json'},
-      body:JSON.stringify({...item.body,revision:head})});
+    const response=await sendPrivateJson(url,'PUT',{...item.body,revision:head},headers());
     const data=await response.json();
     headers();
     if (response.status===409 || data.code==='BRIEF_SOURCE_INACCESSIBLE') {
