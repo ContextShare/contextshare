@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { ArrowDown, ArrowUp, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 import { markMatches, pageMatches, revealMatch } from '@/lib/page-find';
 import { IconButton } from '@/components/icon-button';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
@@ -27,9 +27,7 @@ function CatalogMatches({query, close}: {query: string; close: () => void}) {
       });
       const body = await response.json();
       if (!active) return;
-      const now = uiAuthHeaders();
-      if (body.code === 'SEARCH_DISABLED' || [401,403].includes(response.status) ||
-          now.Authorization !== auth.Authorization || now['X-PCP-CSRF'] !== auth['X-PCP-CSRF']) {
+      if (body.code === 'SEARCH_DISABLED' || [401,403].includes(response.status) || !sameUiAccount(auth)) {
         setData('disabled');
         refreshComponentSettings();
         return;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 import type { Message } from './types';
 
 export type ReportSource<T> = {
@@ -65,8 +65,7 @@ export function useSessionReview<T>(id: string | undefined, enabled: boolean, so
     let active = true;
     function current() {
       if (!active) return false;
-      const next = uiAuthHeaders();
-      if (next.Authorization === headers.Authorization && next['X-PCP-CSRF'] === headers['X-PCP-CSRF']) return true;
+      if (sameUiAccount(headers)) return true;
       active = false;
       setReview(empty);
       window.location.reload();

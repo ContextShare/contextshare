@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { button, control, link, primary, quiet } from '@cdk/styles';
 import { Modal } from '@/components/modal';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 import { readJsonResponse } from '@/lib/http';
 import type { BoardView } from '@/lib/task-types';
 
@@ -55,8 +55,7 @@ function CreateTaskModal({ target, available, onClose, onCreated }: {
     event.preventDefault();
     if (pending.current || !valid) return;
     const headers = uiAuthHeaders();
-    if ((!headers.Authorization && !headers['X-PCP-CSRF']) ||
-        headers.Authorization !== identity.Authorization || headers['X-PCP-CSRF'] !== identity['X-PCP-CSRF']) {
+    if ((!headers.Authorization && !headers['X-PCP-CSRF']) || !sameUiAccount(identity, headers)) {
       setError('Unable to create this task on the board because your sign-in changed. Reload the page.');
       return;
     }

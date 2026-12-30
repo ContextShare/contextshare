@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { uiAuthHeaders } from './client-auth';
+import { browserSession, uiAuthHeaders } from './client-auth';
 import { componentIds, type ComponentId, type ComponentSettings } from './component-contract';
 
 type State = { settings?: ComponentSettings; saving?: ComponentId; failed?: boolean };
@@ -13,21 +13,6 @@ const listeners = new Set<() => void>();
 
 // Keep one snapshot per tab. Credentials never enter a React snapshot, an
 // application cache key, persistent storage or a cross-tab message.
-function browserSession() {
-  try {
-    const headers = uiAuthHeaders();
-    if (!headers.Authorization && !headers['X-PCP-CSRF']) return;
-    return {
-      personal: !headers.Authorization,
-      current() {
-        try {
-          const next = uiAuthHeaders();
-          return headers.Authorization === next.Authorization && headers['X-PCP-CSRF'] === next['X-PCP-CSRF'];
-        } catch { return false; }
-      },
-    };
-  } catch { return; }
-}
 let session: ReturnType<typeof browserSession>;
 
 function publish(next: State) {

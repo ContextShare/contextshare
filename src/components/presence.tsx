@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 import { expireLights, presenceLights, type Connection, type Light, type Lights } from '@/lib/presence';
 
 const empty = presenceLights([], [], 0);
@@ -52,8 +52,7 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
     let receivedAt = 0;
     const identity = uiAuthHeaders();
     function sameIdentity() {
-      const headers = uiAuthHeaders();
-      if (headers.Authorization === identity.Authorization && headers['X-PCP-CSRF'] === identity['X-PCP-CSRF']) return true;
+      if (sameUiAccount(identity)) return true;
       setDenied(true);
       window.location.reload();
       return false;

@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { FolderOpen, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
 import { button, control, panel, primary, quiet } from '@cdk/styles';
 import { ContextHelp } from '@/components/context-help';
-import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { DEVICE_KINDS, deviceKindFromId, MAX_DEFINITION_REMOTES } from '@/lib/project-identity';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { approvalFolderLink } from '@/lib/artifact-preview';
@@ -112,12 +112,8 @@ function DefinitionForm({detail, reload, close}: Omit<Props,'user'> & {close:(sa
     if (busy || stale) return;
     setBusy(true);
     setError('');
-    const unchanged = () => {
-      const current = uiAuthHeaders();
-      return current.Authorization === auth.Authorization && current['X-PCP-CSRF'] === auth['X-PCP-CSRF'];
-    };
     try {
-      if (!unchanged()) { setError('Your sign-in changed. Reload this page before editing.'); return; }
+      if (!sameUiAccount(auth)) { setError('Your sign-in changed. Reload this page before editing.'); return; }
       const response = await fetch('/api/v1/projects/'+encodeURIComponent(project.id), {
         method:'PUT', cache:'no-store', redirect:'error', headers:{...auth,'Content-Type':'application/json'},
         body:JSON.stringify({
@@ -130,7 +126,7 @@ function DefinitionForm({detail, reload, close}: Omit<Props,'user'> & {close:(sa
         }),
       });
       const result = await response.json();
-      if (!unchanged()) { setError('Your sign-in changed. Reload this page to verify the saved definition.'); return; }
+      if (!sameUiAccount(auth)) { setError('Your sign-in changed. Reload this page to verify the saved definition.'); return; }
       if (!response.ok || !result.success) {
         setStale(response.status === 409);
         setError(result.details?.length ? result.details.map(formatIssue).join(' · ') :

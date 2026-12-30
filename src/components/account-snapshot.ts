@@ -1,6 +1,6 @@
 'use client';
 
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 
 /** Invalidate account-bound UI and any pending work on a sign-in change. */
 export function watchAccount(onChange: () => void) {
@@ -9,8 +9,7 @@ export function watchAccount(onChange: () => void) {
   const signal = controller.signal;
   function current() {
     if (signal.aborted) return false;
-    const next = uiAuthHeaders();
-    if (next.Authorization === headers.Authorization && next['X-PCP-CSRF'] === headers['X-PCP-CSRF']) return true;
+    if (sameUiAccount(headers)) return true;
     controller.abort();
     onChange();
     return false;

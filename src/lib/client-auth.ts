@@ -38,6 +38,26 @@ export function uiAuthHeaders(): Record<string, string> {
   return headers;
 }
 
+/** Compare both sign-in methods. Callers still decide which methods have access. */
+export function sameUiAccount(first: Record<string, string>, next = uiAuthHeaders()) {
+  return first.Authorization === next.Authorization && first['X-PCP-CSRF'] === next['X-PCP-CSRF'];
+}
+
+/** Capture a reader without exposing credentials as a cache key or component prop. */
+export function browserSession() {
+  try {
+    const headers = uiAuthHeaders();
+    if (!headers.Authorization && !headers['X-PCP-CSRF']) return;
+    return {
+      personal: !headers.Authorization,
+      current() {
+        try { return sameUiAccount(headers); }
+        catch { return false; }
+      },
+    };
+  } catch { return; }
+}
+
 export interface SignedInUser {
   user_id: string;
   display_name: string;
