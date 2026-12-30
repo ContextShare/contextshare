@@ -1,5 +1,22 @@
 # Codex verification records
 
+## December 30, 2026 · Codex 0.4.31 candidate
+
+The packaged waiter uploaded two small HTML examples in the isolated
+browser workflow. The phone opened the original prompt, asked for a change
+and viewed the new prompt. Both revisions kept their original pages. The
+folder link opened the same question and another account could not read
+it. A new branch required a fresh decision. Ending a writer allowed a
+historical branch, while a temporary loss of contact kept it pending.
+
+Linux Node 22 passed the upload, revision, report and redaction checks.
+The projectless naming tests used a loopback service and fictional
+labels. They covered existing titles, explicit prefixes, stale settings,
+changed titles, registration retries and expiry of the 90-second offer.
+The browser import checks verified a separate revocable credential, a
+single receipt per turn, and pause and navigation behavior in a synthetic
+page. A real browser installation still needs owner sign-in and opt-in.
+
 ## December 29, 2026 · Artifact previews
 
 Core 0.4.65, Approval 0.2.3 and Artifacts 0.3.2 passed a Linux production
