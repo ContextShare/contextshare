@@ -152,6 +152,56 @@ async function verifySessionPages(page) {
   await handle.press('Home');
 }
 
+async function dragRight(page,handle) {
+  await handle.scrollIntoViewIfNeeded();
+  const bounds = await handle.boundingBox();
+  const x = bounds.x+bounds.width/2, y = bounds.y+bounds.height/2;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+32,y);
+  await page.mouse.up();
+}
+
+async function verifyBoardSorting(page) {
+  const by = role(page,'combobox','Sort by');
+  const direction = role(page,'combobox','Sort direction');
+  await by.waitFor();
+  assert.deepEqual(await by.locator('option').evaluateAll(options => options.map(option => option.value)),
+    ['category','project','name','priority','progress','updated','created','started']);
+  async function check(key,dir) {
+    assert.equal(page.url(),host+'/projects?sort='+key+'&dir='+dir);
+    assert.equal(await by.inputValue(),key);
+    assert.equal(await direction.inputValue(),dir);
+  }
+  await check('started','asc');
+  const description = 'Each branch uses its earliest visible activity';
+  assert.equal(await page.getByText(description, {exact: false}).count(), 0);
+  await help(page, button(page,'About First activity'), [description]);
+
+  phase = 'keyboard and mouse resizing preserve board sort';
+  const handle = role(page,'separator','Resize Project column').first();
+  const initial = Number(await handle.getAttribute('aria-valuenow'));
+  const width = n => handle.and(page.locator('[aria-valuenow="'+n+'"]'));
+  await expectVisibleAfter(handle.press('ArrowRight'), width(initial+8));
+  await expectVisibleAfter(dragRight(page,handle), width(initial+40));
+  await check('started','asc');
+
+  phase = 'board headings and sort selectors share the URL and request';
+  async function change(key,dir,action) {
+    await expectResponse(page,'GET',host+'/api/v1/tasks?sort='+key+'&dir='+dir,200,action);
+    await check(key,dir);
+  }
+  const taskHeading = button(page,'Sort by task').first();
+  await change('updated','desc',() => by.selectOption('updated'));
+  await change('name','desc',() => taskHeading.click());
+  await change('name','asc',() => taskHeading.press('Enter'));
+  await change('priority','asc',() => button(page,'Sort by urgent').first().click());
+  await change('priority','desc',() => direction.selectOption('desc'));
+  await change('started','asc',() => by.selectOption('started'));
+  await width(initial+40).waitFor();
+  await expectVisibleAfter(handle.press('Home'), width(initial));
+}
+
 async function verifyChecklist(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
@@ -233,12 +283,7 @@ async function verifyChecklist(browser,sql) {
   await page.goto(host+'/projects?sort=started&dir=asc');
   const sorted = await (await chronological).json();
   assert.ok(sorted.tasks.find(t => t.id === id)?.first_activity_at);
-  await page.locator('select[aria-label="Sort by"]').waitFor();
-  assert.equal(await page.locator('select[aria-label="Sort by"]').inputValue(),'started');
-  assert.equal(await page.locator('select[aria-label="Sort direction"]').inputValue(),'asc');
-  const sortDescription = 'Each branch uses its earliest visible activity';
-  assert.equal(await page.getByText(sortDescription, {exact: false}).count(), 0);
-  await help(page, button(page, 'About First activity'), [sortDescription]);
+  await verifyBoardSorting(page);
 
   phase = 'independent active and archived task pages';
   const source = sorted.tasks.find(t => t.id === id);
@@ -588,12 +633,7 @@ async function checkLiveDrawer(browser,phone) {
     const handle = role(page,'separator','Resize session sidebar');
     await handle.press('ArrowRight');
     assert.equal(await handle.getAttribute('aria-valuenow'),'336');
-    const bounds = await handle.boundingBox();
-    await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
-    await page.mouse.down();
-    await page.mouse.move(bounds.x+bounds.width/2+32,bounds.y+bounds.height/2);
-    await page.mouse.up();
-    await handle.and(page.locator('[aria-valuenow="368"]')).waitFor();
+    await expectVisibleAfter(dragRight(page,handle), handle.and(page.locator('[aria-valuenow="368"]')));
     await page.waitForFunction(() => localStorage.getItem('pcp_sidebar_w') === '368');
     await page.goto(host+'/settings#general');
     const slider = role(page,'slider','Session sidebar');

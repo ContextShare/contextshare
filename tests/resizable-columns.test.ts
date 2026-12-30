@@ -2,7 +2,7 @@ import { createElement as h } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { expectFragments, renderHtml } from './render-html';
 import { Table } from '@cdk/table';
-import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns';
+import { BoardColumns, boardSorting, BoardTable } from '@/components/tasks/board/board-columns';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -11,13 +11,16 @@ it('shares default board widths across headings before client preferences hydrat
   vi.stubGlobal('localStorage', { getItem });
   const html = renderHtml(BoardColumns, {
     storageKey: 'pcp_board_columns:member:board',
-    children: [false, true].map(chronological =>
-      h(BoardTable, { key: String(chronological), chronological, children: 'row' })),
+    children: (['updated', 'started'] as const).map(key =>
+      h(BoardTable, { key, sorting: boardSorting(key, key === 'started' ? 'asc' : 'desc', vi.fn()), children: 'row' })),
   });
   expect(getItem).not.toHaveBeenCalled();
   expect(html).toContain('--board-columns:320px 160px 116px 64px 80px 76px 96px');
   expect(html.match(/aria-label="Resize Task column"/g)).toHaveLength(2);
   expect(html.match(/aria-label="Resize (?:Updated|Started) column"[^>]*aria-valuenow="96"/g)).toHaveLength(2);
+  expect(html.match(/aria-label="Sort by (?:task|project|urgent|progress|updated|started)"/g)).toHaveLength(10);
+  expect(html).not.toMatch(/aria-label="Sort by (?:due|sessions)"/);
+  expectFragments(html, 'Sorted ascending', 'Sorted descending');
 });
 
 function comparison() {
