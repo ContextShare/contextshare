@@ -58,6 +58,12 @@ and prepare checks in the workspace. Never execute a local suite or build.
 
 ## Current round log
 
+- 2026-12-30 UTC · Jenkins 238 deployed core 0.4.74 at `cf7a04f` after
+  81 standalone, 808 application and 564 database checks, adapter tests
+  and the browser suite. Rules 16 published `ff8c838`. Jenkins 239
+  verified this package with the same host revision and deployed it.
+  The app, broker and database reported healthy after rollout.
+
 - 2026-12-30 UTC · Core 0.4.73 at `55db46c` passed Jenkins 236 on push.
   The worker verified 81 standalone, 806 application and 563 database tests
   plus the adapter suites and 790 shared browser checks. Approval 15
