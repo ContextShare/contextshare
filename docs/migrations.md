@@ -541,3 +541,18 @@ initialization on a restored copy and verify both the project link and the
 original page digests. During rollback, keep the table and disable access
 to approval previews until a matching application and component set is
 running. Earlier readers cannot enforce these new project associations.
+
+## Core 0.4.69
+
+`scripts/database-schema.js` is the ordered registry for startup and setup.
+Jenkins checks the runtime files and replays migrations on a restored copy.
+Keep the legacy ordering, including final notification reconciliation.
+
+| Migration | What to verify |
+| --- | --- |
+| 072 | Source dates, folder ID and active branch are optional. Confirm existing private browser sessions use `chatgpt-web` and retain their original IDs. |
+| 073 | Folder parents belong to one account. Repeating imports keeps task assignments intact. |
+| 074 | Automatic decision policies start disabled. Check the owner key, threshold constraint, default version and audit history. |
+
+On rollback, pause imports and automatic answers. Keep the added records,
+source timestamps, decisions and message receipts for a compatible release.

@@ -846,7 +846,21 @@ remain stable.
 Core derives closed Approval waits at read time from the owner's visible
 board revisions. It stores no additional decision history in Stats.
 
+## Private ChatGPT history
+
+`chatgpt_conversations` maps an account and conversation UUID to a session.
+Its optional folder ID, source timestamps and branch tip are separate from
+the public session fields. `chatgpt_web_groups` maps an owner and normalized
+folder name to a private parent. The import ledger keeps message ordinals
+stable. Later reports can fill missing model, usage, timestamp and tool
+fields without replacing text, duplicating measurements or moving tasks.
+
 ## Approval storage
+
+`approval_auto_policies` stores each owner’s opt-in, strict threshold,
+version and last change. A missing policy means manual review. Automatic
+answers keep their original policy snapshot, score and reason in the
+question and its history. Policy changes also create audit events.
 
 `approval_questions` binds a request UUID to the account, task, optional
 project, session, plugin, device, native thread, run, grant time and expiry.
