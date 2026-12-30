@@ -87,7 +87,7 @@ function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign
   return hydrated?wrapper:block;
 }
 
-function mathSample(text,{codePreview=false,type='button',editable='false'}={}) {
+function mathSample(text,{codePreview=false,type='button',editable='false',accessible=false}={}) {
   let visible=false, clicks=0;
   const local=key=>key==='[data-code-block]'?block:
     key==='[data-response-body]'?block.parentElement:block.parentElement.closest(key);
@@ -96,7 +96,9 @@ function mathSample(text,{codePreview=false,type='button',editable='false'}={}) 
     childNodes:[{nodeType:3,get nodeValue(){assert.fail('read rendered preview as source');}}]});
   const preview=element({querySelector:key=>key==='math,code' || (!codePreview && key==='math')?marker:null,
     querySelectorAll:key=>codePreview && key==='code'?[marker]:[],getClientRects:()=>visible?[]:[{}]});
-  const toolbar=element({querySelector:key=>key==='button'?show:null,querySelectorAll:key=>key==='button'?[show,wrap,copy]:[]});
+  const flagged=[];
+  const toolbar=element({querySelector:key=>key==='button'?show:key.includes('.sr-only')?flagged[0] ?? null:null,
+    querySelectorAll:key=>key==='button'?[show,wrap,copy]:key.includes('.sr-only')?flagged:[]});
   const block=element({
     children:[toolbar,source,preview],childNodes:[toolbar,source,preview],
     matches:key=>['[data-code-block]','[data-code-block]:is([data-language],[data-markdown-copy])',
@@ -114,13 +116,22 @@ function mathSample(text,{codePreview=false,type='button',editable='false'}={}) 
     !(editable==='false' && key.includes(':not([contenteditable="false"'))?show:local(key);
   show.innerText='Show source';
   show.click=()=>{clicks++;};
+  if (accessible) {
+    const label=element({tagName:'SPAN',attributes:[{name:'class',value:'sr-only'}],parentElement:show,
+      closest:local,matches:key=>key==='span.sr-only',childElementCount:0,innerText:'Show source',textContent:'Show source'});
+    flagged.push(label);
+    show.querySelector=key=>key.includes('.sr-only')?label:null;
+  }
   const code=element({tagName:'CODE',getClientRects:()=>visible?[{}]:[],
     closest:key=>key==='[data-code-block]'?block:null,
     childNodes:[{nodeType:3,get nodeValue(){assert.ok(visible,'read inactive source');return text;}}],
   });
   source.childNodes=[code];
-  return {block,toolbar,show,wrap,copy,preview,marker,source,code,get clicks(){return clicks;},
-    reveal(){visible=true;show.innerText='Show preview';}};
+  return {block,toolbar,show,wrap,copy,preview,marker,source,code,flagged,get clicks(){return clicks;},
+    reveal(){
+      visible=true;show.innerText='Show preview';
+      if (accessible) flagged[0].innerText=flagged[0].textContent='Show preview';
+    }};
 }
 
 const historyLink = (href,date,hidden=false)=>element({

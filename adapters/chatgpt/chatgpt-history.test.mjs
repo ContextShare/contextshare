@@ -265,6 +265,45 @@ test('confirmed history reveals each native math or code preview once and waits 
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
+test('the native Show source icon can use a single text-only screen reader label',()=>{
+  for (const codePreview of [false,true]) {
+    const sample=mathSample('visible source',{accessible:true,editable:null,codePreview});
+    if (codePreview) sample.flagged[0].attributes.push({name:'data-tooltip-enablement-target',value:'true'});
+    const app=mathPage([sample]);
+    app.tick(4000);
+    assert.equal(sample.clicks,1);
+    assertNoUploadOrNavigation(app);
+    sample.reveal();app.change();app.tick(4000);
+    assert.equal(sample.clicks,1);
+    assert.equal(app.requests[0].data.messages[0].content,'Before\nvisible source\nAfter');
+  }
+});
+
+test('an accessible source label cannot hide extra or interactive toolbar contents',()=>{
+  for (const change of [
+    label=>{label.innerText='Show preview';},
+    label=>{label.textContent='Show source link';},
+    label=>{label.getClientRects=()=>[];},
+    label=>{label.childElementCount=1;},
+    label=>{label.matches=()=>false;},
+    label=>{label.attributes.push({name:'role',value:'link'});},
+    label=>{label.attributes.push({name:'data-tooltip-enablement-target',value:'false'});},
+    label=>{label.closest=()=>element();},
+    (label,{copy})=>{label.parentElement=copy;},
+    (label,{flagged})=>{flagged.push({...label});},
+    (_label,{flagged})=>{flagged.push(element({tagName:'A'}));},
+    (_label,{show})=>{show.getAttribute=attributes({});},
+  ]) {
+    const sample=mathSample('unread',{accessible:true,editable:null});
+    change(sample.flagged[0],sample);
+    const app=mathPage([sample]);
+    app.tick(4000);
+    assert.equal(sample.clicks,0);
+    assertNoUploadOrNavigation(app);
+    app.assertStatus(/Choose Show source/);
+  }
+});
+
 test('a visible code preview never substitutes for a hidden source during a view change',()=>{
   const sample=mathSample('    complete source  ',{codePreview:true,type:null,editable:null});
   const app=mathPage([sample]);
