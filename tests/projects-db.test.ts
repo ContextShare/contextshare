@@ -116,6 +116,27 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     expect((await call('byKey', 'GET', { bearer: tokens.legacy }, { key: encodeURIComponent('win-384de1b4:codex:019f') })).body).toMatchObject({ found: true, message_count: 2 });
   });
 
+  it('checks manager permissions before input and keeps folder misses distinct for reads and receipts', async () => {
+    const external_key = 'win-384de1b4:codex:019f';
+    const params = { key: encodeURIComponent(external_key) };
+    const body = { provider: 'codex', state: 'synced', cursor: 2 };
+    expect(await call('byKey', 'GET', { bearer: tokens.folder }, params)).toEqual({
+      status: 200, body: { found: false, external_key },
+    });
+    expect(await call('byKey', 'POST', { bearer: tokens.folder, body }, params)).toMatchObject({
+      status: 404, body: { code: 'NOT_FOUND' },
+    });
+    expect(await call('byKey', 'POST', { bearer: tokens.reader, body: {} }, { key: '%' })).toMatchObject({
+      status: 403, body: { code: 'FORBIDDEN', error: expect.stringContaining('create_sessions') },
+    });
+    for (const key of ['%', '%20', 'prefix%00suffix']) {
+      expect(await call('byKey', 'GET', { bearer: tokens.reader }, { key })).toMatchObject({
+        status: 400, body: { code: 'VALIDATION_ERROR', error: expect.stringContaining('external key validation') },
+      });
+    }
+    expect((await call('mTasks', 'GET', { bearer: tokens.reader })).status).toBe(403);
+  });
+
   it('mints a short-lived transcript token for cross-device resume', async () => {
     const result = await call('managerToken', 'POST', { bearer: tokens.legacy, body: { purpose: 'resume' } }, { id: 'ses_win_codex' });
     expect(result.status).toBe(200);
