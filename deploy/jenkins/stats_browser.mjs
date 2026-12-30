@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
-  role, button, primaryNav, fitsScreen, waitForResponse,
+  role, button, primaryNav, fitsScreen, waitForResponse, help,
 } from './browser_fixture.mjs';
 
 const stateDir = '/tmp/stats-fixture';
@@ -773,6 +773,14 @@ async function preferences(page) {
   assert.ok(!(await overview(process.env.PCP_OTHER_SESSION)).trend.projects.length);
   await page.goto(host + '/profile');
   await role(page, 'heading', 'Personal sessions').waitFor();
+  for (const [label, description] of [
+    ['Personal sessions', 'Counts include only your own records'],
+    ['Storage used', 'each attachment reference'],
+  ]) {
+    const section = role(page, 'region', label);
+    assert.equal(await section.getByText(description, {exact: false}).count(), 0);
+    await help(page, button(section, 'About ' + label), [description]);
+  }
   assert.equal(await page.locator('main a[href*="stats=1"]').count(), 0);
   await personalStats(page, false, session);
   const mobile = await newPage(true);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { host, browserScenario, signedPage, fixturePage, waitForResponse, role, button } from './browser_fixture.mjs';
+import { host, browserScenario, signedPage, fixturePage, waitForResponse, role, button, help } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
 const tag = randomUUID();
@@ -227,6 +227,9 @@ async function verifyChecklist(browser,sql) {
   await page.locator('select[aria-label="Sort by"]').waitFor();
   assert.equal(await page.locator('select[aria-label="Sort by"]').inputValue(),'started');
   assert.equal(await page.locator('select[aria-label="Sort direction"]').inputValue(),'asc');
+  const sortDescription = 'Each branch uses its earliest visible activity';
+  assert.equal(await page.getByText(sortDescription, {exact: false}).count(), 0);
+  await help(page, button(page, 'About First activity'), [sortDescription]);
 
   phase = 'independent active and archived task pages';
   const source = sorted.tasks.find(t => t.id === id);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, waitForResponse, role, button, hash,
+  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, waitForResponse, role, button, hash, help,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -195,25 +195,6 @@ async function addRule(page, task) {
   assert.equal(active.id, draft.id);
   await entry(page, name).locator('summary').filter({ hasText: /rev 2 .*published/ }).waitFor();
   return active;
-}
-
-async function help(page, trigger, expected, interaction = 'focus', within) {
-  await trigger.scrollIntoViewIfNeeded();
-  await trigger[interaction]();
-  const tip = page.getByRole('tooltip').filter({hasText: expected[0]});
-  await tip.waitFor();
-  assert.equal(await trigger.getAttribute('aria-describedby'), await tip.getAttribute('id'));
-  const content = await tip.textContent();
-  for (const text of expected) assert.ok(content.includes(text));
-  assert.ok(await tip.evaluate(el => {
-    const bounds = el.getBoundingClientRect();
-    return bounds.top >= 0 && bounds.left >= 0 && bounds.bottom <= window.innerHeight + 1 &&
-      bounds.right <= window.innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
-  }));
-  if (within) await within(content);
-  if (interaction === 'tap') await trigger.tap();
-  else await page.keyboard.press('Escape');
-  await tip.waitFor({state: 'detached'});
 }
 
 async function checkSources(page, assembled) {
