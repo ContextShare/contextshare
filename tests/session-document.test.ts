@@ -14,6 +14,11 @@ describe('portable OpenSearch session documents', () => {
     expect(parseSessionDocument(indexed)).toMatchObject({ success: true, data: source });
     expect(parseSessionDocument({ _index: 'sessions', _id: source.sid, _source: indexed })).toMatchObject({ success: true, data: source });
   });
+  it('accepts every append role and keeps portable messages limited to ordinal, role and content', () => {
+    const messages = ['user', 'assistant', 'system', 'tool', 'correction'].map((role, i) => ({ ordinal: i + 1, role, content: '' }));
+    const input = { ...source, messages: messages.map(message => ({ ...message, provider: 'ignored' })) };
+    expect(parseSessionDocument(input)).toEqual({ success: true, data: { ...source, messages } });
+  });
   it('preserves repeated turns, whitespace, empty messages and empty sessions', () => {
     expect(parseSessionDocument(source).success).toBe(true);
     expect(parseSessionDocument({ ...source, messages: [] }).success).toBe(true);

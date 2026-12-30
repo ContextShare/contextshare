@@ -1,10 +1,58 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as cdk from '@cdk/visible-read';
-import { useUiRead } from '@/components/account-snapshot';
+import { useUiRead, watchAccount, watchPageIdentity } from '@/components/account-snapshot';
 import { CompactionList, useCompactions } from '@/components/dashboard/compaction-list';
 import { renderHtml } from './render-html';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+function pageEvents() {
+  vi.useFakeTimers();
+  const changes: string[] = [];
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    setInterval, clearInterval, location: { reload: () => changes.push('reload') },
+  }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { cookie: '__Host-pcp_csrf=first' }));
+  const storage = (key: string | null) => window.dispatchEvent(Object.assign(new Event('storage'), { key }));
+  return { changes, storage, clear: () => changes.push('clear') };
+}
+
+it.each(['timer', 'visibilitychange', 'pageshow', 'ui_token', null])('clears a private page once before reload on %s', event => {
+  const { changes, storage, clear } = pageEvents();
+  const page = watchPageIdentity(clear);
+  storage('pcp_sidebar_w');
+  vi.advanceTimersByTime(6000);
+  expect(page.current()).toBe(true);
+  expect(changes).toEqual([]);
+  if (event === 'ui_token' || event === null) storage(event);
+  else {
+    document.cookie = '__Host-pcp_csrf=second';
+    if (event === 'timer') vi.advanceTimersByTime(2000);
+    else (event === 'pageshow' ? window : document).dispatchEvent(new Event(event));
+  }
+  expect(page.signal.aborted).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+  storage(null);
+  expect(page.current()).toBe(false);
+  expect(changes).toEqual(['clear', 'reload']);
+});
+
+it('cancels a page watcher without reloading and keeps account snapshots bound to both credentials', () => {
+  const { changes, storage, clear } = pageEvents();
+  const page = watchPageIdentity(clear);
+  page.close();
+  storage('ui_token');
+  expect(page.current()).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  const account = watchAccount(clear);
+  storage('ui_token');
+  expect(account.current()).toBe(true);
+  vi.stubGlobal('localStorage', { getItem: () => 'different' });
+  window.dispatchEvent(new Event('focus'));
+  expect(account.signal.aborted).toBe(true);
+  expect(changes).toEqual(['clear']);
+});
 
 it('shares the verified summary list with the transcript and rejects missing export data', async () => {
   vi.stubGlobal('document', { cookie: '__Host-pcp_csrf=first', hidden: false });

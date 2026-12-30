@@ -125,8 +125,8 @@ describe('redaction', () => {
 
 describe('export builders', () => {
   const messages = [
-    { role: 'user', content: 'my key is api_key=sk-supersecret123', ordinal: 1 } as never,
-    { role: 'assistant', content: 'got it', provider: 'anthropic', base_model: 'claude', ordinal: 2 } as never,
+    { role: 'user', content: 'my key is api_key=sk-supersecret123', provider: null, base_model: null, ordinal: 1 },
+    { role: 'assistant', content: 'got it', provider: 'anthropic', BaseModel: 'claude', ordinal: 2 },
   ];
 
   it('exports a pcp_ingest object from messages', () => {
@@ -134,6 +134,8 @@ describe('export builders', () => {
     expect(out.schema_version).toBe(1);
     expect(out.session_id).toBe('ses_x');
     expect(out.messages).toHaveLength(2);
+    expect(out.messages[0]).toMatchObject({ provider: 'unknown', base_model: 'unknown' });
+    expect(out.messages[1]).toMatchObject({ provider: 'anthropic', base_model: 'claude' });
   });
 
   it('strict export preserves stored text exactly', () => {
@@ -165,7 +167,8 @@ describe('export builders', () => {
   });
 
   it('exports a pcp_compact object', () => {
-    const out = buildCompactExport({ summary: 'did stuff', decisions: ['a'] }, { sessionId: 'ses_x', mode: 'strict' });
+    const input = { summary: 'did stuff', decisions: ['a'], provider: null, base_model: null };
+    const out = buildCompactExport(input, { sessionId: 'ses_x', mode: 'strict' });
     expect(out.summary).toBe('did stuff');
     expect(out.decisions).toEqual(['a']);
   });

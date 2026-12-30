@@ -28,12 +28,11 @@ describe('forgiving ingest', () => {
   }
 
   it('accepts a <PCP_COMPACT> block', () => {
-    const result = parseIngestPayload(compact);
-    expect(result.kind).toBe('compact');
-    if (result.kind === 'compact') {
-      expect(result.compact.summary).toBe('did stuff');
-      expect(result.compact.decisions).toEqual(['a']);
-    }
+    const details = { decisions: ['a'], timeline: null, requirements: { active: true }, open_questions: [], artifacts: 0, warnings: false };
+    const body = JSON.stringify({ summary: ' did stuff ', ...details, model: 'sample', provider: null, metadata: { ignored: true } });
+    expect(parseIngestPayload('<PCP_COMPACT>' + body + '</PCP_COMPACT>')).toStrictEqual({
+      kind: 'compact', compact: { summary: 'did stuff', ...details, base_model: 'sample' },
+    });
   });
 
   it('returns an error only for an empty body', () => {
