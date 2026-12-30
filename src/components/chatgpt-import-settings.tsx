@@ -249,8 +249,10 @@ function HistoryImport() {
       setPlan(result);
       setBatchCount(result.batches.length);
       setStatus('');
-    } catch {
-      if (!controller.signal.aborted) setStatus('No import started. Check the JSON file, branch and message sizes.');
+    } catch (cause) {
+      if (!controller.signal.aborted) setStatus(cause instanceof Error && cause.message === 'Message exceeds batch limit'
+        ? 'No import started. One message and its details exceed the 500 KiB request limit.'
+        : 'No import started. Check the JSON file, branch and message sizes.');
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
