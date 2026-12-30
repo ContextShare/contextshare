@@ -17,8 +17,34 @@ const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, 
 const results = [];
 const role = (root, kind, name) => root.getByRole(kind, { name, exact: true });
 const button = (root, name) => role(root, 'button', name);
+const text = (root, name) => root.getByText(name, { exact: true });
+const region = (root, name) => role(root, 'region', name);
+const accountButton = (page, admin) => button(page, admin ? 'Account: UI Admin' : 'Account: UI Member');
 const focused = locator => locator.and(locator.page().locator(':focus')).waitFor();
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
+
+async function visibleAfter(action, ...targets) {
+  await action;
+  for (const target of targets) await target.waitFor();
+}
+
+async function focusAfter(action, target, closed) {
+  await action;
+  if (closed) await closed.waitFor({ state: 'hidden' });
+  await focused(target);
+}
+
+async function tabThrough(page, ...targets) {
+  for (const target of targets) await focusAfter(page.keyboard.press('Tab'), target);
+}
+
+async function openSettings(page, admin, label, section) {
+  await accountButton(page, admin).click();
+  await role(page.locator('#account-options'), 'link', 'Settings').click();
+  if (page.viewportSize().width < 768) await button(page, 'Settings menu').click();
+  await role(role(page, 'navigation', 'Settings'), 'link', label).click();
+  await page.waitForURL('**/settings#' + section);
+}
 
 function record(check, ok, detail = {}) {
   results.push({ check, ok });
@@ -69,7 +95,7 @@ async function navEntry(page, name) {
 async function approvalShortcut(nav, active = false) {
   const link = role(shortcuts(nav), 'link', 'Approvals');
   if (await nav.locator('a[href="/approvals"]').count() !== 1 || await link.count() !== 1) return false;
-  const label = await link.getByText('Approvals', { exact: true }).boundingBox();
+  const label = await text(link, 'Approvals').boundingBox();
   return !!label && label.width > 1 && label.height > 1 &&
     await link.getAttribute('href') === '/approvals' &&
     (await link.getAttribute('aria-current') === 'page') === active;
@@ -132,16 +158,8 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
 
     stage(label + 'keyboard access to pinned shortcuts and switcher');
     await home.focus();
-    for (const shortcut of await shortcuts(nav).getByRole('link').all()) {
-      await page.keyboard.press('Tab');
-      await focused(shortcut);
-    }
-    await page.keyboard.press('Tab');
-    await focused(trigger);
-    await page.keyboard.press('Tab');
-    await focused(search);
-    await trigger.press('Enter');
-    await panel.waitFor();
+    await tabThrough(page, ...(await shortcuts(nav).getByRole('link').all()), trigger, search);
+    await visibleAfter(trigger.press('Enter'), panel);
     check(label + 'lists each available destination once in the switcher',
       await trigger.getAttribute('aria-expanded') === 'true' && await trigger.getAttribute('aria-controls') === 'pcp-page-switcher' &&
       await reachable(panel) && await panel.getByRole('link').count() === Object.keys(destinations).length);
@@ -151,15 +169,10 @@ async function navigation({ page, admin, theme, phone, shot, stage, check }) {
       check(label + name + ' destination and description', await link.getAttribute('href') === href && !!description &&
         (name !== 'Artifacts' || (/session/i.test(description) && /attachment|file/i.test(description))));
     }
-    for (const link of await panel.getByRole('link').all()) {
-      await page.keyboard.press('Tab');
-      await focused(link);
-    }
+    await tabThrough(page, ...(await panel.getByRole('link').all()));
     if (width === original.width) await shot('components');
     stage(label + 'switcher Escape and focus restoration');
-    await page.keyboard.press('Escape');
-    await panel.waitFor({ state: 'hidden' });
-    await focused(trigger);
+    await focusAfter(page.keyboard.press('Escape'), trigger, panel);
     check(label + 'switcher restores focus', await trigger.getAttribute('aria-expanded') === 'false');
     check(label + 'Connections is absent from primary navigation',
       await nav.locator('a[href="/settings#installed-plugins"]').count() === 0 &&
@@ -185,9 +198,8 @@ async function checkDialog({ page, check, stage }, heading, opener, exercise) {
   const panel = role(page, 'dialog', heading);
   const close = button(panel, 'Close');
   stage(heading + ' opens and receives focus');
-  await opener.click();
-  await panel.waitFor();
-  await panel.locator(':focus').waitFor();
+  const active = panel.locator(':focus');
+  await visibleAfter(opener.click(), panel, active);
   check(heading + ' is a labelled modal', await panel.getAttribute('aria-modal') === 'true');
   await exercise(panel);
   stage(heading + ' geometry and focus trap');
@@ -212,11 +224,9 @@ async function checkDialog({ page, check, stage }, heading, opener, exercise) {
 
   // Close is the first tab stop. Exercise wrapping both ways and the full form.
   await close.focus();
-  await page.keyboard.press('Shift+Tab');
-  await panel.locator(':focus').waitFor();
+  await visibleAfter(page.keyboard.press('Shift+Tab'), active);
   const wrapped = await close.evaluate(el => document.activeElement !== el);
-  await page.keyboard.press('Tab');
-  await focused(close);
+  await tabThrough(page, close);
   let trapped = wrapped;
   for (let i = 0; i <= controls.total; i++) {
     await page.keyboard.press('Tab');
@@ -227,41 +237,29 @@ async function checkDialog({ page, check, stage }, heading, opener, exercise) {
   }
   check(heading + ' traps forward and reverse Tab', trapped);
   stage(heading + ' Escape and focus restoration');
-  await page.keyboard.press('Escape');
-  await panel.waitFor({ state: 'hidden' });
-  await focused(opener);
+  await focusAfter(page.keyboard.press('Escape'), opener, panel);
   check(heading + ' Escape restores opener focus', true);
   stage(heading + ' close button and focus restoration');
-  await opener.click();
-  await panel.locator(':focus').waitFor();
-  await close.click();
-  await panel.waitFor({ state: 'hidden' });
-  await focused(opener);
+  await visibleAfter(opener.click(), active);
+  await focusAfter(close.click(), opener, panel);
   check(heading + ' close button restores opener focus', true);
 }
 
 async function dashboard({ page, admin, theme, shot, check, stage }) {
   stage('signed-in dashboard and selected session');
-  await page.goto(admin ? '/dashboard?session=ses_ui_admin' : '/dashboard?session=ses_ui_owned', { waitUntil: 'domcontentloaded' });
-  const account = button(page, admin ? 'Account: UI Admin' : 'Account: UI Member');
-  await account.waitFor();
-  await page.locator('header h2').filter({ hasText: admin ? 'Unowned admin-only session' : 'Member owned session' }).waitFor();
-  const sidebar = page.locator('aside');
-  await sidebar.getByText('UI topic', { exact: true }).waitFor();
+  const account = accountButton(page, admin);
+  const session = admin ? '/dashboard?session=ses_ui_admin' : '/dashboard?session=ses_ui_owned';
+  const title = page.locator('header h2').filter({ hasText: admin ? 'Unowned admin-only session' : 'Member owned session' });
+  await visibleAfter(page.goto(session, { waitUntil: 'domcontentloaded' }), account, title, text(page.locator('aside'), 'UI topic'));
   check('signed-in dashboard renders selected theme', await page.evaluate(() => document.documentElement.classList.contains('dark')) === (theme === 'dark'));
-  if (!admin) check('unowned session absent from dashboard', await page.getByText('Unowned admin-only session', { exact: true }).count() === 0);
+  if (!admin) check('unowned session absent from dashboard', await text(page, 'Unowned admin-only session').count() === 0);
   await shot('dashboard');
 
   stage('account menu and keyboard dismissal');
-  await account.click();
   const popup = page.locator('#account-options');
-  await role(popup, 'link', 'Profile').waitFor();
-  await role(popup, 'link', 'Settings').waitFor();
-  await button(popup, 'Logout').waitFor();
+  await visibleAfter(account.click(), role(popup, 'link', 'Profile'), role(popup, 'link', 'Settings'), button(popup, 'Logout'));
   check('account options', await popup.locator('a, button').count() === 3);
-  await page.keyboard.press('Escape');
-  await popup.waitFor({ state: 'hidden' });
-  await focused(account);
+  await focusAfter(page.keyboard.press('Escape'), account, popup);
 }
 
 async function visibility({ page, admin, check, stage }) {
@@ -297,7 +295,7 @@ async function connection(run) {
   await checkDialog(run, 'Connection', opener, async panel => {
     stage('workspace recording URL');
     check('no desktop links or resume prompts', await page.locator('a[href^="codex:"]').count() === 0 && await button(panel, 'Copy resume prompt').count() === 0);
-    await panel.getByText('No temporary link yet.', { exact: true }).waitFor();
+    await text(panel, 'No temporary link yet.').waitFor();
     check('workspace recording URL belongs to selected session',
       await panel.locator('code').evaluate((el, id) => el.textContent === location.origin + '/r/' + id, id));
     await shot('connection');
@@ -318,6 +316,20 @@ async function connection(run) {
     // The code grants access. Keep it out of screenshots as well as logs.
     await shot('access-link', { mask: [panel.locator('code')] });
   });
+}
+
+// Both evaluate calls run in the page. Change the identity for just the
+// synchronous focus event or confirmation click and restore it before returning.
+function simulateAccountChange(confirmation) {
+  const previous = localStorage.getItem('ui_token');
+  localStorage.setItem('ui_token', 'changed-fixture-identity');
+  try {
+    if (confirmation) confirmation.click();
+    else window.dispatchEvent(new Event('focus'));
+  } finally {
+    if (previous === null) localStorage.removeItem('ui_token');
+    else localStorage.setItem('ui_token', previous);
+  }
 }
 
 async function privateMcpPrompt({ page, check, stage }) {
@@ -341,8 +353,7 @@ async function privateMcpPrompt({ page, check, stage }) {
     await button(page, 'Paste fallback to record').click();
     const paste = role(page, 'dialog', 'Paste fallback to record');
     await paste.getByRole('button', { name: /^Agent prompts and fallback formats/ }).click();
-    await button(paste, 'Copy prompt: MCP/tool').click();
-    await prompt.waitFor();
+    await visibleAfter(button(paste, 'Copy prompt: MCP/tool').click(), prompt);
     check('blocked copy shows only the requested session prompt', await prompt.locator('pre').evaluate(
       (el, { id, issued }) => el.textContent.includes(location.origin + '/r/' + id) &&
         el.textContent.includes('fixture-only-' + issued), { id, issued }));
@@ -351,7 +362,7 @@ async function privateMcpPrompt({ page, check, stage }) {
     const sidebar = page.locator('aside');
     const topic = sidebar.getByRole('button', { name: /^UI topic \(\d+\)$/ });
     if (await topic.getAttribute('aria-expanded') === 'false') await topic.press('Enter');
-    await sidebar.getByText('Member owned session', { exact: true }).click();
+    await text(sidebar, 'Member owned session').click();
     await page.waitForURL('**/dashboard?session=ses_ui_owned');
     await blocked('ses_ui_owned');
     check('no automatic retry', await page.evaluate(() => navigator.clipboard.attempts === 1));
@@ -361,21 +372,12 @@ async function privateMcpPrompt({ page, check, stage }) {
       issued === 1);
 
     stage('MCP prompt dismissal on session and account changes');
-    await page.goBack();
-    await page.locator('header h2').filter({ hasText: 'Unowned admin-only session' }).waitFor();
+    await visibleAfter(page.goBack(), page.locator('header h2').filter({ hasText: 'Unowned admin-only session' }));
     await prompt.waitFor({ state: 'detached' });
     if (!await page.evaluate(() => navigator.clipboard?.matched && navigator.clipboard.attempts === 2))
       throw new Error('Synthetic clipboard missing after session navigation');
     await blocked('ses_ui_admin');
-    await page.evaluate(() => {
-      const prior = localStorage.getItem('ui_token');
-      localStorage.setItem('ui_token', 'changed-fixture-identity');
-      try { window.dispatchEvent(new Event('focus')); }
-      finally {
-        if (prior === null) localStorage.removeItem('ui_token');
-        else localStorage.setItem('ui_token', prior);
-      }
-    });
+    await page.evaluate(simulateAccountChange);
     await prompt.waitFor({ state: 'detached' });
     check('session and account switches remove private prompts without copying again',
       issued === 2 && await page.evaluate(() => navigator.clipboard.attempts === 3 &&
@@ -389,30 +391,27 @@ async function privateMcpPrompt({ page, check, stage }) {
 
 async function profile({ page, check, stage, admin }) {
   stage('personal profile independent of Stats');
-  await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
+  await accountButton(page, admin).click();
   const [providerResponse, recoveryResponse] = await Promise.all([
     page.waitForResponse(r => r.url() === base.origin + '/api/v1/profile/provider'),
     page.waitForResponse(r => r.url() === base.origin + '/api/v1/profile/recovery'),
     role(page.locator('#account-options'), 'link', 'Profile').click(),
   ]);
-  await page.waitForURL('**/profile');
-  const personal = role(page, 'region', 'Personal sessions');
-  const storage = role(page, 'region', 'Storage used');
-  await personal.waitFor();
-  await storage.waitFor();
+  const personal = region(page, 'Personal sessions');
+  const storage = region(page, 'Storage used');
+  await visibleAfter(page.waitForURL('**/profile'), personal, storage);
   const count = personal.locator('dt').filter({ hasText: /^Total sessions$/ }).locator('+ dd');
   check('Profile counts owned sessions only and keeps timeline links separate',
     await count.innerText() === (admin ? '0' : '1') && await page.locator('main a[href*="stats=1"]').count() === 0);
   check('Profile shows registration time, storage and its breakdown',
     await page.locator('dt').filter({ hasText: /^Registered$/ }).locator('+ dd time[datetime]').isVisible() &&
-    await storage.getByText('0 B', { exact: true }).count() === 6 &&
-    await storage.getByText('Task files and revisions', { exact: true }).isVisible());
+    await text(storage, '0 B').count() === 6 && await text(storage, 'Task files and revisions').isVisible());
 
   stage('profile security and current device retention');
-  const security = role(page, 'region', 'Security');
-  const devices = role(security, 'region', 'Signed-in devices');
-  await devices.getByText('This browser', { exact: true }).waitFor();
-  await devices.getByText('Change sign-in duration', { exact: true }).click();
+  const security = region(page, 'Security');
+  const devices = region(security, 'Signed-in devices');
+  await text(devices, 'This browser').waitFor();
+  await text(devices, 'Change sign-in duration').click();
   const remember = role(devices, 'checkbox', 'Remember this device');
   const hours = devices.getByRole('combobox');
   check('device retention is opt-in', !await remember.isChecked() && await hours.count() === 0);
@@ -428,8 +427,9 @@ async function profile({ page, check, stage, admin }) {
   await remember.uncheck();
 
   stage('profile identity provider and recovery controls');
-  const provider = role(security, 'region', 'Identity provider (OIDC)');
-  const recovery = role(security, 'region', 'Recovery token');
+  const provider = region(security, 'Identity provider (OIDC)');
+  const recovery = region(security, 'Recovery token');
+  const generate = button(recovery, 'Generate token');
   const settings = await providerResponse.json();
   await provider.getByRole('status').waitFor({ state: 'hidden' });
   check('provider controls are restricted to eligible administrators',
@@ -441,9 +441,9 @@ async function profile({ page, check, stage, admin }) {
     await recovery.getByRole('alert').waitFor();
     check('disabled provider cannot generate a recovery token',
       await provider.getByText('Provider sign-in is unavailable on this server.').isVisible() &&
-      recoveryResponse.status() === 403 && await button(recovery, 'Generate token').count() === 0);
+      recoveryResponse.status() === 403 && await generate.count() === 0);
   } else {
-    await button(recovery, 'Generate token').click();
+    await generate.click();
     const create = button(recovery, 'Create token');
     await recovery.getByRole('combobox').selectOption('14');
     check('recovery creation requires interaction and offers a retention period',
@@ -454,8 +454,7 @@ async function profile({ page, check, stage, admin }) {
     const remaining = await samples.evaluate(el => el.max - el.value);
     for (let n = 0; n < remaining; n++) await page.keyboard.press('Space');
     check('interaction enables recovery creation', await create.isEnabled());
-    await button(recovery, 'Cancel').click();
-    await button(recovery, 'Generate token').waitFor();
+    await visibleAfter(button(recovery, 'Cancel').click(), generate);
   }
 }
 
@@ -463,59 +462,49 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
   const nav = primary(page);
   const trigger = switcher(nav);
   const panel = pagePanel(nav);
+  const shortcut = name => role(shortcuts(nav), 'link', name);
+  async function openComponent(link, name, heading = name) {
+    await link.click();
+    await visibleAfter(page.waitForURL('**' + components[name]), role(page, 'heading', heading));
+  }
   if (!admin && theme === 'light') {
     stage('Stats and session attachments from navigation');
-    await (await navEntry(page, 'Stats')).click();
-    await page.waitForURL('**/stats');
-    await role(page, 'heading', 'Stats').waitFor();
+    await openComponent(await navEntry(page, 'Stats'), 'Stats');
     const attachments = await navEntry(page, 'Artifacts');
     check('Stats opens its own page and marks the current component',
       await role(phone ? panel : shortcuts(nav), 'link', 'Stats').getAttribute('aria-current') === 'page');
-    await attachments.click();
-    await page.waitForURL('**/artifacts');
-    await role(page, 'heading', 'Artifacts').waitFor();
+    await openComponent(attachments, 'Artifacts');
     await trigger.waitFor();
     check('Artifacts opens its own explorer with the switcher closed',
       await trigger.getAttribute('aria-expanded') === 'false');
-    await trigger.click();
-    const recent = role(panel, 'region', 'Recent');
-    await role(recent, 'link', 'Stats').waitFor();
+    const recent = region(panel, 'Recent');
+    await visibleAfter(trigger.click(), role(recent, 'link', 'Stats'));
     check('switcher remembers the previous destination without query strings',
       await recent.getByRole('link').first().getAttribute('href') === '/stats' &&
       await recent.getByRole('link').evaluateAll(links => links.every(link => !link.search && !link.hash)));
-    await page.keyboard.press('Escape');
-    await focused(trigger);
+    await focusAfter(page.keyboard.press('Escape'), trigger);
   }
   stage('Search from navigation');
-  await (await navEntry(page, 'Search')).click();
-  await page.waitForURL('**/search');
-  await role(page, 'heading', 'Search PCP').waitFor();
-  await role(shortcuts(nav), 'link', 'Approvals').waitFor();
+  await openComponent(await navEntry(page, 'Search'), 'Search', 'Search PCP');
+  await shortcut('Approvals').waitFor();
   check('Search keeps shortcuts and workspace search while hiding only the header search',
     await approvalShortcut(nav) && await nav.getByRole('combobox').count() === 0 &&
     await role(page, 'combobox', 'Search PCP').isVisible() &&
-    await role(shortcuts(nav), 'link', 'Sessions').isVisible() && await reachable(nav));
+    await shortcut('Sessions').isVisible() && await reachable(nav));
   if (!admin && theme === 'light') {
     stage('Current Search component and keyboard dismissal');
     await trigger.click();
     check('Search is the current component', await role(panel, 'link', 'Search').getAttribute('aria-current') === 'page');
-    await page.keyboard.press('Escape');
-    await panel.waitFor({ state: 'hidden' });
-    await focused(trigger);
+    await focusAfter(page.keyboard.press('Escape'), trigger, panel);
   }
   stage('Keyboard navigation from Search to Approvals');
   await role(nav, 'link', 'ContextShare home').focus();
-  for (const name of ['Sessions', 'Projects', 'Approvals']) {
-    await page.keyboard.press('Tab');
-    await focused(role(shortcuts(nav), 'link', name));
-  }
+  await tabThrough(page, shortcut('Sessions'), shortcut('Projects'), shortcut('Approvals'));
   check('Approvals is directly reachable without expanding another menu',
     await approvalShortcut(nav) && await trigger.getAttribute('aria-expanded') === 'false');
   await page.keyboard.press('Enter');
-  await page.waitForURL('**/approvals');
-  await page.getByRole('heading', { name: /^Approvals( unavailable)?$/ }).waitFor();
-  await nav.getByRole('combobox').waitFor();
-  await role(shortcuts(nav), 'link', 'Approvals').waitFor();
+  await visibleAfter(page.waitForURL('**/approvals'), page.getByRole('heading', { name: /^Approvals( unavailable)?$/ }),
+    nav.getByRole('combobox'), shortcut('Approvals'));
   check('Approvals restores header search and marks the current shortcut',
     await approvalShortcut(nav, true) && await trigger.getAttribute('aria-expanded') === 'false');
   // docker-compose.test.yml sets APP_VERSION=test, which intentionally
@@ -537,26 +526,20 @@ async function approvals({ page, check, stage, shot, phone, admin, theme }) {
   const approveAll = button(page, 'Approve all recommended');
   await approveAll.waitFor();
   await history.waitFor();
-  await page.getByText('0 of 0 eligible', { exact: true }).waitFor();
+  await text(page, '0 of 0 eligible').waitFor();
   check('inbox excludes other owners’ questions', await approveAll.isDisabled());
   check('signed-in Approval board fits the viewport', await fits(page));
   await shot('approvals');
-  await history.click();
-  await inbox.waitFor();
+  await visibleAfter(history.click(), inbox);
   await approveAll.waitFor({ state: 'hidden' });
-  await inbox.click();
-  await approveAll.waitFor();
+  await visibleAfter(inbox.click(), approveAll);
   check('Approval history and inbox switch', await history.isVisible());
 }
 
 async function credentials(run) {
   const { page, admin, check, stage, shot } = run;
   stage('Connections advanced credentials');
-  await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
-  await role(page.locator('#account-options'), 'link', 'Settings').click();
-  if (page.viewportSize().width < 768) await button(page, 'Settings menu').click();
-  await role(role(page, 'navigation', 'Settings'), 'link', 'Connections').click();
-  await page.waitForURL('**/settings#installed-plugins');
+  await openSettings(page, admin, 'Connections', 'installed-plugins');
   const plugins = page.locator('#installed-plugins');
   await plugins.locator('summary').filter({ hasText: 'Advanced' }).click();
   const opener = button(plugins, 'Manage integration credentials');
@@ -592,13 +575,11 @@ async function credentials(run) {
 
 async function home({ page, check, stage, shot }) {
   stage('signed-in landing page');
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  const workspace = role(page, 'region', 'Explore the workspace');
-  const sample = role(page, 'region', 'Sample project');
+  const workspace = region(page, 'Explore the workspace');
+  const sample = region(page, 'Sample project');
   const guides = role(page, 'navigation', 'Guides');
   const entry = role(page, 'link', 'Open taskboard');
-  await entry.waitFor();
-  await workspace.locator('a[href="/rules"]').waitFor();
+  await visibleAfter(page.goto('/', { waitUntil: 'domcontentloaded' }), entry, workspace.locator('a[href="/rules"]'));
   const links = await workspace.getByRole('link').evaluateAll(items => items.map(item => item.pathname).sort());
   check('home opens the taskboard and enabled tools without another login',
     await entry.getAttribute('href') === '/projects' && await role(primary(page), 'link', 'Login').count() === 0 &&
@@ -618,13 +599,14 @@ async function home({ page, check, stage, shot }) {
   check('sample sessions show the next task', await sample.getByText(/Check the phone layout next/).isVisible());
   await button(sample, 'Rules').click();
   const file = role(sample, 'combobox', 'Changed file');
-  check('sample cart file matches the rule', await sample.getByText('Applies', { exact: true }).isVisible());
+  check('sample cart file matches the rule', await text(sample, 'Applies').isVisible());
   await file.selectOption('docs/checkout.md');
-  check('sample docs file skips the rule', await sample.getByText('Skipped', { exact: true }).isVisible());
+  check('sample docs file skips the rule', await text(sample, 'Skipped').isVisible());
   await button(sample, 'Approvals').click();
-  await button(sample, 'Below the subtotal').click();
+  const choice = button(sample, 'Below the subtotal');
+  await choice.click();
   check('sample approval responds without opening a real question',
-    await button(sample, 'Below the subtotal').getAttribute('aria-pressed') === 'true' && new URL(page.url()).pathname === '/');
+    await choice.getAttribute('aria-pressed') === 'true' && new URL(page.url()).pathname === '/');
   await button(sample, 'Tasks').click();
   await button(sample, 'Reset example').click();
   check('sample resets and fits the viewport', !await task.isChecked() && await fits(page));
@@ -633,48 +615,40 @@ async function home({ page, check, stage, shot }) {
 // Exercise the real dialogs without creating rows in the shared browser fixture.
 async function taskCreation(page, check) {
   const add = button(page, 'Add task');
-  await add.focus();
-  await page.keyboard.press('Enter');
   const root = role(page, 'dialog', 'Add task');
   const title = role(root, 'textbox', 'Title');
-  await focused(title);
+  const escapeTo = target => focusAfter(page.keyboard.press('Escape'), target);
+  await add.focus();
+  await focusAfter(page.keyboard.press('Enter'), title);
   await title.fill('   ');
   check('board dialog names the top-level destination and requires a title',
     await root.getByText('Top-level task · Unassigned').isVisible() &&
     await button(root, 'Create task').isDisabled() && await reachable(root));
-  await page.keyboard.press('Escape');
-  await focused(add);
+  await escapeTo(add);
 
   await button(page, 'Category').click();
   const category = page.locator('summary').filter({ hasText: 'UI topic' }).first();
   await category.focus();
   await page.keyboard.press('Enter');
-  await add.click();
-  await focused(title);
+  await focusAfter(add.click(), title);
   check('board names the selected category before creation',
     await root.getByText('Top-level task in category · UI topic').isVisible());
   await page.keyboard.press('Escape');
   await button(page, 'Project').click();
-  await button(page, 'Maintain local drives').click();
   const drawer = role(page, 'complementary', 'Task detail panel');
   const child = button(drawer, 'Add subtask');
   const modal = role(page, 'dialog', 'Add subtask');
   const name = role(modal, 'textbox', 'Title');
-  await child.waitFor();
+  const parent = modal.getByText('Parent task · Maintain local drives');
+  await visibleAfter(button(page, 'Maintain local drives').click(), child);
   if (page.viewportSize().width >= 1024) {
-    await add.click();
-    await focused(name);
-    check('board selection opens a subtask under the displayed parent',
-      await modal.getByText('Parent task · Maintain local drives').isVisible());
-    await page.keyboard.press('Escape');
-    await focused(add);
+    await focusAfter(add.click(), name);
+    check('board selection opens a subtask under the displayed parent', await parent.isVisible());
+    await escapeTo(add);
   }
-  await child.click();
-  await focused(name);
-  check('task details name the same direct parent and fit the viewport',
-    await modal.getByText('Parent task · Maintain local drives').isVisible() && await reachable(modal));
-  await page.keyboard.press('Escape');
-  await focused(child);
+  await focusAfter(child.click(), name);
+  check('task details name the same direct parent and fit the viewport', await parent.isVisible() && await reachable(modal));
+  await escapeTo(child);
 
   const requests = [];
   const endpoint = '**/api/v1/tasks';
@@ -702,8 +676,7 @@ async function taskCreation(page, check) {
     const description = role(modal, 'textbox', 'Description');
     await priority.selectOption('0');
     await description.fill('Check free space');
-    await name.press('Enter');
-    await modal.getByRole('alert').waitFor();
+    await visibleAfter(name.press('Enter'), modal.getByRole('alert'));
     const body = requests[0];
     check('failed creation keeps input and sends only the chosen parent and child fields',
       body?.parent_id === 'tsk_ui_assigned' && !('topic_id' in body) && body.title === 'Check drives' &&
@@ -725,12 +698,10 @@ async function taskCreation(page, check) {
       await parentDraft.inputValue() === 'x'.repeat(4001) && await fits(page));
     await child.click();
     await name.fill('Unconfirmed child');
-    await name.press('Enter');
-    await modal.getByRole('alert').waitFor();
+    await visibleAfter(name.press('Enter'), modal.getByRole('alert'));
     check('an unconfirmed write cannot be submitted again',
       await button(modal, 'Create subtask').isDisabled() && await name.inputValue() === 'Unconfirmed child');
-    await page.keyboard.press('Escape');
-    await focused(child);
+    await escapeTo(child);
   } finally {
     release();
     await page.unroute(endpoint, intercept);
@@ -741,29 +712,27 @@ async function taskCreation(page, check) {
 async function projects({ page, admin, check, stage, shot }) {
   // Each search remounts its table to clear selection. The column widths
   // belong to the table and survive the change of rows.
-  async function filterRows(region, field, value, column) {
-    const handle = role(region, 'separator', 'Resize ' + column + ' column');
+  async function filterRows(scope, field, value, column) {
+    const handle = role(scope, 'separator', 'Resize ' + column + ' column');
     if (page.viewportSize().width < 1024) {
-      await field.fill(value);
-      await region.getByRole('table').waitFor();
+      await visibleAfter(field.fill(value), scope.getByRole('table'));
       check(column + ' table fits without desktop controls', !await handle.count() && await fits(page));
       return;
     }
+    const columns = scope.locator('colgroup');
     await handle.press('ArrowRight');
-    await region.locator('colgroup').waitFor({state:'attached'});
+    await columns.waitFor({state:'attached'});
     const width = await handle.getAttribute('aria-valuenow');
-    await field.fill(value);
-    await handle.and(page.locator('[aria-valuenow="' + width + '"]')).waitFor();
-    await region.locator('colgroup').waitFor({state:'attached'});
+    await visibleAfter(field.fill(value), handle.and(page.locator('[aria-valuenow="' + width + '"]')));
+    await columns.waitFor({state:'attached'});
     check(column + ' width survives filtering', Number(width) > 0 && await fits(page));
     await handle.press('Home');
-    await region.locator('colgroup').waitFor({state:'detached'});
+    await columns.waitFor({state:'detached'});
   }
   stage('Projects task board');
   await role(primary(page), 'link', 'ContextShare home').click();
-  await page.waitForURL('**/projects');
   const notice = role(page, 'link', 'Review in Settings');
-  await notice.waitFor();
+  await visibleAfter(page.waitForURL('**/projects'), notice);
   const gear = role(page, 'link', 'Project settings for Maintenance · Test laptop');
   check('board offers a nonblocking review link and omits settings panels',
     await notice.getAttribute('href') === '/settings#projects' &&
@@ -771,8 +740,7 @@ async function projects({ page, admin, check, stage, shot }) {
     await gear.count() === 0 && await page.locator('section[aria-label="Project definitions"],section[aria-label^=Unassigned]').count() === 0);
   await button(page, 'Category').click();
   check('category view omits project gears', await gear.count() === 0);
-  await button(page, 'Project').click();
-  await button(page, 'Add task').waitFor();
+  await visibleAfter(button(page, 'Project').click(), button(page, 'Add task'));
   check('project board loads', await role(page, 'combobox', 'Sort by').isVisible());
   await gear.waitFor();
   check('project view shows bound work while unassigned tasks stay in Settings',
@@ -795,9 +763,8 @@ async function projects({ page, admin, check, stage, shot }) {
   stage('create a task or direct subtask');
   await taskCreation(page, check);
   stage('local maintenance project');
-  await gear.click();
   const localEditor = role(page, 'form', 'Edit project');
-  await localEditor.waitFor();
+  await visibleAfter(gear.click(), localEditor);
   check('a managed device can be renamed but keeps its local drive scope',
     await localEditor.getByText(/win-ui-check · Local only · All local drives/).isVisible() &&
     await role(localEditor, 'textbox', 'Project name').inputValue() === 'Maintenance · Test laptop' &&
@@ -805,12 +772,8 @@ async function projects({ page, admin, check, stage, shot }) {
     await button(localEditor, 'Add remote').count() === 0 && await button(localEditor, 'Add directory').count() === 0);
   await button(localEditor, 'Cancel').click();
   stage('user project settings');
-  await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
-  await role(page.locator('#account-options'), 'link', 'Settings').click();
-  if (page.viewportSize().width < 768) await button(page, 'Settings menu').click();
-  await role(role(page, 'navigation', 'Settings'), 'link', 'Projects').click();
-  await page.waitForURL('**/settings#projects');
-  const unassigned = role(page, 'region', 'Unassigned tasks');
+  await openSettings(page, admin, 'Projects', 'projects');
+  const unassigned = region(page, 'Unassigned tasks');
   const search = role(unassigned, 'searchbox', 'Search unassigned tasks');
   await filterRows(unassigned, search, 'tsk_ui_unlinked', 'Task');
   const task = role(unassigned, 'checkbox', 'Select Review offline workspace');
@@ -818,12 +781,12 @@ async function projects({ page, admin, check, stage, shot }) {
   const target = role(unassigned, 'combobox', 'Primary project');
   const maintenance = await target.locator('option').filter({ hasText:'win-ui-check' }).getAttribute('value');
   await target.selectOption(maintenance);
-  await button(unassigned, 'Assign project').click();
-  await role(unassigned, 'list', 'Tasks to assign').waitFor();
+  const assign = button(unassigned, 'Assign project');
+  await visibleAfter(assign.click(), role(unassigned, 'list', 'Tasks to assign'));
   await focused(role(unassigned, 'heading', 'Assign project · 1'));
   const confirm = button(unassigned, 'Confirm Assign project');
   check('unassigned task review identifies the task and destination before any write',
-    await unassigned.getByText('tsk_ui_unlinked', {exact:true}).isVisible() &&
+    await text(unassigned, 'tsk_ui_unlinked').isVisible() &&
     await confirm.isEnabled() && await fits(page));
   await button(unassigned, 'Cancel').click();
   stage('assignment review selection and account changes');
@@ -832,7 +795,7 @@ async function projects({ page, admin, check, stage, shot }) {
     !await task.isChecked() && await target.inputValue() === '');
   await task.check();
   await target.selectOption(maintenance);
-  await button(unassigned, 'Assign project').click();
+  await assign.click();
   // Simulate a sign-in change in the same turn as confirmation, before a focus
   // or storage event can clear the preview. Never let a write reach the fixture.
   const path = '**/api/v1/tasks/*/projects';
@@ -840,26 +803,17 @@ async function projects({ page, admin, check, stage, shot }) {
   const block = route => { writes++; return route.fulfill({status:403, json:{error:'Unexpected assignment'}}); };
   await page.route(path, block);
   try {
-    await confirm.evaluate(el => {
-      const previous = localStorage.getItem('ui_token');
-      localStorage.setItem('ui_token', 'changed-fixture-identity');
-      try { el.click(); }
-      finally {
-        if (previous === null) localStorage.removeItem('ui_token');
-        else localStorage.setItem('ui_token', previous);
-      }
-    });
-    await unassigned.getByRole('alert').filter({hasText:'Your sign-in changed'}).waitFor();
+    await visibleAfter(confirm.evaluate(simulateAccountChange),
+      unassigned.getByRole('alert').filter({hasText:'Your sign-in changed'}));
     check('a stale confirmation drops private rows without writing',
       writes === 0 && await task.count() === 0 && await confirm.count() === 0 && await target.count() === 0);
-    await button(unassigned, 'Refresh').click();
-    await task.waitFor();
+    await visibleAfter(button(unassigned, 'Refresh').click(), task);
     check('fresh assignment review starts with no selection', !await task.isChecked() && await target.inputValue() === '');
   } finally {
     await page.unroute(path, block);
   }
   await button(page, 'Unassigned sessions').click();
-  const sessions = role(page, 'region', 'Unassigned sessions');
+  const sessions = region(page, 'Unassigned sessions');
   await filterRows(sessions, role(sessions, 'searchbox', 'Search unassigned sessions'), 'ses_ui_owned', 'Session');
   await role(sessions, 'link', 'Member owned session').waitFor();
   check('session review excludes maintenance on a different or unknown device',
@@ -867,14 +821,14 @@ async function projects({ page, admin, check, stage, shot }) {
   // Projects without tasks remain discoverable independently of board grouping.
   stage('project definitions and selection');
   await button(page, 'Project definitions').click();
-  const definitions = role(page, 'region', 'Project definitions');
+  const definitions = region(page, 'Project definitions');
   await filterRows(definitions, role(definitions, 'searchbox', 'Filter project definitions'), 'prj_ui', 'Project');
   const table = role(definitions, 'table', 'Project definitions');
   await table.waitFor();
   const edit = role(table, 'link', 'Edit circtime');
   const copy = button(definitions, 'Copy project IDs');
   if (!admin) {
-    await table.getByText('No matching rows.', { exact: true }).waitFor();
+    await text(table, 'No matching rows.').waitFor();
     check('private project absent from member selection and editor',
       await table.getByRole('link').count() === 0 && await copy.isDisabled());
     return;
@@ -890,15 +844,13 @@ async function projects({ page, admin, check, stage, shot }) {
 
   stage('project editor, multiple remotes and instance directories');
   await edit.click();
-  await page.waitForURL('**/projects/prj_ui#definition');
-  const definition = role(page, 'region', 'Project definition');
+  const definition = region(page, 'Project definition');
   const form = role(definition, 'form', 'Edit project');
   const name = role(form, 'textbox', 'Project name');
   const remote = role(form, 'textbox', 'Git remote 1');
   const directories = role(form, 'textbox', 'Absolute working directory');
   const prompt = role(definition, 'link', 'Task rules');
-  await form.waitFor();
-  await prompt.waitFor();
+  await visibleAfter(page.waitForURL('**/projects/prj_ui#definition'), form, prompt);
   check('project prompt opens Conditional Rules with the project selected',
     await prompt.getAttribute('href') === '/rules?project_id=prj_ui' && await prompt.getAttribute('target') === '_blank');
   const paths = await directories.evaluateAll(fields => fields.map(field => field.value));
@@ -917,14 +869,14 @@ async function projects({ page, admin, check, stage, shot }) {
     await directories.count() === 3 && await button(form, 'Save project').isEnabled() && await fits(page));
   await button(form, 'Remove directory 3').click();
   await button(form, 'Remove Git remote 2').click();
-  await button(form, 'Cancel').click();
   const opener = button(definition, 'Edit project');
-  await focused(opener);
+  const cancel = button(form, 'Cancel');
+  await focusAfter(cancel.click(), opener);
   await opener.click();
   check('cancel discards edits without changing the project',
     await name.inputValue() === 'circtime' && await directories.count() === 2 &&
     await role(form, 'textbox', 'Git remote 2').count() === 0 && new URL(page.url()).hash === '');
-  await button(form, 'Cancel').click();
+  await cancel.click();
 
   stage('project detail, workspaces and session');
   await role(page, 'heading', 'circtime').waitFor();

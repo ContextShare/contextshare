@@ -14,7 +14,13 @@ const exec = promisify(execFile);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const secret = () => randomBytes(32).toString('hex');
 const cli = 'adapters/codex/bin/pcp-sync.mjs';
+const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 let step = 'isolated fixture setup';
+
+async function closeWith(dialog, control) {
+  await control.click();
+  await dialog.waitFor({ state: 'hidden' });
+}
 
 async function main() {
   const url = new URL(process.env.PCP_UI_BASE);
@@ -169,8 +175,7 @@ async function main() {
     step = 'temporary destination activity reports';
     const panel = page.locator('#installed-plugins');
     const table = panel.getByRole('table', { name: 'Connections' });
-    const destinationRow = table.locator(`#plugin-${destination.instance.id}`);
-    const sourceRow = table.locator(`#plugin-${source.instance.id}`);
+    const row = instance => table.locator(`#plugin-${instance.id}`);
     const destinationNative = randomUUID();
     const report = () => request(destination.token, '/api/v1/plugin/presence', {
       native_id: destinationNative, completions: ['connection-fixture'],
@@ -178,11 +183,18 @@ async function main() {
     assert.equal((await report()).status, 404);
     const editor = panel.getByRole('dialog', { name: /^Edit connection for / });
     const reports = panel.getByRole('dialog', { name: /^Activity reports for / });
-    const submit = reports.getByRole('button', { name: 'Allow activity reports', exact: true });
-    async function selectReport(row, instance, uuid) {
-      await row.getByRole('button', { name: 'Edit', exact: true }).click();
-      await editor.getByText(instance.id, { exact: true }).waitFor();
-      await editor.getByText(instance.device_id, { exact: true }).waitFor();
+    const submit = button(reports, 'Allow activity reports');
+    async function clickForPost(control, path, status) {
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url() === base + '/api/v1/' + path && r.request().method() === 'POST'),
+        control.click(),
+      ]);
+      assert.equal(response.status(), status);
+      return response.json();
+    }
+    async function selectReport(instance, uuid) {
+      await button(row(instance), 'Edit').click();
+      for (const id of [instance.id, instance.device_id]) await editor.getByText(id, { exact: true }).waitFor();
       await editor.getByRole('button', { name: 'Allow Codex activity reports' }).click();
       await reports.getByRole('combobox').selectOption(sid);
       await reports.getByLabel('Reporting Codex session UUID').fill(uuid);
@@ -190,12 +202,13 @@ async function main() {
     // Keep an unrelated credential draft behind the modal. Neither its scope
     // nor the destination of a report grant should change when both are open.
     const advanced = panel.locator('details').filter({ has: page.getByLabel('Credential name') });
+    const purpose = advanced.getByLabel('Purpose');
+    const scope = advanced.getByLabel('Access scope: one session');
     await advanced.locator('summary').click();
-    await advanced.getByLabel('Purpose').selectOption('resume');
-    await advanced.getByLabel('Access scope: one session').selectOption(otherSession);
-    await selectReport(destinationRow, destination.instance, destinationNative);
-    await submit.click();
-    await reports.waitFor({ state: 'hidden' });
+    await purpose.selectOption('resume');
+    await scope.selectOption(otherSession);
+    await selectReport(destination.instance, destinationNative);
+    await closeWith(reports, submit);
     await panel.getByRole('status').filter({ hasText: 'Codex activity reports allowed until' }).waitFor();
     assert.equal((await report()).status, 200);
     const [grant] = await raw`SELECT local_key FROM connection_sessions
@@ -211,29 +224,19 @@ async function main() {
     });
     assert.equal(remap.status, 403);
     assert.equal((await remap.json()).code, 'SESSION_OUTSIDE_CONNECTION_SCOPE');
-    await selectReport(sourceRow, source.instance, native);
-    const [protectedBinding] = await Promise.all([
-      page.waitForResponse(r => r.url() === base + '/api/v1/connections/authorize' && r.request().method() === 'POST'),
-      submit.click(),
-    ]);
-    assert.equal(protectedBinding.status(), 409);
-    assert.equal((await protectedBinding.json()).code, 'PERMANENT_UPLOAD_BINDING_PROTECTED');
+    await selectReport(source.instance, native);
+    const protectedBinding = await clickForPost(submit, 'connections/authorize', 409);
+    assert.equal(protectedBinding.code, 'PERMANENT_UPLOAD_BINDING_PROTECTED');
     await reports.getByRole('alert').filter({ hasText: 'This connection already records that session.' }).waitFor();
-    await reports.getByRole('button', { name: 'Cancel' }).click();
-    await reports.waitFor({ state: 'hidden' });
+    await closeWith(reports, reports.getByRole('button', { name: 'Cancel' }));
     assert.equal(await upload(native), sid);
 
     step = 'one-session resume credential';
-    assert.equal(await advanced.getByLabel('Purpose').inputValue(), 'resume');
-    assert.equal(await advanced.getByLabel('Access scope: one session').inputValue(), otherSession);
+    assert.equal(await purpose.inputValue(), 'resume');
+    assert.equal(await scope.inputValue(), otherSession);
     await advanced.getByLabel('Credential name').fill('Transcript only fixture');
-    await advanced.getByLabel('Access scope: one session').selectOption(sid);
-    const [created] = await Promise.all([
-      page.waitForResponse(r => r.url() === base + '/api/v1/plugin-instances' && r.request().method() === 'POST'),
-      advanced.getByRole('button', { name: 'Create credential', exact: true }).click(),
-    ]);
-    assert.equal(created.status(), 201);
-    const { token } = await created.json();
+    await scope.selectOption(sid);
+    const { token } = await clickForPost(button(advanced, 'Create credential'), 'plugin-instances', 201);
     assert.ok(token);
     assert.equal((await request(token, '/api/v1/plugin/sync', {})).status, 403);
     assert.equal((await request(token, `/r/${sid}/transcript`)).status, 200);
@@ -245,17 +248,15 @@ async function main() {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
     step = 'cancel destination disconnect';
-    const disconnect = destinationRow.getByRole('button', { name: 'Disconnect', exact: true });
+    const disconnect = button(row(destination.instance), 'Disconnect');
     const confirmation = panel.getByRole('dialog', { name: /^Disconnect for / });
     await disconnect.click();
     await confirmation.getByText(destination.instance.device_id, { exact: true }).waitFor();
-    await confirmation.getByRole('button', { name: 'Cancel' }).click();
-    await confirmation.waitFor({ state: 'hidden' });
+    await closeWith(confirmation, confirmation.getByRole('button', { name: 'Cancel' }));
     assert.equal((await report()).status, 200);
     step = 'confirm destination disconnect';
     await disconnect.click();
-    await confirmation.getByRole('button', { name: 'Confirm disconnect' }).click();
-    await confirmation.waitFor({ state: 'hidden' });
+    await closeWith(confirmation, confirmation.getByRole('button', { name: 'Confirm disconnect' }));
     await panel.getByText('Connection disconnected.', { exact: false }).waitFor();
     assert.equal((await handoff(destination.token)).status, 401);
     assert.equal((await report()).status, 401);
