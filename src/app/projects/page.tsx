@@ -23,6 +23,7 @@ import { CreatedTaskNotice, useTaskCreation } from '@/components/tasks/create-ta
 const PAGE_SIZE = 30;
 
 type Selection = { kind: 'task'; id: string } | { kind: 'category'; id: string | null } | null;
+type TaskPatch = Partial<Pick<TaskItem, 'completed' | 'title' | 'due_at' | 'priority' | 'topic_id' | 'parent_id' | 'position'>>;
 
 /** The Asana-like sprint board: grouped/flat tasks with selection, inline edits and drag & drop. */
 export default function ProjectsPage() {
@@ -122,20 +123,8 @@ export default function ProjectsPage() {
     }
   }
 
-  async function toggleCompleted(task: TaskItem) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(task.id)}`, 'PATCH', { completed: !task.completed }, 'Unable to update task');
-  }
-
-  async function renameTask(task: TaskItem, title: string) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(task.id)}`, 'PATCH', { title }, 'Unable to update task');
-  }
-
-  async function setDue(task: TaskItem, due: string | null) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(task.id)}`, 'PATCH', { due_at: due }, 'Unable to update task');
-  }
-
-  async function setPriority(task: TaskItem, priority: number | null) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(task.id)}`, 'PATCH', { priority }, 'Unable to update task');
+  async function updateTask(id: string, fields: TaskPatch) {
+    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}`, 'PATCH', fields, 'Unable to update task');
   }
 
   async function setProjects(task: TaskItem, projectIds: string[], primaryId: string | null) {
@@ -206,7 +195,7 @@ export default function ProjectsPage() {
     const task = board?.tasks.find((t) => t.id === dragged);
     if (!task) return;
     if (task.topic_id === categoryId && task.parent_id === null) return;
-    await mutate(`/api/v1/tasks/${encodeURIComponent(dragged)}`, 'PATCH', { topic_id: categoryId, parent_id: null }, 'Unable to update task');
+    await updateTask(dragged, { topic_id: categoryId, parent_id: null });
   }
 
   async function handleDropOnTask(dragged: string, target: TaskItem, zone: DropZone) {
@@ -217,16 +206,15 @@ export default function ProjectsPage() {
 
     if (zone === 'child') {
       if (source.parent_id === target.id) return;
-      await mutate(`/api/v1/tasks/${encodeURIComponent(dragged)}`, 'PATCH', { parent_id: target.id }, 'Unable to update task');
+      await updateTask(dragged, { parent_id: target.id });
       return;
     }
 
     const targetKey = siblingKey(target);
     if (siblingKey(source) !== targetKey) {
-      const patch = target.parent_id
+      await updateTask(dragged, target.parent_id
         ? { parent_id: target.parent_id }
-        : { topic_id: target.topic_id, parent_id: null as string | null };
-      await mutate(`/api/v1/tasks/${encodeURIComponent(dragged)}`, 'PATCH', patch, 'Unable to update task');
+        : { topic_id: target.topic_id, parent_id: null });
       return;
     }
 
@@ -236,7 +224,7 @@ export default function ProjectsPage() {
     const neighbor = zone === 'before' ? siblings[idx - 1] : siblings[idx + 1];
     const position = neighbor ? (neighbor.position + target.position) / 2 : target.position + (zone === 'before' ? -1 : 1);
     if (position === source.position) return;
-    await mutate(`/api/v1/tasks/${encodeURIComponent(dragged)}`, 'PATCH', { position }, 'Unable to update task');
+    await updateTask(dragged, { position });
   }
 
   function handleToggleCollapsed(task: TaskItem) {
@@ -270,10 +258,10 @@ export default function ProjectsPage() {
   const ctx: RowContext = {
     projects: board?.projects ?? [],
     draggedId,
-    onToggleCompleted: toggleCompleted,
-    onRename: renameTask,
-    onSetDue: setDue,
-    onSetPriority: setPriority,
+    onToggleCompleted: (task) => updateTask(task.id, { completed: !task.completed }),
+    onRename: (task, title) => updateTask(task.id, { title }),
+    onSetDue: (task, due) => updateTask(task.id, { due_at: due }),
+    onSetPriority: (task, priority) => updateTask(task.id, { priority }),
     onSetProjects: setProjects,
     onCreateProject: createProject,
     onSelect: (task) => toggleSelect({ kind: 'task', id: task.id }),

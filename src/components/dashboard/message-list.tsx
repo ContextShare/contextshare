@@ -1,7 +1,5 @@
 'use client';
 import { Markdown } from '@cdk/markdown';
-
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
 import { formatDate } from './format';
@@ -25,14 +23,6 @@ interface MessageListProps extends Pick<TranscriptTools, 'spotlight' | 'action'>
 
 const modelOf = (m: Message) => m.base_model || m.BaseModel || 'unknown';
 const observedOf = (m: Message) => m.observed_at || m.observedAt;
-
-/**
- * A message is a "user" bubble (right-aligned), an agent/assistant/system/tool/
- * correction bubble (left-aligned), or a system-level block (full-width).
- */
-function isUserRole(role: string) {
-  return role === 'user';
-}
 
 /**
  * Chat-style message view. User messages float right, all others float left.
@@ -134,10 +124,6 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
     if (el) setAtBottom(isNearBottom(el));
   }
 
-  function authHeaders(): Record<string, string> {
-    return { ...uiAuthHeaders() };
-  }
-
   function exitSelect() {
     setSelectMode(false);
     setSelected(new Set());
@@ -170,58 +156,46 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
     setLastSelected(id);
   }
 
-  async function saveEdit(id: string) {
+  function saveEdit(id: string) {
     const content = editText.trim();
     if (!content) return;
-    setBusy(true);
-    setError('');
-    try {
-      const res = await fetch(`/api/v1/sessions/${sessionId}/messages/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ content }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        setError(data.error || 'Unable to edit message: session message correction / edit request - the server did not accept the change.');
-        return;
-      }
-      setEditingId('');
-      onChanged();
-    } catch (err) {
-      setError(diagnosticMessage({
-        consequence: 'Unable to edit message',
-        moduleProcess: 'session message correction / edit request',
-        cause: `browser could not reach the edit endpoint; ${errorCause(err)}`,
-      }));
-    } finally {
-      setBusy(false);
-    }
+    return correctMessages({ id, content });
   }
 
-  async function deleteSelected() {
+  function deleteSelected() {
     if (selected.size === 0) return;
     if (!window.confirm(`Delete ${selected.size} message(s)? This cannot be undone.`)) return;
+    return correctMessages({ message_ids: Array.from(selected) });
+  }
+
+  async function correctMessages(change: { id: string; content: string } | { message_ids: string[] }) {
+    const edit = 'id' in change;
+    const requestType = edit ? 'edit' : 'delete';
+    const consequence = edit ? 'Unable to edit message' : 'Unable to delete messages';
+    const moduleProcess = `session message correction / ${requestType} request`;
     setBusy(true);
     setError('');
     try {
-      const res = await fetch(`/api/v1/sessions/${sessionId}/messages/delete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ message_ids: Array.from(selected) }),
+      const res = await fetch(`/api/v1/sessions/${sessionId}/messages/${edit ? change.id : 'delete'}`, {
+        method: edit ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
+        body: JSON.stringify(edit ? { content: change.content } : change),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.error) {
-        setError(data.error || 'Unable to delete messages: session message correction / delete request - the server did not accept the deletion.');
+        setError(data.error || diagnosticMessage({
+          consequence, moduleProcess,
+          cause: `the server did not accept the ${edit ? 'change' : 'deletion'}.`,
+        }));
         return;
       }
-      exitSelect();
+      if (edit) setEditingId('');
+      else exitSelect();
       onChanged();
     } catch (err) {
       setError(diagnosticMessage({
-        consequence: 'Unable to delete messages',
-        moduleProcess: 'session message correction / delete request',
-        cause: `browser could not reach the delete endpoint; ${errorCause(err)}`,
+        consequence, moduleProcess,
+        cause: `browser could not reach the ${requestType} endpoint; ${errorCause(err)}`,
       }));
     } finally {
       setBusy(false);
@@ -232,10 +206,6 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
     if (isUser) return 'rounded-2xl rounded-br-md bg-sky-600 text-white shadow';
     if (role === 'assistant') return 'rounded-2xl rounded-bl-md border border-slate-200 bg-white text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
     return 'rounded-2xl rounded-bl-md border border-slate-200 bg-slate-100 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100';
-  }
-
-  function bubblePadding(role: string) {
-    return isUserRole(role) ? 'px-4 py-3' : 'px-4 py-3';
   }
 
   return (
@@ -302,25 +272,16 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
           <div className="space-y-4 py-1">
             {messages.map((message, index) => {
               const isEditing = editingId === message.id;
-              const isUser = isUserRole(message.role);
+              const isUser = message.role === 'user';
               const focused = spotlight?.messageId === message.id;
 
               return (
                 <div key={message.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-                  {/* Left-side checkbox in select mode (only for non-user or any, shown on the left edge) */}
-                  {selectMode && !isUser && (
+                  {selectMode && (
                     <input
                       type="checkbox"
-                      className="mr-2 mt-2 h-4 w-4 shrink-0 self-start rounded border-slate-300 dark:border-slate-700"
-                      checked={selected.has(message.id)}
-                      onChange={() => undefined}
-                      onClick={(event) => onCheckboxClick(index, message.id, event)}
-                    />
-                  )}
-                  {selectMode && isUser && (
-                    <input
-                      type="checkbox"
-                      className="order-last ml-2 mt-2 h-4 w-4 shrink-0 self-start rounded border-slate-300 dark:border-slate-700"
+                      aria-label={`Select message #${message.ordinal}`}
+                      className={`${isUser ? 'order-last ml-2' : 'mr-2'} mt-2 h-4 w-4 shrink-0 self-start rounded border-slate-300 dark:border-slate-700`}
                       checked={selected.has(message.id)}
                       onChange={() => undefined}
                       onClick={(event) => onCheckboxClick(index, message.id, event)}
@@ -329,7 +290,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
 
                   <article
                     aria-label={`Message #${message.ordinal}`} {...(focused ? spotlight?.attributes : {})}
-                    className={`min-w-0 max-w-[92%] [overflow-wrap:anywhere] sm:max-w-[80%] ${bubbleTone(message.role, isUser)} ${bubblePadding(message.role)} ${focused ? 'ring-2 ring-sky-500 ring-offset-2 dark:ring-offset-slate-950' : selected.has(message.id) ? 'ring-2 ring-sky-400' : ''}`}
+                    className={`min-w-0 max-w-[92%] px-4 py-3 [overflow-wrap:anywhere] sm:max-w-[80%] ${bubbleTone(message.role, isUser)} ${focused ? 'ring-2 ring-sky-500 ring-offset-2 dark:ring-offset-slate-950' : selected.has(message.id) ? 'ring-2 ring-sky-400' : ''}`}
                   >
                     {/* Role badge + ordinal */}
                     <div className={`mb-1.5 flex flex-wrap items-center gap-2 text-xs ${isUser ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`}>
