@@ -4,8 +4,8 @@
  * session-manager's canonical project identity, and find each project's
  * workspaces per machine.
  *
- * Identity rules mirror src/lib/project-identity.ts (checked by
- * tests/projects-planner.test.ts) and the plugin's createResolver:
+ * Project identity helpers are shared with src/lib/project-identity.ts.
+ * The planner follows the plugin's createResolver:
  *   1. a git remote recorded by the session itself;
  *   2. else a remote learned for the same directory (any session, or git on
  *      this host), else the remote whose plugin id (sha1 of
@@ -21,64 +21,25 @@
  */
 
 import crypto from 'node:crypto';
+import {
+  deviceKindFromId as deviceKind, directoryBasename, isAbsoluteDirectory, isEphemeralDirectory,
+  nameCanonicalKey as nameKey, normalizeDirectory, normalizeRemote, remoteCanonicalKey as remoteKey,
+} from './project-identity.mjs';
+
+export {
+  deviceKind, directoryBasename, isAbsoluteDirectory, isEphemeralDirectory,
+  nameKey, normalizeDirectory, normalizeRemote, remoteKey,
+};
 
 export const OPENCLAW_GIT_ROOT = '/home/node/.openclaw/workspace/git';
 export const OPENCLAW_DEVICE = { id: 'openclaw-gateway', label: 'OpenClaw gateway container', kind: 'openclaw-container' };
 
-export function normalizeDirectory(directory) {
-  const unified = String(directory || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  return unified.replace(/^([a-z]):\//, (_m, drive) => `${drive.toUpperCase()}:/`);
-}
-
 export const isWindowsDirectory = (d) => /^[A-Za-z]:\//.test(normalizeDirectory(d));
-export const isAbsoluteDirectory = (d) => /^\//.test(d) || /^[A-Za-z]:\//.test(d);
 
-export function directoryBasename(directory) {
-  const cleaned = normalizeDirectory(directory);
-  const index = cleaned.lastIndexOf('/');
-  return index < 0 ? cleaned : cleaned.slice(index + 1);
-}
-
-export function normalizeRemote(remote) {
-  const value = String(remote || '').trim();
-  if (!value) return '';
-  const parts = (host, name) => {
-    const pathname = name.replace(/^\/+/, '').replace(/\.git\/?$/, '').replace(/\/+$/, '');
-    if (!host || !pathname || /\s/.test(pathname)) return '';
-    return `${host.toLowerCase()}/${pathname}`;
-  };
-  if (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(:\d+)?\/[^\s]+$/.test(value) && !value.includes('://') && !value.includes('@')) {
-    const [host, ...rest] = value.split('/');
-    return parts(host.replace(/:\d+$/, ''), rest.join('/'));
-  }
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol === 'file:') return '';
-    return parts(parsed.hostname, parsed.pathname);
-  } catch {
-    const scp = value.match(/^([^@/:]+@)?([^/:]+):(.+)$/);
-    return scp ? parts(scp[2], scp[3]) : '';
-  }
-}
-
-export const remoteKey = (remote) => (normalizeRemote(remote) ? `git:${normalizeRemote(remote).toLowerCase()}` : '');
-export const nameKey = (name) => (String(name || '').trim() ? `name:${String(name).trim().toLowerCase()}` : '');
 /** The id the plugin (and OpenCode) give a repository with this remote. */
 export const idForRemote = (remote) => crypto.createHash('sha1').update(`git-remote:${remote}`).digest('hex');
 
-export function isEphemeralDirectory(directory) {
-  const d = normalizeDirectory(directory);
-  return /\/\.local\/share\/opencode\/session-manager\/projects\//.test(d) || /\/\.codex\/worktrees\//.test(d);
-}
-
 const isPlaceholder = (d) => /\/\.local\/share\/opencode\/session-manager\/projects\//.test(normalizeDirectory(d));
-
-export function deviceKind(deviceId, hostDevice) {
-  if (deviceId.startsWith('openclaw')) return 'openclaw-container';
-  if (deviceId.startsWith('win-')) return 'windows';
-  if (deviceId.startsWith('mac-') || deviceId.startsWith('darwin-')) return 'macos';
-  return hostDevice && deviceId === hostDevice ? 'linux' : 'linux-remote';
-}
 
 /** The real working directory of a session (not a placeholder or a root). */
 export function realDirectory(session) {

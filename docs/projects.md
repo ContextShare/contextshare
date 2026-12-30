@@ -151,6 +151,12 @@ the only remote ever seen for that directory name. Each name it folds in this
 way is registered as an explicit alias, and `--aliases FILE` adds or overrides
 mappings by hand.
 
+The planner and app share `adapters/session-import/project-identity.mjs`.
+Both recognize internal Git hosts such as `Git/Team/Repo.git` and ignore
+malformed remotes or unsupported URL schemes when matching projects. Repeated
+separators inside a workspace path collapse to one, preserving the leading
+`//` on network shares.
+
 ## Workspaces and "how to start dev here"
 
 Workspaces come from the plugins (`POST /api/v1/manager/projects/:id/workspaces`), the
@@ -178,6 +184,9 @@ append-only message merge, AI merge requests) is specified in
 Run on the host that has the session-manager data, after the new version is
 deployed (the apply step needs migration 013). Nothing is deleted and no
 message content changes; a rerun is a no-op.
+
+Run both import tools from the repository checkout. They share the redaction
+policy in `adapters/codex/lib/redact.mjs` and require no package installation.
 
 ```sh
 cd adapters/session-import

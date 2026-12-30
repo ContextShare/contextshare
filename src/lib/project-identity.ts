@@ -15,68 +15,21 @@
  * Pure: no I/O, safe for the browser, the server and tests.
  */
 
-export const DEVICE_KINDS = ['openclaw-container', 'linux', 'linux-remote', 'windows', 'macos'] as const;
+import {
+  DEVICE_KINDS, deviceKindFromId, directoryBasename, isAbsoluteDirectory, isEphemeralDirectory,
+  nameCanonicalKey, normalizeDirectory, normalizeRemote, remoteCanonicalKey,
+} from '../../adapters/session-import/project-identity.mjs';
+
+export {
+  DEVICE_KINDS, deviceKindFromId, directoryBasename, isAbsoluteDirectory, isEphemeralDirectory,
+  nameCanonicalKey, normalizeDirectory, normalizeRemote, remoteCanonicalKey,
+};
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
 
 export const MAX_REMOTES = 20;
 export const MAX_DEFINITION_REMOTES = 200;
 /** `git:<remote>` or `name:<basename>`; a directory name may contain inner spaces. */
 export const CANONICAL_KEY_PATTERN = /^(git|name):(?=\S)[^\u0000-\u001f\u007f]{1,300}(?<=\S)$/;
-
-/** `D:\x\` and `d:/x` compare equal; trailing separators are dropped. */
-export function normalizeDirectory(directory: string): string {
-  const unified = String(directory || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
-    .replace(/([^/])\/{2,}/g, '$1/');
-  return unified.replace(/^([a-z]):\//, (_m, drive: string) => `${drive.toUpperCase()}:/`);
-}
-
-export function isAbsoluteDirectory(directory: string): boolean {
-  return /^\//.test(directory) || /^[A-Za-z]:\//.test(directory);
-}
-
-export function directoryBasename(directory: string): string {
-  const cleaned = normalizeDirectory(directory);
-  const index = cleaned.lastIndexOf('/');
-  return index < 0 ? cleaned : cleaned.slice(index + 1);
-}
-
-/** Reduce a git remote URL to `host/owner/repo`; '' when it is not one. */
-export function normalizeRemote(remote: string): string {
-  const value = String(remote || '').trim();
-  if (!value || /[\\\s\u0000-\u001f\u007f]/.test(value) || /(?:^|\/)\.{1,2}(?:\/|$)/.test(value)) return '';
-  const parts = (host: string, name: string) => {
-    const pathname = name.replace(/^\/+/, '').replace(/\.git\/?$/, '').replace(/\/+$/, '');
-    // Stored values also appear in copyable clone commands. Never preserve
-    // credentials, URL parameters or shell metacharacters in these fields.
-    if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host) ||
-        !pathname.split('/').every(segment => /^[a-z0-9_+.-]+$/i.test(segment) && !/^\.{1,2}$/.test(segment))) return '';
-    return `${host.toLowerCase()}/${pathname}`;
-  };
-  // Already normalized (`github.com/owner/repo`).
-  if (/^[A-Za-z0-9.-]+(:\d+)?\/[^\s]+$/.test(value) && !value.includes('://') && !value.includes('@')) {
-    const [host, ...rest] = value.split('/');
-    return parts(host.replace(/:\d+$/, ''), rest.join('/'));
-  }
-  try {
-    const parsed = new URL(value);
-    if (!['ssh:', 'http:', 'https:', 'git:'].includes(parsed.protocol)) return '';
-    return parts(parsed.hostname, parsed.pathname);
-  } catch {
-    // `git@host:owner/repo.git` is not a URL but is the common SSH form.
-    const scp = value.match(/^([^@/:]+@)?([^/:]+):(.+)$/);
-    return scp ? parts(scp[2], scp[3]) : '';
-  }
-}
-
-export function remoteCanonicalKey(remote: string): string {
-  const normalized = normalizeRemote(remote);
-  return normalized ? `git:${normalized.toLowerCase()}` : '';
-}
-
-export function nameCanonicalKey(name: string): string {
-  const cleaned = String(name || '').trim().toLowerCase();
-  return cleaned ? `name:${cleaned}` : '';
-}
 
 /** Canonical key: the first usable remote wins, then the name. */
 export function canonicalKeyFor(input: { remotes?: string[]; name?: string | null; directory?: string | null }): string {
@@ -104,24 +57,6 @@ export function uniqueRemotes(...lists: Array<readonly string[] | null | undefin
     }
   }
   return out;
-}
-
-/**
- * Directories that are not real workspaces: the session-manager's per-project
- * placeholder worktrees (which let OpenCode list other machines' sessions)
- * and Codex's throwaway per-task worktrees.
- */
-export function isEphemeralDirectory(directory: string): boolean {
-  const d = normalizeDirectory(directory);
-  return /\/\.local\/share\/opencode\/session-manager\/projects\//.test(d) || /\/\.codex\/worktrees\//.test(d);
-}
-
-/** Device kind from the plugin's device id prefix (`win-`, `mac-`, `linux-`). */
-export function deviceKindFromId(deviceId: string, hostDeviceId?: string | null): DeviceKind {
-  if (deviceId.startsWith('openclaw')) return 'openclaw-container';
-  if (deviceId.startsWith('win-')) return 'windows';
-  if (deviceId.startsWith('mac-') || deviceId.startsWith('darwin-')) return 'macos';
-  return hostDeviceId && deviceId === hostDeviceId ? 'linux' : 'linux-remote';
 }
 
 export function isDeviceKind(value: unknown): value is DeviceKind {

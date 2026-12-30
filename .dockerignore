@@ -39,6 +39,9 @@ adapters/**
 !adapters/openclaw/
 !adapters/openclaw/lib/
 !adapters/openclaw/lib/tool-kinds.mjs
+!adapters/session-import/
+adapters/session-import/**
+!adapters/session-import/project-identity.mjs
 thirdparty/
 
 # Storage guard integration test scratch
