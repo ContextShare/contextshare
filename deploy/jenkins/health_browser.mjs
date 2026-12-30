@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { host, browserScenario, signedPage, hash, role, button, text, expectResponse } from './browser_fixture.mjs';
+import {
+  host, browserScenario, signedPage, hash, role, button, text, expectResponse, assertFields,
+} from './browser_fixture.mjs';
 
 const owner = process.env.PCP_UI_SESSION;
 const csrf = process.env.PCP_UI_CSRF;
@@ -54,9 +56,7 @@ async function verify(browser, sql) {
   phase = 'private current evidence';
   await read(other, 404);
   const initial = await read(owner);
-  assert.equal(initial.agent, 'done');
-  assert.equal(initial.owner, null);
-  assert.equal(initial.activity, 'turn_complete');
+  assertFields(initial, { agent: 'done', owner: null, activity: 'turn_complete' });
   const page = await signedPage(browser, errors, { session: owner, csrf });
   const section = role(page, 'region', 'Session health');
   const dialog = role(page, 'dialog', 'Session outcome');
@@ -136,9 +136,7 @@ async function verify(browser, sql) {
   await dialog.waitFor({ state: 'hidden' });
   await button(page, 'Session outcome').waitFor();
   const cleared = await read(owner);
-  assert.equal(cleared.owner, null);
-  assert.equal(cleared.task_completed, false);
-  assert.equal(cleared.superseded, false);
+  assertFields(cleared, { owner: null, task_completed: false, superseded: false });
   const log = await sql`SELECT outcome FROM session_outcomes WHERE session_id=${sid} ORDER BY id`;
   assert.deepEqual(log.map(entry => entry.outcome), ['ready_for_review', 'terminated', 'clear']);
 

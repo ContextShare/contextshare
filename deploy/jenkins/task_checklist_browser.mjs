@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse,
-  role, button, region, help, waitForTexts, assertAbsent, fitsHorizontally,
+  role, button, region, help, waitForTexts, assertAbsent, assertFields, fitsHorizontally,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -91,8 +91,7 @@ async function concurrentEdits(browser,sql) {
     assert.equal(response.status(),conflicting ? 409 : 200);
     if (conflicting) {
       const data = await response.json();
-      assert.equal(data.code,'TASK_DESCRIPTION_CONFLICT');
-      assert.equal(data.current_description,conflicting);
+      assertFields(data, { code: 'TASK_DESCRIPTION_CONFLICT', current_description: conflicting });
       await panel(page).getByRole('alert').filter({hasText:'autosave is paused'}).waitFor();
       await page.waitForFunction(text =>
         document.querySelector('pre[aria-label="Saved description"]')?.textContent === text, conflicting);
@@ -104,8 +103,7 @@ async function concurrentEdits(browser,sql) {
     await panel(page).locator('textarea[aria-busy="false"]').waitFor();
     await full(page,value);
     const [stored] = await sql`SELECT description,completed FROM tasks WHERE id=${id} AND owner_user_id='reviewer'`;
-    assert.equal(stored.description,conflicting ?? value);
-    assert.equal(stored.completed,false);
+    assertFields(stored, { description: conflicting ?? value, completed: false });
   }
 
   phase = 'a stale tab keeps its draft and displays the latest saved checklist';
@@ -206,8 +204,7 @@ async function verifyChecklist(browser,sql) {
   await field(page).press('Tab');
   assert.equal(writes,1);
   const [saved] = await sql`SELECT description,completed FROM tasks WHERE id=${id} AND owner_user_id='reviewer'`;
-  assert.equal(saved.description,updated);
-  assert.equal(saved.completed,false);
+  assertFields(saved, { description: updated, completed: false });
 
   phase = 'corresponding effective task prompt';
   await rules(page).click();

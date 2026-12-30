@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,6 +12,13 @@ import { promisify } from 'node:util';
 // Each named test owns its fixture and the cleanup registered with its test context.
 export function testWith(setup) {
   return (name, run) => test(name, async t => run(await setup(t)));
+}
+
+// Check only the listed fields, preserving strict equality even for undefined.
+export function assertFields(actual, expected, label) {
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(actual[key], value, label ? label + '.' + key : key);
+  }
 }
 
 export async function temporaryDirectory(t, prefix) {

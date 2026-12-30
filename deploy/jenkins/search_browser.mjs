@@ -6,7 +6,7 @@ import postgres from 'postgres';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, signedPage, addWebSession, role, primaryNav as nav, selectedSettings, settingsNav,
-  expectResponse, randomSecret,
+  expectResponse, randomSecret, assertFields,
 } from './browser_fixture.mjs';
 
 const target = process.env.PCP_TEST_SEARCH_URL;
@@ -71,13 +71,9 @@ async function checkIndexOperations() {
     assert.deepEqual(Object.keys(metrics).sort(), ['active_shards','deleted_documents','documents','health',
       'index_operations','search_queries','store_bytes','total_shards','unassigned_shards']);
     stage = 'admin shard health';
-    assert.equal(metrics.health, 'green');
-    assert.equal(metrics.active_shards, 1);
-    assert.equal(metrics.total_shards, 1);
-    assert.equal(metrics.unassigned_shards, 0);
+    assertFields(metrics, { health: 'green', active_shards: 1, total_shards: 1, unassigned_shards: 0 });
     stage = 'admin index counters';
-    assert.equal(metrics.documents, 3);
-    assert.equal(metrics.deleted_documents, 0);
+    assertFields(metrics, { documents: 3, deleted_documents: 0 });
     assert.ok(Number.isSafeInteger(metrics.store_bytes) && metrics.store_bytes > 0);
     assert.ok(Number.isSafeInteger(metrics.search_queries) && metrics.search_queries > 0);
     assert.ok(Number.isSafeInteger(metrics.index_operations) && metrics.index_operations >= 3);
@@ -99,8 +95,7 @@ async function checkIndexOperations() {
     const updated = page.waitForResponse(r => r.url() === api('search/status') && r.ok());
     await role(page, 'button', 'Refresh index status').click();
     const ordinary = await (await updated).json();
-    assert.equal(ordinary.operations, undefined);
-    assert.equal(ordinary.dashboards_url, undefined);
+    assertFields(ordinary, { operations: undefined, dashboards_url: undefined });
     await role(page, 'region', 'OpenSearch').getByText('Responding', {exact: true}).waitFor();
     assert.equal(await panel.count(), 0);
     await page.context().close();

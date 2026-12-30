@@ -3,7 +3,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import { utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { loopback, runCli, temporaryDirectory, testWith } from './adapter-fixture.mjs';
+import { assertFields, loopback, runCli, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic,json } from './lib/instance.mjs';
 import { applyConfig } from './lib/config.mjs';
 import { localDrive,taskGroupingGuidance,workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
@@ -83,8 +83,7 @@ test('an existing native title gets a numbered label before registration without
   assert.doesNotMatch(stdout+stderr,/Prove a theorem|Private question|general mathematics|pcpi_/);
   assert.deepEqual(calls,[{native_id:id,run_id:waiting.runId,action:'start',title:'[general mathematics] '+f.title}]);
   const bound=await json(file);
-  assert.equal(bound.labelOffer,undefined);
-  assert.equal(bound.taskTitle,undefined);
+  assertFields(bound, { labelOffer: undefined, taskTitle: undefined });
   await runLifecycle(cfg,prompt,f.request);
   assert.equal(calls[1].title,f.title);
   await f.rename('Changed native title');
@@ -304,8 +303,7 @@ test('a delayed title can reuse matching advertised keys without retaining cwd',
     if (mode==='foreign-key') saved.workspaceEvidence.keys.push(key('/other'));
     await atomic(file,JSON.stringify(saved));
     await f.run({hook_event_name:'UserPromptSubmit',cwd:undefined});
-    assert.equal(f.calls[0].run_id,pending.runId);
-    assert.equal(f.calls[0].project_key,'git:example.test/owner/repo');
+    assertFields(f.calls[0], { run_id: pending.runId, project_key: 'git:example.test/owner/repo' }, mode);
     assert.deepEqual(f.calls[0].workspace_keys,mode==='same'?[root]:undefined,mode);
   }
 });

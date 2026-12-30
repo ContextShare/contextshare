@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { appendFile, mkdir, open, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
+import { assertFields, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, observations } from './lib/instance.mjs';
 import { metadata } from './lib/lifecycle.mjs';
 import { RolloutGrew, scan } from './lib/rollout-reader.mjs';
@@ -155,8 +155,7 @@ streamTest('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerp
   const compact = parseRollout(before + output('private-output').repeat(64) + after, id, { stats: true });
   await configureStats(cfg, 'on');
   const verified = await sync();
-  assert.equal(verified.fingerprint, fingerprint);
-  assert.equal(verified.turns, 3);
+  assertFields(verified, { fingerprint, turns: 3 });
   assert.deepEqual(await read(receipt), verified);
   assertRoutes(calls, 'lifecycle', 'sync', 'sync', 'session-stats');
   const [, { body: batch }, { body: proof }, { body: stats }] = calls;
@@ -319,8 +318,7 @@ streamTest('growth during a scan can only retry the original bytes in the same f
     changed=error;
     return error instanceof RolloutGrew;
   });
-  assert.equal(changed.prefix.fingerprint,digest(partial));
-  assert.equal(changed.prefix.bytes,Buffer.byteLength(partial));
+  assertFields(changed.prefix, { fingerprint: digest(partial), bytes: Buffer.byteLength(partial) });
   assert.ok(!JSON.stringify(changed).includes(file));
   const next=await readRollout(cfg,hook,{prefix:changed.prefix});
   assert.equal(next.fingerprint,digest(full));
@@ -414,8 +412,7 @@ streamTest('partial and invalid lines cannot publish earlier batches or replace 
   // Complete the same record in place, still without a final newline.
   await appendFile(file, end.slice(-1));
   const confirmed = await sync();
-  assert.equal(confirmed.fingerprint, digest(prefix + end));
-  assert.equal(confirmed.turns, 22);
+  assertFields(confirmed, { fingerprint: digest(prefix + end), turns: 22 });
   assert.deepEqual(sizes(), [20, 2, 0]);
   assert.equal((await observations(cfg)).sync_pending, 0);
   calls.length = 0;

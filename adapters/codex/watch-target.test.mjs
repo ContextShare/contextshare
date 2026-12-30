@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { assertFields, temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json, load } from './lib/instance.mjs';
 import { ensureInstalledWatcher, selectWatchTarget } from './lib/watch-target.mjs';
 
@@ -147,8 +147,7 @@ test('timeout preserves the owner and a concurrent installer keeps its own versi
   const f = await fixture(t);
   await atomic(f.lock, '417');
   assert.equal(await f.switch(), 'pending');
-  assert.equal(f.elapsed, 2_500);
-  assert.equal(f.notices, 1);
+  assertFields(f, { elapsed: 2_500, notices: 1 });
   assert.equal(await readFile(f.lock, 'utf8'), '417');
   const other = await fixture(t);
   await atomic(other.lock, '417');

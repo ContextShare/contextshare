@@ -6,7 +6,9 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
-import { host, api, verifyRuntime, signIn, reviewerIdentity, privateRead } from './browser_fixture.mjs';
+import {
+  host, api, verifyRuntime, signIn, reviewerIdentity, privateRead, assertFields,
+} from './browser_fixture.mjs';
 
 await verifyRuntime();
 const load = name => import(pathToFileURL(resolve('adapters/codex/lib/' + name + '.mjs')));
@@ -49,8 +51,7 @@ const run = await report(prompt);
 assert.equal(run.status, 'active');
 assert.ok(run.remoteId && run.taskId && !run.owner);
 const active = await lights(process.env.PCP_UI_SESSION);
-assert.equal(active.cutoffSeconds, 30);
-assert.equal(active.refreshSeconds, 5);
+assertFields(active, { cutoffSeconds: 30, refreshSeconds: 5 });
 assert.equal(active.connection[run.remoteId], 'working');
 assert.ok(active.leases.some(lease => lease.id === run.remoteId && lease.until === active.sessionSeenAt[run.remoteId] + 30000));
 assert.equal(active.sessions[run.remoteId], 'live');
@@ -67,24 +68,25 @@ try {
   await page.goto(host + '/dashboard?session=' + run.remoteId);
   const header = page.locator('header').filter({ hasText: title });
   const row = page.locator('aside button[aria-current=true]').filter({ hasText: title });
-  const indicator = container => container.getByRole('img', { name: 'Live activity', exact: true });
+  async function checkPresence(expected) {
+    for (const [name, container] of Object.entries({ header, row })) {
+      const indicator = container.getByRole('img', { name: 'Live activity', exact: true });
+      if (expected === 'live') await indicator.waitFor();
+      else assert.equal(await indicator.count(), 0, name + ' activity indicator');
+      assert.equal(await container.getAttribute('data-presence'), expected, name + ' data-presence');
+    }
+  }
   const connection = header.getByRole('heading', { level: 2 });
   await connection.getByText('Working', { exact: true }).waitFor();
   if (!await row.isVisible()) await page.getByRole('button', { name: /^Uncategorized/ }).click();
-  for (const container of [header, row]) {
-    await indicator(container).waitFor();
-    assert.equal(await container.getAttribute('data-presence'), 'live');
-  }
+  await checkPresence('live');
   // Simulate a snapshot arriving 500 ms before lease expiry. During the next
   // ten seconds the page must expire on its own without a poll or a reload.
   const aging = { ...active, asOf: active.sessionSeenAt[run.remoteId] + 29500, refreshSeconds: 10 };
   await page.route('**/api/v1/presence', route => route.fulfill({ json: aging }), { times: 1 });
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await connection.getByText('Inactive', { exact: true }).waitFor({ timeout: 8000 });
-  for (const container of [header, row]) {
-    assert.equal(await indicator(container).count(), 0);
-    assert.equal(await container.getAttribute('data-presence'), null);
-  }
+  await checkPresence(null);
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await connection.getByText('Working', { exact: true }).waitFor();
   // The open transcript must follow real uploads, including the final one
@@ -115,10 +117,7 @@ try {
   assert.deepEqual(updates, ['1', '1']);
   assert.equal(await draft.inputValue(), 'Unsaved local edit');
   assert.equal(await page.getByRole('article', { name: 'Message #2', exact: true }).count(), 1);
-  for (const container of [header, row]) {
-    assert.equal(await indicator(container).count(), 0);
-    assert.equal(await container.getAttribute('data-presence'), null);
-  }
+  await checkPresence(null);
   assert.equal((await report({ ...prompt, hook_event_name: 'SessionEnd' })).status, 'closed');
   assert.equal((await lights(process.env.PCP_UI_SESSION)).connection[run.remoteId], 'closed');
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, readFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
+import { assertFields, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json } from './lib/instance.mjs';
 import { heartbeatLifecycles, lifecycleFile } from './lib/lifecycle.mjs';
 import { refreshActivity, refreshAllActivity, trackActivity } from './lib/bound-presence.mjs';
@@ -149,8 +149,7 @@ presenceTest('a quiet subagent wait resumes with a fresh presence lease only aft
   assert.equal(await f.refresh(), undefined); // No live writer yet.
   await f.renew();
   const resumed = await f.refresh();
-  assert.equal(resumed.start, true);
-  assert.equal(resumed.activity, 'working');
+  assertFields(resumed, { start: true, activity: 'working' });
   assert.notEqual(resumed.run, original.run);
   assert.deepEqual(await f.refresh(), { ...resumed, start: false });
   f.now += 45_000;
@@ -247,8 +246,7 @@ presenceTest('Windows desktop watcher recovers a missed prompt on its registered
   await f.append({ type: 'task_started', turn_id: 'turn-one' });
   await tick();
   const first = f.reports[0].lease;
-  assert.equal(first.start, true);
-  assert.equal(first.activity, 'working');
+  assertFields(first, { start: true, activity: 'working' });
   f.now += 5000;
   await tick();
   assert.deepEqual(f.reports[1].lease, { ...first, start: false });

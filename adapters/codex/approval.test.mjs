@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { link, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { loopback, runCli, temporaryDirectory, testWith } from './adapter-fixture.mjs';
+import { assertFields, loopback, runCli, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { waitForApproval } from './lib/approval.mjs';
 import { command, hash, question as parseQuestion } from './lib/approval-input.mjs';
 
@@ -145,15 +145,11 @@ approvalTest('explicit waiter heartbeats the active run without starting one, th
   assert.deepEqual(f.calls[1].body.capabilities, ['decision.wait.v1', 'decision.clarify.v1']);
   for (const { url, init, body } of f.calls) {
     assert.equal(url, 'https://pcp.example/api/v1/plugin/' + (body.action === 'heartbeat' ? 'lifecycle' : 'approvals'));
-    assert.equal(init.method, 'POST');
-    assert.equal(init.redirect, 'error');
+    assertFields(init, { method: 'POST', redirect: 'error' });
     assert.equal(init.headers.authorization, 'Bearer ' + secret);
-    assert.equal(body.native_id, f.native);
-    assert.equal(body.run_id, f.state.runId);
+    assertFields(body, { native_id: f.native, run_id: f.state.runId });
     if (body.action !== 'heartbeat') {
-      assert.equal(body.task_id, f.state.taskId);
-      assert.equal(body.session_id, f.state.remoteId);
-      assert.equal(body.id, f.id);
+      assertFields(body, { task_id: f.state.taskId, session_id: f.state.remoteId, id: f.id });
     }
     if (['consume', 'ack'].includes(body.action)) assert.equal(body.decision_id, f.decision.id);
   }
@@ -170,9 +166,7 @@ approvalTest('waiting links follow verification and the journal write for each o
   f.onProgress = event => {
     // Inspect the on-disk record at the exact instant the CLI could print the link.
     const journal = JSON.parse(readFileSync(f.receipt, 'utf8'));
-    assert.equal(event.event, 'waiting');
-    assert.equal(event.id, f.id);
-    assert.equal(event.board, 'https://pcp.example/approvals?id=' + f.id);
+    assertFields(event, { event: 'waiting', id: f.id, board: 'https://pcp.example/approvals?id=' + f.id });
     assert.equal(journal.phase, 'waiting');
     announced.push([f.actions().at(-1), journal.revision]);
   };
@@ -214,8 +208,7 @@ approvalTest('clarification is data only and a revised answer uses the same requ
   assert.ok(!result.text.includes(secret));
   assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll']);
   const updated = await f.run(f.update);
-  assert.equal(updated.revision, 2);
-  assert.equal(updated.event, 'decision');
+  assertFields(updated, { revision: 2, event: 'decision' });
   assert.equal(f.calls.find(c => c.body.action === 'revise').body.response, f.revise.response);
   assert.deepEqual(f.calls.slice(-3).map(c => c.body.revision), [2, 2, 2]);
 });
@@ -226,8 +219,7 @@ approvalTest('a clarification can name an older card without changing the active
   const branch = await f.clarify('Use the other layout.', f.update, {
     revision_label: '2.2', clarification_source: source,
   });
-  assert.equal(branch.revision,2);
-  assert.equal(branch.revision_label,'2.2');
+  assertFields(branch, { revision: 2, revision_label: '2.2' });
   assert.equal(branch.clarification_source.label,'2.1');
   assert.equal(branch.clarification_source.question.title,f.ask.question.title);
   assert.notEqual(branch.clarification_source.question.title,f.item.question.title);
@@ -251,11 +243,8 @@ approvalTest('a fresh branch pins both source fields and cannot reuse its parent
     if (body.action==='create') f.item.revision_label='2.1.1';
   });
   const created = f.calls.find(c=>c.body.action==='create').body;
-  assert.equal(created.source_id,source_id);
-  assert.equal(created.source_revision,2);
-  assert.equal(result.revision,1);
-  assert.equal(result.revision_label,'2.1.1');
-  assert.equal(result.choice_id,'idx');
+  assertFields(created, { source_id, source_revision: 2 });
+  assertFields(result, { revision: 1, revision_label: '2.1.1', choice_id: 'idx' });
 });
 
 test('reject invalid display labels, unknown revisions and secrets in historical cards', async t => {
@@ -285,8 +274,7 @@ test('after losing responses retries use identical request IDs, question digests
       assert.deepEqual(f.progress, []);
     }
     const resumed = await f.run(phase === 'create' ? f.wait : f.retry);
-    assert.equal(resumed.event, 'decision');
-    assert.equal(resumed.decision_id, f.decision.id);
+    assertFields(resumed, { event: 'decision', decision_id: f.decision.id }, phase);
     assert.equal(f.attempts(phase).at(-1).init.body, attempts[0].init.body);
     assert.equal((await f.run(f.retry)).event, 'reconcile');
   }
@@ -302,8 +290,7 @@ approvalTest('a confirmed wait survives a restart across a due heartbeat and del
     if (polls === 3) throw new TypeError('fetch failed');
     return response({}, polls % 2 ? 504 : 502);
   });
-  assert.equal(result.event, 'decision');
-  assert.equal(result.decision_id, f.decision.id);
+  assertFields(result, { event: 'decision', decision_id: f.decision.id });
   assert.equal(f.now - start, 25_000); // First open poll, then 21 seconds of downtime.
   assert.ok(f.actions().filter(a => a === 'heartbeat').length > 4);
   assert.deepEqual(f.actions().filter(a => !['poll', 'heartbeat'].includes(a)), ['create', 'consume', 'ack']);
@@ -380,8 +367,7 @@ approvalTest('a concurrent winner on a rejected revision remains available on th
   await f.clarify('Why?');
   await assert.rejects(f.run(f.update, body => body.action === 'revise' ? response({}, 409) : undefined), /REVISE_HTTP_409/);
   const result = await f.run(f.retry);
-  assert.equal(result.revision, 1);
-  assert.equal(result.event, 'decision');
+  assertFields(result, { revision: 1, event: 'decision' });
 });
 
 approvalTest('reposting an interrupted clarification response preserves its revision and content', async f => {
@@ -520,9 +506,7 @@ test('revoked, expired or changed writer authority cannot be reacquired by waiti
 approvalTest('local fallback, offline expiry and cancellation do not select a default', async f => {
   for (const state of ['local', 'offline', 'cancelled', 'expired']) {
     const result = await f.poll({ state });
-    assert.equal(result.event, 'local_action_required');
-    assert.equal(result.cause, state);
-    assert.equal(result.choice_id, undefined);
+    assertFields(result, { event: 'local_action_required', cause: state, choice_id: undefined }, state);
   }
   const cancel = ['cancel', '--id', f.id, '--revision'];
   await assert.rejects(f.run([...cancel, '2']), /STALE_CANCELLATION/);
@@ -660,8 +644,7 @@ approvalTest('the waiter uploads only explicitly named sibling HTML pages and jo
   const pin = request.question.options[0].demo;
   assert.match(pin.asset_id,/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   assert.equal(pin.asset_id.slice(0,8),raw.slice(0,8));
-  assert.equal(pin.sha256,sha256);
-  assert.equal(pin.version,1);
+  assertFields(pin, { sha256, version: 1 });
   assert.doesNotMatch(JSON.stringify(request),/one\.html|two\.html/);
   for (const {body} of f.calls) if (body.action!=='create') assert.equal(body.previews,undefined);
   for (const data of [await readFile(f.receipt,'utf8'), JSON.stringify(f.progress),JSON.stringify(decision)]) {

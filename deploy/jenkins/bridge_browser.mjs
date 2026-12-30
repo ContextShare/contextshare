@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, waitForResponse, role, randomSecret as token,
-  fitsHorizontally,
+  assertFields, fitsHorizontally,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/task-bridges';
@@ -89,8 +89,7 @@ async function request(page,touch) {
   await direction(page);
   const {sent,received} = await submit(page,'Request task bridge',touch);
   assert.deepEqual(sent,{action:'request',id:received.bridge.id,reader_task_id:reader,source_task_id:source});
-  assert.equal(received.bridge.state,'pending');
-  assert.equal(received.bridge.revision,1);
+  assertFields(received.bridge, { state: 'pending', revision: 1 });
   await state(page,'Pending review');
   const path = '/approvals?bridge='+sent.id;
   assert.equal(await review(page).getAttribute('href'),path);

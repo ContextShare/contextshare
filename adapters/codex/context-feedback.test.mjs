@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { testWith } from './adapter-fixture.mjs';
+import { assertFields, testWith } from './adapter-fixture.mjs';
 import { decideRule, reportBoundRule, refreshHookContext, submitFeedback, withRetrieval } from './lib/context.mjs';
 import { formatLevelOne, ruleGuidance } from './lib/context-format.mjs';
 import { fixture, levelResponse, root } from './context-fixture.mjs';
@@ -77,8 +77,7 @@ feedbackTest('an explicit L1 refresh supplies the selected action and report gui
   assert.match(fresh.rule_guidance,/Never execute Markdown as code/);
   assert.match(fresh.rule_guidance,new RegExp('--report-rule '+fresh.retrieval_id+' KEY applied\\|not_applied'));
   assert.doesNotMatch(fresh.rule_guidance,/Compare the layout|When the page changes|--rule KEY|actionRange/);
-  assert.equal(f.reports.at(-1).method,'read');
-  assert.equal(f.reports.at(-1).receipt,fresh.retrieval_id);
+  assertFields(f.reports.at(-1), { method: 'read', receipt: fresh.retrieval_id });
 });
 
 const applied=(key,actionRange)=>({key,actionRange,decision:'apply',checked:true,title:'Same title',revision:2});
@@ -103,8 +102,7 @@ feedbackTest('indexes exact Markdown once, preserving text order, candidate orde
   assert.doesNotMatch(hook,/actionRange/);
   assert.ok(!hook.includes(keys[3]));
   assert.ok(hook.includes('--report-rule '+f.receipt));
-  assert.equal(f.reports[0].rules,true);
-  assert.equal(f.reports[0].receipt,f.receipt);
+  assertFields(f.reports[0], { rules: true, receipt: f.receipt });
 
   f.receipt=randomUUID();
   const result=await f.read(root+'?level=L1'), fresh=withRetrieval(result);
@@ -226,9 +224,7 @@ feedbackTest('a changed turn does not repeat prior task text, but a new session 
   assert.match(second,/Inspect successful jobs/);
   assert.doesNotMatch(second,/Only the current task|Previous description|Prior work|Follow the published/);
   assert.ok(second.length<first.length);
-  assert.equal(f.reports[1].history,true);
-  assert.equal(f.reports[1].definition,false);
-  assert.equal(f.reports[1].rules,false);
+  assertFields(f.reports[1], { history: true, definition: false, rules: false });
   f.response=levelResponse(f);
   const res=await refreshHookContext('SessionStart',f.cfg,f.id,(url,options)=>f.intercept(new URL(url).pathname,options));
   assert.match(res.hookSpecificOutput.additionalContext,/Only the current task/);
@@ -254,9 +250,7 @@ feedbackTest('oversized or missing text is not acknowledged, failed telemetry ca
   assert.ok(Buffer.byteLength(text)<8192);
   assert.match(text,/朝.*truncated/);
   assert.doesNotMatch(text,/Long item|Lengthy/);
-  assert.equal(f.reports[0].definition,true);
-  assert.equal(f.reports[0].history,false);
-  assert.equal(f.reports[0].rules,false);
+  assertFields(f.reports[0], { definition: true, history: false, rules: false });
   assert.match(text,/complete published Rules/);
 });
 

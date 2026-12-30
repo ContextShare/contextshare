@@ -264,8 +264,7 @@ async function verify() {
   assertFields(projectPage.source, { relation: 'project', task_id: null });
   assert.equal(projectPage.messages.length,1);
   const preview=projectPage.messages[0];
-  assert.equal(preview.content,'🌱'.repeat(32768));
-  assert.equal(preview.truncated,true);
+  assertFields(preview, { content: '🌱'.repeat(32768), truncated: true });
   assert.ok(bytes(projectPage)<=256*1024);
   phase = 'keep the frozen cursor through a prompt refresh';
   const stillCurrent=await refreshContext(cfg,native,request);

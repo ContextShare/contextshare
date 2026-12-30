@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFile, realpath, symlink, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { assertFields, temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json } from './lib/instance.mjs';
 import { configureRecovery, recoverLaunches } from './lib/discovery.mjs';
 import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
@@ -41,8 +41,7 @@ test('a new live thread waits for its name, registers under its repository and v
   assert.equal(await f.state(),null);
   await f.name();await f.scan();await f.scan();
   assert.equal(f.calls.filter(c=>c.action==='start').length,1);
-  assert.equal(f.calls[0].project_key,'git:example.test/owner/pcp');
-  assert.equal(f.calls[0].title,'Repair missing session');
+  assertFields(f.calls[0], { project_key: 'git:example.test/owner/pcp', title: 'Repair missing session' });
   assert.equal(f.calls.at(-1).expected_ids.length,1);
   assert.equal((await f.state()).taskId,'tsk_child');
   assert.equal((await json(join(f.cfg.stateDir,'receipts',id+'.json'))).turns,1);
@@ -78,8 +77,7 @@ test('opt-in recovery accepts unnamed nested workers only with a valid structure
     await f.scan();
     if(parent_thread_id!==parent)assert.equal(f.calls.length,0);
   }
-  assert.equal(f.calls[0].parent_native_id,parent);
-  assert.equal(f.calls[0].title,'Subagent: Vega');
+  assertFields(f.calls[0], { parent_native_id: parent, title: 'Subagent: Vega' });
   assert.equal(f.calls.at(-1).expected_ids.length,1);
 });
 

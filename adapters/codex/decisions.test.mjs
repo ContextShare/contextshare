@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
+import { assertFields, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json, load, VERSION } from './lib/instance.mjs';
 import { lifecycleFile } from './lib/lifecycle.mjs';
 import { visibleText } from './lib/transcript.mjs';
@@ -63,11 +63,9 @@ decisionTest('a new session and its untitled first prompt both carry the route, 
   assert.equal(f.calls.length, 2);
   for (const {path,options} of f.calls) {
     assert.equal(path, '/api/v1/plugin/capabilities');
-    assert.equal(options.method, 'GET');
-    assert.equal(options.body, undefined);
+    assertFields(options, { method: 'GET', body: undefined });
     assert.equal(options.headers.authorization, 'Bearer ' + f.cfg.token);
-    assert.equal(options.redirect, 'error');
-    assert.equal(options.cache, 'no-store');
+    assertFields(options, { redirect: 'error', cache: 'no-store' });
     assert.ok(options.signal);
   }
   assert.equal((await approvalStatus(['status'],f.args)).writer,'starting');

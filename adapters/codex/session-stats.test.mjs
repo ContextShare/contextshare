@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
+import { assertFields, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { main } from './bin/pcp-instance.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
 import { maxStatsEvents, sessionEventCollector, sessionEvents, timedEvents } from './lib/session-stats.mjs';
@@ -63,9 +63,7 @@ test('message IDs, visibility and transcript payloads are unchanged by optional 
   assert.deepEqual(events.slice(1).map(row => row.message_key), messages.map(row => row.external_id));
   assert.match(messages[2].external_id, /:1$/);
   assert.ok(events.every(row => row.round_key === events[0].key));
-  assert.equal(events[0].message_key, messages[0].external_id);
-  assert.equal(events[0].start_ms, epoch);
-  assert.equal(events[0].end_ms, epoch + 6);
+  assertFields(events[0], { message_key: messages[0].external_id, start_ms: epoch, end_ms: epoch + 6 });
   assert.ok(events.slice(1).every(row => row.start_ms === undefined && row.usage === undefined));
   assert.deepEqual(rollout(rows).events, events);
   assert.equal(parseRollout(text(rows), id).events, undefined);
@@ -83,8 +81,7 @@ test('skip inherited fork history, unanchored rounds, cross-turn markers and hid
     marker('turn_completed', 10, { turn_id: 'private-different' }), marker('turn_aborted', 11));
   const { events } = rollout(rows);
   assert.deepEqual(events.map(row => row.kind), ['round', 'message']);
-  assert.equal(events[0].state, 'cancelled');
-  assert.equal(events[0].end_ms, epoch + 11);
+  assertFields(events[0], { state: 'cancelled', end_ms: epoch + 11 });
   assert.ok(!JSON.stringify(events).includes('private-'));
 });
 
@@ -116,10 +113,8 @@ test('malformed values are omitted and zero measurements stay zero', () => {
     message('assistant', 10, { start_ms: epoch + 11, duration_ms: -1 }), marker('task_complete', -1)];
   const { events } = rollout(rows);
   assert.deepEqual(events.filter(row => row.usage).map(row => row.usage), [{ total: 0 }]);
-  assert.equal(events.at(-2).duration_ms, 0);
-  assert.equal(events.at(-2).end_ms, undefined);
-  assert.equal(events.at(-1).end_ms, undefined);
-  assert.equal(events.at(-1).duration_ms, undefined);
+  assertFields(events.at(-2), { duration_ms: 0, end_ms: undefined }, 'penultimate event');
+  assertFields(events.at(-1), { end_ms: undefined, duration_ms: undefined }, 'last event');
   assert.equal(events[0].end_ms, undefined);
 });
 
@@ -152,9 +147,7 @@ test('native operation markers share a call with function results and keep the e
   const { events } = rollout(rows);
   const tool = events.filter(row => row.kind === 'tool');
   assert.equal(tool.length, 1);
-  assert.equal(tool[0].message_key, events[1].message_key);
-  assert.equal(tool[0].state, 'failed');
-  assert.equal(tool[0].end_ms, epoch + 5);
+  assertFields(tool[0], { message_key: events[1].message_key, state: 'failed', end_ms: epoch + 5 });
   assert.ok(!JSON.stringify(events).includes('private-'));
 });
 
@@ -248,8 +241,7 @@ test('missing, foreign, inconsistent and synthetic signals never impute wait or 
   }
   const measured = { time_to_first_token_ms: 0, started_at: epoch / 1000 };
   const zero = rollout([meta, marker('turn_started', null), message('user', 5), marker('turn_complete', 20, measured)]);
-  assert.equal(zero.timedEvents.at(-1).start_ms, epoch);
-  assert.equal(zero.timedEvents.at(-1).end_ms, epoch);
+  assertFields(zero.timedEvents.at(-1), { start_ms: epoch, end_ms: epoch });
   assert.equal(rollout([...base, marker('turn_aborted', 20, measured)]).timedEvents, undefined);
   assert.equal(rollout([meta, marker('task_started', 0), marker('task_complete', 100, measured)]).timedEvents, undefined);
   assert.equal(rollout([...base, marker('task_complete', 10), marker('task_started', 60000),
@@ -336,9 +328,7 @@ statsTest('only an opted-in, verified, v1 active writer sends events, with no ex
   assert.equal(batches.length, 1);
   assert.equal(calls.at(-2).body.expected_ids.length, 1);
   assert.deepEqual(Object.keys(batches[0]).sort(), ['events', 'fingerprint', 'native_id', 'run_id']);
-  assert.equal(batches[0].fingerprint, receipt.fingerprint);
-  assert.equal(batches[0].native_id, id);
-  assert.equal(batches[0].run_id, run);
+  assertFields(batches[0], { fingerprint: receipt.fingerprint, native_id: id, run_id: run });
   assert.ok(!JSON.stringify(batches[0]).includes('private-'));
   for (const { body, route } of calls) {
     if (route === 'sync' && body.messages.length) assert.deepEqual(body.messages, parseTranscript(text(base), id));
@@ -372,8 +362,7 @@ test('timing needs both numeric v1 capabilities and explicit enrollment opt-in',
   assert.equal(upgrade.stats_timing_version, 1);
   assertStatsRecheck(calls);
   assert.deepEqual(batches[1].events.map(e => e.action), ['agent_wait', 'turn_ttft']);
-  assert.equal(batches[1].events[0].key, batches[0].events.at(-1).key);
-  assert.equal(batches[1].events[0].tool, 'agent');
+  assertFields(batches[1].events[0], { key: batches[0].events.at(-1).key, tool: 'agent' });
   assert.ok(!JSON.stringify(batches).includes('private-'));
   await sync();
   assert.equal(batches.length, 2);
@@ -403,8 +392,7 @@ test('a rejected cached timing capability is dropped without resending messages 
   server.timing = 1;
   server.respond = () => Response.json({code: 'INVALID_SESSION_STATS'}, {status: 400});
   const first = await sync();
-  assert.equal(first.stats_version, 1);
-  assert.equal(first.stats_timing_version, undefined);
+  assertFields(first, { stats_version: 1, stats_timing_version: undefined });
   assert.ok(batches[0].events.some(e => e.action === 'turn_ttft'));
   server.timing = undefined;
   server.respond = null;
@@ -441,8 +429,7 @@ test('failed and partial uploads retry without replaying transcript or accepted 
   await writeFile(hook.transcript_path, text([...rows, marker('task_complete', 500)]));
   await sync();
   assert.equal(batches.at(-1).events.length, 1);
-  assert.equal(batches.at(-1).events[0].key, batches[0].events[0].key);
-  assert.equal(batches.at(-1).events[0].state, 'complete');
+  assertFields(batches.at(-1).events[0], { key: batches[0].events[0].key, state: 'complete' });
 });
 
 test('an opt-out during upload stops later batches and preserves sync', async t => {
@@ -466,8 +453,7 @@ optedInTest('a fresh writer verifies its own run before retrying an unchanged ro
   server.respond = null;
   lease.runId = '34e7b9e2-f87a-4df5-9257-bebf4c9c81d9';
   const second = await sync();
-  assert.equal(second.fingerprint, first.fingerprint);
-  assert.equal(second.run_id, lease.runId);
+  assertFields(second, { fingerprint: first.fingerprint, run_id: lease.runId });
   assertStatsRecheck(calls);
   assert.equal(calls[0].body.expected_ids.length, 1);
   assert.ok(calls.every(row => row.body.run_id === lease.runId));
@@ -528,8 +514,7 @@ statsTest('a failed optional recheck leaves the verified transcript available', 
 optedInTest('a server-side opt-out drops just the capability and checks again after a delay', async ({ cfg, sync, calls, server }) => {
   server.respond = () => Response.json({ code: 'STATS_DISABLED' }, { status: 409 });
   const receipt = await sync();
-  assert.equal(receipt.stats_version, undefined);
-  assert.equal(receipt.run_id, run);
+  assertFields(receipt, { stats_version: undefined, run_id: run });
   calls.length = 0;
   await sync();
   assert.deepEqual(calls, []);
@@ -595,8 +580,7 @@ test('requires a verified detail capability, reuses the same IDs and downgrades 
   second.server.timing=second.server.detail=1;
   second.server.respond=()=>Response.json({code:'INVALID_SESSION_STATS'},{status:400});
   const fallback=await second.sync();
-  assert.equal(fallback.stats_detail_version,undefined);
-  assert.equal(fallback.stats_timing_version,1);
+  assertFields(fallback, { stats_detail_version: undefined, stats_timing_version: 1 });
   second.server.respond=null;
   second.calls.length=0;
   await second.sync();

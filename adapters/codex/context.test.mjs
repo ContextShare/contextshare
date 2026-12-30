@@ -10,7 +10,7 @@ import { runLifecycle } from './lib/lifecycle.mjs';
 import { diagnose } from './lib/doctor.mjs';
 import { contextQuery, hookContext } from './lib/context.mjs';
 
-import { runCli, testWith } from './adapter-fixture.mjs';
+import { assertFields, runCli, testWith } from './adapter-fixture.mjs';
 import { root, history, write, fixture, levelResponse, homeBinding } from './context-fixture.mjs';
 
 const contextTest = testWith(fixture);
@@ -27,8 +27,7 @@ contextTest('automatic L1 delivers once, validates both revisions and reissues o
       assert.equal(h['x-pcp-l1-revision'],undefined);
       return Response.json(initial);
     }
-    assert.equal(h['x-pcp-l1-revision'],initial.revision);
-    assert.equal(h['x-pcp-rules-revision'],initial.rules_revision);
+    assertFields(h, { 'x-pcp-l1-revision': initial.revision, 'x-pcp-rules-revision': initial.rules_revision });
     const unchanged = {...initial, unchanged:true, rules_unchanged:true, briefs:[], sources:[], history:[], rules:undefined};
     return Response.json(calls===2 ? unchanged : {...unchanged, rules_unchanged:false, rules_revision:'3'.repeat(64),
       rules:{status:'ready',text:'Updated task rule.'}});
@@ -173,8 +172,8 @@ async function boundLevel(t, warm) {
 }
 
 test('one bound L1 grant survives prompt writer markers, Rule changes and a live history cursor',async t=>{
-  const f = await fixture(t, { bound: true });
-  let current=levelResponse(f);
+  const { f, initial } = await boundLevel(t, false);
+  let current = initial;
   const headers=[];
   f.intercept=(path,options)=>{
     if (path===mint) return;
@@ -202,8 +201,7 @@ test('one bound L1 grant survives prompt writer markers, Rule changes and a live
   assert.match((await f.hook()).systemMessage,/unconfirmed/);
   assert.equal(await f.hook(),undefined);
   const updated=await f.local();
-  assert.equal(updated.seenRevision,'new');
-  assert.equal(updated.unconfirmedRevision,'new');
+  assertFields(updated, { seenRevision: 'new', unconfirmedRevision: 'new' });
   assert.deepEqual(updated.context.seen,{l1:current.revision,rules:current.rules_revision});
   assert.deepEqual(headers.at(-1),[current.revision,current.rules_revision]);
   const restarted=await f.refresh({reset:true});
@@ -468,8 +466,8 @@ test('L1 compares the full handoff exactly once and subsequent changes against t
 });
 
 test('a compacted run receives both payloads once, even after a manual lookup, without rotating its grant',async t=>{
-  const f = await fixture(t, { bound: true });
-  const response=levelResponse(f), requests=[];
+  const { f, initial: response } = await boundLevel(t, false);
+  const requests=[];
   f.intercept=(path,{headers})=>{
     if(path!==root)return;
     const l1=headers['x-pcp-l1-revision'], rules=headers['x-pcp-rules-revision'];
@@ -492,8 +490,8 @@ test('a compacted run receives both payloads once, even after a manual lookup, w
 
 test('unrenderable history or published Rules cannot acknowledge a compaction or poison the next prompt',async t=>{
   for (const invalid of [{history:{}},{rules:{status:'ready',text:42}},{rules:{status:'unknown'}}]) {
-    const f = await fixture(t, { bound: true });
-    const response=levelResponse(f), headers=[];
+    const { f, initial: response } = await boundLevel(t, false);
+    const headers=[];
     f.intercept=(path,request)=>{
       if (path!==root) return;
       headers.push(request.headers);
@@ -508,8 +506,7 @@ test('unrenderable history or published Rules cannot acknowledge a compaction or
     assert.match(recovered,/Only the current task/);
     assert.equal((await f.local()).context.compaction,'row:32');
     for (const h of headers) {
-      assert.equal(h['x-pcp-l1-revision'],undefined);
-      assert.equal(h['x-pcp-rules-revision'],undefined);
+      assertFields(h, { 'x-pcp-l1-revision': undefined, 'x-pcp-rules-revision': undefined });
     }
   }
 });
@@ -825,8 +822,7 @@ contextTest('disabled sync, expired grants and a mismatched device never read a 
 function rejectContextCli(f, native, args, reason, privateData) {
   const env = { PCP_INSTANCE_CONFIG: f.cfg.configFile, CODEX_THREAD_ID: native };
   return assert.rejects(runCli('pcp-context', [f.id, ...args], { env, timeout: 5000 }), error => {
-    assert.equal(error.code, 1);
-    assert.equal(error.stdout, '');
+    assertFields(error, { code: 1, stdout: '' });
     assert.match(error.stderr, reason);
     assert.doesNotMatch(error.stderr, privateData);
     return true;
