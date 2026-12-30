@@ -91,3 +91,13 @@ Push `ca52689` started Jenkins 271. The worker passed 81 standalone,
 backup restore. Userscript 1.1.10 passed the image-only prompt cases.
 The Settings check verified recovery after the importer failed to load.
 The app and broker matched the push and all three services were healthy.
+
+## 0.4.89 · December 30, 2026
+
+Push `cf7b77e` started Jenkins 272. All 81 standalone, 872 application
+and 578 database checks passed. Offline Chromium ran the installer with
+fictional chats and verified automatic page sync, a sidebar scan,
+oldest-first navigation and duplicate receipts in one tab. The browser
+workflows and backup restore passed. The app and broker matched the
+push and PostgreSQL was healthy. This check used simulated Tampermonkey
+storage and transport. It cannot confirm an installation on a user device.
