@@ -496,12 +496,12 @@ async function mobileChecks(browser) {
     await bell(page).tap();
     await fits(popup);
     await role(popup, 'link', 'Open task').first().waitFor();
-    await button(nav(page), 'Menu').tap();
+    await button(nav(page), 'Jump to a page').tap();
     await popup.waitFor({state:'hidden'});
-    await fits(nav(page).locator('#pcp-nav-menu'));
+    await fits(nav(page).locator('#pcp-page-switcher'));
     assert.equal(await nav(page).locator('a[href="https://github.com/ContextShare/contextshare"]').count(), 0);
     await bell(page).tap();
-    await nav(page).locator('#pcp-nav-menu').waitFor({state:'hidden'});
+    await nav(page).locator('#pcp-page-switcher').waitFor({state:'hidden'});
     await role(popup, 'link', 'Notification settings').tap();
     await popup.waitFor({state:'hidden'});
   }

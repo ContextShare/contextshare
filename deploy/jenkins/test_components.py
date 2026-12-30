@@ -7,9 +7,9 @@ import unittest
 import components
 
 
-def package(extra=(), integration=components.integration, host=">=0.4.65 <0.5.0"):
-    meta = dict(id="contextapproval", version="0.2.1", scopes=[], core=">=0.4.34 <0.5.0",
-                contract="decision.wait.v1", integration=dict(contract=integration, core=host))
+def package(extra=(), integration=components.integration, host=">=0.4.66 <0.5.0"):
+    meta = dict(id="contextapproval", version="0.2.4", scopes=[], core=">=0.4.34 <0.5.0",
+                contract="decision.preview.v1", integration=dict(contract=integration, core=host))
     npm = dict(name="@contextshare/contextapproval", version=meta["version"])
     files = [("component.json", json.dumps(meta)), ("package.json", json.dumps(npm)),
              ("src/index.mjs", "export {}"), ("src/host/src/app/api/[task]/route.ts", "export {}")]
@@ -30,7 +30,7 @@ def package(extra=(), integration=components.integration, host=">=0.4.65 <0.5.0"
 class Publication(unittest.TestCase):
     def inspect(self, data, expected=("index.mjs", "host/src/app/api/[task]/route.ts")):
         return components.inspect_archive("contextapproval", data, "a" * 40, list(expected),
-                                          "decision.wait.v1", "https://github.com/ContextShare/contextapproval")
+                                          "decision.preview.v1", "https://github.com/ContextShare/contextapproval")
 
     def test_expected_dynamic_route_and_library(self):
         _, pin, files = self.inspect(package())

@@ -51,31 +51,28 @@ const core = {
   Sessions: '/dashboard', Projects: '/projects',
 };
 
+const shortcuts = nav => role(nav, 'group', 'Page shortcuts');
+const switcher = nav => button(nav, 'Jump to a page');
+const pagePanel = nav => role(nav, 'group', 'Page switcher');
+
 async function navEntry(page, name) {
   const nav = primary(page);
-  const component = Object.hasOwn(components, name);
-  let scope = nav;
-  if (component || (Object.hasOwn(core, name) && page.viewportSize().width < 768)) {
-    const toggle = button(nav, component ? 'Components' : 'Menu');
-    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-    scope = nav.locator(component ? '#pcp-components-menu' : '#pcp-nav-menu');
-    await scope.waitFor();
-  }
-  const link = role(scope, 'link', name);
+  const shortcut = role(shortcuts(nav), 'link', name);
+  await switcher(nav).waitFor();
+  if (await shortcut.isVisible()) return shortcut;
+  if (await switcher(nav).getAttribute('aria-expanded') !== 'true') await switcher(nav).click();
+  const link = role(pagePanel(nav), 'link', name);
   await link.waitFor();
   return link;
 }
 
-async function approvalInMenu(nav, active = false) {
-  const link = role(nav, 'link', 'Approvals');
-  // Include hidden copies in the duplicate check. A one-pixel sr-only span
-  // would supply an accessible name without a visible label on small screens.
+async function approvalShortcut(nav, active = false) {
+  const link = role(shortcuts(nav), 'link', 'Approvals');
   if (await nav.locator('a[href="/approvals"]').count() !== 1 || await link.count() !== 1) return false;
-  const label = await nav.getByText('Approvals', { exact: true }).boundingBox();
+  const label = await link.getByText('Approvals', { exact: true }).boundingBox();
   return !!label && label.width > 1 && label.height > 1 &&
     await link.getAttribute('href') === '/approvals' &&
-    (await link.getAttribute('aria-current') === 'page') === active &&
-    await link.evaluate(el => el === el.closest('#pcp-components-menu')?.querySelector('a'));
+    (await link.getAttribute('aria-current') === 'page') === active;
 }
 
 // Check actual bounds and hit targets. A clipped disclosure can leave the
@@ -97,112 +94,88 @@ async function reachable(root) {
 async function navigation({ page, admin, theme, phone, shot, stage, check }) {
   const nav = primary(page);
   const home = role(nav, 'link', 'ContextShare home');
-  const trigger = button(nav, 'Components');
+  const trigger = switcher(nav);
+  const panel = pagePanel(nav);
   const search = nav.getByRole('combobox');
-  const menu = button(nav, 'Menu');
-  const panel = nav.locator('#pcp-components-menu');
-  const mobilePanel = nav.locator('#pcp-nav-menu');
+  const themeToggle = role(nav, 'group', 'Theme');
+  const bell = button(nav, 'Notifications');
+  const account = nav.getByRole('button', { name: /^Account: / });
   const original = page.viewportSize();
-  // Exercise both breakpoints once, then restore the original dashboard size.
-  const widths = !phone && !admin && theme === 'light' ? [320, 640, 768, 1024, original.width] : [original.width];
+  const widths = !phone && !admin && theme === 'light' ? [320, 640, 768, 1024, 1920, original.width] : [original.width];
+  const destinations = { ...core, ...components, Settings: '/settings' };
   for (const width of widths) {
     const small = width < 768;
     const label = width + 'px header ';
     stage(label + 'layout');
     if (width !== page.viewportSize().width) await page.setViewportSize({ ...original, width });
-    await trigger.waitFor();
+    await role(shortcuts(nav), 'link', 'Approvals').waitFor();
     await search.waitFor();
-    const right = small ? [menu] : Object.keys(core).map(name => role(nav, 'link', name));
-    const row = await Promise.all([home, trigger, search, ...right].map(el => el.boundingBox()));
+    await trigger.waitFor();
+    if (width >= 1280) await role(shortcuts(nav), 'link', 'Artifacts').waitFor();
+    const row = await Promise.all([home, search, themeToggle, bell, account].map(el => el.boundingBox()));
     const logo = await home.locator('img').boundingBox();
-    const searchWidth = row[2]?.width ?? 0;
-    check(label + 'keeps the full ContextShare icon and a usable search field',
-      logo?.width === 34 && logo.height === 34 && logo.x + logo.width <= row[1]?.x && searchWidth >= (width === 320 ? 76 : 96),
-      { searchWidth });
-    check(label + 'orders home, Components, search and right-side navigation',
-      await nav.count() === 1 && await menu.isVisible() === small && await reachable(nav) &&
+    const searchWidth = row[1]?.width ?? 0;
+    check(label + 'keeps the signed-in taskboard icon and a usable search field',
+      await home.getAttribute('href') === '/projects' && logo?.width === 34 && logo.height === 34 &&
+      logo.x + logo.width <= row[1]?.x && searchWidth >= 96, { searchWidth });
+    check(label + 'keeps search, theme, notifications and account reachable in order',
+      await nav.count() === 1 && await reachable(nav) &&
       row.every((r, i) => r && (i === 0 || (r.x >= row[i - 1].x + row[i - 1].width - 1 &&
-        Math.abs(r.y + r.height / 2 - row[0].y - row[0].height / 2) <= 4))));
-    check(label + 'has one Components trigger and no separate Approvals shortcut',
-      await trigger.count() === 1 && await nav.locator('a[href="/approvals"]').count() === 0 &&
-      await trigger.getAttribute('aria-expanded') === 'false' && (!small || await role(nav, 'link', 'Sessions').count() === 0));
+        Math.abs(r.y + r.height / 2 - row[0].y - row[0].height / 2) <= 7))));
+    const visible = await shortcuts(nav).getByRole('link').count();
+    const position = await trigger.boundingBox();
+    check(label + 'shows direct shortcuts and a single page switcher',
+      await approvalShortcut(nav) && await trigger.getAttribute('aria-expanded') === 'false' &&
+      (small ? visible === 4 && position.y >= page.viewportSize().height - 60
+        : position.y <= 20 && (width >= 1280 ? visible === 7 : visible >= 3)));
+    if (small && width === original.width) await shot('menu');
 
-    stage(label + 'Tab from home to Components');
+    stage(label + 'keyboard access to pinned shortcuts and switcher');
     await home.focus();
+    for (const shortcut of await shortcuts(nav).getByRole('link').all()) {
+      await page.keyboard.press('Tab');
+      await focused(shortcut);
+    }
     await page.keyboard.press('Tab');
     await focused(trigger);
-    stage(label + 'Components keyboard access');
     await page.keyboard.press('Tab');
     await focused(search);
     await trigger.press('Enter');
     await panel.waitFor();
-    await role(panel, 'link', 'Approvals').waitFor();
-    check(label + 'lists five components in one disclosure with Approvals first',
-      await trigger.getAttribute('aria-expanded') === 'true' && await trigger.getAttribute('aria-controls') === 'pcp-components-menu' &&
-      await reachable(panel) && await panel.getByRole('link').count() === 5 && await approvalInMenu(nav));
-    for (const [name, href] of Object.entries(components)) {
+    check(label + 'lists each available destination once in the switcher',
+      await trigger.getAttribute('aria-expanded') === 'true' && await trigger.getAttribute('aria-controls') === 'pcp-page-switcher' &&
+      await reachable(panel) && await panel.getByRole('link').count() === Object.keys(destinations).length);
+    for (const [name, href] of Object.entries(destinations)) {
       const link = role(panel, 'link', name);
-      stage(label + 'Tab to ' + name);
+      const description = await link.getAttribute('title');
+      check(label + name + ' destination and description', await link.getAttribute('href') === href && !!description &&
+        (name !== 'Artifacts' || (/session/i.test(description) && /attachment|file/i.test(description))));
+    }
+    for (const link of await panel.getByRole('link').all()) {
       await page.keyboard.press('Tab');
       await focused(link);
-      const described = await link.evaluate((el, artifacts) => {
-        const hint = document.getElementById(el.getAttribute('aria-describedby'))?.innerText.trim();
-        return !!hint && (!artifacts || (/session/i.test(hint) && /attachment|file/i.test(hint)));
-      }, name === 'Artifacts');
-      check(label + name + ' component destination and description', await link.getAttribute('href') === href && described);
     }
     if (width === original.width) await shot('components');
-    stage(label + 'Components Escape and focus restoration');
+    stage(label + 'switcher Escape and focus restoration');
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'hidden' });
     await focused(trigger);
-    check(label + 'Components restores focus', await trigger.getAttribute('aria-expanded') === 'false');
-
-    stage(label + 'core navigation');
-    if (small) {
-      await trigger.click();
-      await panel.waitFor();
-      await menu.click();
-      await mobilePanel.waitFor();
-      await panel.waitFor({ state: 'hidden' });
-      check(label + 'phone Menu replaces Components and fits the viewport',
-        await menu.getAttribute('aria-expanded') === 'true' && await menu.getAttribute('aria-controls') === 'pcp-nav-menu' &&
-        await reachable(mobilePanel) &&
-        await mobilePanel.getByRole('link').count() === Object.keys(core).length);
-      if (width === original.width) await shot('menu');
-    }
+    check(label + 'switcher restores focus', await trigger.getAttribute('aria-expanded') === 'false');
     check(label + 'Connections is absent from primary navigation',
       await nav.locator('a[href="/settings#installed-plugins"]').count() === 0 &&
       await role(nav, 'link', 'Connections').count() === 0);
-    for (const [name, href] of Object.entries(core)) {
-      const entry = await navEntry(page, name);
-      check(label + name + ' core destination', await entry.getAttribute('href') === href);
-    }
     const footer = role(page, 'contentinfo', 'Site footer');
     const source = role(footer, 'link', width < 640 ? 'Source' : 'Source code');
     const status = role(footer, 'link', 'Server status');
-    check(label + 'has source and server status links in a single-line footer outside the header',
+    check(label + 'keeps source and server status reachable above the phone shortcuts',
       await nav.locator('a[href*="github.com"]').count() === 0 && await footer.count() === 1 &&
       await source.isVisible() && await source.getAttribute('href') === 'https://github.com/ContextShare/contextshare' &&
       await status.isVisible() && await status.getAttribute('href') === '/server-status' &&
-      await footer.evaluate(el => {
+      await reachable(footer) && await footer.evaluate(el => {
         const rect = el.getBoundingClientRect();
-        return rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1 &&
-          el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight <= 45 &&
-          Array.from(el.querySelectorAll('a')).filter(a => a.offsetWidth).every(a =>
-            Math.abs(a.getBoundingClientRect().top - rect.top) < 7);
+        return el.offsetHeight <= 45 && Array.from(el.querySelectorAll('a')).filter(a => a.offsetWidth).every(a =>
+          Math.abs(a.getBoundingClientRect().top - rect.top) < 7);
       }));
-    check(label + 'core links do not duplicate components', await nav.locator('a[href="/approvals"]').count() === 0 &&
-      await nav.locator('#pcp-nav-menu a[href="/rules"]').count() === 0);
-    if (small) {
-      stage(label + 'phone Menu keyboard dismissal');
-      await page.keyboard.press('Tab');
-      await focused(role(mobilePanel, 'link', 'Sessions'));
-      await page.keyboard.press('Escape');
-      await mobilePanel.waitFor({ state: 'hidden' });
-      await focused(menu);
-      check(label + 'Menu restores focus', await menu.getAttribute('aria-expanded') === 'false');
-    }
   }
 }
 
@@ -420,66 +393,64 @@ async function profile({ page, check, stage, admin }) {
 }
 
 async function approvals({ page, check, stage, shot, phone, admin, theme }) {
+  const nav = primary(page);
+  const trigger = switcher(nav);
+  const panel = pagePanel(nav);
   if (!admin && theme === 'light') {
-    stage('Stats and session attachments via Components');
+    stage('Stats and session attachments from navigation');
     await (await navEntry(page, 'Stats')).click();
     await page.waitForURL('**/stats');
     await role(page, 'heading', 'Stats').waitFor();
     const attachments = await navEntry(page, 'Artifacts');
     check('Stats opens its own page and marks the current component',
-      await role(primary(page), 'link', 'Stats').getAttribute('aria-current') === 'page');
+      await role(phone ? panel : shortcuts(nav), 'link', 'Stats').getAttribute('aria-current') === 'page');
     await attachments.click();
     await page.waitForURL('**/artifacts');
     await role(page, 'heading', 'Artifacts').waitFor();
-    await button(primary(page), 'Components').waitFor();
-    check('Artifacts opens its own explorer with the disclosure closed',
-      await button(primary(page), 'Components').getAttribute('aria-expanded') === 'false');
+    await trigger.waitFor();
+    check('Artifacts opens its own explorer with the switcher closed',
+      await trigger.getAttribute('aria-expanded') === 'false');
+    await trigger.click();
+    const recent = role(panel, 'region', 'Recent');
+    await role(recent, 'link', 'Stats').waitFor();
+    check('switcher remembers the previous destination without query strings',
+      await recent.getByRole('link').first().getAttribute('href') === '/stats' &&
+      await recent.getByRole('link').evaluateAll(links => links.every(link => !link.search && !link.hash)));
+    await page.keyboard.press('Escape');
+    await focused(trigger);
   }
-  stage('Search via Components');
+  stage('Search from navigation');
   await (await navEntry(page, 'Search')).click();
   await page.waitForURL('**/search');
   await role(page, 'heading', 'Search PCP').waitFor();
-  const nav = primary(page);
-  await button(nav, 'Components').waitFor();
-  check('Search keeps Components and workspace search while hiding only the header search',
-    await nav.locator('a[href="/approvals"]').count() === 0 && await nav.getByRole('combobox').count() === 0 &&
+  await role(shortcuts(nav), 'link', 'Approvals').waitFor();
+  check('Search keeps shortcuts and workspace search while hiding only the header search',
+    await approvalShortcut(nav) && await nav.getByRole('combobox').count() === 0 &&
     await role(page, 'combobox', 'Search PCP').isVisible() &&
-    await (phone ? button(nav, 'Menu') : role(nav, 'link', 'Sessions')).isVisible() &&
-    await reachable(nav));
-  // Switching to Components closes the core links on phones.
+    await role(shortcuts(nav), 'link', 'Sessions').isVisible() && await reachable(nav));
   if (!admin && theme === 'light') {
-    stage('Current Search component and disclosure switch');
-    if (phone) {
-      await button(nav, 'Menu').click();
-      await nav.locator('#pcp-nav-menu').waitFor();
-    }
-    const current = await navEntry(page, 'Search');
-    await nav.locator('#pcp-nav-menu').waitFor({ state: 'hidden' });
-    check('Search is the current component', await current.getAttribute('aria-current') === 'page');
+    stage('Current Search component and keyboard dismissal');
+    await trigger.click();
+    check('Search is the current component', await role(panel, 'link', 'Search').getAttribute('aria-current') === 'page');
     await page.keyboard.press('Escape');
-    await nav.locator('#pcp-components-menu').waitFor({ state: 'hidden' });
-    await focused(button(nav, 'Components'));
+    await panel.waitFor({ state: 'hidden' });
+    await focused(trigger);
   }
-  stage('Keyboard navigation from Search to Approvals via Components');
+  stage('Keyboard navigation from Search to Approvals');
   await role(nav, 'link', 'ContextShare home').focus();
-  await page.keyboard.press('Tab');
-  await focused(button(nav, 'Components'));
-  await page.keyboard.press('Enter');
-  await role(nav, 'link', 'Approvals').waitFor();
-  await page.keyboard.press('Tab');
-  await focused(role(nav, 'link', 'Approvals'));
-  check('Approvals is the first destination in Components', await approvalInMenu(nav) &&
-    (!phone || await button(nav, 'Menu').getAttribute('aria-expanded') === 'false'));
+  for (const name of ['Sessions', 'Projects', 'Approvals']) {
+    await page.keyboard.press('Tab');
+    await focused(role(shortcuts(nav), 'link', name));
+  }
+  check('Approvals is directly reachable without expanding another menu',
+    await approvalShortcut(nav) && await trigger.getAttribute('aria-expanded') === 'false');
   await page.keyboard.press('Enter');
   await page.waitForURL('**/approvals');
   await page.getByRole('heading', { name: /^Approvals( unavailable)?$/ }).waitFor();
   await nav.getByRole('combobox').waitFor();
-  check('Approvals restores header search with Components closed',
-    await nav.locator('a[href="/approvals"]').count() === 0 && await button(nav, 'Components').getAttribute('aria-expanded') === 'false');
-  await navEntry(page, 'Approvals');
-  check('Approvals is the current component', await approvalInMenu(nav, true));
-  await page.keyboard.press('Escape');
-  await nav.locator('#pcp-components-menu').waitFor({ state: 'hidden' });
+  await role(shortcuts(nav), 'link', 'Approvals').waitFor();
+  check('Approvals restores header search and marks the current shortcut',
+    await approvalShortcut(nav, true) && await trigger.getAttribute('aria-expanded') === 'false');
   // docker-compose.test.yml sets APP_VERSION=test, which intentionally
   // disables Approval. Jenkins runs the versioned image and must load the board.
   const testVersion = await page.evaluate(async () => {
@@ -555,25 +526,154 @@ async function credentials(run) {
 async function home({ page, check, stage, shot }) {
   stage('signed-in landing page');
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  const readme = page.locator('main article');
-  await role(readme, 'heading', 'ContextShare').waitFor();
-  const entry = await navEntry(page, 'Sessions');
-  check('home links to sessions without a login prompt',
-    await entry.getAttribute('href') === '/dashboard' && await role(primary(page), 'link', 'Login').count() === 0);
-  if (page.viewportSize().width < 768) await page.keyboard.press('Escape');
-  if (page.viewportSize().width < 1024) await page.locator('summary').filter({ hasText: 'On this page' }).click();
-  const sections = role(page, 'navigation', 'README sections');
-  check('README links target headings in the installed documentation',
-    await sections.evaluate(el => {
-      const links = Array.from(el.querySelectorAll('a'));
-      return links.length > 0 && links.every(a => document.getElementById(a.hash.slice(1))?.matches('article h2'));
-    }) && await fits(page));
+  const workspace = role(page, 'region', 'Explore the workspace');
+  const sample = role(page, 'region', 'Sample project');
+  const guides = role(page, 'navigation', 'Guides');
+  const entry = role(page, 'link', 'Open taskboard');
+  await entry.waitFor();
+  await workspace.locator('a[href="/rules"]').waitFor();
+  const links = await workspace.getByRole('link').evaluateAll(items => items.map(item => item.pathname).sort());
+  check('home opens the taskboard and enabled tools without another login',
+    await entry.getAttribute('href') === '/projects' && await role(primary(page), 'link', 'Login').count() === 0 &&
+    links.join() === ['/dashboard', ...Object.values(components)].sort().join());
+  check('home links directly to documentation and setup guides',
+    await guides.getByRole('link').count() === 4 &&
+    await guides.getByRole('link').evaluateAll(items => items.every(item =>
+      item.href.startsWith('https://contextshare.github.io/contextshare/') && item.rel.includes('noreferrer'))) &&
+    await page.locator('main article[data-markdown]').count() === 0 && await fits(page));
   await shot('home');
+  stage('local sample project');
+  const task = role(sample, 'checkbox', 'Fix the cart total');
+  await task.check();
+  check('sample task toggles the progress count', await sample.getByText('2 of 3 complete').isVisible());
+  await button(sample, 'Sessions').click();
+  await sample.getByRole('button', { name: /Verify the fix/ }).click();
+  check('sample sessions show the next task', await sample.getByText(/Check the phone layout next/).isVisible());
+  await button(sample, 'Rules').click();
+  const file = role(sample, 'combobox', 'Changed file');
+  check('sample cart file matches the rule', await sample.getByText('Applies', { exact: true }).isVisible());
+  await file.selectOption('docs/checkout.md');
+  check('sample docs file skips the rule', await sample.getByText('Skipped', { exact: true }).isVisible());
+  await button(sample, 'Approvals').click();
+  await button(sample, 'Below the subtotal').click();
+  check('sample approval responds without opening a real question',
+    await button(sample, 'Below the subtotal').getAttribute('aria-pressed') === 'true' && new URL(page.url()).pathname === '/');
+  await button(sample, 'Tasks').click();
+  await button(sample, 'Reset example').click();
+  check('sample resets and fits the viewport', !await task.isChecked() && await fits(page));
+}
+
+// Exercise the real dialogs without creating rows in the shared browser fixture.
+async function taskCreation(page, check) {
+  const add = button(page, 'Add task');
+  await add.focus();
+  await page.keyboard.press('Enter');
+  const root = role(page, 'dialog', 'Add task');
+  const title = role(root, 'textbox', 'Title');
+  await focused(title);
+  await title.fill('   ');
+  check('board dialog names the top-level destination and requires a title',
+    await root.getByText('Top-level task · Unassigned').isVisible() &&
+    await button(root, 'Create task').isDisabled() && await reachable(root));
+  await page.keyboard.press('Escape');
+  await focused(add);
+
+  await button(page, 'Category').click();
+  const category = page.locator('summary').filter({ hasText: 'UI topic' }).first();
+  await category.focus();
+  await page.keyboard.press('Enter');
+  await add.click();
+  await focused(title);
+  check('board names the selected category before creation',
+    await root.getByText('Top-level task in category · UI topic').isVisible());
+  await page.keyboard.press('Escape');
+  await button(page, 'Project').click();
+  await button(page, 'Maintain local drives').click();
+  const drawer = role(page, 'complementary', 'Task detail panel');
+  const child = button(drawer, 'Add subtask');
+  const modal = role(page, 'dialog', 'Add subtask');
+  const name = role(modal, 'textbox', 'Title');
+  await child.waitFor();
+  if (page.viewportSize().width >= 1024) {
+    await add.click();
+    await focused(name);
+    check('board selection opens a subtask under the displayed parent',
+      await modal.getByText('Parent task · Maintain local drives').isVisible());
+    await page.keyboard.press('Escape');
+    await focused(add);
+  }
+  await child.click();
+  await focused(name);
+  check('task details name the same direct parent and fit the viewport',
+    await modal.getByText('Parent task · Maintain local drives').isVisible() && await reachable(modal));
+  await page.keyboard.press('Escape');
+  await focused(child);
+
+  const requests = [];
+  const endpoint = '**/api/v1/tasks';
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const intercept = async route => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    requests.push(req.postDataJSON());
+    if (requests.length === 1) return route.fulfill({ status: 403, json: { error: 'Test creation denied' } });
+    if (requests.length === 3) return route.fulfill({ status: 201, json: { success: true } });
+    await hold;
+    return route.fulfill({ status: 201, json: {
+      success: true, id: 'tsk_ui_child', title: 'Check drives', parent_id: 'tsk_ui_assigned', topic_id: null,
+    } });
+  };
+  await page.route(endpoint, intercept);
+  try {
+    // This over-limit description stays local and must survive a detail reload.
+    const parentDraft = role(drawer, 'textbox', 'Description');
+    await parentDraft.fill('x'.repeat(4001));
+    await child.click();
+    await name.fill('  Check drives  ');
+    const priority = role(modal, 'combobox', 'Priority');
+    const description = role(modal, 'textbox', 'Description');
+    await priority.selectOption('0');
+    await description.fill('Check free space');
+    await name.press('Enter');
+    await modal.getByRole('alert').waitFor();
+    const body = requests[0];
+    check('failed creation keeps input and sends only the chosen parent and child fields',
+      body?.parent_id === 'tsk_ui_assigned' && !('topic_id' in body) && body.title === 'Check drives' &&
+      body.priority === 0 && body.description === 'Check free space' && await priority.inputValue() === '0' &&
+      await name.inputValue() === '  Check drives  ' && await description.inputValue() === 'Check free space');
+    const pending = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/tasks');
+    await modal.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+    await pending;
+    await page.keyboard.press('Escape');
+    check('pending creation blocks dismissal and repeated submits',
+      await button(modal, 'Creating…').isDisabled() && await button(modal, 'Cancel').isDisabled());
+    release();
+    await focused(child);
+    const link = role(drawer, 'link', 'Check drives');
+    await link.waitFor();
+    check('retry confirms once and leaves the parent open',
+      requests.length === 2 && await link.getAttribute('href') === '/tasks/tsk_ui_child' &&
+      await role(drawer, 'heading', 'Maintain local drives').isVisible() &&
+      await parentDraft.inputValue() === 'x'.repeat(4001) && await fits(page));
+    await child.click();
+    await name.fill('Unconfirmed child');
+    await name.press('Enter');
+    await modal.getByRole('alert').waitFor();
+    check('an unconfirmed write cannot be submitted again',
+      await button(modal, 'Create subtask').isDisabled() && await name.inputValue() === 'Unconfirmed child');
+    await page.keyboard.press('Escape');
+    await focused(child);
+  } finally {
+    release();
+    await page.unroute(endpoint, intercept);
+  }
+  await button(drawer, 'Close task detail').click();
 }
 
 async function projects({ page, admin, check, stage, shot }) {
   stage('Projects task board');
-  await (await navEntry(page, 'Projects')).click();
+  await role(primary(page), 'link', 'ContextShare home').click();
   await page.waitForURL('**/projects');
   const notice = role(page, 'link', 'Review in Settings');
   await notice.waitFor();
@@ -605,6 +705,8 @@ async function projects({ page, admin, check, stage, shot }) {
     check('the warning disappears without blocking the board or repeating on view change', await notice.count() === 0);
   }
   await shot('projects', { fullPage: true });
+  stage('create a task or direct subtask');
+  await taskCreation(page, check);
   stage('local maintenance project');
   await gear.click();
   const localEditor = role(page, 'form', 'Edit project');

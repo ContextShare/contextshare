@@ -3,6 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
 import { ProjectSettings } from '../src/components/projects/project-settings';
+import { ProjectApprovalLink } from '../src/components/projects/project-definitions';
+import { DefinitionEditor } from '../src/components/projects/definition-editor';
+import * as componentSettings from '../src/lib/use-component-settings';
 import { projectRulesHref, type ProjectSummary } from '../src/components/projects/types';
 import type { SignedInUser } from '../src/lib/client-auth';
 import { UnassignedWarning } from '../src/components/projects/unassigned-warning';
@@ -42,6 +45,33 @@ describe('Project settings', () => {
     expect(html).toContain('Unassigned sessions');
     expect(html).toContain('Search unassigned tasks');
     expect(html).not.toContain('Search unassigned sessions');
+  });
+
+  it('links only active owned projects to private approval folders from settings and project detail', () => {
+    const project = {id:'project:one',display_name:'Example',editable:true,owner_user_id:'owner',archived:false} as ProjectSummary;
+    const render = (row=project,account=user) => [
+      renderToStaticMarkup(React.createElement(ProjectApprovalLink,{project:row,user:account})),
+      renderToStaticMarkup(React.createElement(DefinitionEditor,{user:account,reload:async()=>true,detail:{
+        project:{...row,aliases:[]},revision:'1',sessions:[],conflicts:[],workspaces:[],
+      }})),
+    ];
+    const hidden = (pages:string[]) => pages.forEach(html=>expect(html).not.toContain('approval_folder='));
+    hidden(render());
+    const enabled = vi.spyOn(componentSettings,'useComponentEnabled');
+    try {
+      for (const only of ['contextapproval','contextartifacts']) {
+        enabled.mockImplementation(id=>id===only);
+        hidden(render());
+      }
+      enabled.mockImplementation(id=>id==='contextapproval' || id==='contextartifacts');
+      for (const html of render()) expect(html).toContain('href="/artifacts?approval_folder=all&amp;project_id=project%3Aone"');
+      expect(render()[0]).toContain('aria-label="Approval previews for Example"');
+      hidden(render({...project,archived:true}));
+      hidden(render({...project,editable:false}));
+      hidden(render(project,{...user,method:'recovery'}));
+      hidden(render(project,{...user,user_id:'admin',is_admin:true,method:'break_glass'}));
+      for (const owner_user_id of ['other',null]) hidden(render({...project,owner_user_id},{...user,is_admin:true}));
+    } finally { enabled.mockRestore(); }
   });
 
   it('warns only about tasks missing all project links, independent of category and primary', () => {

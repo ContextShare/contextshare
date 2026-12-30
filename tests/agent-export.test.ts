@@ -111,6 +111,14 @@ describe('generated prompts', () => {
 });
 
 describe('redaction', () => {
+  it('redacts bare PCP credentials, including Markdown emphasis, and leaves ordinary text intact', () => {
+    for (const prefix of ['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_']) {
+      const secret = prefix + 'a'.repeat(64);
+      expect(redactSecrets('Use _' + secret + '_')).toEqual({text: 'Use _<REDACTED>_', redactions: ['pcp_token']});
+      expect(redactSecrets(prefix)).toEqual({text: prefix, redactions: []});
+    }
+  });
+
   it('redacts bearer tokens, postgres passwords and labeled secrets', () => {
     const r = redactSecrets('use Authorization: Bearer abc123def456ghi789 and DATABASE_URL=postgres://u:p4ssw0rd@host/db api_key: sk-livesecretvalue');
     expect(r.text).toContain('Bearer <REDACTED>');
@@ -144,6 +152,22 @@ describe('export builders', () => {
     const out = buildIngestExport(messages, { sessionId: 'ses_x', mode: 'wild' });
     expect(out.messages[0].content).not.toContain('sk-supersecret123');
     expect(out.messages[0].metadata.sensitive_redactions.length).toBeGreaterThan(0);
+  });
+
+  it('keeps credentials out of wild titles, message metadata and nested compaction details', () => {
+    const secret = 'pcp_cgpt_' + 'b'.repeat(64);
+    const options = { sessionId: 'ses_x', mode: 'wild' as const, suggestedTitle: secret };
+    const input = [{ role: 'user', content: secret, provider: secret, base_model: secret }];
+    const message = buildIngestExport(input, options);
+    expect(JSON.stringify(message)).not.toContain(secret);
+    expect(message.messages[0].metadata.sensitive_redactions).toEqual(['pcp_token','pcp_token','pcp_token']);
+    const data = { summary: secret, timeline: [{ at: 42, facts: [secret, true] }], artifacts: { [secret]: secret } };
+    const compact = buildCompactExport(data, options);
+    expect(JSON.stringify(compact)).not.toContain(secret);
+    expect(compact.timeline).toEqual([{ at: 42, facts: ['<REDACTED>', true] }]);
+    const strict = { ...options, mode: 'strict' as const };
+    expect(buildCompactExport(data, strict)).toMatchObject({ ...data, suggested_session_title: secret });
+    expect(buildIngestExport(input, strict).messages[0]).toMatchObject(input[0]);
   });
 
   it('exports a pcp_compact object', () => {

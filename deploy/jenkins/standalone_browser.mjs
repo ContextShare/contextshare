@@ -117,13 +117,27 @@ async function dashboard(browser, width, id, title) {
   await loaded;
   await page.locator('header h2').filter({hasText: title}).waitFor();
   const nav = page.getByRole('navigation', {name: 'Primary'});
-  if (width < 768) await nav.getByRole('button', {name: 'Menu', exact: true}).click();
   for (const name of ['Sessions', 'Projects']) await nav.getByRole('link', {name, exact: true}).waitFor();
-  assert.equal(await nav.locator('button[aria-label="Components"], a[href="/settings#installed-plugins"]').count(), 0);
-  if (width < 768) await page.keyboard.press('Escape');
+  await nav.getByRole('button', {name: 'Jump to a page', exact: true}).click();
+  const menu = nav.getByRole('group', {name: 'Page switcher'});
+  await menu.waitFor();
+  assert.deepEqual((await menu.getByRole('link').evaluateAll(items => items.map(link => link.pathname))).sort(),
+    ['/dashboard', '/projects', '/settings']);
+  assert.equal(await nav.locator('a[href="/settings#installed-plugins"]').count(), 0);
+  await page.keyboard.press('Escape');
   await nav.getByRole('combobox', {name: 'Find on page'}).fill(title);
   await nav.getByRole('status', {name: 'Page matches'}).filter({hasText: /1 of \d+/}).waitFor();
   await nav.getByRole('region', {name: 'PCP results'}).locator('a[href*="session=' + id + '"]').first().waitFor();
+  await page.goto(base + '/');
+  await page.getByRole('link', {name: 'Open taskboard', exact: true}).waitFor();
+  const views = page.getByRole('group', {name: 'Sample views'});
+  assert.deepEqual(await views.getByRole('button').allTextContents(), ['Tasks', 'Sessions']);
+  const workspace = page.getByRole('region', {name: 'Explore the workspace'});
+  assert.deepEqual(await workspace.getByRole('link').evaluateAll(items => items.map(link => link.getAttribute('href'))),
+    ['/dashboard', '/settings#projects', '/settings#general']);
+  await views.getByRole('button', {name: 'Sessions'}).click();
+  await page.getByText(/The cart rounds each item/).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   assert.deepEqual(errors, []);
   await context.close();
 }

@@ -39,14 +39,18 @@ describe('Task descriptions', () => {
     expect(html).not.toContain('Collapse description');
   });
 
-  it('keeps both histories collapsed without exposing titles, text or write controls', () => {
+  it('offers separate history buttons without exposing private text or write controls', () => {
     const history = renderToStaticMarkup(React.createElement(TaskDescriptionHistory,{taskId:'sensitive-id'}));
     const task = renderToStaticMarkup(React.createElement(TaskVersionHistory,{
       taskId:'sensitive-id',updatedAt:'private time',disabled:false,onSaved:async()=>{},
     }));
     expect(history).toContain('Task description history');
     expect(task).toContain('Task version history');
-    expect(history+task).not.toMatch(/sensitive-id|private time|<button|<textarea|<dialog|<details open/);
+    for (const trigger of [history,task]) {
+      expect(trigger).toContain('<button');
+      expect(trigger).toContain('aria-haspopup="dialog"');
+      expect(trigger).not.toMatch(/sensitive-id|private time|<textarea|<dialog|<details|Restore this|Edit task/);
+    }
   });
 
   it('keeps original, repeated and deleted descriptions, marking only the actual latest version', () => {

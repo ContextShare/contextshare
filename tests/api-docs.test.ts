@@ -24,7 +24,8 @@ function collectRoutes(dir: string, base = ''): string[] {
 }
 
 const routePaths = collectRoutes(API_ROOT).map((p) => p.replace(/\[[^\]]+\]/g, ':p'));
-const docNormalized = ['protocol.md', 'protocol-connections.md', 'protocol-components.md'].map(file =>
+const docNormalized = ['protocol.md', 'protocol-connections.md', 'protocol-components.md',
+  'protocol-manager.md', 'protocol-recording.md'].map(file =>
   readFileSync(join(process.cwd(), 'docs', file), 'utf8')).join('\n')
   .replace(/\/api\/v1/g, '')
   .replace(/:[A-Za-z_]+/g, ':p');

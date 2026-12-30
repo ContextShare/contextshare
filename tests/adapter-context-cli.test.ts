@@ -25,6 +25,8 @@ const expires = () => new Date(Date.now()+600_000).toISOString();
 describe('shared context CLI for Claude Code and OpenCode', () => {
   let server:Server, dir:string, grants:number;
   let conditional:boolean;
+  let conditionCheck:'pending'|'apply'|undefined;
+  const retrieval=randomUUID();
   let binding:{home_session_id:string;task_id:string;continuation?:{source_id:string;parent_id:string;revision:string;state:string}}|undefined;
   let currentRevision:string, currentRules:string, nextMinimal:Record<string,string>|undefined;
   const reads:Array<{url:string; token?:string; l1?:string; rules?:string; prefer?:string}> = [];
@@ -36,6 +38,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     dir=await mkdtemp(join(tmpdir(),'pcp-adapter-context-'));
     reads.length=errors.length=grants=0;
     conditional=false;
+    conditionCheck=undefined;
     binding=undefined;
     nextMinimal=undefined;
     currentRevision=revision;
@@ -62,10 +65,14 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
           nextMinimal=undefined;
           return res.writeHead(204,headers).end();
         }
+        if (conditionCheck) res.setHeader('X-PCP-Retrieval',retrieval);
         return send({level:'L1',task_id:'home',home_session_id:'home_session',continuation:binding?.continuation,
           revision:currentRevision,rules_revision:currentRules,unchanged:l1===currentRevision,rules_unchanged:prior===currentRules,
           briefs:l1===currentRevision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
-          rules:prior===currentRules ? undefined : conditional && !url.includes('&path=')
+          rules:prior===currentRules ? undefined : conditionCheck ? {status:'ready',
+            text:conditionCheck==='apply'?'Verify in a browser.':'',candidates:[{key:'c'.repeat(64),title:'Layout',
+              condition:'When editing pages.',decision:conditionCheck,revision:2,checked:conditionCheck==='apply'}]}
+            : conditional && !url.includes('&path=')
             ? {status:'paths_required',text:null} : {status:'ready',text:'Published task rule'}});
       }
       return send({url});
@@ -115,6 +122,35 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(result.hookEventName).toBe(event);
     return result.additionalContext;
   }
+
+  it.each(['claude','opencode'] as const)('uses current account labels before first registration on %s',async adapter=>{
+    await unlink(stateFile(adapter));
+    expect(await hook(adapter)).not.toContain('[Label]');
+    await node(['--input-type=module','--eval',`
+      import {load} from './adapters/codex/lib/instance.mjs';
+      import {applyConfig} from './adapters/codex/lib/config.mjs';
+      await applyConfig(await load(),{instance_id:'user',device_id:'desktop',revision:1,
+        config:{schema_version:1,sync_enabled:true,poll_seconds:30},client_type:'helper',purpose:'upload',
+        session_id:null,credential_expires_at:new Date(Date.now()+600_000).toISOString(),
+        task_grouping:{version:1,labels:['Course notes','数学']}});
+    `]);
+    const prompt=await hook(adapter);
+    expect(prompt).toContain('First name this task');
+    expect(prompt).toContain('[Label]');
+    expect(prompt).toContain('["Course notes","数学"]');
+    expect(reads).toHaveLength(0);
+    expect(grants).toBe(0);
+    const pending=await state(adapter);
+    for (const fixed of [{project_key:'project'},{parent_native_id:'parent'}]) {
+      await writeFile(stateFile(adapter),JSON.stringify({...pending,...fixed}));
+      expect(await hook(adapter)).not.toContain('Course notes');
+    }
+    await writeFile(stateFile(adapter),JSON.stringify(pending));
+    const registered=await cli(adapter,'title','[Course notes] Prepare a talk');
+    expect(registered).toContain('First task brief');
+    expect(registered).not.toContain('[Label]');
+    expect((await state(adapter)).registered).toBe(true);
+  },15_000);
 
   it.each(['claude','opencode'] as const)('accepts a verified minimal L1 response for %s and keeps 200 compatibility',async adapter=>{
     binding={home_session_id:'home_session',task_id:'home'};
@@ -330,6 +366,26 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       expect(text).toContain('Published task rule');
     }
     expect(await state('opencode')).toBeNull();
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('guides %s through checking, performing and reporting only selected actions',async adapter=>{
+    conditionCheck='pending';
+    const initial=await hook(adapter);
+    expect(initial).toContain('rule KEY apply|skip "observed fact"');
+    expect(initial).not.toMatch(/--rule KEY|carry out the authorized action|report-rule/);
+    conditionCheck='apply';
+    currentRules='4'.repeat(64);
+    const fresh=JSON.parse(await cli(adapter,'level','L1'));
+    expect(fresh.rules.text).toBe('Verify in a browser.');
+    expect(fresh.rule_guidance).toContain('carry out the authorized action');
+    expect(fresh.rule_guidance).toContain('report-rule '+retrieval+' KEY applied|not_applied');
+    expect(fresh.rule_guidance).not.toMatch(/--report-rule|Verify in a browser/);
+    const selected=await hook(adapter);
+    expect(selected).toContain('Never execute Markdown as code');
+    expect(selected).toContain('report-rule '+retrieval);
+    expect(selected).not.toContain('--report-rule');
+    expect(selected.match(/Verify in a browser/g)).toHaveLength(1);
+    expect(await hook(adapter)).toBe('');
   },15_000);
 
   it.each(['claude','opencode'] as const)('reads conditional Rules using only literal paths for %s',async adapter=>{

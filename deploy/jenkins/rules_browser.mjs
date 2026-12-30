@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import postgres from 'postgres';
+import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
 // Only run in the same disposable app and isolated network as Approval CI.
 const host = 'http://127.0.0.1:3000';
@@ -15,7 +16,7 @@ const key = part => 'tsk_rules_' + suffix + '_' + part;
 const title = part => 'Rule check ' + part + ' ' + suffix.slice(0, 8);
 const root = key('root'), branch = key('branch'), leaf = key('leaf'), blocked = key('private'), foreign = key('other');
 const goal = 'Use the sandbox for purchases.';
-const project = 'rules-test-' + suffix, mirror = randomUUID();
+const project = 'rules-test-' + suffix, mirror = randomUUID(), defaults = randomUUID();
 const recording='ses_rules_'+suffix, writer=randomUUID();
 const repository = 'git:example.test/owner/' + project;
 const mirrorText = 'Use the local checkout fixture ' + suffix + '.';
@@ -24,13 +25,14 @@ const sharedText = 'Follow the shared standards for ' + suffix + '.';
 const sharedHash = createHash('sha256').update(sharedText, 'utf8').digest('hex');
 const defaultText = 'Keep the checkout offline for ' + suffix + '.';
 const defaultHash = createHash('sha256').update(defaultText, 'utf8').digest('hex');
-const importedTitle = 'local · docs/AGENTS.md';
-const importedRationale = 'Review imported local file docs/AGENTS.md against base commit ' + 'c'.repeat(40) + '.';
+const draftTitle = title('duplicate');
+const rationale = 'Review the alternative wording.';
 const alternatives = ['First', 'Second'].map(which => {
   const text = which + ' private alternative ' + suffix;
-  return { text, digest: createHash('sha256').update(text, 'utf8').digest('hex') };
+  return { text, condition: 'When editing the '+which.toLowerCase()+' page.', digest: createHash('sha256').update(text, 'utf8').digest('hex') };
 });
-const unconditional = [sharedText, mirrorText, defaultText].join('\n\n');
+const unconditional = defaultText;
+let taskRule;
 const projectText = 'Keep <strong>this instruction</strong> literal.';
 const taskText = 'Verify the two synthetic cart entries.';
 const details = 'Keep this literal <strong>text</strong>. \u{20000}\n\n3. ' + title('leaf') + ' [' + leaf + ']\nTask description\n' +
@@ -55,7 +57,7 @@ async function seed(sql) {
   await sql.begin(async tx => {
     await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
       VALUES (${project},${repository},${title('project')},${tx.json([repository.slice(4)])},'reviewer')`;
-    const shared = randomUUID(), defaults = randomUUID();
+    const shared = randomUUID();
     await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
       VALUES (${mirror},'reviewer',${project},${repository},'git','AGENTS.md'),
         (${shared},'reviewer',${project},${repository},'shared','standards/AGENTS.md'),
@@ -70,14 +72,14 @@ async function seed(sql) {
           ${tx.json({repository:'git:example.test/common/standards',commit:'b'.repeat(40),path:'AGENTS.md',parentCommit:commit})},
           'Shared source','When using the shared conventions.'),
         ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default','When working on this project.')`;
-    // Two staged files can have the exact same title, base and rationale.
-    for (const { text, digest } of alternatives) {
+    // Duplicate titles can be distinguished by their actual conditions.
+    for (const { text, condition, digest } of alternatives) {
       const id = randomUUID();
       await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
         VALUES(${id},'reviewer',${project},${repository},'addition')`;
       await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${digest},${text})`;
       await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
-        VALUES('reviewer',${id},1,${importedTitle},'draft',${digest},'["docs/**"]',${importedRationale},'When writing documentation.')`;
+        VALUES('reviewer',${id},1,${draftTitle},'draft',${digest},'["docs/**"]',${rationale},${condition})`;
     }
     await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,description,generated_description) VALUES
       (${root},${title('root')},NULL,'reviewer','Replaced root description',NULL),
@@ -181,12 +183,15 @@ async function addRule(page, task) {
   const dialog = role(page, 'dialog', label);
   await role(dialog, 'textbox', 'Rule title').fill(title(name));
   const save = button(dialog, 'Save draft');
-  const text = role(dialog, 'textbox', 'Markdown');
+  const text = role(dialog, 'textbox', 'Action (Markdown)');
   await text.fill(task ? taskText : projectText);
   assert.ok(await save.isDisabled());
   await role(dialog, 'textbox', 'Rationale').fill('Review the synthetic rule.');
   assert.ok(await save.isDisabled());
   await role(dialog, 'textbox', 'Applies when').fill('When the task updates this project.');
+  await text.fill('   ');
+  assert.ok(await save.isDisabled());
+  await text.fill(task ? taskText : projectText);
   if (!task) {
     await role(dialog, 'textbox', 'Path conditions').fill('src/**');
     await text.fill('token = ' + 'x'.repeat(20));
@@ -229,7 +234,7 @@ async function help(page, trigger, expected, interaction = 'focus', within) {
 }
 
 async function checkSources(page, assembled) {
-  phase = 'source-colored sections, hover, focus and original prompt bytes';
+  phase = 'Markdown actions, scope tooltips and original prompt bytes';
   const view = prompt(page);
   const parts = view.locator('[data-prompt-section]');
   const headers = await parts.evaluateAll(nodes => nodes.map(node => {
@@ -241,18 +246,16 @@ async function checkSources(page, assembled) {
         label.closest('button').getAttribute('aria-label').includes(label.dataset.label),
     };
   }));
-  assert.deepEqual(headers.map(h => h.kind), ['shared','git','project','path','addition','context','brief','brief','brief']);
+  assert.deepEqual(headers.map(h => h.kind), ['project','path','addition','context','brief','brief','brief']);
   assert.equal(new Set(headers.map(h => h.color)).size, headers.length);
   assert.ok(headers.every(h => h.visible));
   const source = i => parts.nth(i).getByRole('button');
-  await help(page, source(0), ['Shared Git mirror', 'git:example.test/common/standards', 'b'.repeat(40), 'a'.repeat(40)], 'hover');
+  await help(page, source(0), ['Project rule', title('default'), title('project'), 'When working on this project.'], 'hover');
   await page.mouse.move(0, 0);
-  await help(page, source(1), ['Git mirror', 'AGENTS.md', repository, 'a'.repeat(40)]);
-  await help(page, source(2), ['Project addition', title('default'), repository]);
-  await help(page, source(3), ['Matched file · src/view.tsx', 'src/**', 'rev 2']);
-  await help(page, source(4), ['Task addition', title('root'), title('branch'), title('leaf')]);
-  await help(page, source(6), ['Inherited task', 'Published brief · rev 1', root]);
-  await help(page, source(8), ['Selected task', title('root'), title('branch'), leaf], 'focus', async () => {
+  await help(page, source(1), ['Matched file · src/view.tsx', 'src/**', 'rev 2']);
+  await help(page, source(2), ['Task rule', title('root'), title('branch'), title('leaf')]);
+  await help(page, source(4), ['Inherited task', 'Published brief · rev 1', root]);
+  await help(page, source(6), ['Selected task', title('root'), title('branch'), leaf], 'focus', async () => {
     await checkPreview(view, assembled);
     assert.equal(await view.locator('strong').count(), 0);
   });
@@ -277,26 +280,23 @@ async function paths(page, mode) {
 }
 
 async function distinguishDrafts(page) {
-  phase = 'distinguish private drafts with identical names and base commits';
-  const rows = instructions(page).locator('details').filter({
-    has: page.locator('summary').filter({hasText: importedTitle}),
-  });
+  phase = 'distinguish private drafts with identical names by condition';
+  const rows = instructions(page).locator('details').filter({has:page.locator('summary').filter({hasText:draftTitle})});
   await rows.first().waitFor();
   assert.equal(await rows.count(), 2);
-  for (const { text, digest } of alternatives) {
-    const short = digest.slice(0, 12);
-    const row = rows.filter({has: page.locator('summary').filter({hasText: short})});
+  for (const { text, digest, condition } of alternatives) {
+    const row = rows.filter({has: page.locator('summary').filter({hasText:condition})});
     const summary = row.locator('summary');
-    assert.equal(await summary.getByText(short, {exact: true}).getAttribute('title'), digest);
     await summary.click();
-    await row.getByText(digest, {exact: true}).waitFor();
+    await row.getByText(text, {exact:true}).waitFor();
+    assert.ok(!(await row.textContent()).includes(digest.slice(0,12)));
     await button(row, 'Edit draft').click();
     const dialog = role(page, 'dialog', 'Edit draft');
-    await dialog.getByText(short, {exact: true}).waitFor();
-    await dialog.getByText(importedRationale, {exact: false}).waitFor();
+    await dialog.getByText(rationale, {exact:false}).waitFor();
     await dialog.getByText(/Save before switching tabs/).waitFor();
-    assert.equal(await role(dialog, 'textbox', 'Markdown').inputValue(), text);
-    assert.equal(await role(dialog, 'textbox', 'Rationale').inputValue(), '');
+    assert.equal(await role(dialog,'textbox','Applies when').inputValue(),condition);
+    assert.equal(await role(dialog,'textbox','Action (Markdown)').inputValue(),text);
+    assert.equal(await role(dialog,'textbox','Rationale').inputValue(),'');
     assert.ok(await button(dialog, 'Save draft').isDisabled());
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await button(dialog, 'Cancel').click();
@@ -306,45 +306,43 @@ async function distinguishDrafts(page) {
 }
 
 async function projectRules(page) {
-  phase = 'read-only Git source and project rule lifecycle';
+  phase = 'published Markdown table and no legacy sources';
   const projectList = role(page, 'region', 'Your projects');
   await role(projectList, 'searchbox', 'Filter projects').fill(title('project'));
   await projectOption(page).click();
   const activity = role(page, 'region', 'Rule activity');
-  await activity.getByText(defaultText,{exact:true}).waitFor();
-  const files=role(activity,'region','Instruction files');
-  assert.equal(await role(files.getByRole('listitem').filter({has:page.getByText('Git',{exact:true})}),'link','AGENTS.md').getAttribute('href'),'/rules?project_id='+project+'&rule_id='+mirror);
-  await activity.getByText('When working on this project.',{exact:true}).waitFor();
-  assert.equal(await page.getByText(mirrorText,{exact:true}).count(),0);
-  assert.equal(await page.getByText(importedTitle,{exact:true}).count(),0);
+  const table = role(activity, 'table', 'Published rules');
+  await table.getByText(defaultText,{exact:true}).waitFor();
+  await table.getByText('When working on this project.',{exact:true}).waitFor();
+  assert.equal(await table.getByRole('rowheader').count(),1);
+  assert.equal(await page.getByText(draftTitle,{exact:true}).count(),0);
+  assert.doesNotMatch(await page.locator('body').innerText(),/Instruction files|Git mirror|AGENTS\.md|git:example\.test/);
   await button(activity,'History for '+title('default')).click();
   await activity.getByText('No decisions, reads or reports recorded.').waitFor();
   await button(activity,'Properties for '+title('default')).click();
   await role(page,'region','Rule properties').getByText('Project default',{exact:false}).waitFor();
+  await button(table,'Revision history for '+title('default')).click();
+  const history=role(page,'dialog','Revision history');
+  await history.locator('article[aria-current="true"]').getByText(defaultText,{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await history.waitFor({state:'hidden'});
   await button(page,'Drafts & preview').click();
-  const git = await expand(page, 'mirror');
-  await git.getByText('Read-only Git mirror.', {exact: true}).waitFor();
-  await button(git, 'Copy to draft').waitFor();
-  assert.equal(await button(git, 'Publish').count(),0);
-  await button(git, 'History').click();
-  const history = role(page, 'dialog', 'Revision history');
-  await history.locator('summary').filter({hasText: 'Revision 1'}).click();
-  await history.getByText(mirrorText, {exact: true}).waitFor();
-  assert.equal(await history.getByText(/Restore revision/).count(), 0);
-  await history.press('Escape');
-  await history.waitFor({state: 'hidden'});
   await distinguishDrafts(page);
+  for (const text of [mirrorText, sharedText, repository, mirrorHash, sharedHash]) {
+    assert.ok(!(await instructions(page).textContent()).includes(text));
+  }
+  assert.equal(await button(instructions(page), 'Copy to draft').count(),0);
   phase = 'project rule lifecycle';
   const active = await addRule(page, false);
   assert.equal(await resolved(page).textContent(), unconditional);
   await help(page, button(page, 'About path preview'),
     ['No changed files', 'Specific files', 'Files unknown', 'docs/setup.md', 'docs/**', 'never reads or uploads'], 'hover');
-  assert.equal(await button(page, 'Path diff').count(), 0);
+  assert.equal(await button(page, 'Path changes').count(), 0);
   await paths(page, 'unknown');
   await instructions(page).getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await resolved(page).count(), 0);
   assert.equal(await button(page, 'Copy project rules').count(), 0);
-  assert.equal(await button(page, 'Path diff').count(), 0);
+  assert.equal(await button(page, 'Path changes').count(), 0);
   await paths(page, 'files');
   assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
   assert.equal(await resolved(page).locator('strong').count(), 0);
@@ -373,7 +371,7 @@ async function stalePrompt(page, sql) {
   await button(instructions(page), 'New task rule').click();
   const dialog = role(page, 'dialog', 'New task rule');
   await role(dialog, 'textbox', 'Rule title').fill(title('stale-draft'));
-  await role(dialog, 'textbox', 'Markdown').fill('An obsolete draft.');
+  await role(dialog, 'textbox', 'Action (Markdown)').fill('An obsolete draft.');
   await role(dialog, 'textbox', 'Rationale').fill('This change must be rejected.');
   await role(dialog, 'textbox', 'Applies when').fill('When editing this task.');
   await sql`UPDATE tasks SET description='Replacement task instructions.' WHERE id=${leaf}`;
@@ -499,7 +497,7 @@ async function linkedPrompt(page, original, sql) {
   await button(page, 'Unlink project').waitFor();
   await promptFor(page, 'leaf').click();
   await page.getByText('Inherited from ' + title('root') + '.', {exact: true}).waitFor();
-  await addRule(page, true);
+  taskRule = await addRule(page, true);
   await role(page,'region','PCP global rules').waitFor();
   await role(page,'region','Project rules').waitFor();
   await role(page,'region','Task rules').waitFor();
@@ -511,9 +509,17 @@ async function linkedPrompt(page, original, sql) {
   await narrow.context().close();
   phase = 'new task defaults and linked task decisions within the selected project';
   await button(page, 'Project library').click();
+  await projectOption(page).click();
+  await page.waitForURL(host+'/rules?project_id='+project);
   const picker = role(page, 'combobox', 'Task in project');
   await picker.locator('option[value="' + leaf + '"]').waitFor({state:'attached'});
   assert.equal(await picker.inputValue(), '@all');
+  assert.equal(await picker.locator('option[value="' + branch + '"]').count(),0);
+  phase = 'Markdown export, triggers and applied task/session pairs';
+  await checkDownloads(page,{project,ruleId:taskRule.id,name:title('addition'),leaf,recording,
+    taskText,projectText,defaultText,omit:[mirrorText,sharedText,repository,mirrorHash,sharedHash,...alternatives.map(a=>a.text)]});
+  await read(other,null,404,library+'?activity=export&project_id='+project);
+  phase = 'rule activity filters and history';
   const activity=role(page,'region','Rule activity');
   await role(activity,'combobox','Sort rules').selectOption('cost');
   await activity.getByText('0 B repeated',{exact:true}).first().waitFor();
@@ -544,12 +550,13 @@ async function linkedPrompt(page, original, sql) {
   assert.equal(await picker.locator('option[value="' + foreign + '"]').count(), 0);
   await entry(page, 'default').getByText('Requires decision', {exact:true}).waitFor();
   await entry(page, 'cart').getByText('No matching files', {exact:true}).waitFor();
-  await entry(page, 'mirror').getByText('Reference', {exact:true}).waitFor();
+  assert.equal(await entry(page, 'mirror').count(),0);
   assert.equal(await entry(page, 'addition').count(), 0);
   await picker.selectOption(leaf);
   await entry(page, 'addition').getByText('Applies to task', {exact:true}).waitFor();
   await entry(page, 'addition').getByText(taskText, {exact:true}).waitFor();
   await entry(page, 'default').getByText('Pending decision', {exact:true}).waitFor();
+  await picker.locator('option[value="'+branch+'"]').waitFor({state:'attached'});
   await picker.selectOption(branch);
   await button(instructions(page), 'New task rule').waitFor();
   assert.equal(await entry(page, 'addition').count(), 0);
@@ -557,6 +564,12 @@ async function linkedPrompt(page, original, sql) {
   await button(instructions(page), 'New project rule').waitFor();
   assert.equal(await prompt(page).count(), 0);
   await button(page, 'Task prompts').click();
+  await promptFor(page, 'leaf').waitFor();
+  assert.equal(await promptFor(page,'root').count(),0);
+  assert.equal(await promptFor(page,'branch').count(),0);
+  assert.equal(await promptFor(page,'private').count(),0);
+  await role(page,'checkbox','Show all tasks').check();
+  await promptFor(page,'root').waitFor();
   await promptFor(page, 'leaf').click();
   await entry(page, 'addition').getByText('Applies to task', {exact:true}).waitFor();
   await paths(page, 'unknown');
@@ -573,8 +586,8 @@ async function linkedPrompt(page, original, sql) {
   phase = 'copying resolved Rules alone without task history';
   await checkCopy(page, 'Copy Rules only', [unconditional, projectText, taskText].join('\n\n'));
   console.log('Verified separate Rules copy, task history preview and on-demand retrieval guidance.');
-  phase = 'path diff tooltips, additions and complete prompt copy';
-  const diff = button(page, 'Path diff');
+  phase = 'path changes tooltips, additions and complete prompt copy';
+  const diff = button(page, 'Path changes');
   await help(page, diff, ['Compare with No changed files', 'Copy still includes the full text'], 'hover');
   await diff.click();
   assert.equal(await diff.getAttribute('aria-pressed'), 'true');
@@ -606,24 +619,26 @@ async function revisionChecks(page, active) {
   const row = await expand(page, 'cart');
   await button(row, 'History').click();
   const history = role(page, 'dialog', 'Revision history');
-  const current = history.locator('summary').filter({hasText: 'Revision 2'});
-  await current.press('Enter');
-  assert.match(await current.innerText(), /Active publication/);
+  const current = history.locator('article[aria-current="true"]');
+  await current.getByText(/Active publication/).waitFor();
   await button(history, 'Edit revision 2 as draft').waitFor();
-  assert.equal(await button(history, 'Restore revision 2 as draft').count(), 0);
-  await history.locator('summary').filter({hasText: 'Revision 1'}).click();
-  await button(history, 'Restore revision 1 as draft').click();
-  const draft = role(page, 'dialog', 'Edit draft');
-  const markdown = role(draft, 'textbox', 'Markdown');
-  assert.equal(await markdown.inputValue(), projectText);
-  await markdown.fill('Restored draft awaiting review.');
-  await role(draft, 'textbox', 'Rationale').fill('Restore the initial draft.');
-  const restored = await change(page, button(draft, 'Save draft'));
+  assert.equal(await button(history, 'Apply').count(), 0);
+  await button(history,'Older version').press('Enter');
+  await current.getByText(/Revision 1 · draft/).waitFor();
+  await button(history,'Apply').click();
+  await history.getByText(/Apply this revision as a new draft/).waitFor();
+  const restored = await change(page,button(history,'Confirm apply'));
   assert.equal(restored.id, active.id);
   assert.equal(restored.revision, 3);
-  await row.locator('summary').filter({hasText: 'draft rev 3'}).waitFor();
+  await row.locator('summary').filter({hasText: 'Draft revision 3'}).waitFor();
   assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
   await expand(page, 'cart');
+  await button(row, 'Edit draft').click();
+  const draft=role(page,'dialog','Edit draft');
+  assert.equal(await role(draft,'textbox','Action (Markdown)').inputValue(),projectText);
+  assert.equal(await role(draft,'textbox','Applies when').inputValue(),'When the task updates this project.');
+  assert.equal(await role(draft,'textbox','Path conditions').inputValue(),'src/**');
+  await button(draft,'Cancel').click();
   await button(row, 'Retire').click();
   const retire = role(page, 'dialog', 'Retire rule');
   await role(retire, 'textbox', 'Rationale').fill('End fixture publication.');
@@ -631,7 +646,7 @@ async function revisionChecks(page, active) {
   assert.equal(retired.revision, 4);
   await row.locator('summary').filter({hasText: 'retired'}).waitFor();
   assert.equal(await resolved(page).textContent(), unconditional);
-  await button(page, 'Path diff').click();
+  await button(page, 'Path changes').click();
   await page.getByText('These paths add no instructions.', {exact: true}).waitFor();
   await button(page, 'All rules').click();
   assert.equal(await resolved(page).textContent(), unconditional);
@@ -664,7 +679,7 @@ async function revisionChecks(page, active) {
   await button(instructions(page), 'New project rule').click();
   const dialog = role(page, 'dialog', 'New project rule');
   await dialog.getByText(/Save before switching tabs/).waitFor();
-  await role(dialog, 'textbox', 'Markdown').fill('Transient private fixture');
+  await role(dialog, 'textbox', 'Action (Markdown)').fill('Transient private fixture');
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', {configurable: true, value: true});
     document.dispatchEvent(new Event('visibilitychange'));
@@ -684,26 +699,7 @@ async function fitsScreen(page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
 }
 
-async function checkCoverage(page) {
-  phase='project coverage filters, counts and navigation';
-  await button(page,'Project coverage').click();
-  const panel=role(page,'region','Project coverage');
-  await role(panel,'searchbox','Search coverage').fill(title('project'));
-  await button(panel,'Needs review 1').click();
-  const row=panel.getByRole('button',{name:new RegExp(title('project'))});
-  await row.getByText('Not checked',{exact:true}).waitFor();
-  await fitsScreen(page);
-  if (page.viewportSize().width>900) {
-    await page.setViewportSize({width:768,height:850});
-    await fitsScreen(page);
-    await page.setViewportSize({width:1280,height:850});
-  }
-  await row.click();
-  await page.waitForURL(host+'/rules?project_id='+project);
-  await role(page,'region','Project settings').waitFor();
-}
-
-async function checkGlobal(page) {
+async function checkGlobal(page,sql) {
   phase='private PCP global rule lifecycle on an unlinked task';
   await button(page,'PCP global').click();
   const settings=role(page,'region','PCP global settings');
@@ -711,7 +707,7 @@ async function checkGlobal(page) {
   const dialog=role(page,'dialog','New global rule');
   await role(dialog,'textbox','Rule title').fill(title('global'));
   await role(dialog,'textbox','Applies when').fill('When working with a synthetic fixture.');
-  await role(dialog,'textbox','Markdown').fill('Use an isolated fixture.');
+  await role(dialog,'textbox','Action (Markdown)').fill('Use an isolated fixture.');
   await role(dialog,'textbox','Rationale').fill('Review across unlinked tasks.');
   const draft=await change(page,button(dialog,'Save draft'));
   globalRule=draft.id;
@@ -722,6 +718,9 @@ async function checkGlobal(page) {
   await change(page,button(publish,'Confirm publish'));
   await settings.getByText(/Rules · 1 published/).waitFor();
   assert.equal((await read(other,null,200,library)).global.published,0);
+  phase='owner task grouping configuration and reset';
+  await checkGrouping(page,sql,{root,globalRule,change});
+  phase='global conditions for an explicitly opened task';
   await page.goto(host+'/rules?task_id='+leaf);
   await role(page,'region','PCP global rules').getByText(title('global'),{exact:false}).first().waitFor();
   assert.equal(await role(page,'combobox','Project for task').inputValue(),'pcp:global');
@@ -747,7 +746,7 @@ async function checkSessionHistory(page) {
   await role(panel,'combobox','Filter events').selectOption('reports');
   await panel.getByText(evidenceText,{exact:true}).waitFor();
   assert.equal(await panel.getByText(observation,{exact:true}).count(),0);
-  await panel.getByText('Condition and source',{exact:true}).click();
+  await panel.getByText('Condition and scope',{exact:true}).click();
   await role(panel,'link','Defining task').waitFor();
   await fitsScreen(page);
   await button(panel,'Current rules').click();
@@ -780,7 +779,9 @@ async function verify(browser, sql) {
   await read(null, root, 401);
   await read(other, root, 404);
   await read(owner, foreign, 404);
-  const tree = await read(owner);
+  const visible = await read(owner);
+  assert.equal(visible.tasks.filter(t=>t.id.startsWith(key(''))).length,0);
+  const tree = await read(owner,null,200,api+'?all=1');
   assert.equal(tree.tasks.filter(task => task.id.startsWith(key(''))).length, 47);
   assert.ok(tree.tasks.every(t => Object.keys(t).sort().join() === 'completed,id,parentId,title'));
   assert.ok(!JSON.stringify(tree).includes(foreign));
@@ -794,17 +795,29 @@ async function verify(browser, sql) {
 
   phase = 'desktop selection and keyboard navigation';
   const page = await open(browser, false);
-  await checkCoverage(page);
-  await checkGlobal(page);
-  await page.goto(host + '/rules?project_id=' + project + '&rule_id=' + mirror);
+  phase='viewport alignment and responsive project sidebar';
+  await checkLayout(page);
+  await checkGlobal(page,sql);
+  phase='legacy references suppressed and direct Markdown preview retained';
+  await read(owner,null,404,library+'?project_id='+project+'&rule_id='+mirror);
+  await page.goto(host + '/rules?project_id=' + project + '&rule_id=' + defaults);
   const preview = role(page, 'article', 'Rule preview');
-  await preview.getByText(mirrorText, {exact:true}).waitFor();
+  await preview.getByText(defaultText, {exact:true}).waitFor();
+  await preview.getByText('When working on this project.',{exact:false}).waitFor();
+  assert.ok(!(await preview.textContent()).includes(repository));
   assert.equal(await preview.locator('input,textarea,button').count(),0);
   await button(page, 'Open project library').click();
   await page.waitForURL(host + '/rules?project_id=' + project);
   await help(page, button(page, 'About Rules views'), ['Project library', 'Task prompts']);
   const active = await projectRules(page);
+  phase='tasks with no applied rules hidden by default, explicit access for authoring';
   await button(page, 'Task prompts').press('Enter');
+  const showAll=role(page,'checkbox','Show all tasks');
+  await showAll.waitFor();
+  assert.ok(!(await showAll.isChecked()));
+  assert.equal(await promptFor(page,'leaf').count(),0);
+  assert.equal(await promptFor(page,'root').count(),0);
+  await showAll.check();
   await button(page, 'View prompt for ' + title('sibling') + ' 43').waitFor();
   await button(page, 'Collapse ' + title('root')).press('Enter');
   assert.equal(await promptFor(page, 'leaf').count(), 0);
@@ -868,18 +881,18 @@ async function verify(browser, sql) {
   const instruction = 'Review the current project settings.';
   const condition = 'For every new task.';
   await role(create, 'textbox', 'Applies when').fill(condition);
-  await role(create, 'textbox', 'Project prompt (Markdown)').fill(instruction);
+  await role(create, 'textbox', 'Action (Markdown)').fill(instruction);
   await role(create, 'textbox', 'Rationale').fill('Project default');
   await change(page, button(create,'Save draft'));
   await button(projectPrompt, 'Publish').click();
   const publish = role(page,'dialog','Publish project prompt');
   await role(publish, 'textbox', 'Rationale').fill('Use these defaults.');
   await change(page, button(publish,'Confirm publish'));
-  await projectPrompt.getByText(condition, {exact:true}).waitFor();
+  await projectPrompt.getByText(condition, {exact:false}).waitFor();
   await projectPrompt.getByText(instruction, {exact:true}).waitFor();
   await button(projectPrompt, 'Edit project prompt').click();
   const edit = role(page,'dialog','Edit draft');
-  await role(edit, 'textbox', 'Project prompt (Markdown)').fill('Unpublished instructions.');
+  await role(edit, 'textbox', 'Action (Markdown)').fill('Unpublished instructions.');
   await role(edit, 'textbox', 'Rationale').fill('Review the alternative.');
   await change(page, button(edit,'Save draft'));
   await projectPrompt.getByText(instruction, {exact:true}).waitFor();
@@ -891,12 +904,14 @@ async function verify(browser, sql) {
   await change(page, button(retire,'Confirm retirement'));
   await projectPrompt.getByText('Retired · revision 4', {exact:true}).waitFor();
   assert.ok(!(await resolved(page).innerText()).includes(instruction));
+  phase = 'paginated Markdown rule table, page size and complete multi-page export';
+  await checkPagination(page,sql,{host,project});
   await page.context().close();
 
   phase = 'phone prompt and return focus';
   const phone = await open(browser, true);
   await phone.setViewportSize({width: 320, height: 680});
-  await checkCoverage(phone);
+  await fitsScreen(phone);
   await button(phone, 'Choose project').tap();
   await projectOption(phone).tap();
   await phone.waitForURL(host + '/rules?project_id=' + project);
@@ -907,10 +922,10 @@ async function verify(browser, sql) {
   await role(phone,'region','Rule properties').waitFor();
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   await button(phone,'Drafts & preview').tap();
-  await entry(phone, 'mirror').locator('summary').waitFor();
+  await entry(phone, 'default').locator('summary').waitFor();
   assert.equal(await button(phone, 'Choose project').getAttribute('aria-expanded'), 'false');
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
-  await expand(phone, 'mirror');
+  await expand(phone, 'default');
   await distinguishDrafts(phone);
   phase = 'phone draft editing';
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
@@ -920,6 +935,7 @@ async function verify(browser, sql) {
   assert.ok(await mobileEditor.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await button(mobileEditor, 'Cancel').tap();
   await button(phone, 'Task prompts').tap();
+  await role(phone,'checkbox','Show all tasks').check();
   await promptFor(phone, 'leaf').tap();
   await prompt(phone).waitFor();
   await checkPreview(prompt(phone), restricted.text);
@@ -940,24 +956,8 @@ async function verify(browser, sql) {
   await phone.goto(host + '/rules?task_id=' + encodeURIComponent(leaf));
   await checkPreview(prompt(phone), restricted.text);
   await checkCopy(phone, 'Copy prompt', restricted.text);
-  phase='copy Git source into a reviewed draft and preserve the citation';
-  await phone.goto(host+'/rules?project_id='+project);
-  await button(phone,'Drafts & preview').tap();
-  const source=await expand(phone,'mirror');
-  await change(phone,button(source,'Copy to draft'));
-  await phone.getByText(/Source copied to a private draft/).waitFor();
-  const copies=entry(phone,'mirror');
-  await copies.nth(1).locator('summary').waitFor();
-  assert.equal(await copies.count(),2);
-  const copy=copies.filter({hasText:'Draft'});
-  await copy.locator('summary').tap();
-  await copy.getByText('AGENTS.md · L1',{exact:true}).waitFor();
-  await copy.getByText(/Source SHA-256/).waitFor();
-  await copy.getByText(mirrorText,{exact:true}).waitFor();
-  await button(copy,'Edit draft').waitFor();
-  await copies.filter({hasText:'Reference'}).locator('summary').tap();
-  await phone.getByText('Already imported as an addition').waitFor();
-  assert.equal(await button(copies,'Copy to draft').count(),0);
+  assert.equal(await phone.locator('[data-prompt-section="git"],[data-prompt-section="shared"]').count(),0);
+  assert.equal(await button(phone,'Copy to draft').count(),0);
   await fitsScreen(phone);
   assert.deepEqual(errors, []);
 }
@@ -975,7 +975,7 @@ async function main() {
     await seed(sql);
     browser = await chromium.launch({ headless: true });
     await verify(browser, sql);
-    console.log('Verified private Rules, per-account delivery, Git mirrors, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
+    console.log('Verified private Rules, per-account delivery, conditional Markdown, export, pagination, grouping, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
   } finally {
     try {
       await browser?.close();

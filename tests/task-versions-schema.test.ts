@@ -20,10 +20,11 @@ describe('task version history', () => {
     expect(route).toContain('revertTaskVersionSchema');
     expect(route).toContain('confirm must be true');
     expect(route).toContain('authorizeTaskWrite');
-    expect(descriptions).toContain('confirmRestore="Restore just this description? This creates a new history entry.');
+    expect(descriptions).toContain('confirmRestore="Apply this description as a new version? All earlier versions will stay available.');
     expect(descriptions).toContain("from '@cdk/history'");
     expect(taskHistory).toContain("from '@cdk/history'");
-    expect(taskHistory).toContain('Confirm task restore');
+    expect(taskHistory).toContain('confirmRestore="Apply the saved task fields as a new version?');
+    expect(taskHistory).toContain('confirm:true,version_id:item.id,expected_revision');
     expect(detail).toContain('onRestore={restore}');
   });
 });

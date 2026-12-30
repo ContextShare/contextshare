@@ -261,12 +261,14 @@ try {
   await link(admin,'Health & diagnostics').click();
   await role(panel(admin),'heading','Installed version').waitFor();
   await panel(admin).getByText(/Debug mode is off\. Enable it/).waitFor();
-  phase = 'README homepage and signed-in server status';
+  phase = 'feature homepage and signed-in server status';
   const landing = await pageFor(320,true);
   const setupCalls = [];
   landing.on('request', req => { if (req.url().startsWith(api+'setup/')) setupCalls.push(req.url()); });
   await landing.goto(host+'/');
-  await role(landing.locator('article'),'heading','ContextShare').waitFor();
+  await role(landing.locator('header'),'heading','ContextShare').waitFor();
+  await role(landing,'heading','Explore the workspace').waitFor();
+  await role(landing,'link','Open taskboard').waitFor();
   await fits(landing);
   assert.deepEqual(setupCalls,[]);
   assert.equal(await role(landing,'heading','Setup status').count(),0);
@@ -332,7 +334,7 @@ try {
   const recovery = await pageFor(1152,false,true);
   await recovery.goto(host+'/settings#notifications');
   await role(panel(recovery),'heading','Admin token').waitFor();
-  for (const item of ['Notifications','Connections','Integration credentials']) {
+  for (const item of ['Notifications','Connections','ChatGPT import','Integration credentials']) {
     assert.equal(await link(recovery,item).count(),0);
   }
   await link(recovery,'Artifacts').click();

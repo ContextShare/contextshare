@@ -808,8 +808,8 @@ async function preferences(page) {
   await page.goto(host + '/settings#components');
   const settings = role(page, 'region', 'Components');
   const nav = role(page, 'navigation', 'Primary');
-  const trigger = button(nav, 'Components');
-  const menu = role(nav, 'group', 'Components');
+  const trigger = button(nav, 'Jump to a page');
+  const menu = role(nav, 'group', 'Page switcher');
   const checkbox = role(settings, 'checkbox', 'Stats');
   await checkbox.waitFor();
   assert.equal(await settings.getByRole('checkbox').count(), 5);
@@ -827,8 +827,8 @@ async function preferences(page) {
   const enable = role(menu, 'link', 'Enable Stats in Settings');
   await enable.waitFor();
   assert.equal(await enable.getAttribute('href'), '/settings#components');
-  assert.equal(await menu.getByRole('listitem').count(), 5);
-  assert.equal(await menu.locator('a[href="/stats"]').count(), 0);
+  assert.equal(await menu.getByRole('listitem').count(), 8);
+  assert.equal(await nav.locator('a[href="/stats"]').count(), 0);
   await page.keyboard.press('Escape');
   await page.goto(host + '/stats');
   await page.getByText('Stats is off.', { exact: true }).waitFor();
@@ -855,7 +855,7 @@ async function preferences(page) {
   await page.getByText('Preview blocked', { exact: true }).waitFor();
   await button(page, 'Reset example').click();
   await page.getByText('Preview ready', { exact: true }).waitFor();
-  console.log('Verified the five-entry menu, saved opt-out and recovery, and a blocked and valid rule preview.');
+  console.log('Verified the page switcher, saved opt-out and recovery, and a blocked and valid rule preview.');
 }
 
 try {

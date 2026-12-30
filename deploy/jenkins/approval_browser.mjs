@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
@@ -43,14 +43,15 @@ const running = new Set();
 function waiter(...args) {
   const child = spawn(process.execPath, ['adapters/codex/bin/pcp-approval.mjs',...args], {
     env: {PATH:process.env.PATH,HOME:'/tmp',PCP_INSTANCE_CONFIG:stateDir+'/instance.json',CODEX_THREAD_ID:native_id},
-    stdio:['ignore','pipe','inherit'],timeout:65000,
+    stdio:['ignore','pipe','pipe'],timeout:90000,
   });
   running.add(child);
-  let output='';
+  let output='', updates='';
+  child.stderr.on('data', chunk => { updates += chunk; });
   child.stdout.on('data', chunk => { output += chunk; });
   return new Promise(resolve => child.once('close', code => {
     running.delete(child);
-    resolve({code, output});
+    resolve({code, output, updates});
   }));
 }
 
@@ -73,6 +74,29 @@ await write('lifecycle/'+native_id+'.json',{baseUrl,instanceId:'fixture',remoteI
 const expires_at = new Date(Date.now()+600000).toISOString();
 const id = randomUUID();
 await write('request.json',{id,expires_at,question});
+const previewHtml = n => '<!doctype html><style>summary{color:#036}</style><details><summary>Sample '+n+
+  '</summary><p>Revision '+n+' example</p></details><script>throw Error("untrusted")</script>'+
+  '<img src="/unexpected-preview-request"><form><input></form>';
+const writePreview = n => writeFile(stateDir+'/sample.html',previewHtml(n),{mode:0o600});
+const folderPath = '/artifacts?approval_folder='+id;
+const folderApi = api('artifacts/approvals?approval_folder='+id);
+function assertWaiting({updates,output}) {
+  const first = JSON.parse(updates.trim().split('\n')[0]);
+  assert.equal(first.event,'waiting');
+  assert.equal(first.board,baseUrl+'/approvals?id='+id);
+  assert.equal(first.approval_folder,baseUrl+folderPath);
+  assert.doesNotMatch(updates+output,/doctype html|unexpected-preview-request|sample\.html/);
+}
+async function folderInfo(cookie,status) {
+  const response=await fetch(folderApi,{headers:cookie?{cookie:'__Host-pcp_session='+cookie}:{},
+    redirect:'error',signal:AbortSignal.timeout(5000)});
+  assert.equal(response.status,status);
+  assert.match(response.headers.get('cache-control')||'',/no-store/);
+  const body=await response.text();
+  assert.doesNotMatch(body,/doctype html|unexpected-preview-request/);
+  if(status===200) return JSON.parse(body);
+  assert.ok(!body.includes(task_id) && !body.includes(question.title));
+}
 
 // Deliberately disagree with timestamp order. Only this run's highest ordinal
 // should be visible, even after the question has moved to history.
@@ -193,8 +217,18 @@ try {
   }
   const find = async (id, state, revision) =>
     (await list()).find(row => row.id === id && row.state === state && row.revision === revision);
-  const first = waiter('wait','--file',stateDir+'/request.json');
-  await attempt('initial question',() => find(id,'open',1));
+  await writePreview(1);
+  const first = waiter('wait','--file',stateDir+'/request.json','--preview','sql=sample.html');
+  const opened=await attempt('initial question',() => find(id,'open',1));
+  assert.doesNotMatch(JSON.stringify(opened),/doctype html|unexpected-preview-request/);
+  await folderInfo(null,401);
+  await folderInfo(process.env.PCP_OTHER_SESSION,404);
+  const initialFolder=await folderInfo(process.env.PCP_UI_SESSION,200);
+  assert.equal(initialFolder.folder.id,id);
+  assert.equal(initialFolder.folder.task_id,task_id);
+  assert.equal(initialFolder.folder.project_id,opened.project_id);
+  assert.equal(initialFolder.files.length,1);
+  assert.deepEqual(initialFolder.files[0].pin,opened.question.options[0].demo);
   // A stale Connections form must not strand a process already waiting for a decision.
   const override = await page.context().request.post(api('connections/authorize'), {
     headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION,'x-pcp-csrf':process.env.PCP_UI_CSRF},
@@ -209,12 +243,11 @@ try {
   // A phone reviewer should be able to discover the real wait without a link.
   await phone.goto(baseUrl+'/profile');
   const primary = phone.getByRole('navigation', { name: 'Primary' });
-  await primary.getByRole('button', { name: 'Components', exact: true }).tap();
-  const menu = primary.getByRole('group', { name: 'Components' });
-  const approvals = menu.getByRole('link', { name: 'Approvals', exact: true });
+  const shortcuts = primary.getByRole('group', { name: 'Page shortcuts' });
+  const approvals = shortcuts.getByRole('link', { name: 'Approvals', exact: true });
   await approvals.waitFor();
-  assert.equal(await menu.getByRole('link').count(), 5);
-  assert.equal(await menu.getByRole('link').first().getAttribute('href'), '/approvals');
+  assert.equal(await approvals.getAttribute('href'), '/approvals');
+  assert.equal(await primary.getByRole('button', { name: 'Jump to a page' }).getAttribute('aria-expanded'), 'false');
   await approvals.tap();
   await phone.waitForURL('**/approvals');
   const phoneRow = title => phone.locator('aside[aria-label="Questions"] li').filter({hasText:title});
@@ -239,7 +272,7 @@ try {
   await phoneDialog.getByRole('button',{name:'Cancel',exact:true}).tap();
   await phoneDialog.waitFor({state:'hidden'});
   assert.equal((await find(id,'open',1)).decision,null);
-  console.log('Verified the first phone Components link opens the pending question from the packaged waiter.');
+  console.log('Verified the phone Approvals shortcut opens the pending question from the packaged waiter.');
   await readContext(null,401);
   assert.deepEqual(await readContext(process.env.PCP_PHONE_SESSION),{id,title:question.title,session_id,message:null});
   const selected = await contextLink(phone.getByRole('article',{name:question.title,exact:true}),id);
@@ -282,10 +315,12 @@ try {
   await submit('Send clarification request',phone);
   const followUp = await first;
   assert.equal(followUp.code,0,followUp.output);
+  assertWaiting(followUp);
   assert.equal(JSON.parse(followUp.output).text,'Which columns are covered?');
   const revised = {...question,title:'Choose the fallback for title search'};
   await write('revision.json',{id,revision:1,question:revised,response:'Only the visible title is searched.'});
-  const second = waiter('revise','--file',stateDir+'/revision.json');
+  await writePreview(2);
+  const second = waiter('revise','--file',stateDir+'/revision.json','--preview','sql=sample.html');
   await attempt('revised question',() => find(id,'open',2));
   const refreshed = page.waitForResponse(r => r.request().method() === 'GET' && r.url() === api('approvals?id='+id));
   releaseAnswer();
@@ -302,6 +337,29 @@ try {
   assert.equal(await button('Submit choice').isDisabled(),true);
   assert.equal(await page.getByRole('radio',{checked:true}).count(),0);
   await page.unroute(api('approvals'), delayAnswer);
+  const revisions = client => client.getByRole('combobox',{name:'Revision',exact:true});
+  await revisions(page).selectOption('1');
+  await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  await page.getByText('Which columns are covered?',{exact:true}).waitFor();
+  await page.getByText('Only the visible title is searched.',{exact:true}).waitFor();
+  const demoButton=page.getByRole('button',{name:'Preview demo for Bounded SQL',exact:true});
+  const previewDialog=page.getByRole('dialog',{name:'Demo · Bounded SQL',exact:true});
+  async function checkSample(rev) {
+    await demoButton.click();
+    const frame=previewDialog.frameLocator('iframe');
+    await frame.getByText('Sample '+rev,{exact:true}).click();
+    await frame.getByText('Revision '+rev+' example',{exact:true}).waitFor();
+    assert.equal(await frame.locator('script,img,form,input').count(),0);
+    assert.equal(await previewDialog.locator('iframe').getAttribute('sandbox'),'');
+    await previewDialog.getByRole('button',{name:'Close'}).click();
+  }
+  await checkSample(1);
+  assert.equal(await page.getByRole('radio').count(),0);
+  assert.equal(await button('Submit choice').count(),0);
+  assert.equal(await page.getByText(/Discussion and history/).count(),0);
+  await revisions(page).selectOption('2');
+  await checkSample(2);
+  assert.equal(await page.getByRole('radio',{checked:true}).count(),0);
   console.log('Verified a delayed original answer was rejected and the automatic read showed the unselected replacement revision.');
   assert.equal((await find(id,'open',2)).decision,null);
   await phone.getByRole('button',{name:'Refresh approvals'}).click();
@@ -310,6 +368,7 @@ try {
   await submit('Submit choice',phone);
   const result = await second;
   assert.equal(result.code,0,result.output);
+  assertWaiting(result);
   const event = JSON.parse(result.output);
   assert.equal(event.event,'decision');
   assert.equal(event.choice_id,'index');
@@ -325,6 +384,12 @@ try {
   await phone.getByText('No open questions.',{exact:true}).waitFor();
   await click('Approval history');
   await page.getByText('Decision · Full text',{exact:true}).waitFor();
+  await revisions(page).selectOption('1');
+  assert.equal(await page.getByText('Decision · Full text',{exact:true}).count(),0);
+  await page.getByText('Branch from revision 1',{exact:true}).click();
+  const branchNote = await page.getByLabel('Branch request',{exact:true}).inputValue();
+  assert.ok(branchNote.includes('source_id='+id) && branchNote.includes('source_revision=1'));
+  assert.equal((await find(id,'consumed',2)).decision.id,event.decision_id);
   await click('Back to inbox');
   await page.getByText('No open questions.',{exact:true}).waitFor();
   console.log('Independent phone and desktop sessions passed clarification, stale rejection, revised choice, claim, acknowledgment and replay.');
@@ -338,6 +403,32 @@ try {
   await historyView.close();
   await phone.bringToFront();
   assert.ok(await find(id,'consumed',2));
+  await phoneRow(revised.title).getByRole('button',{name:/Choose the fallback for title search/}).tap();
+  await phone.getByRole('heading',{name:revised.title,exact:true}).waitFor();
+  const folderLink=phone.getByRole('link',{name:'Approval folder',exact:true});
+  assert.equal(await folderLink.getAttribute('href'),folderPath);
+  const [folderPage]=await Promise.all([phone.context().waitForEvent('page',{timeout:15000}),folderLink.tap()]);
+  folderPage.setDefaultTimeout(15000);
+  await folderPage.waitForURL(baseUrl+folderPath);
+  await folderPage.getByRole('heading',{name:'approval/'+id+'/',exact:true}).waitFor();
+  assert.equal(await folderPage.getByRole('link',{name:'Open approval'}).getAttribute('href'),'/approvals?id='+id);
+  const info=await folderInfo(process.env.PCP_PHONE_SESSION,200);
+  assert.equal(info.files.length,2);
+  assert.deepEqual(info.files[1],initialFolder.files[0]);
+  for(const [i,rev] of [2,1].entries()) {
+    const file=info.files[i];
+    assert.equal(file.name,'revision-'+rev+'-sql.html');
+    assert.equal(file.pin.sha256,createHash('sha256').update(previewHtml(rev)).digest('hex'));
+    const href=await folderPage.getByRole('link',{name:'Preview '+file.name,exact:true}).getAttribute('href');
+    const expected='/artifacts?task_id='+task_id+'&file_id='+file.pin.asset_id+'&version=1&sha256='+file.pin.sha256+'&approval_id='+id;
+    assert.equal(href,expected);
+  }
+  assert.ok(await folderPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await folderPage.getByRole('link',{name:'Preview revision-1-sql.html'}).tap();
+  await folderPage.frameLocator('iframe[title="Isolated HTML preview"]').getByText('Sample 1',{exact:true}).waitFor();
+  await folderPage.close();
+  await phone.bringToFront();
+  console.log('Verified packaged HTML uploads, old and new sandboxed previews, private folder and phone links.');
   console.log('Verified the consumed question opens fresh session context from phone history.');
   const create = async (title,impact='normal',capabilities=['decision.wait.v1'],recommended_id='sql',
     options=question.options) => (await plugin('approvals',{
@@ -447,9 +538,11 @@ try {
     '<meta http-equiv="refresh" content="0;url=/unexpected-preview-request">' +
     '<img src="/unexpected-preview-request"><a href="/unexpected-preview-request">Text</a>' +
     '<script>throw Error("Untrusted script")</script><form><input type="password"></form>');
-  const unsupported = await create('Client has no waiter','normal',[],'sql',[
+  const previews = [
     {...question.options[0],demo:sample},{...question.options[1],demo:html},
-  ]);
+  ];
+  const unsupported = await create('Client has no waiter','normal',[],'sql',previews);
+  const branchId = await create('Previous designs','normal',['decision.wait.v1','decision.clarify.v1'],'sql',previews);
   const edit = await fetch(filePath+'/'+sample.asset_id,{method:'PATCH',headers:ownerHeaders,redirect:'error',
     body:JSON.stringify({version:1,content:'{}'})});
   assert.equal(edit.status,200);
@@ -482,6 +575,45 @@ try {
   await phone.getByLabel('File source').filter({hasText:'contextshare.ui-demo.v1'}).waitFor();
   assert.equal((await find(unsupported,'local',1)).decision,null);
   console.log('Verified isolated HTML and the pinned JSON page from Approval history on a phone.');
+  await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
+  const branchWait = {native_id,run_id,task_id,session_id,id:branchId};
+  await phone.goto(baseUrl+'/approvals?id='+branchId);
+  await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
+  await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Try a text version.');
+  await submit('Send clarification request',phone);
+  await plugin('approvals',{...branchWait,revision:1,action:'revise',question,response:'Text only.'});
+  await phone.reload();
+  await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  assert.equal(await phone.getByRole('button',{name:'Preview demo for Bounded SQL'}).count(),0);
+  await revisions(phone).selectOption('1');
+  await phone.getByRole('heading',{name:'Previous designs',exact:true}).waitFor();
+  await phone.getByText('Example source',{exact:true}).waitFor({state:'attached'});
+  assert.equal(await phone.getByRole('link',{name:'Open Bounded SQL in Artifacts, version 1'}).getAttribute('href'),artifact.replace(unsupported,branchId));
+  await phone.getByRole('button',{name:'Preview demo for Full text'}).tap();
+  await frame.getByText('Explore example').tap();
+  await frame.getByText('Example details').waitFor();
+  await isolated.getByRole('button',{name:'Close'}).tap();
+  assert.equal(await phone.getByRole('radio').count(),0);
+  await phone.getByRole('button',{name:'Branch from revision 1',exact:true}).tap();
+  await phone.getByRole('textbox',{name:/what should the agent change from revision 1/i}).fill('Use the first design.');
+  const requested = (await (await submit('Request branch',phone)).json()).item;
+  assert.equal(requested.revision,2);
+  assert.equal(requested.clarification_source.question.title,'Previous designs');
+  assert.deepEqual(requested.clarification_source.question.options,previews);
+  const branched = (await plugin('approvals',{...branchWait,revision:2,action:'revise',
+    question:{...question,title:'Updated design',options:previews},response:'Kept both previews.'})).item;
+  assert.equal(branched.revision,3);
+  assert.equal(branched.revision_label,'1.1');
+  await phone.reload();
+  await phone.getByRole('heading',{name:'Updated design',exact:true}).waitFor();
+  assert.equal(await revisions(phone).locator('option:checked').textContent(),'Revision 1.1');
+  await phone.getByText('Use the first design.',{exact:true}).waitFor();
+  await phone.getByText('Kept both previews.',{exact:true}).waitFor();
+  assert.equal(await phone.getByText('Text only.',{exact:true}).count(),0);
+  assert.equal(await phone.getByRole('radio',{checked:true}).count(),0);
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await plugin('approvals',{...branchWait,revision:3,action:'cancel'});
+  console.log('Verified revision-specific cards, original demos, questions and replies, and a fresh branch.');
   console.log('Bulk preview, later arrivals, security exclusion, mobile fallback and unsupported-client checks passed.');
 
   // At the exact confirmation boundary withdraw the session from the
@@ -516,6 +648,7 @@ try {
     assert.equal(await dialog.getByRole('link',{name:'Latest message'}).count(),0);
     assert.equal((await list()).length,0);
     await readContext(process.env.PCP_PHONE_SESSION,404);
+    await folderInfo(process.env.PCP_PHONE_SESSION,404);
     assert.equal(backgroundReads,0,'The board must not prefetch private messages');
     await phone.goto(baseUrl+contextPath);
     await phone.getByRole('alert').filter({hasText:'This message is unavailable.'}).waitFor();

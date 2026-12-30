@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { lintMarkdown, markdownHeadings } from '@cdk/markdown';
+import { standalone } from '@/lib/component-mode';
+import { Landing } from '@/components/home/landing';
 import HomePage from '@/app/page';
 import ServerStatusPage from '@/app/server-status/page';
 import { SiteFooter } from '@/components/site-footer';
@@ -12,25 +12,32 @@ vi.mock('@/components/site-nav', () => ({ SiteNav: () => null }));
 beforeEach(() => { vi.stubGlobal('React', React); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-describe('README homepage', () => {
-  it('renders the current repository source with anchors and usable documentation links', () => {
-    const readme = readFileSync('README.md', 'utf8');
-    expect(lintMarkdown(readme)).toBeNull();
+describe('Workspace homepage', () => {
+  it('offers a public example, sign-in and documentation without loading private data', () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
     const html = renderToStaticMarkup(React.createElement(HomePage));
-    expect(html).toContain('data-markdown="rendered"');
-    expect(html).toContain('<table ');
-    expect(html).toContain('<pre ');
-    expect(html).not.toMatch(/<img|<a [^>]*><a |Setup status|Initialize database/);
-    expect(html).toContain('href="https://github.com/ContextShare/contextshare/blob/main/docs/protocol.md"');
-    expect(html).toContain('adapters/openclaw/README.md#historical-backfill"');
-    expect(html).not.toMatch(/href="(?:docs|adapters)\//);
-    expect(html).not.toContain('https://vercel.com/button');
-    const sections = markdownHeadings(readme);
-    expect(sections.length).toBeGreaterThan(1);
-    for (const section of sections) {
-      expect(html).toContain('id="' + section.id + '"');
-      if (section.level === 2) expect(html).toContain('href="#' + section.id + '"');
+    expect(html).toContain('aria-label="Sample project"');
+    expect(html).toContain('href="/login?next=%2Fprojects"');
+    expect(html).toContain('href="/login?next=%2Fdashboard"');
+    expect(html).toContain('1 of 3 complete');
+    expect(html).not.toMatch(/data-markdown|README|Setup status|Initialize database|iframe|<script|<pre /);
+    expect(fetch).not.toHaveBeenCalled();
+    for (const destination of ['', 'adapter-install.html', 'task-context.html', 'session-lifecycle.html#resume-on-another-device', 'security.html']) {
+      expect(html).toContain('href="https://contextshare.github.io/contextshare/' + destination + '"');
     }
+  });
+
+  it('limits shortcuts and sample views to installed, available tools', () => {
+    const html = renderToStaticMarkup(React.createElement(Landing, { available: ['contextrules'] }));
+    expect(html.includes('href="/login?next=%2Frules"')).toBe(!standalone);
+    expect(html.includes('>Rules</button>')).toBe(!standalone);
+    expect(html).not.toMatch(/%2F(?:approvals|artifacts|search|stats)|>Approvals<\/button>/);
+    const core = renderToStaticMarkup(React.createElement(Landing, { available: [] }));
+    expect(core).toContain('>Sessions</button>');
+    expect(core).toContain('href="/login?next=%2Fsettings%23projects"');
+    expect(core).toContain('href="/login?next=%2Fsettings%23general"');
+    expect(core).not.toMatch(/%2F(?:rules|approvals|artifacts|search|stats)|>Rules<\/button>/);
   });
 
   it('keeps setup on the separate, footer-linked status page without a diagnostics panel', () => {

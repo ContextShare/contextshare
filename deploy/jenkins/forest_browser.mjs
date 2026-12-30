@@ -733,7 +733,7 @@ async function verify(browser, sql) {
   await openPrompt.click();
   await page.waitForURL(host + '/rules?task_id=' + root);
   await page.getByRole('button', {name: 'View prompt for ' + title('root'), exact: true, pressed: true}).waitFor();
-  await button(page, 'View prompt for ' + title('branch')).waitFor();
+  assert.equal(await button(page, 'View prompt for ' + title('branch')).count(), 0);
   const preview = page.locator('[role="region"][aria-label="Full ContextShare task prompt"]');
   assert.ok((await preview.locator('[data-prompt-section="brief"] [data-markdown="rendered"]').textContent()).includes(secret));
   phase = 'crossing columns and reopened descendants avoid obscuring task cards';
