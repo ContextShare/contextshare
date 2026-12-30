@@ -4,7 +4,6 @@ import { ExternalLink, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { button, control, link, panel, quiet } from '@cdk/styles';
-import { uiAuthHeaders } from '@/lib/client-auth';
 import { usePersonalRead } from '../account-snapshot';
 import type { Session } from '../dashboard/types';
 import { HealthSummary } from './summary';
@@ -57,7 +56,7 @@ function RecordingHealth({ session }: {session: Recording}) {
 export function SessionDiagnostics({ owner, visible }: {owner: string; visible: boolean}) {
   const {data: sessions, failed, refresh} = usePersonalRead(visible ? owner : null, 15_000, async signal => {
     const res = await fetch('/api/v1/sessions', {
-      cache: 'no-store', redirect: 'error', headers: uiAuthHeaders(), signal,
+      cache: 'no-store', redirect: 'error', credentials: 'same-origin', signal,
     });
     if (!res.ok) throw new Error();
     return personalRecordings((await res.json()).sessions, owner);
