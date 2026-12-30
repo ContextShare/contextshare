@@ -299,6 +299,63 @@ test('the final send rechecks storage and a late rejection cannot undo a disconn
   assert.equal(app.requests.length,0);
 });
 
+test('initial account, panel and message visibility can settle without a DOM mutation',()=>{
+  for (const missing of ['account','panel','turn']) {
+    const main=panel(id(91),[message(1,'Question'),message(2,'Answer','assistant')]);
+    if (missing==='panel') main.clientHeight=0;
+    const app=browser({panels:missing==='panel'?[main]:[]});
+    if (missing==='account') app.state.account=false;
+    if (missing==='turn') app.state.turns[0].getClientRects=()=>[];
+    app.tick(6000);
+    assert.equal(app.requests.length,0);
+    main.clientHeight=500;
+    app.state.account=true;
+    app.state.turns[0].getClientRects=()=>[{}];
+    app.tick(1600);
+    assert.equal(app.requests.length,0);
+    app.tick(3000);
+    assert.equal(app.requests.length,1);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),missing==='panel'?[id(1),id(2)]:[id(1)]);
+    app.respond();app.tick(30000);
+    assert.equal(app.requests.length,1);
+    assert.equal(app.state.historyReads,0);
+    assert.deepEqual(app.state.navigations,[]);
+  }
+});
+
+test('ordinary render checks stop, then a resize or mutation can resume sync',()=>{
+  for (const wake of ['resize','change']) {
+    const app=browser();app.state.account=false;
+    app.tick(20000);
+    app.state.account=true;app.tick(60000);
+    assert.equal(app.requests.length,0);
+    app[wake]();app.tick();
+    assert.equal(app.requests.length,1);
+  }
+});
+
+test('an expired render window does not carry over to the next conversation',()=>{
+  const app=browser();app.state.account=false;app.tick(20000);
+  app.navigate('/c/'+id(92));
+  app.render([message(3,'Next chat')]);app.tick(6000);
+  app.state.account=true;app.tick(5000);
+  assert.equal(app.requests.length,1);
+  assert.equal(app.requests[0].data.conversation_id,id(92));
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(3)]);
+});
+
+test('late rendering cannot sync after leaving the chat or disabling sync',()=>{
+  for (const leave of [
+    app=>app.hide(true),app=>app.leave(),app=>app.action('Pause sync'),
+    app=>app.navigate('/share/'+id(91)),app=>{app.location.search='?temporary-chat=true';},
+  ]) {
+    const app=browser();app.state.account=false;app.tick(3000);
+    leave(app);app.state.account=true;app.resize();app.tick(30000);
+    assert.equal(app.requests.length,0);
+    assert.equal(app.state.historyReads,0);
+  }
+});
+
 test('a CSS-only end to streaming triggers collection without a mutation',()=>{
   const app=browser();app.state.streaming=true;app.tick(6000);
   assert.equal(app.requests.length,0);

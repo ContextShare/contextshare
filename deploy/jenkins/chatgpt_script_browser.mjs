@@ -121,6 +121,24 @@ const startScan = page=>page.evaluate(()=>{
   window.command('Sync all sidebar history (oldest first)');
 });
 
+async function verifyLateLayout(page,source,expected) {
+  // Changing a stylesheet rule leaves the DOM untouched. A mutation alone
+  // cannot wake a chat that first rendered with a collapsed transcript.
+  for (const rule of ['main {height:0!important}', '[data-testid="accounts-profile-button"] {visibility:hidden}']) {
+    await openChat(page,source,2);
+    await page.evaluate(rule=>document.styleSheets[0].insertRule(rule,0),rule);
+    await page.clock.runFor(6000);
+    assert.deepEqual(await page.evaluate(()=>window.fixture.posts),[]);
+    await page.evaluate(()=>document.styleSheets[0].deleteRule(0));
+    await page.clock.runFor(12000);
+    const ready = await page.evaluate(()=>window.fixture);
+    assert.deepEqual(ready.posts,expected);
+    assert.deepEqual(ready.routes,[]);
+    assert.deepEqual(ready.saved,[]);
+    assert.equal(await readStatus(page),'ContextShare · '+receipts);
+  }
+}
+
 async function verifyDelayedSidebar(page,source) {
   await openChat(page,source,2,{alternate:true});
   await page.clock.runFor(100);
@@ -295,6 +313,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.ok([...start.posts,...older.posts].every(post=>post.valid));
     await verifyPausedHistory(page,source,next,accepted,older.posts);
     await verifyDelayedSidebar(page,source);
+    await verifyLateLayout(page,source,automatic.posts);
     assert.deepEqual(context.pages(),[page]);
     assert.deepEqual(errors,[]);
   } finally {

@@ -343,6 +343,7 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     render:turns=>{state.turns=turns.map(turn);records?.([{type:'childList'}]);},
     remountPanels:panels=>{state.panels=panels;change();},
     navigate:path=>{location.pathname=path;watch?.();},
+    resize:()=>events.resize?.(),
     hide:hidden=>{document.hidden=hidden;events.visibilitychange();},
     leave:()=>events.pagehide({persisted:true}),restore:()=>events.pageshow({persisted:true}),
     remote:value=>{const old=state.config;state.config=value;listener('test',old,value,true);}};
