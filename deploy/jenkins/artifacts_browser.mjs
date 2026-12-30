@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signedPage, reviewerIdentity, fitsScreen, primaryNav, role } from './browser_fixture.mjs';
+import { host, fixtureDatabase, signedPage, reviewerIdentity, fitsScreen, primaryNav, role, help } from './browser_fixture.mjs';
 
 const {
   PCP_UI_SESSION, PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF,
@@ -45,6 +45,8 @@ async function taskFiles(page, phone) {
   const text = marker + '\nA private handoff · 雪';
   const name = phone ? 'phone.txt' : 'desktop.md';
   const view = role(page,'region','Private task files');
+  const interaction = phone ? 'tap' : 'focus';
+  await help(page, role(view,'button','About private task files'), ['Only you can read', 'until you save'], interaction);
   let writes = 0;
   const leaks = [];
   const observe = request => {
@@ -72,6 +74,7 @@ async function taskFiles(page, phone) {
   const editor = role(view,'region','Task file editor');
   const filename = editor.getByLabel('Filename',{exact:true});
   const contents = editor.getByLabel('File contents',{exact:true});
+  await help(page, role(editor,'button','About document imports'), ['UTF-8', '64 KiB'], interaction);
   stage = 'import selected UTF-8 documentation as a local draft';
   async function selectDocument(name, buffer) {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'),click(editor,'Import document')]);
@@ -90,6 +93,7 @@ async function taskFiles(page, phone) {
   assert.equal(await filename.inputValue(),name);
   assert.ok(await role(editor,'button','Import document').isDisabled());
   await filename.fill('../escape.txt');
+  await editor.locator('#asset-name-help').waitFor();
   assert.equal(await role(editor,'button','Save file').isDisabled(),true);
   await filename.fill(name);
   await fitsScreen(page, 1, 'Editor exceeds viewport');
@@ -328,6 +332,7 @@ async function check(phone) {
   await click(page, 'Next files');
   const files = role(page,'table','Files');
   await files.getByRole('button',{name:/pixel-01.png/}).waitFor();
+  await files.getByRole('rowheader',{name:/pixel-01.png/}).waitFor();
   await click(page,'Previous files');
   await files.getByRole('button',{name:/pixel-21.png/}).waitFor();
   const sorted = files.locator('th[aria-sort]');

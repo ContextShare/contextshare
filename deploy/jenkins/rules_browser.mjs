@@ -794,6 +794,7 @@ async function verify(browser, sql) {
   await checkPreview(prompt(page), restricted.text);
   await checkCopy(page, 'Copy prompt', restricted.text);
   assert.equal(await page.getByText('Preview ready', { exact: true }).count(), 0);
+  await help(page, button(page, 'About the example'), ['sample files', 'leaves your prompts unchanged']);
   await button(page, 'Path and budget example').click();
   await page.getByText('Preview ready', { exact: true }).waitFor();
   await revisionChecks(page, active);
