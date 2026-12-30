@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, max, ne, sql } from 'drizzle-orm';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { projects, sessions, taskBoards, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { audit } from './audit';
 import { createId } from './auth';
@@ -39,8 +39,6 @@ export class TaskDescriptionConflict extends TaskError {
 export const BOARD_ID = 'board_1';
 const DEFAULT_TASK_TITLE = 'New Task';
 const DEFAULT_BOARD_NAME = 'Sprint Board';
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function setTaskActor(tx: Tx, actor: string, revertedVersionId?: string) {
   await tx.execute(sql`SELECT set_config('pcp.actor', ${actor}, true)`);

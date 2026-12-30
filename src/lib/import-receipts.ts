@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import type { db } from './db';
+import type { Tx } from './db';
 import type { importReceipts } from './schema';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Receipt = typeof importReceipts.$inferSelect;
 
 // Replays must match the original role, provider timestamp AND unmodified bytes.

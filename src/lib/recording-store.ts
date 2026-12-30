@@ -19,7 +19,7 @@ import { lastImportOrdinal, receiptIndex } from './import-receipts';
  */
 
 import { and, eq } from 'drizzle-orm';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { importReceipts, messages, sessions, compactions } from './schema';
 import { audit } from './audit';
 import { createId } from './auth';
@@ -27,9 +27,6 @@ import { normalizeTitle } from './naming';
 import { uniqueSessionTitle } from './session-store';
 import type { NormalizedCompact } from './ingest';
 import { messageValues, type AppendInput } from './message-input';
-
-/** The transaction handle drizzle passes to `db.transaction(async (tx) => ...)`. */
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export type { AppendInput };
 

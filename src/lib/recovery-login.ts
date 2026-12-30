@@ -2,14 +2,12 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { createId } from './auth';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { decideGroups, safeEqual } from './oidc';
 import type { OidcConfig } from './oidc-config';
 import { guardProviderRevision } from './oidc-membership';
 import { events } from './schema';
 import { createWebSession, sha256Hex } from './web-session';
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const DAYS = z.union([z.literal(1), z.literal(7), z.literal(14), z.literal(30)]);
 export const recoveryChange = z.discriminatedUnion('action', [

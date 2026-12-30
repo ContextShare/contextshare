@@ -1,9 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { createId } from './auth';
-import { db } from './db';
+import type { Tx } from './db';
 import { events } from './schema';
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export async function guardProviderRevision(tx: Tx, revision?: number) {
   if (revision === undefined) return;

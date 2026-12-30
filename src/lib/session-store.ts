@@ -1,9 +1,7 @@
 import { and, asc, eq, ne, sql } from 'drizzle-orm';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { messages, sessions, sessionTokens, tasks } from './schema';
 import { DEFAULT_SESSION_TITLE, generateUniqueTitle } from './naming';
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // Both task and project detail select from the viewer's visible sessions.
 export const sessionMessageCount = sql<number>`(SELECT count(*) FROM ${messages} WHERE ${eq(messages.sessionId, sessions.id)})`.mapWith(Number);

@@ -4,6 +4,9 @@ import * as schema from './schema';
 
 type Database = ReturnType<typeof drizzle<typeof schema>>;
 
+/** The transaction handle Drizzle passes to `db.transaction(async (tx) => ...)`. */
+export type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
 function unavailableDatabase(cause: string): Database {
   return new Proxy({}, {
     get() {

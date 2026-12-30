@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { and, eq, gt, lt } from 'drizzle-orm';
 import type { NextResponse } from 'next/server';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { users, webSessions } from './schema';
 import { randomUrlToken, safeEqual } from './oidc';
 import { browserLabel, HOUR_MS, rememberHours } from './browser-retention';
@@ -45,7 +45,6 @@ type SessionOptions = {
   authenticatedAt?: Date;
   userAgent?: string | null;
 };
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Create a fresh login. Recovery can join a one-use redemption transaction. */
 export async function createWebSession(userId: string, now = new Date(), options: SessionOptions = {}, tx?: Tx) {

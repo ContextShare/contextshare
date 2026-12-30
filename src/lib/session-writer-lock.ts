@@ -1,9 +1,9 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from './db';
+import type { Tx } from './db';
 import { sessions, sessionWriterLocks } from './schema';
 
 export const SESSION_WRITER_LEASE_MS = 65_000;
-export type LifecycleTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type LifecycleTx = Tx;
 export class LifecycleError extends Error {
   constructor(public code: string, public status = 409) {
     super(`Unable to synchronize session: session lifecycle / authorization - ${code}`);

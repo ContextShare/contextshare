@@ -1,6 +1,6 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { groupRows } from './activity-groups';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { projectAliases, projects, projectWorkspaces } from './schema';
 import { audit } from './audit';
 import { createId } from './auth';
@@ -30,7 +30,6 @@ import { decideFieldWrite, readClock, type ClockMap } from './sync-policy';
  * conflict policy. Nothing in this module deletes a row.
  */
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type ProjectRow = typeof projects.$inferSelect;
 export type WorkspaceRow = typeof projectWorkspaces.$inferSelect;
 

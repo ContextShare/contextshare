@@ -1,6 +1,6 @@
 import { lastImportOrdinal, receiptIndex } from './import-receipts';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { db } from './db';
+import { db, type Tx } from './db';
 import { importReceipts, mergeTasks, messages, messageSyncKeys, projects, sessions, syncConflicts } from './schema';
 import { audit } from './audit';
 import { createId } from './auth';
@@ -29,8 +29,6 @@ export interface SyncWrite {
 export type SyncOutcome =
   | { ok: true; applied: string[]; kept: string[]; unchanged: string[]; conflicts: string[]; clock_skew: boolean }
   | { ok: false; status: number; code: string; error: string };
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function recordConflict(tx: Tx, entityType: EntityType, entityId: string, conflict: ConflictRecord, now: Date) {
   const id = createId('cfl');
