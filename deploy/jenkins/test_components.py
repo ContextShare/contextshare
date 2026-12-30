@@ -1,8 +1,12 @@
-"""Check the archive boundary without a registry or untrusted extraction."""
+"""Check publication and archive boundaries with a synthetic registry."""
+from contextlib import ExitStack
 import io
 import json
+from pathlib import Path
 import tarfile
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import components
 
@@ -25,6 +29,89 @@ def package(extra=(), integration=components.integration, host=">=0.4.69 <0.5.0"
                 member.size = len(data)
                 archive.addfile(member, io.BytesIO(data.encode()))
     return stream.getvalue()
+
+
+class Staging(unittest.TestCase):
+    name = "contextstats"
+    head = "b" * 40
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(TemporaryDirectory()))
+        contract = dict(contract=components.contracts[self.name]["contract"],
+                        library={"index.mjs": "unused"}, host=["src/app/api/[task]/route.ts"])
+        stack.enter_context(patch.multiple(components, registry=root / "registry", stage=root / "stage",
+                                           contracts={self.name: contract}))
+        self.remote = stack.enter_context(patch.object(components.subprocess, "check_output",
+                                                       return_value=self.head + "\trefs/heads/main\n"))
+        self.sleep = stack.enter_context(patch.object(components, "sleep"))
+        self.folder = components.registry / self.name / self.head
+        self.folder.parent.mkdir(parents=True)
+
+    def publish(self, commit):
+        pending = self.folder.parent / ".publish-test"
+        pending.mkdir()
+        archive = f"{self.name}-{commit}.tgz"
+        data = package(name=self.name, version="0.6.7", host=">=0.4.78 <0.5.0")
+        source = json.dumps(dict(repository="ContextShare/" + self.name, commit=commit)).encode()
+        (pending / archive).write_bytes(data)
+        (pending / "source.json").write_bytes(source)
+        (pending / "SHA256SUMS").write_text(f"{components.digest(data)}  {archive}\n"
+                                            f"{components.digest(source)}  source.json\n")
+        pending.rename(self.folder.parent / commit)
+
+    def test_stage_waits_for_the_pinned_publication_without_refetching(self):
+        self.sleep.side_effect = lambda _: self.publish(self.head)
+        components.main("stage")
+        self.sleep.assert_called_once_with(1)
+        self.remote.assert_called_once()
+        manifest = json.loads((components.stage / "components.json").read_text())
+        self.assertEqual(manifest[self.name]["commit"], self.head)
+
+    def test_stage_times_out_even_with_an_older_valid_package(self):
+        self.publish("a" * 40)
+        with self.assertRaisesRegex(TimeoutError, self.head):
+            components.main("stage")
+        self.assertEqual(self.sleep.call_count, components.publication_wait_seconds)
+        self.remote.assert_called_once()
+        self.assertFalse(components.stage.exists())
+
+    def test_verify_rejects_a_new_unpublished_head_immediately(self):
+        self.publish(self.head)
+        components.main("stage")
+        self.remote.return_value = "c" * 40 + "\trefs/heads/main\n"
+        with self.assertRaises(FileNotFoundError):
+            components.main("verify")
+        self.sleep.assert_not_called()
+
+    def test_missing_registry_is_not_a_pending_publication(self):
+        self.folder.parent.rmdir()
+        with self.assertRaises(FileNotFoundError):
+            components.main("stage")
+        self.sleep.assert_not_called()
+
+    def test_visible_publications_are_never_retried(self):
+        self.publish(self.head)
+        for filename, replacement, error in (
+            ("source.json", None, FileNotFoundError),
+            (f"{self.name}-{self.head}.tgz", None, FileNotFoundError),
+            ("SHA256SUMS", None, FileNotFoundError),
+            ("source.json", b"{}", ValueError),
+            ("SHA256SUMS", b"invalid", ValueError),
+        ):
+            with self.subTest(filename=filename, replacement=replacement):
+                path = self.folder / filename
+                original = path.read_bytes()
+                if replacement is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(replacement)
+                with self.assertRaises(error):
+                    components.main("stage")
+                self.sleep.assert_not_called()
+                self.assertFalse(components.stage.exists())
+                path.write_bytes(original)
 
 
 class Publication(unittest.TestCase):
