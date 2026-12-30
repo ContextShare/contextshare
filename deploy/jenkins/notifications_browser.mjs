@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, signIn, fitsScreen, primaryNav as nav, settingsNav,
   role, button, region, text, randomSecret as random, hash,
+  waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 
 const issuer = 'https://notifications.example.test';
@@ -167,8 +168,7 @@ async function configure(page) {
   await popup.waitFor({ state:'hidden' });
 
   phase = 'global subscriptions with independent in-app controls';
-  assert.equal(await role(page, 'link', 'Outgoing email').count(), 0);
-  assert.equal(await settings.locator('input[type="password"]').count(), 0);
+  await assertAbsent(role(page, 'link', 'Outgoing email'), settings.locator('input[type="password"]'));
   const subscriptions = region(settings, 'Subscriptions');
   const save = button(subscriptions, 'Save defaults');
   await label(subscriptions, 'Task moved').check();
@@ -303,15 +303,12 @@ async function activity(page, sql) {
   const failed = history.locator('details').filter({ hasText:'Failed' });
   await text(failed.locator('summary'), 'Sent').waitFor();
   await failed.locator('summary').click();
-  await text(failed, 'Email · Work').waitFor();
-  await text(failed, 'Bark · Phone').waitFor();
-  await text(failed, 'Check the saved key').waitFor();
+  await waitForTexts(failed, 'Email · Work', 'Bark · Phone', 'Check the saved key');
   assert.equal(await role(failed, 'link', 'Open task').getAttribute('href'), '/tasks/' + tasks[0]);
   assert.equal(await history.locator('details').count(), 3);
   const pendingEvent = history.locator('details').filter({hasText:'Pending'}).first();
   await pendingEvent.locator('summary').click();
-  await text(pendingEvent, 'In-app').waitFor();
-  await text(pendingEvent, 'Bark · Phone').waitFor();
+  await waitForTexts(pendingEvent, 'In-app', 'Bark · Phone');
 
   phase = 'per-subscriber delivery history is scoped and read only';
   for (const [name, present, absent] of [
@@ -323,8 +320,7 @@ async function activity(page, sql) {
     const scoped = region(editor, 'Delivery history');
     const events = region(scoped, 'Delivery events');
     await text(events, present).first().waitFor();
-    assert.equal(await text(events, absent).count(), 0);
-    assert.equal(await events.locator('button,input,textarea').count(), 0);
+    await assertAbsent(text(events, absent), events.locator('button,input,textarea'));
     await page.keyboard.press('Escape');
     await editor.waitFor({state:'hidden'});
   }
@@ -514,8 +510,7 @@ async function mobileChecks(browser) {
   await page.reload();
   await badge(page, 1);
   await button(panel(page), 'Customize in-app').waitFor();
-  assert.equal(await button(page, 'Customize Phone').count(), 0);
-  assert.equal(await button(page, 'Customize Work').count(), 0);
+  await assertAbsent(button(page, 'Customize Phone'), button(page, 'Customize Work'));
   assert.ok(!(await panel(page).innerText()).includes('work@example.test'));
   await button(panel(page), 'Add recipient').tap();
   const add = role(page, 'dialog', 'Add email recipient');

@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import {
   host as baseUrl, api, fixtureTransaction, privateRead, signedPage, reviewerIdentity, fitsScreen, waitForResponse, hash,
+  waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 const stateDir = '/tmp/approval-fixture';
 const native_id = randomUUID(), run_id = randomUUID();
@@ -191,6 +192,11 @@ try {
     assert.equal(response.status(),status,name + ' returned HTTP ' + response.status());
     return response;
   }
+  async function askForClarification(message) {
+    await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
+    await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill(message);
+    await submit('Send clarification request',phone);
+  }
   async function readBoard() {
     const result = await page.context().request.get(api('approvals'), {
       headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION}, maxRedirects:0, timeout:5000,
@@ -296,9 +302,7 @@ try {
   assert.equal(original.revision,1);
   assert.equal(original.choice_id,'sql');
   assert.equal(await button('Submit choice').isDisabled(),true);
-  await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
-  await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Which columns are covered?');
-  await submit('Send clarification request',phone);
+  await askForClarification('Which columns are covered?');
   const followUp = await first;
   assert.equal(followUp.code,0,followUp.output);
   assertWaiting(followUp);
@@ -326,8 +330,7 @@ try {
   const revisions = client => client.getByRole('combobox',{name:'Revision',exact:true});
   await revisions(page).selectOption('1');
   await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
-  await page.getByText('Which columns are covered?',{exact:true}).waitFor();
-  await page.getByText('Only the visible title is searched.',{exact:true}).waitFor();
+  await waitForTexts(page, 'Which columns are covered?', 'Only the visible title is searched.');
   const demoButton=page.getByRole('button',{name:'Preview demo for Bounded SQL',exact:true});
   const previewDialog=page.getByRole('dialog',{name:'Demo · Bounded SQL',exact:true});
   async function checkSample(rev) {
@@ -340,9 +343,7 @@ try {
     await previewDialog.getByRole('button',{name:'Close'}).click();
   }
   await checkSample(1);
-  assert.equal(await page.getByRole('radio').count(),0);
-  assert.equal(await button('Submit choice').count(),0);
-  assert.equal(await page.getByText(/Discussion and history/).count(),0);
+  await assertAbsent(page.getByRole('radio'), button('Submit choice'), page.getByText(/Discussion and history/));
   await revisions(page).selectOption('2');
   await checkSample(2);
   assert.equal(await page.getByRole('radio',{checked:true}).count(),0);
@@ -589,9 +590,7 @@ try {
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
   const branchWait = {native_id,run_id,task_id,session_id,id:branchId};
   await phone.goto(baseUrl+'/approvals?id='+branchId);
-  await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
-  await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Try a text version.');
-  await submit('Send clarification request',phone);
+  await askForClarification('Try a text version.');
   await plugin('approvals',{...branchWait,revision:1,action:'revise',question,response:'Text only.'});
   await phone.reload();
   await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
@@ -618,10 +617,8 @@ try {
   await phone.reload();
   await phone.getByRole('heading',{name:'Updated design',exact:true}).waitFor();
   assert.equal(await revisions(phone).locator('option:checked').textContent(),'Revision 1.1');
-  await phone.getByText('Use the first design.',{exact:true}).waitFor();
-  await phone.getByText('Kept both previews.',{exact:true}).waitFor();
-  assert.equal(await phone.getByText('Text only.',{exact:true}).count(),0);
-  assert.equal(await phone.getByRole('radio',{checked:true}).count(),0);
+  await waitForTexts(phone, 'Use the first design.', 'Kept both previews.');
+  await assertAbsent(phone.getByText('Text only.',{exact:true}), phone.getByRole('radio',{checked:true}));
   await fitsScreen(phone);
   await plugin('approvals',{...branchWait,revision:3,action:'cancel'});
   console.log('Verified revision-specific cards, original demos, questions and replies, and a fresh branch.');
@@ -651,9 +648,7 @@ try {
     await settings(phone).tap();
     assert.ok(await toggle(phone).isChecked());
     assert.equal(await threshold(phone).inputValue(),'0.5');
-    await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
-    await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Recheck the ranking.');
-    await submit('Send clarification request',phone);
+    await askForClarification('Recheck the ranking.');
     const bound = {native_id,run_id,session_id,task_id,id:policyId};
     const {item} = await plugin('approvals',{...bound,action:'revise',revision:1,
       question:{...question,title:'Automatic choice',options:scored(0.25,0.75)},response:'Rechecked the ranking.'});
@@ -706,11 +701,9 @@ try {
     const batch = await confirmation.json();
     assert.deepEqual(batch.accepted,[]);
     assert.deepEqual(batch.skipped.map(item => item.id),[late]);
-    await page.getByText('Accepted (0)',{exact:true}).waitFor();
-    await page.getByText('Skipped (1)',{exact:true}).waitFor();
-    assert.equal(await page.getByText(late,{exact:false}).count(),0);
-    assert.equal(await page.getByText('Later request',{exact:false}).count(),0);
-    assert.equal(await dialog.getByRole('link',{name:'Latest message'}).count(),0);
+    await waitForTexts(page, 'Accepted (0)', 'Skipped (1)');
+    await assertAbsent(page.getByText(late,{exact:false}), page.getByText('Later request',{exact:false}),
+      dialog.getByRole('link',{name:'Latest message'}));
     assert.equal((await list()).length,0);
     await readContext(process.env.PCP_PHONE_SESSION,404);
     await folderInfo(process.env.PCP_PHONE_SESSION,404);

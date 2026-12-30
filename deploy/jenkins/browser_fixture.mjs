@@ -120,6 +120,17 @@ export const primaryNav = page => role(page, 'navigation', 'Primary');
 export const settingsNav = page => role(page, 'navigation', 'Settings');
 export const selectedSettings = page => region(page, 'Selected settings');
 
+// Keep checks in the order of the user workflow. Absence must hold immediately.
+export async function waitForTexts(scope, ...labels) {
+  for (const label of labels) await text(scope, label).waitFor();
+}
+
+export async function assertAbsent(...locators) {
+  for (const [index, locator] of locators.entries()) {
+    assert.equal(await locator.count(), 0, 'Unexpected match for locator ' + (index + 1));
+  }
+}
+
 export async function help(page, trigger, expected, interaction = 'focus', within) {
   await trigger.scrollIntoViewIfNeeded();
   await trigger[interaction]();

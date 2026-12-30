@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, waitForResponse, role, button, hash, help,
+  waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -159,6 +160,13 @@ async function change(page, action, status = 200) {
   }
 }
 
+async function changePublication(page, row, action, reason, subject = 'rule') {
+  await button(row, action).click();
+  const dialog = role(page, 'dialog', action + ' ' + subject);
+  await role(dialog, 'textbox', 'Rationale').fill(reason);
+  return change(page, button(dialog, action === 'Publish' ? 'Confirm publish' : 'Confirm retirement'));
+}
+
 async function addRule(page, task) {
   const label = task ? 'New task rule' : 'New project rule';
   const name = task ? 'addition' : 'cart';
@@ -187,10 +195,7 @@ async function addRule(page, task) {
   const row = await expand(page, name);
   await row.getByText('Draft', {exact: true}).waitFor();
   assert.ok(!(await (task ? prompt(page) : resolved(page)).textContent()).includes(task ? taskText : projectText));
-  await button(row, 'Publish').click();
-  const publish = role(page, 'dialog', 'Publish rule');
-  await role(publish, 'textbox', 'Rationale').fill('Approved for fixture checks.');
-  const active = await change(page, button(publish, 'Confirm publish'));
+  const active = await changePublication(page, row, 'Publish', 'Approved for fixture checks.');
   assert.equal(active.revision, 2);
   assert.equal(active.id, draft.id);
   await entry(page, name).locator('summary').filter({ hasText: /rev 2 .*published/ }).waitFor();
@@ -276,8 +281,7 @@ async function projectRules(page) {
   await projectOption(page).click();
   const activity = role(page, 'region', 'Rule activity');
   const table = role(activity, 'table', 'Published rules');
-  await table.getByText(defaultText,{exact:true}).waitFor();
-  await table.getByText('When working on this project.',{exact:true}).waitFor();
+  await waitForTexts(table, defaultText, 'When working on this project.');
   assert.equal(await table.getByRole('rowheader').count(),1);
   assert.equal(await page.getByText(draftTitle,{exact:true}).count(),0);
   assert.doesNotMatch(await page.locator('body').innerText(),/Instruction files|Git mirror|AGENTS\.md|git:example\.test/);
@@ -304,9 +308,7 @@ async function projectRules(page) {
   assert.equal(await button(page, 'Path changes').count(), 0);
   await paths(page, 'unknown');
   await instructions(page).getByText('Rule preview blocked', {exact: true}).waitFor();
-  assert.equal(await resolved(page).count(), 0);
-  assert.equal(await button(page, 'Copy project rules').count(), 0);
-  assert.equal(await button(page, 'Path changes').count(), 0);
+  await assertAbsent(resolved(page), button(page, 'Copy project rules'), button(page, 'Path changes'));
   await paths(page, 'files');
   assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
   assert.equal(await resolved(page).locator('strong').count(), 0);
@@ -318,10 +320,7 @@ async function stalePrompt(page, sql) {
   const reload = button(page, 'Reload task and prompt');
   async function checkBlocked() {
     await reload.waitFor();
-    assert.equal(await prompt(page).count(), 0);
-    assert.equal(await button(page, 'Copy prompt').count(), 0);
-    assert.equal(await instructions(page).count(), 0);
-    assert.equal(await page.getByRole('dialog').count(), 0);
+    await assertAbsent(prompt(page), button(page, 'Copy prompt'), instructions(page), page.getByRole('dialog'));
   }
 
   phase = 'reject changed ancestor during path preview';
@@ -462,9 +461,7 @@ async function linkedPrompt(page, original, sql) {
   await promptFor(page, 'leaf').click();
   await page.getByText('Inherited from ' + title('root') + '.', {exact: true}).waitFor();
   taskRule = await addRule(page, true);
-  await role(page,'region','PCP global rules').waitFor();
-  await role(page,'region','Project rules').waitFor();
-  await role(page,'region','Task rules').waitFor();
+  for (const name of ['PCP global rules', 'Project rules', 'Task rules']) await role(page, 'region', name).waitFor();
   await checkSessionException(page,sql);
   await checkSessionHistory(page);
   const narrow=await open(page.context().browser(),true);
@@ -491,13 +488,8 @@ async function linkedPrompt(page, original, sql) {
   await activity.getByText('1/1 helpful',{exact:true}).waitFor();
   await button(activity,'History for '+title('addition')).press('Enter');
   const log=role(activity,'region','Access history');
-  await log.getByText('1 of 1 rated helpful',{exact:true}).waitFor();
-  await log.getByText('In prompt',{exact:true}).waitFor();
-  await log.getByText('Selected for task',{exact:true}).waitFor();
-  await log.getByText('Checked · Applies',{exact:true}).waitFor();
-  await log.getByText('Reported applied',{exact:true}).waitFor();
-  await log.getByText(observation,{exact:true}).waitFor();
-  await log.getByText(evidenceText,{exact:true}).waitFor();
+  await waitForTexts(log, '1 of 1 rated helpful', 'In prompt', 'Selected for task',
+    'Checked · Applies', 'Reported applied', observation, evidenceText);
   assert.equal(await log.getByRole('time').count(),4);
   assert.equal(await role(log,'link','Test exception').first().getAttribute('href'),'/dashboard?session='+recording);
   await picker.selectOption('');
@@ -510,15 +502,12 @@ async function linkedPrompt(page, original, sql) {
   await picker.selectOption('');
   await button(page,'Drafts & preview').click();
   assert.equal(await picker.locator('option').first().textContent(), 'New task defaults');
-  assert.equal(await picker.locator('option[value="' + blocked + '"]').count(), 0);
-  assert.equal(await picker.locator('option[value="' + foreign + '"]').count(), 0);
+  await assertAbsent(picker.locator('option[value="' + blocked + '"]'), picker.locator('option[value="' + foreign + '"]'));
   await entry(page, 'default').getByText('Requires decision', {exact:true}).waitFor();
   await entry(page, 'cart').getByText('No matching files', {exact:true}).waitFor();
-  assert.equal(await entry(page, 'mirror').count(),0);
-  assert.equal(await entry(page, 'addition').count(), 0);
+  await assertAbsent(entry(page, 'mirror'), entry(page, 'addition'));
   await picker.selectOption(leaf);
-  await entry(page, 'addition').getByText('Applies to task', {exact:true}).waitFor();
-  await entry(page, 'addition').getByText(taskText, {exact:true}).waitFor();
+  await waitForTexts(entry(page, 'addition'), 'Applies to task', taskText);
   await entry(page, 'default').getByText('Pending decision', {exact:true}).waitFor();
   await picker.locator('option[value="'+branch+'"]').waitFor({state:'attached'});
   await picker.selectOption(branch);
@@ -529,9 +518,7 @@ async function linkedPrompt(page, original, sql) {
   assert.equal(await prompt(page).count(), 0);
   await button(page, 'Task prompts').click();
   await promptFor(page, 'leaf').waitFor();
-  assert.equal(await promptFor(page,'root').count(),0);
-  assert.equal(await promptFor(page,'branch').count(),0);
-  assert.equal(await promptFor(page,'private').count(),0);
+  await assertAbsent(promptFor(page,'root'), promptFor(page,'branch'), promptFor(page,'private'));
   await role(page,'checkbox','Show all tasks').check();
   await promptFor(page,'root').waitFor();
   await promptFor(page, 'leaf').click();
@@ -540,8 +527,7 @@ async function linkedPrompt(page, original, sql) {
   await page.getByText('Rule preview blocked', {exact: true}).waitFor();
   assert.equal(await button(page, 'Copy prompt').count(), 0);
   await checkPreview(previewFor(page, 'Task text without project rules'), original);
-  assert.equal(await button(page, 'Copy Rules only').count(), 0);
-  assert.equal(await page.locator('[data-prompt-section="git"]').count(), 0);
+  await assertAbsent(button(page, 'Copy Rules only'), page.locator('[data-prompt-section="git"]'));
   await paths(page, 'files');
   const assembled = [unconditional, projectText, taskText, original].join('\n\n');
   await checkPreview(prompt(page), assembled);
@@ -603,10 +589,7 @@ async function revisionChecks(page, active) {
   assert.equal(await role(draft,'textbox','Applies when').inputValue(),'When the task updates this project.');
   assert.equal(await role(draft,'textbox','Path conditions').inputValue(),'src/**');
   await button(draft,'Cancel').click();
-  await button(row, 'Retire').click();
-  const retire = role(page, 'dialog', 'Retire rule');
-  await role(retire, 'textbox', 'Rationale').fill('End fixture publication.');
-  const retired = await change(page, button(retire, 'Confirm retirement'));
+  const retired = await changePublication(page, row, 'Retire', 'End fixture publication.');
   assert.equal(retired.revision, 4);
   await row.locator('summary').filter({hasText: 'retired'}).waitFor();
   assert.equal(await resolved(page).textContent(), unconditional);
@@ -631,8 +614,7 @@ async function revisionChecks(page, active) {
   assert.equal((await newer.json()).revision, 5);
   await change(page, button(pending, 'Save draft'), 409);
   await page.getByText(/rule or its scope changed/).waitFor();
-  assert.equal(await page.getByRole('dialog').count(), 0);
-  assert.equal(await resolved(page).count(), 0);
+  await assertAbsent(page.getByRole('dialog'), resolved(page));
   await button(page, 'Reload rules').click();
   await projectOption(page).click();
   await button(page,'Drafts & preview').click();
@@ -649,8 +631,7 @@ async function revisionChecks(page, active) {
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await dialog.waitFor({state: 'detached'});
-  assert.equal(await resolved(page).count(), 0);
-  assert.equal(await page.getByText(mirrorText, {exact: true}).count(), 0);
+  await assertAbsent(resolved(page), page.getByText(mirrorText, {exact: true}));
   await page.evaluate(() => {
     delete document.hidden;
     document.dispatchEvent(new Event('visibilitychange'));
@@ -672,10 +653,7 @@ async function checkGlobal(page,sql) {
   const draft=await change(page,button(dialog,'Save draft'));
   globalRule=draft.id;
   const row=await expand(page,'global');
-  await button(row,'Publish').click();
-  const publish=role(page,'dialog','Publish rule');
-  await role(publish,'textbox','Rationale').fill('Use for every test task.');
-  await change(page,button(publish,'Confirm publish'));
+  await changePublication(page, row, 'Publish', 'Use for every test task.');
   await settings.getByText(/Rules · 1 published/).waitFor();
   assert.equal((await read(other,null,200,library)).global.published,0);
   phase='owner task grouping configuration and reset';
@@ -686,10 +664,7 @@ async function checkGlobal(page,sql) {
   assert.equal(await role(page,'combobox','Project for task').inputValue(),'pcp:global');
   assert.ok((await prompt(page).textContent()).includes('Use an isolated fixture.'));
   await button(page,'PCP global').click();
-  await button(await expand(page,'global'),'Retire').click();
-  const retire=role(page,'dialog','Retire rule');
-  await role(retire,'textbox','Rationale').fill('End the private fixture.');
-  await change(page,button(retire,'Confirm retirement'));
+  await changePublication(page, await expand(page, 'global'), 'Retire', 'End the private fixture.');
   await settings.getByText(/Rules · 0 published/).waitFor();
 }
 
@@ -699,8 +674,7 @@ async function checkSessionHistory(page) {
   await role(page,'searchbox','Find task or session').fill(title('leaf'));
   await page.getByRole('button',{name:/Test exception/}).click();
   const panel=role(page,'region','Session rule activity');
-  await panel.getByText(observation,{exact:true}).waitFor();
-  await panel.getByText(evidenceText,{exact:true}).waitFor();
+  await waitForTexts(panel, observation, evidenceText);
   await help(page,button(panel,'About rule evidence'),['A receipt confirms delivery','Missing evidence stays unconfirmed'],
     page.viewportSize().width<500 ? 'tap' : 'focus');
   await role(panel,'combobox','Filter rule scope').selectOption('task');
@@ -712,11 +686,9 @@ async function checkSessionHistory(page) {
   await role(panel,'link','Defining task').waitFor();
   await fitsScreen(page);
   await button(panel,'Current rules').click();
-  await panel.getByText('Checked here',{exact:true}).waitFor();
-  await panel.getByText('Reported applied',{exact:true}).waitFor();
+  await waitForTexts(panel, 'Checked here', 'Reported applied');
   await panel.getByText('Checked here',{exact:true}).click();
-  await panel.getByText(evidenceText,{exact:true}).waitFor();
-  await panel.getByText(observation,{exact:true}).waitFor();
+  await waitForTexts(panel, evidenceText, observation);
   await fitsScreen(page);
   if (page.viewportSize().width<500) {
     await role(panel,'link','Open session').click();
@@ -777,8 +749,7 @@ async function verify(browser, sql) {
   const showAll=role(page,'checkbox','Show all tasks');
   await showAll.waitFor();
   assert.ok(!(await showAll.isChecked()));
-  assert.equal(await promptFor(page,'leaf').count(),0);
-  assert.equal(await promptFor(page,'root').count(),0);
+  await assertAbsent(promptFor(page,'leaf'), promptFor(page,'root'));
   await showAll.check();
   await button(page, 'View prompt for ' + title('sibling') + ' 43').waitFor();
   await button(page, 'Collapse ' + title('root')).press('Enter');
@@ -806,16 +777,14 @@ async function verify(browser, sql) {
   await search.fill('');
   await promptFor(page, 'private').click();
   await page.getByText('Task sharing is off.', { exact: false }).waitFor();
-  assert.equal(await prompt(page).count(), 0);
-  assert.equal(await button(page, 'Copy prompt').count(), 0);
+  await assertAbsent(prompt(page), button(page, 'Copy prompt'));
   await promptFor(page, 'leaf').click();
   await prompt(page).waitFor();
   await sql`INSERT INTO task_context_policies(task_id,owner_user_id,instance_ids,enabled,revision)
     VALUES (${branch},'reviewer','["fixture"]',true,7)`;
   await button(page, 'Refresh library').click();
   await button(page, 'Reload task and prompt').waitFor();
-  assert.equal(await prompt(page).count(), 0);
-  assert.equal(await button(page, 'Copy prompt').count(), 0);
+  await assertAbsent(prompt(page), button(page, 'Copy prompt'));
   await button(page, 'Reload task and prompt').click();
   await page.getByText('Approved connections only · policy rev 7', { exact: false }).click();
   await page.getByText('This preview follows the nearest configured sharing policy.', { exact: false }).waitFor();
@@ -846,10 +815,7 @@ async function verify(browser, sql) {
   await role(create, 'textbox', 'Action (Markdown)').fill(instruction);
   await role(create, 'textbox', 'Rationale').fill('Project default');
   await change(page, button(create,'Save draft'));
-  await button(projectPrompt, 'Publish').click();
-  const publish = role(page,'dialog','Publish project prompt');
-  await role(publish, 'textbox', 'Rationale').fill('Use these defaults.');
-  await change(page, button(publish,'Confirm publish'));
+  await changePublication(page, projectPrompt, 'Publish', 'Use these defaults.', 'project prompt');
   await projectPrompt.getByText(condition, {exact:false}).waitFor();
   await projectPrompt.getByText(instruction, {exact:true}).waitFor();
   await button(projectPrompt, 'Edit project prompt').click();
@@ -860,10 +826,7 @@ async function verify(browser, sql) {
   await projectPrompt.getByText(instruction, {exact:true}).waitFor();
   assert.ok(!(await projectPrompt.innerText()).includes('Unpublished instructions.'));
   assert.ok(!(await resolved(page).innerText()).includes('Unpublished instructions.'));
-  await button(projectPrompt,'Retire').click();
-  const retire = role(page,'dialog','Retire project prompt');
-  await role(retire, 'textbox', 'Rationale').fill('End this check.');
-  await change(page, button(retire,'Confirm retirement'));
+  await changePublication(page, projectPrompt, 'Retire', 'End this check.', 'project prompt');
   await projectPrompt.getByText('Retired · revision 4', {exact:true}).waitFor();
   assert.ok(!(await resolved(page).innerText()).includes(instruction));
   phase = 'paginated Markdown rule table, page size and complete multi-page export';

@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
   role, button, primaryNav, fitsScreen, waitForResponse, help,
+  waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 
 const stateDir = '/tmp/stats-fixture';
@@ -141,6 +142,10 @@ async function newPage(phone) {
   return fixturePage(context, errors);
 }
 
+async function assertTextMatches(locator, ...patterns) {
+  for (const pattern of patterns) assert.match(await locator.innerText(), pattern);
+}
+
 async function inspectSteps(panel, phone) {
   const activate = control => phone ? control.tap() : control.press('Enter');
   const kind = role(panel, 'combobox', 'Event kind');
@@ -213,18 +218,14 @@ async function inspectSteps(panel, phone) {
   assert.equal(await items.count(), 1);
   await inspect(/38 tokens/);
   await role(detail, 'heading', 'Response time').waitFor();
-  assert.match(await detail.innerText(), /390 ms/);
-  assert.match(await detail.innerText(), /Tokens reported for this response/);
-  assert.match(await detail.innerText(), /Cached\s*12/);
-  assert.match(await detail.innerText(), /Reasoning\s*3/);
+  await assertTextMatches(detail, /390 ms/, /Tokens reported for this response/, /Cached\s*12/, /Reasoning\s*3/);
 
   await turn.selectOption('0');
   await showList();
   assert.equal(await items.count(), 2, 'The two reports must exclude aggregate turns and individual tools');
   await activate(items.first().getByRole('button'));
   await role(detail, 'heading', 'Messages').waitFor();
-  assert.match(await detail.innerText(), /Timestamp only/);
-  assert.match(await detail.innerText(), /Total\s*38/);
+  await assertTextMatches(detail, /Timestamp only/, /Total\s*38/);
   await kind.selectOption('command');
   await query.fill('npm run dev');
   await showList();
@@ -275,17 +276,10 @@ async function timeline(page, phone) {
   assert.match(await lane('unmeasured').innerText(), /4\.74 s/);
   assert.equal(await lane('idle').count(), 0);
   const summary = panel.locator('summary');
-  assert.match(await summary.innerText(), /Tokens\s*76/);
-  assert.match(await summary.innerText(), /2 turns/);
-  assert.match(await summary.innerText(), /Timed\s*1\.26 s/);
-  assert.match(await summary.innerText(), /Elapsed\s*6 s/);
+  await assertTextMatches(summary, /Tokens\s*76/, /2 turns/, /Timed\s*1\.26 s/, /Elapsed\s*6 s/);
   await summary.click();
-  assert.match(await panel.locator('details').innerText(), /Cached\s*24/);
-  assert.match(await panel.locator('details').innerText(), /Reasoning\s*6/);
-  assert.match(await panel.locator('details').innerText(), /Turn time\s*2 s/);
-  assert.match(await panel.locator('details').innerText(), /All recorded waits\s*330 ms/);
-  assert.match(await panel.locator('details').innerText(), /Response time\s*390 ms/);
-  assert.match(await panel.locator('details').innerText(), /Model wait\s*40 ms/);
+  await assertTextMatches(panel.locator('details'), /Cached\s*24/, /Reasoning\s*6/, /Turn time\s*2 s/,
+    /All recorded waits\s*330 ms/, /Response time\s*390 ms/, /Model wait\s*40 ms/);
   await summary.click();
   const beforeInspection = reads;
   await inspectSteps(panel, phone);
@@ -389,8 +383,7 @@ async function timeline(page, phone) {
   await context.waitFor();
   assert.equal(await selected.getAttribute('aria-label'), 'Message #' + ordinal);
   assert.match(await selected.innerText(), /Show the first result/);
-  assert.match(await context.innerText(), /exec_command/);
-  assert.match(await context.innerText(), /750 ms/);
+  await assertTextMatches(context, /exec_command/, /750 ms/);
   await button(panel, 'Reset stats filters').click();
   await role(panel, 'combobox', 'Turn').selectOption('2');
   await lane('agent_wait').locator('button[data-stats-kind]').click();
@@ -532,8 +525,7 @@ async function efficiency(page, phone, data) {
   await panel.getByText(/both halves/).waitFor();
   await project.selectOption({ label: 'Cedar' });
   const table = panel.locator('dl[aria-label="Project comparison"]');
-  await table.getByText('450', { exact: true }).waitFor();
-  await table.getByText('22', { exact: true }).waitFor();
+  await waitForTexts(table, '450', '22');
   const calc = panel.locator('summary').filter({ hasText: 'What-if calculator' });
   if (phone) await calc.tap(); else await calc.press('Enter');
   await panel.getByText(/9 of 10 usage events.*1 excluded/).waitFor();
@@ -645,8 +637,7 @@ async function personalStats(page, phone, session) {
       (days === 30 ? '' : '&stats_days=' + days));
     assert.equal(await option.getAttribute('aria-pressed'), 'true');
   }
-  await actions.getByText('Commands', { exact: true }).waitFor();
-  await actions.getByText('Editing files', { exact: true }).waitFor();
+  await waitForTexts(actions, 'Commands', 'Editing files');
   await charts(page, phone, snapshot);
   await efficiency(page, phone, snapshot);
   await button(actions, 'Waits only').click();
@@ -815,8 +806,7 @@ async function preferences(page) {
   await page.keyboard.press('Escape');
   await page.goto(host + '/stats');
   await page.getByText('Stats is off.', { exact: true }).waitFor();
-  assert.equal(await role(page, 'region', 'Compare sessions').count(), 0);
-  assert.equal(await page.locator('main a[href*="stats=1"]').count(), 0);
+  await assertAbsent(role(page, 'region', 'Compare sessions'), page.locator('main a[href*="stats=1"]'));
   await page.goto(host + '/profile');
   await role(page, 'heading', 'Personal sessions').waitFor();
   await page.goto(dashboard + '&stats=1');

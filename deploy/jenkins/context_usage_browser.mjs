@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, role, button, region, text as exact, randomSecret, hash,
+  waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 
 const endpoint = host+'/api/v1/stats/context-usage';
@@ -155,8 +156,7 @@ async function showBreakdown(scope,touch) {
 
 async function breakdown(scope) {
   const bootstrap = role(scope,'group','Home context');
-  await exact(bootstrap,'L1 home context returned in 1 of 3 requests').waitFor();
-  await exact(bootstrap,'Rules only · 1 · Unchanged · 1').waitFor();
+  await waitForTexts(bootstrap, 'L1 home context returned in 1 of 3 requests', 'Rules only · 1 · Unchanged · 1');
   assert.ok(Number.isFinite(Date.parse(await bootstrap.locator('time').getAttribute('datetime'))));
   await exact(bootstrap,'8,000 bytes avoided').waitFor();
   assert.match(await bootstrap.innerText(),/10,000 bytes returned · 18,000 bytes/);
@@ -196,15 +196,12 @@ async function verifyDevice(browser,touch,sql) {
   assert.equal(await top.getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_view=context');
   assert.equal(await ranking.getByRole('link').count(),2);
   assert.doesNotMatch(await overview.innerText(),/Partial coverage|Drift evaluated|Access is unchanged/);
-  await exact(overview,'2 of 2 received').waitFor();
-  await exact(overview,'1 of 2 rated useful').waitFor();
+  await waitForTexts(overview, '2 of 2 received', '1 of 2 rated useful');
   await showBreakdown(overview,touch);
   assert.match(await overview.innerText(),/Partial coverage/);
-  await exact(overview,'Drift evaluated in 1 of 2 sessions with recorded requests.').waitFor();
-  await exact(overview,'Share of response bytes').waitFor();
+  await waitForTexts(overview, 'Drift evaluated in 1 of 2 sessions with recorded requests.', 'Share of response bytes');
   assert.match(await overview.innerText(),/window uses request dates/);
-  await exact(overview,'60%').waitFor();
-  await exact(overview,'64%').waitFor();
+  await waitForTexts(overview, '60%', '64%');
   const warning = overview.getByRole('status');
   assert.match(await warning.innerText(),/Possible drift in 1 of 1 session with direct history text/);
   assert.equal(await warning.locator('li').count(),2);
@@ -249,8 +246,7 @@ async function verifyDevice(browser,touch,sql) {
   await exact(overview,'6 requests · 400,000 bytes').waitFor();
   await showBreakdown(overview,touch);
   assert.doesNotMatch(await overview.innerText(),/Partial coverage/);
-  await exact(overview,'75%').waitFor();
-  await exact(overview,'80%').waitFor();
+  await waitForTexts(overview, '75%', '80%');
   await sql`UPDATE session_presence SET seen_at=now() WHERE session_id=${home}`;
   await activate(button(ranges,'30 days'));
   await exact(overview,'7 requests · 500,000 bytes').waitFor();
@@ -322,14 +318,9 @@ async function verifyDevice(browser,touch,sql) {
   await exact(selected,'6 requests · 400,000 bytes').waitFor();
   await role(compare,'link','Check sync').waitFor();
   const history = role(selected,'group','Retrieval history');
-  await exact(history,'Prompt rendered').waitFor();
-  await exact(history,'Client read').waitFor();
-  await exact(history,'Useful').waitFor();
-  await exact(history,'Not useful').waitFor();
+  await waitForTexts(history, 'Prompt rendered', 'Client read', 'Useful', 'Not useful');
   await activate(history.locator('summary').first());
-  await exact(history,'1,200 bytes sent · Included').waitFor();
-  await exact(history,'2,000 bytes sent · Omitted').waitFor();
-  await exact(history,'300 bytes sent · Omitted').waitFor();
+  await waitForTexts(history, '1,200 bytes sent · Included', '2,000 bytes sent · Omitted', '300 bytes sent · Omitted');
   assert.doesNotMatch(await history.innerText(),/omit-/);
   const historyPager = role(history,'navigation','Retrieval history pages');
   await activate(button(historyPager,'Next Retrieval history'));
@@ -338,8 +329,7 @@ async function verifyDevice(browser,touch,sql) {
   await activate(button(historyPager,'Previous Retrieval history'));
   await exact(history,'1–5 of 6').waitFor();
   await showBreakdown(selected,touch);
-  await exact(selected,'Includes requests across all task assignments.').waitFor();
-  await exact(selected,'1 other task · 2 other sessions').waitFor();
+  await waitForTexts(selected, 'Includes requests across all task assignments.', '1 other task · 2 other sessions');
   await breakdown(selected,touch);
   phase = device+' legacy-only measurement';
   await activate(button(row('Local reader'),'Details'));
@@ -355,9 +345,7 @@ async function verifyDevice(browser,touch,sql) {
   await activate(measured);
   await activate(button(row('No evidence'),'Details'));
   await selected.getByText(/No context requests were recorded/).waitFor();
-  assert.equal(await history.count(),0);
-  assert.equal(await selected.getByRole('status').count(),0);
-  assert.equal(await exact(selected,'Context breakdown').count(),0);
+  await assertAbsent(history, selected.getByRole('status'), exact(selected,'Context breakdown'));
   phase = device+' locked session hides the panel';
   const unavailable = page.waitForResponse(response=>response.url().startsWith(endpoint) &&
     new URL(response.url()).searchParams.get('session_id')===locked);
@@ -415,8 +403,7 @@ async function verifyDevice(browser,touch,sql) {
   await page.waitForURL(full+(touch ? '&stats_task='+task : ''));
   const dock = region(page,'Session stats panel');
   const sessionPanel = region(dock,'Session context usage');
-  await exact(sessionPanel,'Session · Last '+days+' days').waitFor();
-  await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+  await waitForTexts(sessionPanel, 'Session · Last '+days+' days', '6 requests · 400,000 bytes');
   await role(dock,'searchbox','Filter session stats').waitFor();
   await activate(button(dock,'Context retrieval'));
   await button(dock,'Timeline').waitFor();
@@ -450,8 +437,7 @@ async function verifyDevice(browser,touch,sql) {
     await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
   }
   await page.goto(dashboard+'&stats=1&stats_days='+(touch ? '07' : '90&stats_days=7'));
-  await exact(sessionPanel,'Session · Last 30 days').waitFor();
-  await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
+  await waitForTexts(sessionPanel, 'Session · Last 30 days', '6 requests · 400,000 bytes');
 
   phase = device+' measured empty responses and below-threshold history';
   await page.goto(host+'/dashboard?session='+minimal+'&stats=1&stats_days=90');

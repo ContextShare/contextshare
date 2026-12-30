@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { host, browserScenario, signedPage, fixturePage, waitForResponse, role, button, help } from './browser_fixture.mjs';
+import {
+  host, browserScenario, signedPage, fixturePage, waitForResponse, role, button, help, waitForTexts, assertAbsent,
+} from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
 const tag = randomUUID();
@@ -35,8 +37,7 @@ function open(browser, phone) {
 
 async function counts(page,open,finished) {
   const status = role(panel(page),'status','Action items');
-  await status.getByText(open+' open',{exact:true}).waitFor();
-  await status.getByText(finished+' finished',{exact:true}).waitFor();
+  await waitForTexts(status, open+' open', finished+' finished');
   assert.equal(await field(page).getAttribute('aria-describedby'),await status.getAttribute('id'));
 }
 
@@ -260,9 +261,7 @@ async function verifyChecklist(browser,sql) {
   await page.goto(host+'/tasks/'+closed);
   await field(page).waitFor();
   assert.equal((await denied).status(),404);
-  assert.equal(await rules(page).count(),0);
-  assert.equal(await role(panel(page),'status','Action items').count(),0);
-  assert.equal(await button(page,'Collapse description').count(),0);
+  await assertAbsent(rules(page), role(panel(page),'status','Action items'), button(page,'Collapse description'));
   await page.context().close();
 
   phase = 'narrow phone and disabled personal setting';
@@ -287,8 +286,7 @@ async function verifyChecklist(browser,sql) {
   await full(phone,updated);
   await counts(phone,2,3);
   assert.ok(settings>0);
-  assert.equal(await rules(phone).count(),0);
-  assert.equal(await files(phone).count(),0);
+  await assertAbsent(rules(phone), files(phone));
   assert.equal(heads,0);
   await phone.context().close();
   await concurrentEdits(browser,sql);
@@ -401,18 +399,18 @@ async function verifyChecklist(browser,sql) {
   await role(dialog,'checkbox','Completed').check();
   assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   const submit = button(dialog,'Save new task version');
-  const post = () => waitForResponse(historyPage, 'POST', detail + '/versions');
+  async function postVersion(trigger, status) {
+    const response = waitForResponse(historyPage, 'POST', detail + '/versions');
+    await trigger.tap();
+    assert.equal((await response).status(), status);
+  }
   phase = 'concurrent changes force a fresh review without losing the task draft';
   await sql`UPDATE tasks SET title='Another tab' WHERE id=${id}`;
-  const conflict = post();
-  await submit.tap();
-  assert.equal((await conflict).status(),409);
+  await postVersion(submit, 409);
   await button(dialog,'Review latest task').tap();
   await dialog.getByText('Current · Another tab',{exact:true}).waitFor();
   assert.equal(await role(dialog,'textbox','Title').inputValue(),'New title');
-  const savedVersion = post();
-  await submit.tap();
-  assert.equal((await savedVersion).status(),200);
+  await postVersion(submit, 200);
   await dialog.waitFor({state:'hidden'});
   await role(historyPage,'heading','New title').waitFor();
   phase = 'confirmed restore replays only the reviewed task fields and appends a revision';
@@ -425,9 +423,7 @@ async function verifyChecklist(browser,sql) {
   await button(versions,'Keep reviewing').tap();
   assert.equal((await sql`SELECT title FROM tasks WHERE id=${id}`)[0].title,'New title');
   await button(versions,'Apply task version').tap();
-  const restoredVersion = post();
-  await button(versions,'Confirm apply').tap();
-  assert.equal((await restoredVersion).status(),200);
+  await postVersion(button(versions, 'Confirm apply'), 200);
   await versions.waitFor({state:'hidden'});
   await role(historyPage,'heading','Another tab').waitFor();
   const [current] = await sql`SELECT title,description,priority,completed FROM tasks WHERE id=${id}`;

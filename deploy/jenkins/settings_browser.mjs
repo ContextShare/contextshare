@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
-  selectedSettings as panel, settingsNav as sidebar, fitsScreen, waitForResponse,
+  selectedSettings as panel, settingsNav as sidebar, fitsScreen, waitForResponse, waitForTexts,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -55,8 +55,7 @@ async function verifyStorage(page,admin) {
   await role(settings,'heading','Storage map').waitFor();
   for (const [name,path] of [['Task storage','/app/task-assets'],['Attachment storage','/app/blobs']]) {
     const group = role(settings,'region',name);
-    await group.getByText('Mounted',{exact:true}).waitFor();
-    await group.getByText(path,{exact:true}).waitFor();
+    await waitForTexts(group, 'Mounted', path);
     for (const text of ['Shared filesystem','Configured host directory']) {
       assert.equal(await group.getByText(text,{exact:true}).count(),admin?1:0);
     }
@@ -229,17 +228,16 @@ try {
   assert.equal(await panel(admin).locator('input,select,textarea').count(),0);
   await fits(admin);
   const debug = role(panel(admin),'switch','Debug mode');
-  assert.equal(await debug.getAttribute('aria-checked'),'false');
-  await debug.click();
-  await panel(admin).getByText('Debug mode is on.',{exact:true}).waitFor();
-  await link(admin,'Health & diagnostics').click();
-  await role(panel(admin),'heading','Deployment diagnostics').waitFor();
+  async function toggleDebug(previous, notice, heading) {
+    assert.equal(await debug.getAttribute('aria-checked'), previous);
+    await debug.click();
+    await panel(admin).getByText(notice, {exact:true}).waitFor();
+    await link(admin,'Health & diagnostics').click();
+    await role(panel(admin),'heading',heading).waitFor();
+  }
+  await toggleDebug('false', 'Debug mode is on.', 'Deployment diagnostics');
   await link(admin,'Deployment').click();
-  assert.equal(await debug.getAttribute('aria-checked'),'true');
-  await debug.click();
-  await panel(admin).getByText('Debug mode is off.',{exact:true}).waitFor();
-  await link(admin,'Health & diagnostics').click();
-  await role(panel(admin),'heading','Installed version').waitFor();
+  await toggleDebug('true', 'Debug mode is off.', 'Installed version');
   await panel(admin).getByText(/Debug mode is off\. Enable it/).waitFor();
   phase = 'feature homepage and signed-in server status';
   const landing = await pageFor(320,true);
@@ -255,8 +253,7 @@ try {
   await role(landing.locator('footer'),'link','Server status').click();
   await landing.waitForURL('**/server-status');
   await role(landing,'heading','Setup status').waitFor();
-  await landing.getByText('App initialized',{exact:true}).waitFor();
-  await landing.getByText('Signed in as Settings administrator.',{exact:true}).waitFor();
+  await waitForTexts(landing, 'App initialized', 'Signed in as Settings administrator.');
   assert.equal(await role(landing,'link','Open sessions').getAttribute('href'),'/dashboard');
   assert.equal(await role(landing,'heading','Deployment configuration').count(),0);
   await role(landing,'link','Health & diagnostics').click();
