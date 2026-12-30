@@ -437,4 +437,45 @@ postgresSuite('session_lifecycle', 'session lifecycle and task context (PostgreS
     await raw`UPDATE sessions SET public=false,owner_user_id='chat_admin' WHERE id='chat_record'`;
     await check(admin,false);
   });
+
+  it('pages all visible direct task sessions past 500, breaking timestamp ties without counting private or child rows', async () => {
+    const { GET } = await import('../src/app/api/v1/tasks/[id]/route');
+    const get = (query = '', account = browser, id = 'paged') =>
+      GET(jsonRequest('/api/v1/tasks/' + id + query, 'GET', account), { params: { id } });
+    const page = (n: number, account = browser) => expectJson(get('?session_page=' + n, account), 200, 'private, no-store');
+    const ids = (detail: { sessions: { id: string }[] }) => detail.sessions.map(row => row.id);
+    await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
+      ('paged','Session pages','u1',null),('paged-child','Child','u1','paged')`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,archived,created_at,last_message_at)
+      SELECT 'page-' || lpad(n::text,3,'0'), 'Session ' || n, 'paged', 'u1', n=501,
+        date '2026-01-01' + (n=2)::int, date '2026-02-01' + (n=1)::int FROM generate_series(1,501) n`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,class) VALUES
+      ('private-page','Private','paged','u2','trusted'),('group-page','Group','paged','u1','group'),
+      ('child-page','Child','paged-child','u1','trusted')`;
+
+    const original = await expectJson(get());
+    expect(Object.keys(original).sort()).toEqual(['categories','projects','resources','sessions','task','viewer_is_owner']);
+    expect(original.task.session_count).toBe(501);
+    const ordered = ['page-001', 'page-002', ...Array.from({ length: 499 }, (_, i) => 'page-' + String(501 - i).padStart(3, '0'))];
+    expect(ids(original)).toEqual(ordered.slice(0, 500));
+    expect(ids(await page(1))).toEqual(ordered.slice(0, 25));
+    expect(ids(await page(2))).toEqual(ordered.slice(25, 50));
+    const last = await page(21);
+    expect(last.task.session_count).toBe(501);
+    expect(ids(last)).toEqual(['page-003']);
+    expect(last.sessions[0].session_url).toBe('/dashboard?session=page-003');
+
+    const linked = await page(21, other);
+    expect(linked.task.session_count).toBe(1);
+    expect(ids(linked)).toEqual(['private-page']);
+    await expectStatus(get('?session_page=1', other, 'paged-child'), 404);
+    for (const invalid of ['0', '-1', '1.5', '', '1&session_page=2', '9007199254740992']) {
+      await expectStatus(get('?session_page=' + invalid), 400);
+    }
+
+    await raw`UPDATE sessions SET task_id=null WHERE id='page-003'`;
+    const reduced = await page(21);
+    expect(reduced.task.session_count).toBe(500);
+    expect(ids(reduced)).toEqual(ordered.slice(475, 500));
+  });
 });

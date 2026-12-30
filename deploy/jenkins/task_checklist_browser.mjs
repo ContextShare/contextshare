@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, signedPage, fixturePage, waitForResponse, role, button, help, waitForTexts, assertAbsent,
+  host, browserScenario, signedPage, fixturePage, waitForResponse, role, button, region, help, waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -138,6 +138,26 @@ async function concurrentEdits(browser,sql) {
   await first.context().close();
 }
 
+async function verifySessionPages(page) {
+  phase = 'keyboard navigation between linked sessions preserves column widths';
+  const table = role(region(page,'Scrollable task sessions'),'table','Task sessions');
+  const pages = role(page,'navigation','Task session pages');
+  const handle = role(table,'separator','Resize Name column');
+  await role(page,'heading','Sessions (51)').waitFor();
+  await role(table,'rowheader','Session 51').waitFor();
+  assert.equal(await table.getByRole('rowheader').count(),25);
+  const wider = Number(await handle.getAttribute('aria-valuenow')) + 8;
+  await handle.press('ArrowRight');
+  await handle.and(page.locator('[aria-valuenow="'+wider+'"]')).waitFor();
+  for (const [action,first] of [['Next',26],['Last',1],['Previous',26],['First',51]]) {
+    await button(pages,action+' page').press('Enter');
+    await role(table,'rowheader','Session '+first).waitFor();
+    assert.equal(await table.getByRole('rowheader').count(),first === 1 ? 1 : 25);
+    assert.equal(await handle.getAttribute('aria-valuenow'),String(wider));
+  }
+  await handle.press('Home');
+}
+
 async function verifyChecklist(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
@@ -262,6 +282,7 @@ async function verifyChecklist(browser,sql) {
   await field(page).waitFor();
   assert.equal((await denied).status(),404);
   await assertAbsent(rules(page), role(panel(page),'status','Action items'), button(page,'Collapse description'));
+  await verifySessionPages(page);
   await page.context().close();
 
   phase = 'narrow phone and disabled personal setting';
@@ -647,6 +668,9 @@ async function seed(tx) {
     (${closed},${name+' restricted'},'No shared instructions.','reviewer',false)`;
   await tx`INSERT INTO task_context_policies(task_id,owner_user_id,enabled)
     VALUES (${closed},'reviewer',false)`;
+  await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,last_message_at)
+    SELECT ${closed}::text || '_' || n, 'Session ' || n, ${closed}, 'reviewer', date '2026-01-01' + n
+    FROM generate_series(1,51) n`;
 }
 
 async function main() {
@@ -659,7 +683,11 @@ async function main() {
       await verifyChecklist(browser, sql);
       await checkBriefHistory(browser, sql);
     },
-    cleanup: sql => sql`DELETE FROM tasks WHERE id IN (${id},${closed}) AND owner_user_id='reviewer'`,
+    async cleanup(sql) {
+      await sql`DELETE FROM sessions WHERE task_id=${closed} AND owner_user_id='reviewer'
+        AND starts_with(id, ${closed + '_'})`;
+      await sql`DELETE FROM tasks WHERE id IN (${id},${closed}) AND owner_user_id='reviewer'`;
+    },
   });
   console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
 }
