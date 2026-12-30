@@ -8,8 +8,7 @@ import { Pager } from '@cdk/pager';
 import { UnassignedWarning } from '@/components/projects/unassigned-warning';
 import { SiteNav } from '@/components/site-nav';
 import { useLiveRefresh } from '@/components/presence';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import type { BoardView, SortDir, TaskItem, TaskSortKey } from '@/lib/task-types';
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
@@ -50,27 +49,28 @@ export default function ProjectsPage() {
   const load = useCallback(async (sortKey: TaskSortKey, dirValue: SortDir, signal?: AbortSignal) => {
     if (signal && editing()) return;
     const current = signal ? request.current : ++request.current;
+    const context = requestContext('Unable to load tasks', 'tasks board / list request');
     if (!signal) setLoading(true);
     try {
       const res = await fetch(`/api/v1/tasks?sort=${encodeURIComponent(sortKey)}&dir=${encodeURIComponent(dirValue)}`, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
-      const data = await readJsonResponse(res, { consequence: 'Unable to load tasks', moduleProcess: 'tasks board / list request', fallbackCause: 'tasks endpoint did not return JSON' });
+      const data = await context.read<BoardView>(res, 'tasks endpoint');
       if (current !== request.current || signal?.aborted) return;
       if (!res.ok || data.error) {
         if ([401,403].includes(res.status)) {
           setBoard(null);
           setSelection(null);
         } else if (signal) return;
-        setError(data.error || 'Unable to load tasks: tasks board / list request - request was rejected');
+        setError(data.error || context.rejected);
         return;
       }
       // Live sorting can move an inline editor to a different group or page.
       if (signal && editing()) return;
-      setBoard(data as BoardView);
+      setBoard(data);
       if (!signal) setError('');
       return true;
     } catch (err) {
       if (signal || current !== request.current) return;
-      setError(diagnosticMessage({ consequence: 'Unable to load tasks', moduleProcess: 'tasks board / list request', cause: errorCause(err) }));
+      setError(context.failed(err));
     } finally {
       if (!signal && current === request.current) setLoading(false);
     }
@@ -102,25 +102,12 @@ export default function ProjectsPage() {
   }, [load, user, sort, dir]);
 
 
-  async function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, consequence: string): Promise<boolean> {
-    try {
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
-        body: JSON.stringify(body),
-      });
-      const data = await readJsonResponse(res, { consequence, moduleProcess: 'tasks board / mutation', fallbackCause: 'task endpoint did not return JSON' });
-      if (!res.ok || data.error) {
-        setError(data.error || `${consequence}: tasks board / mutation - request was rejected`);
-        return false;
-      }
+  function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, consequence: string) {
+    const action = { consequence, moduleProcess: 'tasks board / mutation', jsonEndpoint: 'task endpoint' };
+    return submitChange(action, () => fetch(url, jsonMutation(method, body)), setError, () => {
       setError('');
-      await load(sort, dir);
-      return true;
-    } catch (err) {
-      setError(diagnosticMessage({ consequence, moduleProcess: 'tasks board / mutation', cause: errorCause(err) }));
-      return false;
-    }
+      return load(sort, dir);
+    });
   }
 
   async function updateTask(id: string, fields: TaskPatch) {
@@ -132,18 +119,19 @@ export default function ProjectsPage() {
   }
 
   async function createProject(input: CreateProjectInput): Promise<string | null> {
+    const context = requestContext('Unable to create project', 'tasks board / create project');
     try {
       const body: Record<string, unknown> = { display_name: input.name };
       if (input.remote) body.git_remotes = [input.remote];
       if (input.deviceId && input.deviceKind && input.directory) {
         body.workspace = { device_id: input.deviceId, device_kind: input.deviceKind, directory: input.directory };
       }
-      const res = await fetch('/api/v1/projects', { method: 'POST', headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create project', moduleProcess: 'tasks board / create project', fallbackCause: 'projects endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to create project: tasks board / create project - request was rejected'); return null; }
+      const res = await fetch('/api/v1/projects', jsonMutation('POST', body));
+      const data = await context.read<{ project?: { id: string } }>(res, 'projects endpoint');
+      if (!res.ok || data.error) { setError(data.error || context.rejected); return null; }
       return data.project?.id ?? null;
     } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to create project', moduleProcess: 'tasks board / create project', cause: errorCause(err) }));
+      setError(context.failed(err));
       return null;
     }
   }

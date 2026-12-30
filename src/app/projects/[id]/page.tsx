@@ -4,8 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, FolderGit2, GitBranch, Loader2 } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { WorkspaceList } from '@/components/projects/workspace-list';
 import { DefinitionEditor } from '@/components/projects/definition-editor';
@@ -23,22 +22,23 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
   const [busy, setBusy] = useState('');
 
   const load = useCallback(async () => {
+    const context = requestContext('Unable to load project', 'project page / detail request');
     try {
       const headers = uiAuthHeaders();
       const res = await fetch(`/api/v1/projects/${encodeURIComponent(params.id)}`, { headers, cache: 'no-store', redirect:'error' });
-      const data = await readJsonResponse(res, { consequence: 'Unable to load project', moduleProcess: 'project page / detail request', fallbackCause: 'project endpoint did not return JSON' });
+      const data = await context.read<ProjectDetail>(res, 'project endpoint');
       const current = uiAuthHeaders();
       if (current.Authorization !== headers.Authorization || current['X-PCP-CSRF'] !== headers['X-PCP-CSRF']) {
         setDetail(null);
         setError('Your sign-in changed. Reload the page to continue.');
         return false;
       }
-      if (!res.ok || data.error) { setError(data.error || 'Unable to load project: project page / detail request - request was rejected'); return false; }
+      if (!res.ok || data.error) { setError(data.error || context.rejected); return false; }
       setError('');
-      setDetail(data as ProjectDetail);
+      setDetail(data);
       return true;
     } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to load project', moduleProcess: 'project page / detail request', cause: errorCause(err) }));
+      setError(context.failed(err));
       return false;
     }
   }, [params.id]);
@@ -51,27 +51,21 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
     });
   }, [load, params.id]);
 
-  async function post(url: string, method: string, body: unknown, done: string, consequence: string) {
-    try {
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) });
-      const data = await readJsonResponse(res, { consequence, moduleProcess: 'project page / conflict review', fallbackCause: 'endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || `${consequence}: project page / conflict review - request was rejected`); return; }
-      setStatus(done);
-      await load();
-    } catch (err) {
-      setError(diagnosticMessage({ consequence, moduleProcess: 'project page / conflict review', cause: errorCause(err) }));
-    }
-  }
-
-  async function mergeRequest(id: string) {
+  async function reviewConflict(id: string, next: 'merge' | 'resolved' | 'dismissed') {
     setBusy(id);
-    await post(`/api/v1/conflicts/${encodeURIComponent(id)}/merge-request`, 'POST', {}, 'AI merge requested: a pending merge task now holds both versions for an agent to resolve.', 'Unable to request AI merge');
-    setBusy('');
-  }
-
-  async function conflictStatus(id: string, next: 'resolved' | 'dismissed') {
-    setBusy(id);
-    await post(`/api/v1/conflicts/${encodeURIComponent(id)}`, 'PATCH', { status: next }, next === 'resolved' ? 'Conflict closed; the latest value stays.' : 'Conflict dismissed.', 'Unable to update conflict');
+    const url = `/api/v1/conflicts/${encodeURIComponent(id)}`;
+    const consequence = next === 'merge' ? 'Unable to request AI merge' : 'Unable to update conflict';
+    const send = () => next === 'merge'
+      ? fetch(`${url}/merge-request`, jsonMutation('POST', {}))
+      : fetch(url, jsonMutation('PATCH', { status: next }));
+    await submitChange({ consequence, moduleProcess: 'project page / conflict review' }, send, setError, () => {
+      setStatus({
+        merge: 'AI merge requested: a pending merge task now holds both versions for an agent to resolve.',
+        resolved: 'Conflict closed; the latest value stays.',
+        dismissed: 'Conflict dismissed.',
+      }[next]);
+      return load();
+    });
     setBusy('');
   }
 
@@ -141,7 +135,7 @@ export default function ProjectPage({ params }: { params: { id: string } }) {
             {user && (
               <section>
                 <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sync conflicts</h2>
-                <ConflictList conflicts={detail.conflicts} busy={busy} onMergeRequest={mergeRequest} onStatus={conflictStatus} />
+                <ConflictList conflicts={detail.conflicts} busy={busy} onMergeRequest={id => reviewConflict(id, 'merge')} onStatus={reviewConflict} />
               </section>
             )}
           </>

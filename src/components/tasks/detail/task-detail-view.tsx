@@ -9,8 +9,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Loader2, Plus, Trash2 } from 'lucide-react';
 import { propertyLabel, taskControl } from '../styles';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { progressLabel } from '@/lib/task-types';
 import type { TaskDetail } from '@/lib/task-types';
@@ -52,22 +51,23 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   const request = useRef(0);
   const load = useCallback(async (signal?: AbortSignal, keepError = false) => {
     const current = signal ? request.current : ++request.current;
+    const context = requestContext('Unable to load task', 'task detail view / detail request');
     try {
       const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
-      const data = await readJsonResponse(res, { consequence: 'Unable to load task', moduleProcess: 'task detail view / detail request', fallbackCause: 'task endpoint did not return JSON' });
+      const data = await context.read<TaskDetail>(res, 'task endpoint');
       if (current !== request.current || signal?.aborted) return;
       if (!res.ok || data.error || data.task?.id !== id) {
         if ([401,403,404].includes(res.status)) setDetail(null);
         else if (signal) return;
-        setError(data.error || 'Unable to load task: task detail view / detail request - request was rejected');
+        setError(data.error || context.rejected);
         return;
       }
-      setDetail(data as TaskDetail);
+      setDetail(data);
       if (!signal && !keepError) setError('');
       return true;
     } catch (err) {
       if (signal || current !== request.current) return;
-      setError(diagnosticMessage({ consequence: 'Unable to load task', moduleProcess: 'task detail view / detail request', cause: errorCause(err) }));
+      setError(context.failed(err));
     }
   }, [id]);
 
@@ -95,43 +95,45 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   }, [detail?.task.id, detail?.task.expected_turns]);
   const turnsInput = useRef<HTMLInputElement>(null);
 
-  async function mutate(url: string, method: string, body: unknown, consequence: string, moduleProcess: string, done: string): Promise<boolean> {
+  async function changeTask<T extends object = object>(
+    { operation, process = operation, jsonEndpoint }: { operation: string; process?: string; jsonEndpoint?: string },
+    send: () => Promise<Response>, onSuccess: (data: T) => void | Promise<unknown>,
+  ) {
+    const action = { consequence: `Unable to ${operation}`, moduleProcess: `task detail view / ${process}`, jsonEndpoint };
     setBusy(true);
     try {
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) });
-      const data = await readJsonResponse(res, { consequence, moduleProcess, fallbackCause: 'endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || `${consequence}: ${moduleProcess} - request was rejected`); return false; }
-      setStatus(done);
-      await load();
-      return true;
-    } catch (err) {
-      setError(diagnosticMessage({ consequence, moduleProcess, cause: errorCause(err) }));
-      return false;
+      return await submitChange<T>(action, send, setError, onSuccess);
     } finally {
       setBusy(false);
     }
   }
 
+  function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, operation: string, done: string, process?: string) {
+    return changeTask({ operation, process }, () => fetch(url, jsonMutation(method, body)), () => {
+      setStatus(done);
+      return load();
+    });
+  }
+
   async function patchTask(fields: Record<string, unknown>, done: string) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}`, 'PATCH', fields, 'Unable to update task', 'task detail view / update task', done);
+    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}`, 'PATCH', fields, 'update task', done);
   }
 
   async function saveDescription(description: string, expected: string) {
-    const consequence = 'Unable to save the task description';
-    const moduleProcess = 'task detail view / description update';
+    const context = requestContext('Unable to save the task description',
+      'task detail view / description update', 'the server did not confirm the save');
     setBusy(true);
     setStatus('');
     setError('');
     try {
-      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
-        body: JSON.stringify({ description, expected_description: expected }),
-      });
-      const data = await readJsonResponse(res, { consequence, moduleProcess, fallbackCause: 'task endpoint did not return JSON' });
+      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, jsonMutation('PATCH', {
+        description, expected_description: expected,
+      }));
+      const data = await context.read<{ code?: string; current_description?: string | null; success?: boolean }>(res, 'task endpoint');
       const conflict = res.status === 409 && data.code === 'TASK_DESCRIPTION_CONFLICT' &&
         (data.current_description === null || typeof data.current_description === 'string');
       if (!conflict && (!res.ok || data.error || !data.success)) {
-        setError(data.error || diagnosticMessage({ consequence, moduleProcess, cause: 'the server did not confirm the save' }));
+        setError(data.error || context.rejected);
         return false;
       }
       // Keep an authoritative value for discard or a failed detail reload.
@@ -144,7 +146,7 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
       await load();
       return true;
     } catch (err) {
-      setError(diagnosticMessage({ consequence, moduleProcess, cause: errorCause(err) }));
+      setError(context.failed(err));
       return false;
     } finally { setBusy(false); }
   }
@@ -178,55 +180,43 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   }
 
   function saveProjects(projectIds: string[], primaryId: string | null) {
-    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/projects`, 'PATCH', { project_ids: projectIds, primary_project_id: primaryId }, 'Unable to set task projects', 'task detail view / set projects', 'Projects updated.');
+    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/projects`, 'PATCH', { project_ids: projectIds, primary_project_id: primaryId }, 'set task projects', 'Projects updated.', 'set projects');
   }
 
   function addResource(input: ResourceInput) {
-    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources`, 'POST', input, 'Unable to add resource', 'task detail view / add resource', 'Resource added.');
+    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources`, 'POST', input, 'add resource', 'Resource added.');
   }
 
   async function removeResource(resourceId: string) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`, 'DELETE', {}, 'Unable to remove resource', 'task detail view / remove resource', 'Resource removed.');
+    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`, 'DELETE', {}, 'remove resource', 'Resource removed.');
   }
 
   function linkSession(sessionId: string) {
-    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions`, 'POST', { session_id: sessionId }, 'Unable to link session', 'task detail view / link session', 'Session linked.');
+    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions`, 'POST', { session_id: sessionId }, 'link session', 'Session linked.');
   }
 
   async function unlinkSession(sessionId: string) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`, 'DELETE', {}, 'Unable to unlink session', 'task detail view / unlink session', 'Session unlinked.');
+    await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`, 'DELETE', {}, 'unlink session', 'Session unlinked.');
   }
 
   async function generateLink(sessionId: string) {
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/access-code`, { method: 'POST', headers: uiAuthHeaders() });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create access link', moduleProcess: 'task detail view / create access link', fallbackCause: 'access-code endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to create access link: task detail view / create access link - request was rejected'); return; }
-      await navigator.clipboard.writeText(data.url);
-      setStatus('Temporary access link copied. It is valid for 1h idle / 24h max.');
-    } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to create access link', moduleProcess: 'task detail view / create access link', cause: errorCause(err) }));
-    } finally {
-      setBusy(false);
-    }
+    await changeTask<{ url: string }>({ operation: 'create access link', jsonEndpoint: 'access-code endpoint' },
+      () => fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/access-code`, { method: 'POST', headers: uiAuthHeaders() }),
+      async data => {
+        await navigator.clipboard.writeText(data.url);
+        setStatus('Temporary access link copied. It is valid for 1h idle / 24h max.');
+      });
   }
 
   async function deleteTask() {
     if (!detail) return;
     if (!window.confirm(`Delete task "${detail.task.title}"? This cannot be undone.`)) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { method: 'DELETE', headers: uiAuthHeaders() });
-      const data = await readJsonResponse(res, { consequence: 'Unable to delete task', moduleProcess: 'task detail view / delete task', fallbackCause: 'task endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to delete task: task detail view / delete task - request was rejected'); return; }
-      if (onDeleted) onDeleted();
-      else router.push('/projects');
-    } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to delete task', moduleProcess: 'task detail view / delete task', cause: errorCause(err) }));
-    } finally {
-      setBusy(false);
-    }
+    await changeTask({ operation: 'delete task', jsonEndpoint: 'task endpoint' },
+      () => fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { method: 'DELETE', headers: uiAuthHeaders() }),
+      () => {
+        if (onDeleted) onDeleted();
+        else router.push('/projects');
+      });
   }
 
   const task = detail?.task;

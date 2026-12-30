@@ -17,8 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, ChevronRight, RefreshCw, XCircle } from 'lucide-react';
 import { Pager } from '@cdk/pager';
 import { Table } from '@cdk/table';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { requestContext } from '@/lib/client-request';
 import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { SearchIndexStatus, TaskIndex } from '@features/search/widgets';
@@ -90,29 +89,22 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
     setEventLoading(true);
     setEventError('');
     async function loadEvents() {
+      const context = requestContext('Unable to read the activity log', 'settings / event request');
       try {
         const params = new URLSearchParams({ limit: '25', page: String(eventPage), q: eventQuery.trim() });
         const response = await fetch(`/api/v1/events?${params}`, {
           headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal,
         });
-        const list = await readJsonResponse(response, {
-          consequence: 'Unable to read the activity log',
-          moduleProcess: 'settings / event request',
-          fallbackCause: 'the events endpoint did not return JSON',
-        });
+        const list = await context.read<{ events: EventRow[]; query?: string; has_more?: boolean }>(response, 'the events endpoint');
         if (!response.ok || list.error) throw new Error(list.error || 'Unable to read the activity log.');
         if (controller.signal.aborted) return;
-        setEvents(list.events as EventRow[]);
+        setEvents(list.events);
         setHighlightedQuery(list.query ?? '');
         setEventHasMore(list.has_more === true);
         if (eventScroll.current) eventScroll.current.scrollTop = 0;
       } catch (err) {
         if (controller.signal.aborted) return;
-        setEventError(diagnosticMessage({
-          consequence: 'Unable to read the activity log',
-          moduleProcess: 'settings / event request',
-          cause: errorCause(err),
-        }));
+        setEventError(context.failed(err));
         setEvents([]);
         setEventHasMore(false);
       } finally {
@@ -127,6 +119,7 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
   }, [eventPage, eventQuery, eventRefresh, visible]);
 
   const load = useCallback(async () => {
+    const context = requestContext('Unable to read diagnostics', 'settings / diagnostics request');
     probe.current?.abort();
     const controller = new AbortController();
     probe.current = controller;
@@ -138,11 +131,7 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
       const response = await fetch('/api/v1/diagnostics', {
         headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal,
       });
-      const diag = await readJsonResponse(response, {
-        consequence: 'Unable to read diagnostics',
-        moduleProcess: 'settings / diagnostics request',
-        fallbackCause: 'the diagnostics endpoint did not return JSON',
-      });
+      const diag = await context.read<Diagnostics & { debug_enabled?: boolean }>(response, 'the diagnostics endpoint');
       if (controller.signal.aborted) return;
       if (!response.ok || diag.error) {
         setError(response.status === 404
@@ -151,14 +140,10 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
         return;
       }
       setVersion(diag.build.version);
-      if (admin && diag.debug_enabled === true) setData(diag as Diagnostics);
+      if (admin && diag.debug_enabled === true) setData(diag);
     } catch (err) {
       if (controller.signal.aborted) return;
-      setError(diagnosticMessage({
-        consequence: 'Unable to read diagnostics',
-        moduleProcess: 'settings / diagnostics request',
-        cause: `browser could not reach the diagnostics endpoint; ${errorCause(err)}`,
-      }));
+      setError(context.failed(err, 'diagnostics'));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }

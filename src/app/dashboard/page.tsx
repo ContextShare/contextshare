@@ -14,8 +14,8 @@ import { watchAccount } from '@/components/account-snapshot';
 import { CreateModal, TopicCreateValues, SessionCreateValues } from '@/components/dashboard/create-modal';
 import { Modal } from '@/components/modal';
 import { Session, Topic } from '@/components/dashboard/types';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { jsonMutation, requestContext, submitChange, type ChangeOptions } from '@/lib/client-request';
+import { diagnosticMessage } from '@/lib/logging';
 import { buildMcpInstruction } from '@/lib/agent-schema';
 import { DEFAULT_SESSION_TITLE, DEFAULT_TOPIC_TITLE, generateUniqueTitle } from '@/lib/naming';
 import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, csrfCookie, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -149,23 +149,21 @@ function DashboardContent() {
     router.push(`/dashboard?session=${encodeURIComponent(sid)}`, { scroll: false });
   }
 
-  function authHeaders(): Record<string, string> {
-    return uiAuthHeaders();
-  }
-
   useLiveRefresh('sessions', hasUiToken && !loading && !identityChanged, loadAll);
 
   async function loadAll(signal?: AbortSignal) {
     const request = signal ? catalog.current : ++catalog.current;
     if (!signal) setLoading(true);
     try {
-      const options = { headers: authHeaders(), cache: 'no-store', redirect: 'error', signal } as const;
+      const options = { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal } as const;
       const [topicsRes, sessionsRes] = await Promise.all([
         fetch('/api/v1/topics', options),
         fetch('/api/v1/sessions', options),
       ]);
-      const topicsData = await readJsonResponse(topicsRes, { consequence: 'Unable to load topics', moduleProcess: 'topic administration / list topics request', fallbackCause: 'topics endpoint did not return JSON' });
-      const sessionsData = await readJsonResponse(sessionsRes, { consequence: 'Unable to load sessions', moduleProcess: 'session administration / list sessions request', fallbackCause: 'sessions endpoint did not return JSON' });
+      const topicsData = await requestContext('Unable to load topics', 'topic administration / list topics request')
+        .read<{ topics: Topic[] }>(topicsRes, 'topics endpoint');
+      const sessionsData = await requestContext('Unable to load sessions', 'session administration / list sessions request')
+        .read<{ sessions: Session[] }>(sessionsRes, 'sessions endpoint');
       if (signal?.aborted || catalog.current !== request) return;
       if ([401, 403].includes(sessionsRes.status)) { denyReview(selectedSessionId, sessionsRes.status); setSessions([]); return; }
       if (signal && (!topicsRes.ok || topicsData.error || !sessionsRes.ok || sessionsData.error)) return;
@@ -177,7 +175,7 @@ function DashboardContent() {
       return true;
     } catch (err) {
       if (signal || catalog.current !== request) return;
-      setError(diagnosticMessage({ consequence: 'Unable to load workspace', moduleProcess: 'dashboard / initial data load', cause: `browser could not reach the topics or sessions endpoint; ${errorCause(err)}` }));
+      setError(requestContext('Unable to load workspace', 'dashboard / initial data load').failed(err, 'topics or sessions'));
     } finally { if (!signal && catalog.current === request) setLoading(false); }
   }
 
@@ -185,63 +183,66 @@ function DashboardContent() {
   function openCreateTopic() { setCreateModal({ kind: 'topic' }); }
   function openCreateSession(topicId: string | null) { setCreateModal({ kind: 'session', topicId }); }
 
+  function changeCatalog<T extends object = object>(
+    verb: string, target: 'topic' | 'session' | 'trash',
+    { process, ...options }: ChangeOptions & { process?: string },
+    send: () => Promise<Response>, onSuccess?: (data: T) => void,
+  ) {
+    const operation = `${verb} ${target}`;
+    const consequence = `Unable to ${operation}`;
+    const action = {
+      consequence, moduleProcess: `${target} administration / ${process ?? operation + ' request'}`,
+      rejected: consequence, jsonEndpoint: `${operation} endpoint`, ...options,
+    };
+    return submitChange<T>(action, send, setError, data => {
+      onSuccess?.(data);
+      return loadAll();
+    });
+  }
+
   async function submitCreateTopic(values: TopicCreateValues) {
     setCreateModal(null);
-    try {
-      const res = await fetch('/api/v1/topics', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ title: values.title, description: values.description || undefined }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create topic', moduleProcess: 'topic administration / create topic request', fallbackCause: 'create topic endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to create topic'); return; }
-      setExpanded((prev) => new Set(prev).add(data.id));
-      setStatus(`Topic created: ${data.title}`);
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create topic', moduleProcess: 'topic administration / create topic request', cause: `browser could not reach the topics endpoint; ${errorCause(err)}` })); }
+    await changeCatalog<Pick<Topic, 'id' | 'title'>>('create', 'topic', { networkEndpoint: 'topics' },
+      () => fetch('/api/v1/topics', jsonMutation('POST', {
+        title: values.title, description: values.description || undefined,
+      })), data => {
+        setExpanded(prev => new Set(prev).add(data.id));
+        setStatus(`Topic created: ${data.title}`);
+      });
   }
 
   async function submitCreateSession(values: SessionCreateValues) {
     setCreateModal(null);
-    try {
-      const res = await fetch('/api/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ title: values.title, topic_id: values.topic_id || undefined, mode: values.mode }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create session', moduleProcess: 'session administration / create session request', fallbackCause: 'create session endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to create session'); return; }
-      setExpanded((prev) => new Set(prev).add(values.topic_id ?? '__none__'));
-      selectSession(data.id);
-      setStatus(`Session created: ${data.title}`);
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create session', moduleProcess: 'session administration / create session request', cause: `browser could not reach the sessions endpoint; ${errorCause(err)}` })); }
+    await changeCatalog<Pick<Session, 'id' | 'title'>>('create', 'session', { networkEndpoint: 'sessions' },
+      () => fetch('/api/v1/sessions', jsonMutation('POST', {
+        title: values.title, topic_id: values.topic_id || undefined, mode: values.mode,
+      })), data => {
+        setExpanded(prev => new Set(prev).add(values.topic_id ?? '__none__'));
+        selectSession(data.id);
+        setStatus(`Session created: ${data.title}`);
+      });
   }
 
   async function renameTopic(topicId: string, title: string) {
     const trimmed = title.trim();
     if (!trimmed) return;
-    try {
-      const res = await fetch(`/api/v1/topics/${topicId}/rename`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ title: trimmed }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to rename topic'); return; }
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to rename topic', moduleProcess: 'topic administration / rename topic request', cause: `browser could not reach the rename endpoint; ${errorCause(err)}` })); }
+    await changeCatalog('rename', 'topic', { jsonEndpoint: null, networkEndpoint: 'rename' },
+      () => fetch(`/api/v1/topics/${topicId}/rename`, jsonMutation('POST', { title: trimmed })));
   }
 
   async function removeTopic(topicId: string) {
     if (!window.confirm('Remove this topic? Its sessions move to Uncategorized.')) return;
-    try {
-      const orphaned = sessions.filter((session) => session.topic_id === topicId && !session.archived);
-      await Promise.all(orphaned.map((session) => fetch(`/api/v1/sessions/${session.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ topic_id: null }) })));
-      const res = await fetch(`/api/v1/topics/${topicId}/archive`, { method: 'POST', headers: authHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to remove topic'); return; }
-      setStatus('Topic removed. Its sessions moved to Uncategorized.');
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to remove topic', moduleProcess: 'topic administration / remove topic request', cause: `browser could not reach the archive endpoint; ${errorCause(err)}` })); }
+    await changeCatalog('remove', 'topic', { jsonEndpoint: null, networkEndpoint: 'archive' },
+      async () => {
+        const orphaned = sessions.filter(session => session.topic_id === topicId && !session.archived);
+        await Promise.all(orphaned.map(session => fetch(`/api/v1/sessions/${session.id}`, jsonMutation('PATCH', { topic_id: null }))));
+        return fetch(`/api/v1/topics/${topicId}/archive`, { method: 'POST', headers: uiAuthHeaders() });
+      }, () => setStatus('Topic removed. Its sessions moved to Uncategorized.'));
   }
 
-  async function updateSession(sessionId: string, fields: { title?: string; topic_id?: string | null; archived?: boolean; public?: boolean; mode?: 'wild' | 'exact' | 'locked' }) {
-    try {
-      const res = await fetch(`/api/v1/sessions/${sessionId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(fields) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to update session', moduleProcess: 'session administration / update session request', fallbackCause: 'update session endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to update session'); return false; }
-      await loadAll();
-      return true;
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to update session', moduleProcess: 'session administration / update session request', cause: `browser could not reach the session endpoint; ${errorCause(err)}` })); return false; }
+  function updateSession(sessionId: string, fields: { title?: string; topic_id?: string | null; archived?: boolean; public?: boolean; mode?: 'wild' | 'exact' | 'locked' }) {
+    return changeCatalog('update', 'session', { networkEndpoint: 'session' },
+      () => fetch(`/api/v1/sessions/${sessionId}`, jsonMutation('PATCH', fields)));
   }
 
   async function removeSession(sessionId: string) {
@@ -256,49 +257,38 @@ function DashboardContent() {
   }
 
   async function deleteSession(sessionId: string) {
-    const session = sessions.find((s) => s.id === sessionId);
+    const session = sessions.find(s => s.id === sessionId);
     if (!window.confirm(`Permanently delete "${session?.title || 'session'}" and all its messages? This cannot be undone.`)) return;
-    try {
-      const res = await fetch(`/api/v1/sessions/${sessionId}`, { method: 'DELETE', headers: authHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to delete session permanently'); return; }
+    await changeCatalog('delete', 'session', {
+      process: 'permanent delete', jsonEndpoint: null, rejected: 'Unable to delete session permanently',
+    }, () => fetch(`/api/v1/sessions/${sessionId}`, { method: 'DELETE', headers: uiAuthHeaders() }), () => {
       if (selectedSessionId === sessionId) { setSelectedSessionId(''); router.push('/dashboard', { scroll: false }); }
       setStatus('Session permanently deleted.');
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to delete session', moduleProcess: 'session administration / permanent delete', cause: errorCause(err) })); }
+    });
   }
 
   async function restoreTopic(topicId: string) {
-    try {
-      const res = await fetch(`/api/v1/topics/${topicId}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ archived: false }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to restore topic'); return; }
-      setStatus('Topic restored.');
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to restore topic', moduleProcess: 'topic administration / restore', cause: errorCause(err) })); }
+    await changeCatalog('restore', 'topic', { process: 'restore', jsonEndpoint: null },
+      () => fetch(`/api/v1/topics/${topicId}/archive`, jsonMutation('POST', { archived: false })),
+      () => setStatus('Topic restored.'),
+    );
   }
 
   async function deleteTopic(topicId: string) {
-    const topic = topics.find((t) => t.id === topicId);
+    const topic = topics.find(t => t.id === topicId);
     if (!window.confirm(`Permanently delete "${topic?.title || 'topic'}"? Its sessions will move to Uncategorized.`)) return;
-    try {
-      const res = await fetch(`/api/v1/topics/${topicId}/archive`, { method: 'DELETE', headers: authHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to delete topic'); return; }
-      setStatus('Topic permanently deleted.');
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to delete topic', moduleProcess: 'topic administration / permanent delete', cause: errorCause(err) })); }
+    await changeCatalog('delete', 'topic', { process: 'permanent delete', jsonEndpoint: null },
+      () => fetch(`/api/v1/topics/${topicId}/archive`, { method: 'DELETE', headers: uiAuthHeaders() }),
+      () => setStatus('Topic permanently deleted.'),
+    );
   }
 
   async function emptyTrash() {
     if (!window.confirm('Permanently delete ALL archived sessions and topics? This cannot be undone.')) return;
-    try {
-      const res = await fetch('/api/v1/trash/empty', { method: 'POST', headers: authHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to empty trash'); return; }
-      setStatus(`Trash emptied: ${data.sessions_deleted} sessions, ${data.topics_deleted} topics deleted.`);
-      await loadAll();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to empty trash', moduleProcess: 'trash administration / empty trash', cause: errorCause(err) })); }
+    await changeCatalog<{ sessions_deleted: number; topics_deleted: number }>('empty', 'trash', { process: 'empty trash', jsonEndpoint: null },
+      () => fetch('/api/v1/trash/empty', { method: 'POST', headers: uiAuthHeaders() }),
+      data => setStatus(`Trash emptied: ${data.sessions_deleted} sessions, ${data.topics_deleted} topics deleted.`),
+    );
   }
 
   function moveSession(sessionId: string, topicId: string | null) {
@@ -315,17 +305,13 @@ function DashboardContent() {
   }
 
   async function doMove(sessionId: string, topicId: string | null) {
-    try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/move`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ topic_id: topicId }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to move session', moduleProcess: 'session administration / move session', fallbackCause: 'move endpoint did not return JSON' });
-      if (!res.ok || data.error) { setError(data.error || 'Unable to move session'); return; }
-      setExpanded((prev) => new Set(prev).add(topicId ?? '__none__'));
-      const moved = Array.isArray(data.moved_session_ids) ? data.moved_session_ids.length : 1;
-      setStatus(moved > 1 ? `Moved ${moved} sessions and their task.` : 'Session moved.');
-      await loadAll();
-    } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to move session', moduleProcess: 'session administration / move session', cause: errorCause(err) }));
-    }
+    await changeCatalog<{ moved_session_ids?: string[] }>('move', 'session', { process: 'move session', jsonEndpoint: 'move endpoint' },
+      () => fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/move`, jsonMutation('POST', { topic_id: topicId })),
+      data => {
+        setExpanded(prev => new Set(prev).add(topicId ?? '__none__'));
+        const moved = Array.isArray(data.moved_session_ids) ? data.moved_session_ids.length : 1;
+        setStatus(moved > 1 ? `Moved ${moved} sessions and their task.` : 'Session moved.');
+      });
   }
 
   function confirmMove() {
@@ -348,13 +334,14 @@ function DashboardContent() {
     }
   }
 
-  async function createAccessLink(session: Session): Promise<{ url: string; expires_at: string } | null> {
+  async function createAccessLink(session: Session) {
+    const context = requestContext('Unable to create access link', 'session administration / create access link');
     try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session.id)}/access-code`, { method: 'POST', headers: authHeaders() });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create access link', moduleProcess: 'session administration / create access link', fallbackCause: 'access-code endpoint did not return JSON' });
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session.id)}/access-code`, { method: 'POST', headers: uiAuthHeaders() });
+      const data = await context.read<{ url: string; expires_at: string }>(res, 'access-code endpoint');
       if (!res.ok || data.error) { setError(data.error || 'Unable to create access link'); return null; }
       return { url: data.url, expires_at: data.expires_at };
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create access link', moduleProcess: 'session administration / create access link', cause: errorCause(err) })); return null; }
+    } catch (err) { setError(context.failed(err)); return null; }
   }
   async function restoreSelectedSession() { if (!selectedSession) return; if (await updateSession(selectedSession.id, { archived: false })) setStatus('Session restored'); }
 
