@@ -341,7 +341,7 @@ async function check(phone) {
   await search.fill('PIXEL-03');
   await click(page,'Search files');
   await role(page,'navigation','Current folder').getByText('1 file',{exact:true}).waitFor();
-  assert.equal(await files.getByRole('button').count(),1);
+  assert.equal(await files.locator('tbody').getByRole('button').count(),1);
   await files.getByRole('button',{name:/pixel-03.png/}).click();
   const pane = role(page,'region','File details');
   await role(pane,'img','pixel-03.png').waitFor();

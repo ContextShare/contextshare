@@ -681,6 +681,11 @@ async function checkSessionHistory(page) {
   await fitsScreen(page);
   if (page.viewportSize().width<500) {
     await role(panel,'link','Open session').click();
+    const modes = role(page,'group','Recording mode');
+    const selected = modes.locator('[aria-pressed="true"]');
+    const before = await selected.innerText();
+    await help(page, button(modes,'About Recording mode'), ['redact secrets','including credentials','read-only'], 'tap');
+    assert.equal(await selected.innerText(), before);
     await button(page,'Session history').click();
     const history=role(page,'dialog','Session history');
     await history.getByText('Checked here',{exact:true}).waitFor();

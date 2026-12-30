@@ -29,6 +29,11 @@ it('labels a task session project mismatch separately from context drift', () =>
   );
   expect(html).not.toContain('>drift<');
   expect(html).not.toMatch(/codex:|Open in Codex|Copy resume prompt/);
+  expectFragments(html, 'aria-label="About Project mismatch"', 'aria-label="About Session ID"');
+  expect(html).not.toContain('About Sync error');
+  const failed = renderSession({health: 'healthy', sync_state: 'failed', sync_last_error: 'Writer disconnected'});
+  expect(failed).toContain('aria-label="About Sync error"');
+  expect(failed).not.toContain('About Project mismatch');
 });
 
 it('opens only a canonical ChatGPT URL alongside the private recording link', () => {
