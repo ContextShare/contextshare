@@ -534,7 +534,7 @@ The optional conversation fields are listed below.
 | `project_id` | ChatGPT folder identifier formed from `g-p-` followed by 32 hexadecimal digits or a UUID. Omit any URL slug. |
 | `source_url` | Only `https://chatgpt.com/c/<conversation_id>` with the matching lowercase UUID is accepted. The owner’s resume link is derived from the private mapping. |
 | `created_at`, `updated_at` | Source instants in ISO 8601 format with a time zone. |
-| `active_leaf_id` | UUID of the selected branch tip. Omit this when only part of the branch is visible. |
+| `active_leaf_id` | UUID of the selected branch tip. Send it only with its message. The signed-in history endpoint rejects a tip missing from `messages`. |
 | `following_message_ids` | An ordered list of 1–20 distinct UUIDs for turns following this chunk. Omit IDs in `messages`. These IDs are optional ordering hints and do not count as imported messages. |
 
 Every message needs a UUID `id`, `role` (`user`, `assistant` or `tool`) and

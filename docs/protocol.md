@@ -911,7 +911,8 @@ for browser credentials and owner imports through
 `POST /api/v1/chatgpt-import/history`. The two paths share conversation
 IDs, message receipts and optional measurements. Each request allows
 500 KiB of UTF-8 JSON. Split between messages to keep each turn and
-its original ID together. A split upload may send
+its original ID together. The signed-in history endpoint accepts
+`active_leaf_id` only in a batch containing that message. A split upload may send
 `following_message_ids` so Dashboard can show earlier turns before a
 verified message while preserving the recording cursor.
 For longer gaps, the signed-in form can check the positions of known

@@ -45,6 +45,8 @@ function fromArchive(row: Fields): Batch | undefined {
   }
   const messages: Turn[] = [];
   const calls: Tool[] = [];
+  const selected = path[0];
+  let active_leaf_id: string | undefined;
   for (const node of path.reverse()) {
     const m = fields(node.message), author = fields(m.author), meta = fields(m.metadata), body = fields(m.content);
     const role = author.role;
@@ -81,7 +83,11 @@ function fromArchive(row: Fields): Batch | undefined {
     const content = body.parts.filter(p=>typeof p === 'string').join('\n');
     if (!content.trim()) continue;
     const model = text(meta.model_slug) || text(m.model);
-    messages.push({id:uuid.parse(m.id ?? node.id),role,content,model:model || undefined,
+    const messageId = uuid.parse(m.id ?? node.id);
+    // The selected node can be hidden or tool-only, and its mapping key
+    // need not be the UUID of the message that was actually rendered.
+    if (node===selected) active_leaf_id = messageId;
+    messages.push({id:messageId,role,content,model:model || undefined,
       provider_timestamp:epoch(m.create_time),parent_id:id(node.parent),
       usage:usage(meta.usage ?? m.usage),duration_ms:positive(meta.duration_ms),
       tool_calls:role === 'assistant' && calls.length ? calls.splice(0) : undefined});
@@ -92,7 +98,7 @@ function fromArchive(row: Fields): Batch | undefined {
     project_id:project.startsWith('g-p-') ? project : undefined,
     project_label:text(row.project_label ?? row.project_name) || undefined,
     created_at:epoch(row.create_time),updated_at:epoch(row.update_time),
-    active_leaf_id:id(row.current_node),messages};
+    active_leaf_id,messages};
 }
 
 const input = z.union([z.array(z.record(z.unknown())),z.record(z.unknown()).transform(v=>[v])]);
@@ -102,7 +108,8 @@ const orderCheck = z.object({
   check_message_ids:z.array(uuid).min(1).max(checkLimit).refine(ids=>new Set(ids).size===ids.length),
 }).strict();
 export type HistoryCheck = z.infer<typeof orderCheck>;
-export const signedInHistoryRequest = z.union([importSchema,orderCheck]);
+const includesLeaf = (batch: Batch) => !batch.active_leaf_id || batch.messages.some(m=>m.id===batch.active_leaf_id);
+export const signedInHistoryRequest = z.union([importSchema.refine(includesLeaf),orderCheck]);
 const checkedPositions = z.object({
   ok:z.literal(true),
   matched:z.array(z.number().int().min(0).max(checkLimit-1)).max(checkLimit),
@@ -144,8 +151,9 @@ export function historyPlan(source: string) {
     ?? c.updated_at ?? '') || Infinity;
   const batches: Batch[] = [];
   const orderRanges: {first:number;end:number;following:string[]}[] = [];
-  for (const {messages,following_message_ids,...header} of conversations.sort((a,b)=>time(a)-time(b))) {
+  for (const {messages,following_message_ids,active_leaf_id,...header} of conversations.sort((a,b)=>time(a)-time(b))) {
     const first = batches.length;
+    const leafIndex = active_leaf_id ? messages.findIndex(m=>m.id===active_leaf_id) : -1;
     let needsCheck = false;
     let batch: Batch = {...header,messages:[]};
     const empty = size(batch);
@@ -165,7 +173,9 @@ export function historyPlan(source: string) {
       batches.push(batch);
     }
     for (const [index,turn] of messages.entries()) {
-      const extra = size(turn);
+      // An interrupted upload may only select a tip received in that same
+      // batch. Count its JSON field against the owning turn's byte budget.
+      const extra = size(turn) + (index===leafIndex ? size({active_leaf_id})-1 : 0);
       if (empty + extra > maxBatchBytes) throw Error('Message exceeds batch limit');
       if (batch.messages.length === maxBatchMessages || (batch.messages.length>0 && bytes + extra + 1 > maxBatchBytes)) {
         finish(index);
@@ -174,6 +184,7 @@ export function historyPlan(source: string) {
       }
       bytes += extra + Number(batch.messages.length > 0);
       batch.messages.push(turn);
+      if (index===leafIndex) batch.active_leaf_id = active_leaf_id;
     }
     finish(messages.length);
     if (needsCheck) orderRanges.push({first,end:batches.length,following:following_message_ids ?? []});
@@ -221,8 +232,13 @@ export async function historyUploadBatches(plan: ReturnType<typeof historyPlan>,
         if (!hints.length) {
           if (messages.length===1) throw Error('HISTORY_ORDER_SIZE');
           const split = Math.floor(messages.length/2);
-          const right = place({...header,messages:messages.slice(split)});
-          return [...place({...header,messages:messages.slice(0,split)}),...right];
+          function part(turns: Turn[]) {
+            const piece = {...header,messages:turns};
+            if (!includesLeaf(piece)) delete piece.active_leaf_id;
+            return piece;
+          }
+          const right = place(part(messages.slice(split)));
+          return [...place(part(messages.slice(0,split))),...right];
         }
         batch = {...header,messages,following_message_ids:hints};
       }
