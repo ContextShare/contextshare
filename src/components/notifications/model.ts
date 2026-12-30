@@ -1,5 +1,6 @@
 import { notificationEvents, type NotificationDeliveryStatus, type NotificationEvent, type NotificationHistoryRow } from '@/lib/notification-types';
 import { approvalInstalled } from '@features/approval/metadata';
+import { groupRows } from '@/lib/activity-groups';
 
 // Only link to the PCP views that can resolve a notification. Treat each
 // source ID as opaque, including when the server percent-encoded it.
@@ -47,15 +48,10 @@ export function selectedEvents(events: readonly string[]): NotificationEvent[] {
 // Group the API's newest-first attempts by subscriber. Count only the latest
 // status for each one so a successful retry doesn't also appear as a failure.
 export function deliverySummary(attempts: NotificationHistoryRow[]) {
-  const channels = new Map<string, NotificationHistoryRow[]>();
+  const channels = groupRows(attempts, attempt => attempt.device_id);
   const counts = new Map<NotificationDeliveryStatus, number>();
-  for (const attempt of attempts) {
-    const previous = channels.get(attempt.device_id);
-    if (previous) previous.push(attempt);
-    else {
-      channels.set(attempt.device_id, [attempt]);
-      counts.set(attempt.status, (counts.get(attempt.status) ?? 0) + 1);
-    }
+  for (const [latest] of channels.values()) {
+    counts.set(latest.status, (counts.get(latest.status) ?? 0) + 1);
   }
   return { channels, counts };
 }

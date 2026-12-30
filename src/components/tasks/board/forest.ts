@@ -1,4 +1,5 @@
 import type { TaskItem } from '@/lib/task-types';
+import { appendToGroup } from '@/lib/activity-groups';
 
 export interface Forest {
   roots: TaskItem[];
@@ -9,14 +10,11 @@ export interface Forest {
 export function buildForest(tasks: TaskItem[], chronological = false): Forest {
   const ids = new Set(tasks.map((t) => t.id));
   const children = new Map<string, TaskItem[]>();
+  const roots: TaskItem[] = [];
   for (const t of tasks) {
-    if (t.parent_id && ids.has(t.parent_id)) {
-      const list = children.get(t.parent_id) ?? [];
-      list.push(t);
-      children.set(t.parent_id, list);
-    }
+    if (t.parent_id && ids.has(t.parent_id)) appendToGroup(children, t.parent_id, t);
+    else roots.push(t);
   }
-  const roots = tasks.filter((t) => !t.parent_id || !ids.has(t.parent_id));
   // Chronological order keeps a finished prerequisite beside its successors.
   if (!chronological) {
     for (const list of children.values()) list.sort((a,b)=>Number(a.completed)-Number(b.completed));

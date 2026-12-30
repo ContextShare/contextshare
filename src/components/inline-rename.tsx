@@ -1,15 +1,30 @@
 'use client';
 
-import { useRef } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 
-/** Commit on blur, including the mobile Done key. Escape cancels just this edit. */
-export function InlineRename({ label, value, save, close, className }: {
+type RenameProps = {
   label: string;
   value: string;
   save: (next: string) => void;
-  close: () => void;
   className: string;
+};
+
+/** A title button that can also sit inside a collapsible section's summary. */
+export function RenameButton({ buttonClassName, children, ...input }: RenameProps & {
+  buttonClassName: string;
+  children: ReactNode;
 }) {
+  const [editing, setEditing] = useState(false);
+  if (editing) return <InlineRename {...input} close={() => setEditing(false)} />;
+  return <button type="button" className={buttonClassName} onClick={event => {
+    event.preventDefault();
+    event.stopPropagation();
+    setEditing(true);
+  }}>{children}</button>;
+}
+
+/** Commit on blur, including the mobile Done key. Escape cancels just this edit. */
+export function InlineRename({ label, value, save, close, className }: RenameProps & { close: () => void }) {
   const cancelled = useRef(false);
   return (
     <input

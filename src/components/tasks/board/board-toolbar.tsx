@@ -1,9 +1,8 @@
 'use client';
 
 import { ContextHelp } from '@/components/context-help';
-import { InlineRename } from '@/components/inline-rename';
+import { RenameButton } from '@/components/inline-rename';
 
-import { useState } from 'react';
 import { LayoutGrid, List, ListTodo, Pencil, Plus } from 'lucide-react';
 import { taskControl } from '../styles';
 import { TASK_SORT_KEYS, type SortDir, type TaskSortKey } from '@/lib/task-types';
@@ -41,26 +40,15 @@ export function BoardToolbar(props: {
   onViewChange: (view: ViewMode) => void;
   onSortChange: (sort: TaskSortKey, dir: SortDir) => void;
 }) {
-  const [editingName, setEditingName] = useState(false);
   return (
     <div className="mb-5 space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        {editingName ? (
-          <InlineRename
-            label="Board name" value={props.boardName}
-            save={props.onRenameBoard} close={() => setEditingName(false)}
-            className="border-sky-400 px-2 py-1 text-2xl font-semibold dark:bg-slate-950"
-          />
-        ) : (
-          <button
-            className="group inline-flex items-center gap-2 text-2xl font-semibold text-slate-950 hover:text-sky-600 dark:text-slate-50 dark:hover:text-sky-300"
-            onClick={() => setEditingName(true)}
-            type="button"
-          >
-            {props.boardName}
-            <Pencil size={16} className="text-slate-400 opacity-0 transition-opacity group-hover:opacity-100" />
-          </button>
-        )}
+        <RenameButton label="Board name" value={props.boardName} save={props.onRenameBoard}
+          className="border-sky-400 px-2 py-1 text-2xl font-semibold dark:bg-slate-950"
+          buttonClassName="group inline-flex items-center gap-2 text-2xl font-semibold text-slate-950 hover:text-sky-600 dark:text-slate-50 dark:hover:text-sky-300">
+          {props.boardName}
+          <Pencil size={16} className="text-slate-400 opacity-0 transition-opacity group-hover:opacity-100" />
+        </RenameButton>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <button className={BTN} onClick={props.onAddCategory} type="button">
             <Plus size={14} /> Add category

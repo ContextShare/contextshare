@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { GitFork } from 'lucide-react';
+import { appendToGroup } from '@/lib/activity-groups';
 import type { Session } from './types';
 
 // Iterative traversal keeps display independent of task depth and JS stack size.
@@ -8,10 +9,7 @@ export function agentTree(sessions: Session[], selected: Session) {
   const byId = new Map(sessions.map(s => [s.id, s]));
   const children = new Map<string, Session[]>();
   for (const session of sessions) {
-    const parent = session.parent_session_id;
-    if (!parent) continue;
-    if (!children.has(parent)) children.set(parent, []);
-    children.get(parent)!.push(session);
+    if (session.parent_session_id) appendToGroup(children, session.parent_session_id, session);
   }
   let root = selected;
   const seen = new Set<string>();

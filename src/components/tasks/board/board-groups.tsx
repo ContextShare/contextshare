@@ -1,12 +1,11 @@
 'use client';
 
-import { InlineRename } from '@/components/inline-rename';
-
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, Folder, GitBranch, Inbox, Pencil, Settings } from 'lucide-react';
 import type { TaskCategory, TaskItem } from '@/lib/task-types';
-import { activityGroups } from '@/lib/activity-groups';
+import { activityGroups, groupRows } from '@/lib/activity-groups';
+import { RenameButton } from '@/components/inline-rename';
 import { useLights } from '@/components/presence';
 import { buildForest, visibleSessionCount, type Forest } from './forest';
 import { TaskRow } from './task-row';
@@ -37,76 +36,64 @@ export function TaskTree({ forest, state, depth = 0 }: { forest: Forest; state: 
   </>;
 }
 
-function GroupSummary(props: {
+type CategoryActions = {
+  selectedKey: string | null;
+  onSelectCategory: (categoryId: string | null) => void;
+  onRenameCategory: (categoryId: string, title: string) => void;
+  onDropCategory: (draggedId: string, categoryId: string | null) => void;
+};
+
+function GroupSummary({ id, title, count, draggedId, category }: {
+  id: string;
   title: string;
-  icon: ReactNode;
   count: number;
   draggedId: string | null;
-  selected: boolean;
-  onSelect?: () => void;
-  projectId?: string;
-  onRename?: (title: string) => void;
-  categoryId?: string | null;
-  onDropCategory?: (draggedId: string, categoryId: string | null) => void;
+  category?: CategoryActions;
 }) {
   const [over, setOver] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const droppable = Boolean(props.onDropCategory) && props.categoryId !== undefined && Boolean(props.draggedId);
+  const categoryId = id === UNASSIGNED_GROUP_KEY ? null : id;
+  const Icon = !category ? GitBranch : categoryId === null ? Inbox : Folder;
+  const hovering = over && !!category && !!draggedId;
 
   return (
     <summary
-      className={`flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 ${props.selected || over ? 'ring-2 ring-inset ring-sky-400' : ''}`}
-      onClick={props.onSelect}
+      className={`flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 ${category?.selectedKey === id || hovering ? 'ring-2 ring-inset ring-sky-400' : ''}`}
+      onClick={() => category?.onSelectCategory(categoryId)}
       onDragOver={(e) => {
-        if (!props.draggedId) return;
+        if (!category || !draggedId) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         setOver(true);
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
-        if (!props.draggedId || !props.onDropCategory) return;
+        if (!category || !draggedId) return;
         e.preventDefault();
         setOver(false);
-        const id = e.dataTransfer.getData('text/plain') || props.draggedId;
-        props.onDropCategory(id, props.categoryId ?? null);
+        category.onDropCategory(e.dataTransfer.getData('text/plain') || draggedId, categoryId);
       }}
     >
       <ChevronRight size={14} className="shrink-0 text-slate-400 transition-transform group-open:rotate-90" />
-      {props.icon}
-      {props.onRename ? (
-        editing ? (
-          <InlineRename
-            label="Category name" value={props.title}
-            save={props.onRename} close={() => setEditing(false)}
-            className="flex-1 border-sky-400 px-2 py-0.5 text-sm font-semibold dark:bg-slate-950"
-          />
-        ) : (
-          <button
-            className="group/rename inline-flex min-w-0 flex-1 items-center gap-1"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              setEditing(true);
-            }}
-            type="button"
-          >
-            <span className="min-w-0 truncate text-sm font-semibold text-slate-900 hover:underline dark:text-slate-100">{props.title}</span>
-            <Pencil size={12} className="shrink-0 text-slate-400 opacity-0 transition-opacity group-hover/rename:opacity-100" />
-          </button>
-        )
+      <Icon size={14} className="shrink-0 text-slate-400" />
+      {category && categoryId !== null ? (
+        <RenameButton label="Category name" value={title} save={next => category.onRenameCategory(categoryId, next)}
+          className="flex-1 border-sky-400 px-2 py-0.5 text-sm font-semibold dark:bg-slate-950"
+          buttonClassName="group/rename inline-flex min-w-0 flex-1 items-center gap-1">
+          <span className="min-w-0 truncate text-sm font-semibold text-slate-900 hover:underline dark:text-slate-100">{title}</span>
+          <Pencil size={12} className="shrink-0 text-slate-400 opacity-0 transition-opacity group-hover/rename:opacity-100" />
+        </RenameButton>
       ) : (
-        <span className="min-w-0 truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{props.title}</span>
+        <span className="min-w-0 truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</span>
       )}
       <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
-        {props.count} task{props.count === 1 ? '' : 's'}
+        {count} task{count === 1 ? '' : 's'}
       </span>
-      {droppable && over && <span className="shrink-0 text-xs text-sky-500">Drop to move</span>}
-      {props.projectId && <Link
-        href={'/projects/' + encodeURIComponent(props.projectId) + '#definition'}
+      {hovering && <span className="shrink-0 text-xs text-sky-500">Drop to move</span>}
+      {!category && <Link
+        href={'/projects/' + encodeURIComponent(id) + '#definition'}
         prefetch={false}
-        aria-label={'Project settings for ' + props.title}
-        title={'Project settings for ' + props.title}
+        aria-label={'Project settings for ' + title}
+        title={'Project settings for ' + title}
         className="sticky right-2 -my-2 ml-auto inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white text-slate-600 hover:bg-sky-100 hover:text-sky-900 focus-visible:ring-2 focus-visible:ring-sky-500 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-sky-900 dark:hover:text-sky-100"
         onClick={event => event.stopPropagation()}>
         <Settings size={17} aria-hidden />
@@ -116,17 +103,13 @@ function GroupSummary(props: {
 }
 
 /** Grouped (category or project) rendering of the given tasks. */
-export function BoardGroups(props: {
+export function BoardGroups(props: CategoryActions & {
   view: Exclude<ViewMode, 'list'>;
   chronological?: boolean;
   forest: Forest;
   categories: TaskCategory[];
   allTasks: TaskItem[];
   state: TreeState;
-  selectedKey: string | null;
-  onSelectCategory: (categoryId: string | null) => void;
-  onRenameCategory: (categoryId: string, title: string) => void;
-  onDropCategory: (draggedId: string, categoryId: string | null) => void;
 }) {
   const { forest, state } = props;
 
@@ -135,32 +118,28 @@ export function BoardGroups(props: {
   const definitions = category
     ? [...props.categories, { id: UNASSIGNED_GROUP_KEY, title: 'Unassigned' }]
     : state.rowProps.projects.map(p => ({ id: p.id, title: p.display_name }));
+  const categoryKey = (task: TaskItem) => task.topic_id ?? UNASSIGNED_GROUP_KEY;
+  const rootsByCategory = category && groupRows(forest.roots, categoryKey);
   const groups = activityGroups(definitions, props.allTasks,
-    task => category ? [task.topic_id ?? UNASSIGNED_GROUP_KEY] : task.project_ids,
-    task => Math.max(task.last_activity_at ? Date.parse(task.last_activity_at) : -Infinity, lights.taskSeenAt[task.id] ?? -Infinity));
-  if (!category && !groups.some(group => group.items.length)) {
+    task => category ? [categoryKey(task)] : task.project_ids,
+    task => Math.max(task.last_activity_at ? Date.parse(task.last_activity_at) : -Infinity, lights.taskSeenAt[task.id] ?? -Infinity))
+    .filter(group => category || group.items.length);
+  if (!groups.length) {
     return <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">
       No tasks in this section have a project.
     </p>;
   }
   return (
     <div className="space-y-3">
-      {groups.filter(group => category || group.items.length).map(group => {
-        const unassigned = category && group.id === UNASSIGNED_GROUP_KEY;
+      {groups.map(group => {
         // A child with its own project must remain visible when the parent is
         // unassigned or belongs elsewhere. Preserve the branch within each project.
-        const branch = category
-          ? {roots:forest.roots.filter(task => (task.topic_id ?? UNASSIGNED_GROUP_KEY) === group.id), children:forest.children}
+        const branch = rootsByCategory
+          ? { roots: rootsByCategory.get(group.id) ?? [], children: forest.children }
           : buildForest(group.items, props.chronological);
-        const Icon = unassigned ? Inbox : category ? Folder : GitBranch;
-        const categoryId = unassigned ? null : group.id;
         return <details key={group.id} open className="group rounded-md bg-white ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
-          <GroupSummary title={group.title} icon={<Icon size={14} className="shrink-0 text-slate-400" />}
-            count={branch.roots.length} selected={props.selectedKey === group.id} draggedId={state.rowProps.draggedId}
-            categoryId={category ? categoryId : undefined} projectId={category ? undefined : group.id}
-            onSelect={category ? () => props.onSelectCategory(categoryId) : undefined}
-            onRename={category && !unassigned ? title => props.onRenameCategory(group.id, title) : undefined}
-            onDropCategory={category ? props.onDropCategory : undefined} />
+          <GroupSummary id={group.id} title={group.title} count={branch.roots.length}
+            category={category ? props : undefined} draggedId={state.rowProps.draggedId} />
           <div className="pb-2">
             {!branch.roots.length && <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No tasks.</p>}
             <TaskTree forest={branch} state={state} />
