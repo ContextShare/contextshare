@@ -29,7 +29,7 @@
     finishHandoff(op);
     // A save can have committed despite a lost callback or corrupt readback.
     // Best-effort cleanup never authorizes navigation or releases the gate.
-    if (!op.cleanup && tab && (op.outgoing || 'contextShareHistory' in tab)) discardQueue(tab);
+    if (op.outgoing || op.removing) discardLateWrite(op);
     tab = undefined;
     if (config?.enabled && !document.hidden && !suspended) showStatus();
   }
@@ -40,8 +40,8 @@
     try { GM_saveTab(clean,()=>{}); } catch { /* The tab remains stopped. */ }
   }
 
-  // If a write itself completed after the deadline, only clear the exact
-  // failed job. Another page may already own the current tab's queue.
+  // The previous read may be stale, or the failed write may have corrupted
+  // the list. A fresh per-write identifier distinguishes a replacement job.
   function discardLateWrite(op) {
     const deadline = Date.now()+10000;
     let checked = false;
@@ -50,7 +50,9 @@
         // The same document can change routes while the timed-out save finishes.
         if (checked || suspended || Date.now()>=deadline) return;
         checked = true;
-        if (sameQueue(value?.contextShareHistory,op.outgoing)) discardQueue(value);
+        const saved = value?.contextShareHistory;
+        if (op.outgoing ? saved?.transfer===op.outgoing.transfer :
+            JSON.stringify(saved)===JSON.stringify(op.removing)) discardQueue(value);
       });
     } catch { /* The tab remains stopped. */ }
   }
@@ -85,6 +87,7 @@
   }
 
   function removeQueue(op,done) {
+    op.removing = tab.contextShareHistory;
     const value = {...tab};
     delete value.contextShareHistory;
     writeTab(op,value,()=>{
@@ -92,6 +95,15 @@
       finishHandoff(op);
       done?.();
       queue();
+    });
+  }
+
+  function consumeQueue(op,job,done) {
+    // The first callback can arrive after another document has updated the
+    // tab. Re-read before consuming even an expired or obsolete list.
+    readTab(op,()=>{
+      if (JSON.stringify(tab.contextShareHistory)!==JSON.stringify(job)) return failHandoff(op);
+      removeQueue(op,done);
     });
   }
 
@@ -108,7 +120,8 @@
       Number.isSafeInteger(job.until) && (allowExpired || job.until>=Date.now()) &&
       Number.isSafeInteger(job.total) && validPaths(job.paths) && job.total>=job.paths.length &&
       ['showSource','showCodeSource'].every(key=>!(key in job) || typeof job[key]==='boolean') &&
-      Object.keys(job).every(key=>['paths','total','revision','until','scroll','showSource','showCodeSource'].includes(key));
+      (!('transfer' in job) || (typeof job.transfer==='string' && /^[a-f0-9]{32}$/.test(job.transfer))) &&
+      Object.keys(job).every(key=>['paths','total','revision','until','scroll','showSource','showCodeSource','transfer'].includes(key));
   }
 
   function sameQueue(saved,job,options) {
@@ -161,23 +174,38 @@
 
   function saveQueue(job) {
     const op = beginHandoff();
-    op.outgoing = job;
-    writeTab(op,{...tab,contextShareHistory:job},()=>{
-      if (op.cancelled || batch!==job || !sameConfiguration() || !historyPageReady() || op.from!==location.pathname) {
-        endBatch('History sync stopped because the active ChatGPT page changed.');
-        return removeQueue(op);
-      }
-      if (!sameQueue(tab.contextShareHistory,job)) return failHandoff(op);
+    const interrupted = ()=>op.cancelled || batch!==job || !sameConfiguration() ||
+      !historyPageReady() || op.from!==location.pathname;
+    const stop = ()=>{
+      endBatch('History sync stopped because the active ChatGPT page changed.');
       finishHandoff(op);
-      status = 'Opening the next chat.';
-      const pending = departure = {until:Date.now()+30000};
-      pending.timer = setTimeout(()=>checkDeparture(job),30000);
-      try { location.assign('https://chatgpt.com'+job.paths[0]); }
-      catch {
-        pending.until = 0;
-        checkDeparture(job);
-      }
+      if (op.outgoing) cancelDeparture(job);
+      else queue();
+    };
+    // An entire conversation may have elapsed since the previous tab read.
+    readTab(op,()=>{
+      if (interrupted()) return stop();
+      if ('contextShareHistory' in tab) return failHandoff(op);
+      job.transfer = Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
+      op.outgoing = job;
+      writeTab(op,{...tab,contextShareHistory:job},()=>{
+        if (!sameQueue(tab.contextShareHistory,job)) return failHandoff(op);
+        if (interrupted()) return stop();
+        finishHandoff(op);
+        depart(job);
+      });
     });
+  }
+
+  function depart(job) {
+    status = 'Opening the next chat.';
+    const pending = departure = {until:Date.now()+30000};
+    pending.timer = setTimeout(()=>checkDeparture(job),30000);
+    try { location.assign('https://chatgpt.com'+job.paths[0]); }
+    catch {
+      pending.until = 0;
+      checkDeparture(job);
+    }
   }
 
   function restoreBatch() {
@@ -189,8 +217,7 @@
         return queue();
       }
       const job = tab.contextShareHistory;
-      // Consume once, even when an expired or obsolete queue cannot resume.
-      removeQueue(op,()=>{
+      consumeQueue(op,job,()=>{
         if (op.cancelled || op.from!==location.pathname || !sameConfiguration() || !config?.enabled ||
             !validQueue(job) || config.revision!==job.revision) return;
         const destination = routeOf(job.paths[0]).id;
