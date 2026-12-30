@@ -45,6 +45,11 @@ Verify the migration records, SMTP settings and notification
 triggers before switching traffic. Check that old rule snapshots survive
 replay and that preview files remain visible only to their owner.
 
+Deploy core 0.4.82 before publishing Approval 0.2.13 and Rules 0.4.17.
+Both use the shared account check with the existing membership policies.
+Stats 0.6.9 requires 0.4.81 for the shared rendering checks. Artifacts
+and Search retain their 0.4.80 minimum.
+
 Run the browser checks with the packaged Codex 0.4.31 adapter. Verify
 the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner
