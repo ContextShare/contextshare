@@ -169,6 +169,18 @@ async function verifyDelayedSidebar(page,source) {
   assert.deepEqual(done.alerts,[]);
   assert.deepEqual(done.posts,[]);
   handoff(done,[path(8),path(1),path(2)],3);
+
+  // The fixture records assign without leaving the document, just like a
+  // cancelled navigation. A stale queue must not survive an ordinary retry.
+  await page.clock.runFor(40000);
+  const blocked = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(blocked.alerts,[
+    'ContextShare · History sync stopped because the next chat did not open. Start history sync again to retry.',
+  ]);
+  assert.deepEqual(blocked.routes,done.routes);
+  assert.deepEqual(blocked.saved,[...done.saved,{}]);
+  assert.deepEqual(blocked.posts.map(post=>[post.valid,post.body.conversation_id,post.accepted]),[[true,id(2),2]]);
+  assert.equal(await readStatus(page),'ContextShare · '+receipts);
 }
 
 async function verifyInterruptedBranch(page,leaf) {

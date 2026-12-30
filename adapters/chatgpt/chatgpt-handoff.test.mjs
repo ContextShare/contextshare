@@ -15,6 +15,8 @@ const arriving={...other,contextShareHistory:{...history,until:60000}};
 const project='g-p-'+id(40);
 const projectPath='/g/'+project+'-example'+mainPath;
 const storageError=/Tampermonkey could not verify.*Reload/;
+const navigationError='ContextShare · History sync stopped because the next chat did not open. Start history sync again to retry.';
+const hiddenArrival='ContextShare · History sync stopped because the tab was hidden while opening a chat. Keep the tab visible and start history sync again.';
 
 test('waits for the save callback and readback before navigating exactly once',()=>{
   const app=browser({path:'/',config,tab:other,tabIO:{
@@ -30,6 +32,133 @@ test('waits for the save callback and readback before navigating exactly once',(
   app.tick(11000);
   assert.deepEqual(app.state.navigations,[origin+mainPath]);
   assert.deepEqual(app.requests,[]);
+});
+
+test('a thrown or blocked navigation releases ordinary sync without retrying the move',()=>{
+  for (const throws of [false,true]) {
+    const app=browser({path:'/c/'+id(77),config,tab:other});
+    const assign=app.location.assign;
+    if (throws) app.location.assign=url=>{assign(url);throw Error('navigation denied');};
+    confirmHistory(app);
+    if (!throws) {
+      app.tick(29999);
+      assert.equal(app.state.tab.contextShareHistory.total,2);
+      assert.deepEqual(app.requests,[]);
+      assert.deepEqual(app.alerts,[]);
+      app.state.tab.unrelated={updated:true};
+      app.tick(1);
+    }
+    assert.deepEqual(app.alerts,[navigationError]);
+    assert.deepEqual(app.state.tab,throws?other:{unrelated:{updated:true}});
+    app.tick();
+    assert.equal(app.requests.length,1);
+    assert.equal(app.requests[0].data.conversation_id,id(77));
+    app.respond();app.tick(60000);
+    assert.deepEqual(app.state.navigations,[origin+mainPath]);
+    assert.deepEqual(app.alerts,[navigationError]);
+  }
+});
+
+test('an intercepted same-document route change cannot leave sync stuck in transit',()=>{
+  const app=browser({path:'/',config,tab:other});
+  confirmHistory(app);
+  app.navigate(mainPath);
+  app.render([message(8,'Current conversation')]);
+  app.tick(30000);
+  assert.deepEqual(app.alerts,[navigationError]);
+  assert.deepEqual(app.state.tab,other);
+  app.tick();
+  assert.equal(app.requests.length,1);
+  assert.equal(app.requests[0].data.conversation_id,id(91));
+  app.respond();app.tick(5000);
+  assert.deepEqual(app.state.navigations,[origin+mainPath]);
+});
+
+test('a hidden departure waits for visibility and never forces another navigation',()=>{
+  for (const duration of [35000,31*60*1000]) {
+    const app=browser({path:'/',config,tab:other});
+    confirmHistory(app);
+    app.hide(true);app.tick(duration);
+    assert.deepEqual(app.alerts,[]);
+    assert.equal(app.state.tab.contextShareHistory.total,2);
+    app.hide(false);app.tick(60000);
+    assert.deepEqual(app.alerts,[navigationError]);
+    assert.deepEqual(app.state.tab,other);
+    assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  }
+});
+
+test('cancelling, pausing or changing configuration disarms a pending departure',()=>{
+  for (const interrupt of [
+    app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
+    app=>app.remote({...config,revision:'new'}),
+  ]) {
+    const app=browser({path:'/',config,tab:other});
+    confirmHistory(app);
+    app.tick(5000);interrupt(app);app.tick(60000);
+    assert.deepEqual(app.alerts,[]);
+    assert.deepEqual(app.state.tab,other);
+    assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  }
+});
+
+test('pagehide preserves a successful handoff and a restored document cannot remove a newer queue',()=>{
+  for (const elapsed of [1000,30500]) {
+    const app=browser({path:'/',config,tab:other,tabIO:{read:[{},{},{delay:2000}]}});
+    confirmHistory(app);
+    app.tick(elapsed);app.leave();
+    assert.equal(app.state.tab.contextShareHistory.total,2);
+    const newer=structuredClone(arriving);
+    app.state.tab=newer;
+    app.restore();app.tick(60000);
+    assert.deepEqual(app.alerts,[]);
+    assert.equal(app.state.tab,newer);
+    assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  }
+});
+
+test('departure recovery never overwrites a replacement job even if storage fails',()=>{
+  for (const silent of [false,true]) {
+    const app=browser({path:'/',config,tab:other,tabIO:{read:[{},{},{silent}]}});
+    confirmHistory(app);
+    const newer=structuredClone(arriving);
+    app.state.tab=newer;
+    app.tick(45000);
+    assert.equal(app.state.tab,newer);
+    if (silent) assert.match(app.alerts.at(-1),storageError);
+    else assert.deepEqual(app.alerts,[navigationError]);
+    assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  }
+});
+
+test('hidden arrival consumes the queue once, reports on return and resumes only ordinary sync',()=>{
+  for (const elapsed of [0,250,750]) {
+    const app=browser({config,tab:arriving,visible:elapsed!==0,tabIO:{read:[{delay:500}],save:[{delay:500}]}});
+    if (elapsed) {app.tick(elapsed);app.hide(true);}
+    app.tick(5000);
+    assert.deepEqual(app.state.tab,other);
+    assert.deepEqual(app.alerts,[]);
+    assertNoUploadOrNavigation(app);
+    app.hide(false);
+    assert.deepEqual(app.alerts,[hiddenArrival]);
+    app.tick();
+    assert.equal(app.requests.length,1);
+    app.respond();app.tick(5000);
+    app.hide(true);app.hide(false);
+    assert.deepEqual(app.alerts,[hiddenArrival]);
+    assert.deepEqual(app.state.navigations,[]);
+  }
+});
+
+test('hidden arrival does not report an obsolete or explicitly cancelled queue',()=>{
+  for (const options of [{config,tab:arriving},{config,tab:other},{config:{...config,revision:'new'},tab:arriving}]) {
+    const app=browser({...options,visible:false});
+    if (options.config===config && options.tab===arriving) app.action('Cancel history sync');
+    app.hide(false);app.tick();
+    assert.deepEqual(app.alerts,[]);
+    assert.equal(app.requests.length,1);
+    assert.deepEqual(app.state.navigations,[]);
+  }
 });
 
 test('initial tab read and verified removal precede ordinary and manual uploads',()=>{
