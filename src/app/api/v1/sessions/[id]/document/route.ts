@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sessionEndpoint } from '@/lib/session-route';
 import { boundedText } from '@/lib/bounded-body';
+import { maxImportedBytes } from '@/lib/imported-text';
 import { MAX_DOCUMENT_BYTES, parseSessionDocument } from '@/lib/session-document';
 import { DocumentImportError, exportSessionDocument, importSessionDocument } from '@/lib/session-document-store';
 import { logError } from '@/lib/logging';
@@ -20,7 +21,7 @@ export const GET = sessionEndpoint({
   if (!document) return NextResponse.json({ error: 'Unable to export JSON: session document / lookup - session not found' }, { status: 404 });
   const content = JSON.stringify(document, null, 2);
   if (Buffer.byteLength(content) > MAX_DOCUMENT_BYTES || !parseSessionDocument(document).success) {
-    return NextResponse.json({ error: 'Unable to export JSON: session document / size validation - session exceeds the supported document limits (20 MiB, 10,000 messages, 100,000 characters per message)' }, { status: 413 });
+    return NextResponse.json({ error: `Unable to export JSON: session document / size validation - session exceeds the supported document limits (20 MiB, 10,000 messages, ${maxImportedBytes / 1024} KiB of UTF-8 text per message)` }, { status: 413 });
   }
   return new NextResponse(content, { headers: { 'Content-Type': 'application/json; charset=utf-8',
     'Content-Disposition': `attachment; filename="pcp-session-${params.id.replace(/[^a-zA-Z0-9_-]/g, '_')}.json"`,

@@ -42,7 +42,11 @@ a session with existing content keeps its title and summary. Category, task,
 owner and access settings remain those of the selected session. The import
 is audited and committed atomically; read-only sessions cannot be imported into.
 
-Limits: 20 MiB per file, 10,000 messages, 100,000 characters per message and
-2,000,000 summary characters. The export endpoint refuses sessions exceeding
+Each file supports up to 20 MiB, 10,000 messages, 500 KiB of UTF-8 text per
+message and 2,000,000 summary characters. The export endpoint refuses sessions exceeding
 these limits rather than silently producing a partial file. Invalid or oversized
 uploads show an error and leave the destination unchanged.
+
+For a message already longer than 100,000 characters, the human editor
+accepts corrections up to the same 500 KiB text limit. Ordinary corrections
+and agent messages retain the 100,000-character limit.

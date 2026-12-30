@@ -269,7 +269,7 @@ empty destination adopts title/summary; existing context and task/category
 links are retained. Locked/archived sessions reject uploads. Index-derived
 fields are ignored and rebuilt by the indexer.
 
-Limits: 20 MiB JSON, 10,000 messages, 100,000 characters per message, 2,000,000
+Limits: 20 MiB JSON, 10,000 messages, 500 KiB of UTF-8 text per message, 2,000,000
 summary characters. Invalid JSON returns 400, schema failures 422, oversized
 bodies 413, and read-only destinations 409. Success returns
 `{ success, session_id, imported, skipped, metadata_initialized }`. See
@@ -538,7 +538,8 @@ The optional conversation fields are listed below.
 | `following_message_ids` | An ordered list of 1–20 distinct UUIDs for turns following this chunk. Omit IDs in `messages`. These IDs are optional ordering hints and do not count as imported messages. |
 
 Every message needs a UUID `id`, `role` (`user`, `assistant` or `tool`) and
-nonempty text `content` up to 100,000 characters. A tool result also needs
+nonempty text `content`. Keep each turn intact. Its text, JSON escapes,
+metadata and the batch header must fit together in 500 KiB. A tool result also needs
 `tool_call_id` or `tool_name`. Supply a UUID `parent_id` to preserve a branch,
 `model` for the recorded model (up to 128 characters), and `provider_timestamp`
 for a known source instant. Missing model names and provider times stay unset.

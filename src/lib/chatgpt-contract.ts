@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { maxImportedBytes } from './imported-text';
 
-export const maxBatchBytes = 500 * 1024;
+export const maxBatchBytes = maxImportedBytes;
 export const maxBatchMessages = 20;
 export const uuid = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i).toLowerCase();
 export const label = (limit: number) => z.string().trim().min(1).max(limit)
@@ -40,7 +41,8 @@ const toolCall = z.object({
 export const importMessage = z.object({
   id:uuid,
   role:z.enum(['user','assistant','tool']),
-  content:z.string().min(1).max(100000).refine(s=>!/[\x00\ud800-\udfff]/u.test(s)),
+  // Cheap string bound. The history planner and HTTP reader bound the entire encoded batch.
+  content:z.string().min(1).max(maxBatchBytes).refine(s=>!/[\x00\ud800-\udfff]/u.test(s)),
   model:label(128).optional(),
   provider_timestamp:instant.optional(),
   parent_id:uuid.optional(),

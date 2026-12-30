@@ -2,6 +2,7 @@ import { mediaInputSchema } from './media';
 import { z } from 'zod';
 import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
 import { messageInputSchema } from './message-input';
+import { sessionMessageContent } from './imported-text';
 import { scopedPermissionsSchema, TOKEN_SCOPES } from './scoped-permissions';
 import { EXPIRATION_CHOICES } from './token-expiration';
 
@@ -71,6 +72,11 @@ export const updateSessionSchema = z.object({
 // Admin message correction (human only — AI tokens remain append-only).
 export const editMessageSchema = z.object({
   content: z.string().min(1).max(MAX_CONTENT_CHARS),
+});
+
+// Only an existing message over the ordinary limit can use the portable text limit.
+export const editLongMessageSchema = z.object({
+  content: sessionMessageContent.refine(text => text.length > 0, 'content is required'),
 });
 
 export const deleteMessagesSchema = z.object({

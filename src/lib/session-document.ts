@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sessionMessageContent } from './imported-text';
 
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 
@@ -10,7 +11,7 @@ export const sessionDocumentSchema = z.object({
   messages: z.array(z.object({
     ordinal: z.number().int().positive().max(2_147_483_647),
     role: z.enum(['user', 'assistant', 'system', 'tool', 'correction']),
-    content: z.string().max(100_000),
+    content: sessionMessageContent,
   })).max(10_000),
 }).superRefine((document, context) => {
   const ordinals = new Set(document.messages.map(message => message.ordinal));
