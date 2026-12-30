@@ -330,8 +330,13 @@ async function check(phone) {
   await files.getByRole('button',{name:/pixel-01.png/}).waitFor();
   await click(page,'Previous files');
   await files.getByRole('button',{name:/pixel-21.png/}).waitFor();
+  const sorted = files.locator('th[aria-sort]');
+  assert.equal(await sorted.getAttribute('aria-label'), 'Added');
+  assert.equal(await sorted.getAttribute('aria-sort'), 'descending');
   await page.getByLabel('Sort files').selectOption('name');
   await files.getByRole('button',{name:/pixel-01.png/}).waitFor();
+  assert.equal(await sorted.getAttribute('aria-label'), 'Name');
+  assert.equal(await sorted.getAttribute('aria-sort'), 'ascending');
   const search = page.getByLabel('Find a file or session');
   await search.fill('PIXEL-03');
   await click(page,'Search files');
