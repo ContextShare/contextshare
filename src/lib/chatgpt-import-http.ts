@@ -1,16 +1,14 @@
-import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { boundedText } from './bounded-body';
 import { logError } from './logging';
+import { privateJson as importResponse } from './private-json';
+
+export { importResponse };
 
 export class ImportFailure extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message);
   }
-}
-
-export function importResponse(data: object, status = 200) {
-  return NextResponse.json(data, {status, headers:{'Cache-Control':'private, no-store'}});
 }
 
 export function importError(cause: unknown) {
