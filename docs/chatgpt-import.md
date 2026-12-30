@@ -63,7 +63,7 @@ switching accounts or opening a conversation you want to keep out of PCP.
    supported pages, history sync checks overlapping sections from top to
    bottom, then returns to the top before uploading. If older turns appear,
    it repeats the check. During import it uses **Show more** on long prompts
-   and **Show source** on supported math blocks in final replies. It waits
+   and **Show source** on supported code and math previews in final replies. It waits
    for the complete text and confirmation of each batch.
    The script checks the beginning again and verifies that the server
    acknowledged every message ID seen during the walk. If a prompt or
@@ -103,7 +103,7 @@ This keeps the opening prompt in the transcript and out of the task list.
 Existing task names and folder assignments stay unchanged.
 
 Ordinary sync leaves your scroll position and the current view alone.
-If **Status** asks you to expand a prompt or a rendered math block, choose
+If **Status** asks you to expand a prompt or a code or math preview, choose
 **Show more** or **Show source** yourself, or use the history command.
 The script waits for missing prompt text to appear or
 for the page to lift a visible height limit on text it already loaded.
@@ -121,11 +121,14 @@ conversation must match the open chat. A rendered code block can
 switch to a scrolling editor. The importer preserves its complete text
 when the page provides it through the visible copy control.
 
-Starting in version 1.1.5, a newly confirmed history sync can choose
-**Show source** once per math block when it recognizes ChatGPT’s toolbar.
-It waits for the source to appear on screen. It never clicks **Copy code**,
-reads the clipboard or imports text from an inactive panel. If the control
-is unavailable, open the source yourself and retry.
+In version 1.1.9, a newly confirmed history sync can choose **Show source**
+once per code or math preview in a final reply. Queues started before this
+update still leave code previews to you. The script looks for **Show source**,
+**Enable word wrap** and **Copy code** in that order.
+It waits for the source to appear on screen, even if the preview already
+shows code. It never clicks **Copy code**, reads the clipboard or imports
+text from an inactive panel. If the toolbar is different or has more than
+one copy control, open the source yourself and retry.
 
 Version 1.1.7 also waits when a visible code or math block is still loading
 or its source is hidden. If the panel disappears while loading, the script
@@ -136,8 +139,7 @@ leaves **Show source** to you.
 Version 1.1.8 also waits when a prompt is clipped, even if **Show more**
 has not appeared. If a code or math panel in your prompt hides the source
 or shows only part of an editor, reveal the complete text before retrying.
-History sync can switch math panels in final replies only. It leaves code
-and math controls in your prompts alone.
+History sync leaves code and math controls in your prompts alone.
 
 The script skips hidden alternatives,
 secondary panes, thinking summaries, shared and temporary conversations,

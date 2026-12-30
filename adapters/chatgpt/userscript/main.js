@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.8
+// @version      1.1.9
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -395,9 +395,9 @@
       if (text===undefined) {
         // CSS can hide the source without marking the preview inert. Keep the
         // same count guard, without granting permission to switch views.
-        if (!entry.preview) return 'Waiting for a complete code block with a visible Copy code control. For math, choose Show source.';
+        if (!entry.preview) return 'Waiting for a complete code block with a visible Copy code control. For a preview, choose Show source.';
         if (batch?.showSource!==true || !entry.preview.button) {
-          return 'Choose Show source on the rendered math block to continue syncing this conversation.';
+          return 'Choose Show source on the rendered code or math block to continue syncing this conversation.';
         }
       }
       if (modern && (text || entry.preview)) ready.add(entry.element.closest('[data-transcript-key]'));
@@ -441,7 +441,7 @@
           waitingSince = undefined;
           button.click();
         }
-        return waitForHistory('Waiting for Show source to reveal the complete math block.');
+        return waitForHistory('Waiting for Show source to reveal the complete code or math block.');
       }
       if (entry.role!=='user' || received.has(route.id+'/'+entry.id)) continue;
       const more = expandControl(entry);
@@ -632,10 +632,11 @@
     if (dated) rows.sort((a,b)=>a.date.localeCompare(b.date));
     const order = dated ? 'by oldest update first' : 'from the bottom of the sidebar up, assuming newest chats are listed first';
     if (!window.confirm('Open and sync '+rows.length+' visible history chats in this tab, '+order+
-      '? This scrolls each chat from the top and uses Show more on collapsed user prompts and Show source on rendered math blocks. It imports rendered messages and metadata. Chats absent from the sidebar are excluded. Save any drafts first. Use Cancel history sync to stop.') ||
+      '? This scrolls each chat from the top and uses Show more on collapsed user prompts and Show source on supported code and math previews in final replies. It imports rendered messages and metadata. Chats absent from the sidebar are excluded. Save any drafts first. Use Cancel history sync to stop.') ||
         !sameConfiguration()) return;
     if (!config.revision) save(config);
-    openNext({paths:rows.map(row=>row.path),total:rows.length,revision:config.revision,scroll:true,showSource:true});
+    openNext({paths:rows.map(row=>row.path),total:rows.length,revision:config.revision,
+      scroll:true,showSource:true,showCodeSource:true});
   }
 
   function advanceBatch() {

@@ -4,25 +4,41 @@
   const editor = '.cm-editor,.monaco-editor';
   const codeUI = '.line-number,.line-numbers-rows,[data-line-number],.cm-gutters,'+editor;
 
-  // Only the native math preview in a verified final response can switch views.
+  // ChatGPT marks native buttons contenteditable="false". Still reject an
+  // editing host anywhere above them, including plaintext-only and bare attributes.
+  const unsafeControl = 'a,[role="link"],form,[form],[formaction],dialog,[role="dialog"],[aria-disabled="true"],'+
+    '[contenteditable]:not([contenteditable="false" i]),[data-user-message-bubble],.sr-only,[data-reasoning],'+
+    '[data-testid*="thinking"],[data-testid*="reasoning"],[data-turn-disclosure-button]';
+
+  function nativeControl(button,block,wrapper=null) {
+    const type = button?.getAttribute('type');
+    return button?.tagName==='BUTTON' && (type===null || type.toLowerCase()==='button') &&
+      rendered(button) && !button.disabled && !button.form && !button.isContentEditable &&
+      !button.matches(':disabled') && button.closest('[data-code-block]')===block && button.closest(copyCode)===wrapper &&
+      !button.closest(unsafeControl+',code,'+codeUI) && !button.parentElement.closest(omitted) &&
+      !button.querySelector(unsafeControl+',pre,code');
+  }
+
+  // Only a native preview in a verified final response can switch views.
   // Inspect the toolbar and visible preview, never the inactive source contents.
   function sourceControl(block,{element,turn}) {
     const [toolbar,,preview] = block.children;
-    if (!turn || block.closest('[data-response-body]')!==element || block.closest('[data-turn-key]')!==turn ||
-        block.closest(timeline)!==element.closest(timeline) || block.closest(copyCode) ||
+    const local = node=>node.closest('[data-code-block]')===block && node.closest('[data-response-body]')===element &&
+      node.closest('[data-turn-key]')===turn && node.closest(timeline)===element.closest(timeline) &&
+      node.closest('[data-transcript-key]')===element.closest('[data-transcript-key]') && !node.closest(copyCode);
+    if (!turn || !local(block) ||
         block.children.length!==3 || !Array.from(block.children).every(child=>child.tagName==='DIV') ||
-        !shown(toolbar) || !shown(preview) || !preview.querySelector('math')) return;
+        !shown(toolbar) || !shown(preview) || toolbar.querySelector(unsafeControl)) return;
+    // Older queues only asked to reveal math.
+    const marker = preview.querySelector('math') ??
+      (batch?.showCodeSource===true && only(Array.from(preview.querySelectorAll('code')).filter(shown)));
+    if (!marker || !local(marker) || marker.closest(unsafeControl+','+codeUI)) return;
     const buttons = Array.from(toolbar.querySelectorAll('button'));
-    const unsafe = 'a,[role="link"],form,[form],[formaction],[contenteditable],pre,code,[aria-disabled="true"],'+
-      '.sr-only,[data-reasoning],[data-testid*="thinking"],[data-testid*="reasoning"],[data-turn-disclosure-button]';
-    if (buttons.length!==3 || !buttons.every(button=>rendered(button) && !button.disabled && !button.form &&
-        !button.matches(':disabled') && button.closest('[data-code-block]')===block &&
-        !button.closest(unsafe+','+codeUI+','+copyCode) && !button.parentElement.closest(omitted) &&
-        !button.querySelector(unsafe))) return;
+    if (buttons.length!==3 || !buttons.every(button=>local(button) && nativeControl(button,block) && !button.closest('pre'))) return;
     const [show,wrap,copy] = buttons;
     if (show.innerText==='Show source' && (!show.getAttribute('aria-label') || show.getAttribute('aria-label')==='Show source') &&
         (wrap.getAttribute('aria-label') || wrap.innerText)==='Enable word wrap' &&
-        copy.getAttribute('aria-label')==='Copy code') return show;
+        copy.getAttribute('aria-label')==='Copy code' && only(block.querySelectorAll(copyButton))===copy) return show;
   }
 
   // Only an assistant's rendered code block can supply a copy value. A hydrated
@@ -44,19 +60,22 @@
         return;
       }
       const block = blocks[0];
-      if (assistant && !wrapper && block.matches('[data-code-block][data-language][data-markdown-copy]') &&
-          block.children[1]?.matches('[inert]')) {
-        entry.preview ??= {key:entry.id+'/source/'+entry.codeCount,button:sourceControl(block,entry)};
+      const [toolbar,source,preview] = block.children ?? [];
+      if (source?.matches('[inert]')) {
+        if (assistant && !wrapper && block.matches('[data-code-block][data-language][data-markdown-copy]')) {
+          entry.preview ??= {key:entry.id+'/source/'+entry.codeCount,button:sourceControl(block,entry)};
+        }
         incomplete = true;
         return;
       }
-      const verified = !assistant || Array.from(block.querySelectorAll(copyButton)).some(button=>
-        rendered(button) && !button.disabled && button.getAttribute('aria-disabled')!=='true' &&
-        button.closest('[data-code-block]')===block && button.closest(copyCode)===(wrapper?node:null) &&
-        !button.closest('code,a,form,[role="dialog"],[contenteditable="true"],[data-reasoning],.sr-only,'+codeUI));
-      if (!verified || (assistant && wrapper && !node.matches('[data-language]') && !block.matches('[data-markdown-copy]'))) {
-        incomplete = true;
-        return;
+      if (assistant) {
+        const copy = only(block.querySelectorAll(copyButton));
+        if (!nativeControl(copy,block,wrapper?node:null) ||
+            !['Copy code','Copy code to clipboard'].includes(copy.getAttribute('aria-label')) ||
+            (wrapper && !node.matches('[data-language]') && !block.matches('[data-markdown-copy]'))) {
+          incomplete = true;
+          return;
+        }
       }
       newline();
       const start = text.length;
@@ -66,8 +85,11 @@
       } else {
         // A prompt must expose its actual text. Never switch its panels or
         // use a copy attribute, hidden source or virtualized editor viewport.
-        const sources = Array.from(block.querySelectorAll('code')).filter(source=>
-          shown(source) && source.closest('[data-code-block]')===block && !source.closest(codeUI));
+        // During a view change the preview can still contain visible code
+        // after inert disappears. Only the source pane supplies text.
+        const root = preview?.querySelector('math,code') && toolbar.querySelector('button') ? source : block;
+        const sources = Array.from(root.querySelectorAll('code')).filter(item=>
+          shown(item) && item.closest('[data-code-block]')===block && !item.closest(codeUI));
         if (sources.length===1) walk(sources[0],true);
       }
       if (start===text.length) incomplete = true;
