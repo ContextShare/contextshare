@@ -9,11 +9,11 @@ import { CopyTaskId } from '@/components/tasks/copy-task-id';
 import { ChatGPTResume } from '@/components/chatgpt-resume';
 import { AgentTree } from './agent-tree';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { Archive, Check, ClipboardPaste, KeyRound, Lock, RotateCcw, Settings2, Shield, ShieldAlert } from 'lucide-react';
 import { Modal } from '@/components/modal';
-import { FormField, TextField, compactControl, textControl } from '@/components/form-field';
+import { FormField, TextField, compactControl } from '@/components/form-field';
 import { IconButton } from '@/components/icon-button';
 import { ImportPanel } from './import-panel';
 import { FallbackTools } from './fallback-tools';
@@ -38,6 +38,9 @@ function formatCountdown(seconds: number): string {
 }
 
 type AccessLink = { url: string; expires_at: string };
+type SessionEdits = Partial<Pick<Session, 'title' | 'topic_id'>>;
+export type SaveSessionEdits = (changes: SessionEdits, onError: (message: string) => void) => Promise<boolean>;
+type SettingsDraft = { initial: Session; title: string; topicId: string; saving?: boolean; error?: string };
 
 interface SessionWorkspaceProps {
   error: string;
@@ -51,16 +54,9 @@ interface SessionWorkspaceProps {
   statsOpen: boolean;
   onStatsChange: (open: boolean) => void;
   onDenied: (id: string, status: number) => void;
-  editingSession: boolean;
-  editTitle: string;
-  editTopicId: string;
   onUiTokenInputChange: (token: string) => void;
   onSaveUiToken: () => void;
-  onStartEditSession: () => void;
-  onEditTitleChange: (title: string) => void;
-  onEditTopicIdChange: (topicId: string) => void;
-  onSaveSessionEdits: () => void;
-  onCancelSessionEdits: () => void;
+  onSaveSessionEdits: SaveSessionEdits;
   onArchiveSelectedSession: () => void;
   onRestoreSelectedSession: () => void;
   onSetMode: (session: Session, mode: 'wild' | 'exact' | 'locked') => void;
@@ -150,16 +146,9 @@ export function SessionWorkspace({
   statsOpen,
   onStatsChange,
   onDenied,
-  editingSession,
-  editTitle,
-  editTopicId,
   onUiTokenInputChange,
   onSaveUiToken,
-  onStartEditSession,
-  onEditTitleChange,
-  onEditTopicIdChange,
   onSaveSessionEdits,
-  onCancelSessionEdits,
   onArchiveSelectedSession,
   onRestoreSelectedSession,
   onSetMode,
@@ -178,14 +167,31 @@ export function SessionWorkspace({
   const [historyMore,setHistoryMore] = useState(false);
   const [historyError,setHistoryError] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<SettingsDraft | null>(null);
   const [historySessionId, setHistorySessionId] = useState<string | null>(null);
   const [historyEvents, setHistoryEvents] = useState<EventLog[] | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
 
+  // Compare with the opening values so a live refresh cannot turn a rename into a category move.
+  const changes: SessionEdits = {};
+  if (settings) {
+    const title = settings.title.trim();
+    if (title !== settings.initial.title.trim()) changes.title = title;
+    if (settings.topicId !== (settings.initial.topic_id ?? '')) changes.topic_id = settings.topicId || null;
+  }
+  const canSave = settings !== null && !settings.saving && !!settings.title.trim() && Object.keys(changes).length > 0;
+
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings || !canSave) return;
+    setSettings({ ...settings, saving: true, error: '' });
+    const saved = await onSaveSessionEdits(changes, error => setSettings({ ...settings, error }));
+    if (saved) setSettings(null);
+  }
+
   useEffect(() => {
     setPasteOpen(false);
-    setSettingsOpen(false);
+    setSettings(null);
     setHistoryOpen(false);
     return () => historyRequest.current?.abort();
   }, [selectedSession?.id]);
@@ -289,7 +295,8 @@ export function SessionWorkspace({
                   <SessionConnection key={selectedSession.id} session={selectedSession} createLink={onCreateAccessLink} />
                   <IconButton label="Paste fallback to record" title="Paste from fallback block"
                     icon={ClipboardPaste} className={ICON_BTN} onClick={() => setPasteOpen(true)} />
-                  <IconButton label="Session settings" icon={Settings2} className={ICON_BTN} onClick={() => setSettingsOpen(true)} />
+                  <IconButton label="Session settings" icon={Settings2} className={ICON_BTN}
+                    onClick={() => setSettings({ initial: selectedSession, title: selectedSession.title, topicId: selectedSession.topic_id ?? '' })} />
                 </div>
               </div>
             </>
@@ -297,24 +304,6 @@ export function SessionWorkspace({
             <div className="rounded-md border border-dashed border-slate-300 p-6 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">Select or create a session to view messages.</div>
           )}
         </header>
-
-        {editingSession && selectedSession && (
-          <div className="border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-800 dark:bg-slate-900/70">
-            <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto] md:items-end">
-              <TextField label="Session title" value={editTitle} onValueChange={onEditTitleChange} />
-              <FormField label="Topic">
-                <select className={textControl} value={editTopicId} onChange={e => onEditTopicIdChange(e.target.value)}>
-                  <option value="">Uncategorized (no topic)</option>
-                  {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
-                </select>
-              </FormField>
-              <div className="flex gap-2">
-                <button className="rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300" onClick={onSaveSessionEdits} type="button">Save</button>
-                <button className="rounded-md border border-slate-200 px-3 py-2 text-sm hover:bg-white dark:border-slate-700 dark:hover:bg-slate-800" onClick={onCancelSessionEdits} type="button">Cancel</button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {selectedSession && <SessionTranscript
             key={selectedSession.id} report={report} progress={progress} revision={revision}
@@ -386,8 +375,8 @@ export function SessionWorkspace({
       )}
 
       {/* Settings popup (Apple-like grouped form). */}
-      {settingsOpen && selectedSession && (
-        <Modal title="Session settings" onClose={() => setSettingsOpen(false)} widthClass="max-w-lg">
+      {settings && selectedSession && (
+        <Modal title="Session settings" onClose={() => { if (!settings.saving) setSettings(null); }} widthClass="max-w-lg">
           <div className="space-y-5 px-5 py-4">
             {!selectedSession.archived && mode !== 'locked' && (
               <a className="inline-flex min-h-10 items-center text-sm font-medium text-primary-700 underline dark:text-primary-300"
@@ -395,14 +384,16 @@ export function SessionWorkspace({
             )}
             <div className="rounded-md border border-slate-200 dark:border-slate-700">
               <p className="border-b border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700 dark:text-slate-400">Session</p>
-              <div className="space-y-3 p-3">
-                <TextField label="Title" variant="compact" value={editTitle}
-                  onValueChange={onEditTitleChange} onFocus={onStartEditSession} />
+              <form className="space-y-3 p-3" onSubmit={saveSettings} aria-busy={!!settings.saving}>
+                <TextField label="Title" variant="compact" value={settings.title} required maxLength={200}
+                  readOnly={settings.saving} onValueChange={title => setSettings({ ...settings, title, error: '' })} />
                 <div className="grid gap-3 sm:grid-cols-2">
                   <FormField label="Category" variant="compact">
-                    <select className={compactControl} value={editTopicId} onChange={e => onEditTopicIdChange(e.target.value)}
-                      onFocus={onStartEditSession}>
+                    <select className={compactControl} value={settings.topicId} disabled={settings.saving}
+                      onChange={e => setSettings({ ...settings, topicId: e.target.value, error: '' })}>
                       <option value="">Uncategorized</option>
+                      {settings.topicId && !topics.some(topic => topic.id === settings.topicId) &&
+                        <option value={settings.topicId} disabled>Unavailable category</option>}
                       {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
                     </select>
                   </FormField>
@@ -415,7 +406,14 @@ export function SessionWorkspace({
                     </select>
                   </FormField>
                 </div>
-              </div>
+                {settings.error && <p role="alert" className="break-words text-sm text-red-700 dark:text-red-300">{settings.error}</p>}
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="rounded-md border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    disabled={settings.saving} onClick={() => setSettings(null)}>Cancel</button>
+                  <button type="submit" className="rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
+                    disabled={!canSave}>{settings.saving ? 'Saving…' : 'Save'}</button>
+                </div>
+              </form>
             </div>
 
             <div className="rounded-md border border-slate-200 dark:border-slate-700">
@@ -425,9 +423,9 @@ export function SessionWorkspace({
 
             <div className="flex justify-end gap-2">
               {selectedSession.archived ? (
-                <button className="inline-flex items-center gap-2 rounded-md border border-emerald-200 px-3 py-1.5 text-sm text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900/60 dark:text-emerald-200 dark:hover:bg-emerald-950/40" onClick={() => { setSettingsOpen(false); onRestoreSelectedSession(); }} type="button"><RotateCcw size={14} /> Restore</button>
+                <button className="inline-flex items-center gap-2 rounded-md border border-emerald-200 px-3 py-1.5 text-sm text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900/60 dark:text-emerald-200 dark:hover:bg-emerald-950/40" disabled={settings.saving} onClick={() => { setSettings(null); onRestoreSelectedSession(); }} type="button"><RotateCcw size={14} /> Restore</button>
               ) : (
-                <button className="inline-flex items-center gap-2 rounded-md border border-red-200 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-200 dark:hover:bg-red-950/40" onClick={() => { setSettingsOpen(false); onArchiveSelectedSession(); }} type="button"><Archive size={14} /> Delete session</button>
+                <button className="inline-flex items-center gap-2 rounded-md border border-red-200 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-200 dark:hover:bg-red-950/40" disabled={settings.saving} onClick={() => { setSettings(null); onArchiveSelectedSession(); }} type="button"><Archive size={14} /> Delete session</button>
               )}
             </div>
           </div>

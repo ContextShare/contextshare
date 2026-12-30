@@ -7,7 +7,7 @@ import { SiteNav } from '@/components/site-nav';
 import { sessionSidebar, usePanelWidth } from '@/components/use-panel-width';
 import { useLiveRefresh } from '@/components/presence';
 import { NavSidebar } from '@/components/dashboard/nav-sidebar';
-import { SessionWorkspace } from '@/components/dashboard/session-workspace';
+import { SessionWorkspace, type SaveSessionEdits } from '@/components/dashboard/session-workspace';
 import { useDashboardStats } from '@features/stats/dashboard';
 import { TokenDisplay } from '@/components/dashboard/token-display';
 import { watchAccount } from '@/components/account-snapshot';
@@ -36,9 +36,6 @@ function DashboardContent() {
   const catalog = useRef(0);
   const [selectedSessionId, setSelectedSessionId] = useState(urlSessionId);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [editingSession, setEditingSession] = useState(false);
-  const [editTitle, setEditTitle] = useState('');
-  const [editTopicId, setEditTopicId] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [query, setQuery] = useState('');
   const [uiTokenInput, setUiTokenInput] = useState('');
@@ -67,10 +64,6 @@ function DashboardContent() {
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) || null;
   const {enabled: statsEnabled, open: statsOpen, change: changeStats, reset: resetStats} =
     useDashboardStats(urlSessionId, selectedSession?.id, hasUiToken);
-
-  useEffect(() => {
-    setEditingSession(false);
-  }, [selectedSessionId]);
 
   const denyReview = useCallback((id: string, status: number) => {
     catalog.current++;
@@ -185,7 +178,7 @@ function DashboardContent() {
 
   function changeCatalog<T extends object = object>(
     verb: string, target: 'topic' | 'session' | 'trash',
-    { process, ...options }: ChangeOptions & { process?: string },
+    { process, onError = setError, ...options }: ChangeOptions & { process?: string; onError?: (message: string) => void },
     send: () => Promise<Response>, onSuccess?: (data: T) => void,
   ) {
     const operation = `${verb} ${target}`;
@@ -194,7 +187,7 @@ function DashboardContent() {
       consequence, moduleProcess: `${target} administration / ${process ?? operation + ' request'}`,
       rejected: consequence, jsonEndpoint: `${operation} endpoint`, ...options,
     };
-    return submitChange<T>(action, send, setError, data => {
+    return submitChange<T>(action, send, onError, data => {
       onSuccess?.(data);
       return loadAll();
     });
@@ -240,8 +233,9 @@ function DashboardContent() {
       }, () => setStatus('Topic removed. Its sessions moved to Uncategorized.'));
   }
 
-  function updateSession(sessionId: string, fields: { title?: string; topic_id?: string | null; archived?: boolean; public?: boolean; mode?: 'wild' | 'exact' | 'locked' }) {
-    return changeCatalog('update', 'session', { networkEndpoint: 'session' },
+  function updateSession(sessionId: string, fields: Partial<Pick<Session, 'title' | 'topic_id' | 'archived' | 'public' | 'mode'>>,
+    onError?: (message: string) => void) {
+    return changeCatalog('update', 'session', { networkEndpoint: 'session', onError },
       () => fetch(`/api/v1/sessions/${sessionId}`, jsonMutation('PATCH', fields)));
   }
 
@@ -325,8 +319,11 @@ function DashboardContent() {
     void doMove(sessionId, topicId);
   }
 
-  function startEditSession() { if (!selectedSession) return; setEditTitle(selectedSession.title); setEditTopicId(selectedSession.topic_id || ''); setEditingSession(true); }
-  async function saveSessionEdits() { const title = editTitle.trim(); if (!selectedSession || !title) return; if (await updateSession(selectedSession.id, { title, topic_id: editTopicId || null })) { setEditingSession(false); setStatus('Session updated'); } }
+  const saveSessionEdits: SaveSessionEdits = async (changes, onError) => {
+    const saved = await updateSession(selectedSessionId, changes, onError);
+    if (saved) setStatus('Session updated');
+    return saved;
+  };
   async function archiveSelectedSession() { if (!selectedSession) return; if (await updateSession(selectedSession.id, { archived: true })) setStatus('Session archived'); }
   async function setMode(session: Session, mode: 'wild' | 'exact' | 'locked') {
     if (await updateSession(session.id, { mode })) {
@@ -441,11 +438,8 @@ function DashboardContent() {
           error={error} status={status} hasUiToken={hasUiToken} uiTokenInput={uiTokenInput}
           selectedSession={selectedSession}
           topics={topics.filter(t => !t.archived)} sessions={sessions}
-          editingSession={editingSession} editTitle={editTitle} editTopicId={editTopicId}
           onUiTokenInputChange={setUiTokenInput} onSaveUiToken={saveUiToken}
-          onStartEditSession={startEditSession} onEditTitleChange={setEditTitle}
-          onEditTopicIdChange={setEditTopicId} onSaveSessionEdits={saveSessionEdits}
-          onCancelSessionEdits={() => setEditingSession(false)}
+          onSaveSessionEdits={saveSessionEdits}
           onArchiveSelectedSession={archiveSelectedSession} onRestoreSelectedSession={restoreSelectedSession}
           onSetMode={setMode} onCopyMcpPrompt={copyMcpPrompt} onCreateAccessLink={createAccessLink}
         />
