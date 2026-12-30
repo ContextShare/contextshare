@@ -109,3 +109,12 @@ Push `4691486` started Jenkins 273. All 81 standalone, 872 application,
 verified retry and cancellation after the server rejected an update.
 The browser workflows and backup restore passed. The healthy app and
 broker matched the push. PostgreSQL was healthy.
+
+## 0.4.91 · December 30, 2026
+
+Push `52eda8f` started Jenkins 274. The worker passed 81 standalone,
+872 application, 578 database and 115 ChatGPT adapter checks. Offline
+Chromium verified delayed tab storage, a late sidebar row, retry and
+duplicate receipts. Browser workflows and backup restore passed. The
+app and broker matched the push and PostgreSQL was healthy. The public
+installer served version 1.1.13.
