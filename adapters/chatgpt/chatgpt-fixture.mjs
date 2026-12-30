@@ -326,7 +326,31 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     remote:value=>{const old=state.config;state.config=value;listener('test',old,value,true);}};
 }
 
+function singleScreen(turns) {
+  const main=panel(id(91),turns,{atEnd:false});
+  main.scrollHeight=main.clientHeight;
+  return main;
+}
+
+function confirmHistory(app,links=[historyLink('/c/'+id(50)),historyLink(mainPath)]) {
+  app.state.history=links;
+  app.answers.push(true);
+  app.action(batchCommand);
+}
+
+function historyPage(...panels) {
+  const app=browser({panels});
+  confirmHistory(app);
+  return app;
+}
+
+function assertNoUploadOrNavigation(app) {
+  assert.deepEqual(app.requests,[]);
+  assert.deepEqual(app.state.navigations,[]);
+}
+
 export {
-  attributes, batchCommand, bodiesSelector, browser, codeSample, element, historyLink,
-  id, mainPath, mathSample, message, metadata, origin, panel, setup, textNode, token, tool,
+  assertNoUploadOrNavigation, attributes, batchCommand, bodiesSelector, browser, codeSample, confirmHistory,
+  element, historyLink, historyPage, id, mainPath, mathSample, message, metadata, origin, panel, setup,
+  singleScreen, textNode, token, tool,
 };

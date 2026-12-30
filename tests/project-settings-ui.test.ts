@@ -150,8 +150,9 @@ describe('Project settings', () => {
     const tasks=[row('No assignment',[]),row('Tagged child',['p1','p2'],'No assignment')];
     const projects=['p1','p2'].map(id=>({id,canonical_key:id,display_name:id}));
     const render=(view:'category'|'project') => renderHtml(BoardGroups, {
-      view, forest:buildForest(tasks), allTasks:tasks, categories:[], selectedId:null, selectedKey:null,
-      collapsedMap:{}, ctx:{projects} as RowContext, onSelectCategory:vi.fn(),onRenameCategory:vi.fn(),onDropCategory:vi.fn(),
+      view, chronological:false, forest:buildForest(tasks), allTasks:tasks, categories:[], selectedKey:null,
+      state:{collapsed:{},selectedId:null,rowProps:{projects} as RowContext},
+      onSelectCategory:vi.fn(),onRenameCategory:vi.fn(),onDropCategory:vi.fn(),
     });
     const project=render('project');
     expect(project.match(/>Tagged child</g)).toHaveLength(2);

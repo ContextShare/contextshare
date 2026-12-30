@@ -98,19 +98,45 @@ try {
     await expectResponse(page, 'PATCH', endpoint, 200, () => button(row,'Confirm revoke').click());
     await row.getByText(/· revoked/).waitFor();
     assert.equal((await mutate(incoming,'POST',auth(issued.token),batch)).status,401);
+    const history = panel.getByText('Import history',{exact:true});
+    const paste = role(panel, 'textbox', 'Conversation JSON');
+    let uploads = 0;
+    page.on('request', request => { if (request.url() === endpoint + '/history') uploads++; });
+    await history.click();
+    if (width===1280) {
+      phase = 'missing importer script after a deployment';
+      const sample = JSON.stringify({...batch, messages:[batch.messages[0]]});
+      await paste.fill(sample);
+      const scripts = /\/_next\/static\/chunks\/.*\.js(?:\?|$)/;
+      await page.route(scripts, route => route.fulfill({ status: 404, body: '' }));
+      await button(panel,'Review import').click();
+      await panel.getByText(/The history importer could not load\. Reload Settings/).waitFor();
+      assert.ok(await paste.inputValue() === sample);
+      assert.equal(await button(panel,'Confirm import').count(),0);
+      assert.equal(uploads,0);
+      await page.unroute(scripts);
+      await page.reload();
+      await row.getByText(/· revoked/).waitFor();
+      if (!await paste.isVisible()) await history.click();
+      phase = 'malformed JSON after reloading the importer';
+      await paste.fill('{');
+      await button(panel,'Review import').click();
+      await panel.getByText(/No import started\. Check the JSON file/).waitFor();
+      assert.equal(uploads,0);
+    }
     phase = 'review and repeat a signed-in history import on '+width+'px';
-    await panel.getByText('Import history',{exact:true}).click();
     const file = panel.getByLabel('conversations.json',{exact:true});
     if (width===1280) {
       await file.setInputFiles({name:'conversations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify([batch]))});
     } else {
-      await panel.getByRole('textbox',{name:'Conversation JSON'}).fill(JSON.stringify(batch));
+      await paste.fill(JSON.stringify(batch));
     }
     await button(panel,'Review import').click();
     await panel.getByText('1 conversation · 2 messages · 1 batch',{exact:true}).waitFor();
+    assert.equal(uploads,0);
     await expectResponse(page, 'POST', endpoint + '/history', 200, () => button(panel,'Confirm import').click());
     await panel.getByText('Imported 0 new messages. Checked 2 in 1 conversation.',{exact:true}).waitFor();
-    assert.equal(await panel.getByRole('textbox',{name:'Conversation JSON'}).inputValue(),'');
+    assert.equal(await paste.inputValue(),'');
     await fitsScreen(page);
     await page.reload();
     await row.getByText(/· revoked/).waitFor();

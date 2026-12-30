@@ -2,32 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  attributes, batchCommand, bodiesSelector, browser, codeSample, element, historyLink, id, mainPath,
-  mathSample, message, origin, panel, setup, textNode, token,
+  assertNoUploadOrNavigation, attributes, batchCommand, bodiesSelector, browser, codeSample, confirmHistory,
+  element, historyLink, historyPage, id, mainPath, mathSample, message, origin, panel, setup, singleScreen, textNode, token,
 } from './chatgpt-fixture.mjs';
-
-function singleScreen(turns) {
-  const main=panel(id(91),turns,{atEnd:false});
-  main.scrollHeight=main.clientHeight;
-  return main;
-}
-
-function confirmHistory(app,links=[historyLink('/c/'+id(50)),historyLink(mainPath)]) {
-  app.state.history=links;
-  app.answers.push(true);
-  app.action(batchCommand);
-}
-
-function historyPage(...panels) {
-  const app=browser({panels});
-  confirmHistory(app);
-  return app;
-}
-
-function assertNoUploadOrNavigation(app) {
-  assert.deepEqual(app.requests,[]);
-  assert.deepEqual(app.state.navigations,[]);
-}
 
 function assertNoQueuedNavigation(app) {
   assert.deepEqual(app.state.navigations,[]);
