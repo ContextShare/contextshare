@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authenticateUi, authErrorResponse } from "@/lib/ui-auth";
+import { authenticateUi, authErrorResponse, type UiActor } from "@/lib/ui-auth";
+import { uiRequest } from "@/lib/ui-route";
 import { logError } from "@/lib/logging";
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import type { UiActor } from "@/lib/ui-auth";
 import { taskDetail } from "@/lib/task-views";
 import { authorizeTaskWrite } from "@/lib/board-access";
 import { TaskError } from "@/lib/task-store";
@@ -48,44 +48,29 @@ export async function GET(
   { params }: { params: { id: string } },
 ) {
   const consequence = "Unable to list task versions";
-  try {
-    const auth = await authenticateUi(request);
-    if ("error" in auth) return authErrorResponse(auth);
+  const moduleProcess = "task history / list versions";
+  return uiRequest(request, {
+    access: "signed-in", consequence, moduleProcess,
+    cause: "internal error occurred", logCause: "version query failed",
+    onError(error) {
+      if (error instanceof TaskError) return NextResponse.json({
+        error: `${consequence}: ${moduleProcess} - ${error.message}`,
+      }, {status:error.status,headers});
+    },
+  }, async auth => {
     const query = request.nextUrl.searchParams;
-    if (query.get("field") === "description") return await descriptions(auth.actor, params.id, query.get("before"));
+    if (query.get("field") === "description") return descriptions(auth.actor, params.id, query.get("before"));
     if (query.get("field") === "task") {
       const page = await taskRevisionPage(auth.actor,params.id,query.get("before"));
       const denied = await authorizeTaskWrite(auth.actor,params.id,"Unable to restore task version");
       return NextResponse.json({...page,read_only:!!denied},{headers});
     }
     const detail = await taskDetail(auth.actor, params.id, true);
-    if (!detail)
-      return NextResponse.json(
-        {
-          error: `${consequence}: task history / task lookup - task not found`,
-          code: "NOT_FOUND",
-        },
-        { status: 404 },
-      );
+    if (!detail) return NextResponse.json({
+      error: `${consequence}: task history / task lookup - task not found`, code: "NOT_FOUND",
+    }, {status:404});
     return NextResponse.json({ versions: detail.versions }, {headers});
-  } catch (error) {
-    if (error instanceof TaskError) return NextResponse.json({
-      error: `${consequence}: task history / list versions - ${error.message}`,
-    }, {status:error.status,headers});
-    logError({
-      consequence,
-      moduleProcess: "task history / list versions",
-      cause: "version query failed",
-      error,
-    });
-    return NextResponse.json(
-      {
-        error: `${consequence}: task history / list versions - internal error occurred`,
-        code: "INTERNAL_ERROR",
-      },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 export async function POST(request:NextRequest,{params}:{params:{id:string}}) {
