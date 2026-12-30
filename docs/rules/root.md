@@ -4,6 +4,15 @@ These rules apply across the project, including its components and agent
 adapters. Keep them together for the planned merge into the shared agent
 instructions.
 
+## Builds, tests and releases
+
+When working on ContextShare or any component, review source and write
+checks in the workspace. Run all tests, builds and migrations on the
+remote Jenkins worker through the push webhook. Never start local test
+services or containers, run a local suite, or build an image locally.
+Pass this rule to each worker. Verify the push cause, commit and result.
+For a release, compare the deployed commit with that push.
+
 ## UI components
 
 Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.

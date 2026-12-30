@@ -60,10 +60,11 @@ ContextShare records scoped AI sessions and connects tasks, projects and optiona
 
 ### Verify before claiming
 
-- **API changes**: Test with curl/POSTMAN before marking complete
-- **Migration changes**: Generate and test migrations locally
-- **Token flows**: Verify hashing + validation + revocation
-- **Build**: Run `npm run build` before claiming deploy readiness
+Use the [Jenkins push workflow](deployment-jenkins.md#main-job) for every
+build and test. Review sources and write checks locally. Leave execution,
+including migration replays, API checks and container builds, to Jenkins.
+Verify token hashing, validation and revocation on the worker. Share this
+rule with every delegated worker.
 
 ### No unrelated refactors
 
@@ -133,13 +134,11 @@ Example:
    - Setup generates UI token (shown once)
    - After setup, UI token unlocks admin functions
 
-### Test commands
+### CI verification
 
-```bash
-npm run test           # Run all tests
-npm run typecheck      # TypeScript check
-npm run build          # Build for production
-```
+Check the Jenkins report for the full test, type and production build
+results. A test-only push uses the `PCP-Test-Only: true` trailer. Release
+pushes omit that trailer and require a matching deployed commit.
 
 ## Documentation updates
 
@@ -230,7 +229,6 @@ ALTER TABLE messages ADD COLUMN metadata_json JSONB DEFAULT '{}';
 Before proceeding, if uncertain:
 
 1. "Is this scope correct, or should I focus on X first?"
-2. "Do you want me to run migrations locally to test?"
-3. "Should I write tests for this feature?"
+2. "Which data should a migration preserve if the two sources disagree?"
 
 When in doubt, ask. Better to clarify than to build the wrong thing.
