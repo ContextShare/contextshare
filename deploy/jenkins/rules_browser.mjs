@@ -698,12 +698,27 @@ async function checkSessionHistory(page) {
     const before = await selected.innerText();
     await help(page, button(modes,'About Recording mode'), ['redact secrets','including credentials','read-only'], 'tap');
     assert.equal(await selected.innerText(), before);
-    await button(page,'Session history').click();
+    const opener=button(page,'Session history');
+    await opener.click();
     const history=role(page,'dialog','Session history');
     await history.getByText('Checked here',{exact:true}).waitFor();
     await button(history,'Timeline').click();
     await history.getByText(evidenceText,{exact:true}).waitFor();
     await fitsScreen(page);
+
+    phase='nested history Escape and focus restoration';
+    const trigger=button(history,'Task description history');
+    await trigger.press('Enter');
+    const description=role(page,'dialog','Task description history');
+    const focused=page.locator(':focus');
+    await role(description,'region','Versions, newest first').and(focused).waitFor();
+    await page.keyboard.press('Shift+Tab');
+    await button(description,'Cancel').and(focused).waitFor();
+    await dismissWithEscape(page,description);
+    await trigger.and(focused).waitFor();
+    await history.getByText(evidenceText,{exact:true}).waitFor();
+    await dismissWithEscape(page,history);
+    await opener.and(focused).waitFor();
   }
 }
 
