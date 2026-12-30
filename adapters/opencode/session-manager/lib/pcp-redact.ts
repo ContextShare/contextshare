@@ -3,7 +3,7 @@ const patterns: Array<[RegExp, string]> = [
   [/-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g, '<REDACTED:private_key>'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer <REDACTED>'],
   [/\b([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, '$1<REDACTED>$2'],
-  [/\bpcps_[0-9a-f]{16,}\b/g, '<REDACTED>'],
+  [/pcp(?:[bcims]|_cgpt)_[0-9a-f]{16,}/gi, '<REDACTED>'],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '<REDACTED>'],
   [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, '<REDACTED>'],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, '<REDACTED>'],

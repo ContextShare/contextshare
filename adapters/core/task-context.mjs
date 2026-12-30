@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { atomic, call, json, load, locked } from '../codex/lib/instance.mjs';
-import { repositoryKey } from '../codex/lib/launch.mjs';
+import { repositoryKey, taskGroupingGuidance } from '../codex/lib/launch.mjs';
 import { formatLevelOne } from '../codex/lib/context-format.mjs';
 import {
   readContext, submitRule, reportRule, acknowledgeContext, rateContext, retrievalInfo, withRetrieval, bootstrapReceipt, contextHome, contextWriter, deliveredL1, retryContextRead, validContextToken,
@@ -60,7 +60,10 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
     const generation=automatic ? await json(marker,null) : null;
     await atomic(file,JSON.stringify(state));
     const name=taskTitle(title);
-    if(!state.registered && !name)return `<pcp_context>First name this task: ${cli} title 'Short descriptive action and target'. Do not copy the prompt or include secrets.</pcp_context>`;
+    if(!state.registered && !name) {
+      const grouping=await taskGroupingGuidance(cfg,{projectKey:state.project_key,parentNativeId:state.parent_native_id});
+      return `<pcp_context>First name this task: ${cli} title 'Short descriptive action and target'. Do not copy the prompt or include secrets.${grouping}</pcp_context>`;
+    }
     const session=await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
     await checkRun();
     if(!session?.session_id || !session.task_id)throw Error('CONTEXT_BINDING_INVALID');
@@ -155,7 +158,7 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
       break;
     }
     if(path!==undefined) {
-      const text=JSON.stringify(withRetrieval(result));
+      const text=JSON.stringify(withRetrieval(result,{shared:true}));
       await acknowledgeContext(cfg,binding,result,'read',request);
       await checkRun();
       return text;

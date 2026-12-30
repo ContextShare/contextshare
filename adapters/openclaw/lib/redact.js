@@ -11,7 +11,7 @@ const PATTERNS = [
   { kind: "private_key", re: /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g, replace: () => "<REDACTED:private_key>" },
   { kind: "bearer_token", re: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, replace: () => "Bearer <REDACTED>" },
   { kind: "basic_auth_url", re: /\b([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, replace: (_m, a, b) => `${a}<REDACTED>${b}` },
-  { kind: "pcp_token", re: /\bpcps_[0-9a-f]{16,}\b/g, replace: () => "<REDACTED>" },
+  { kind: "pcp_token", re: /pcp(?:[bcims]|_cgpt)_[0-9a-f]{16,}/gi, replace: () => "<REDACTED>" },
   { kind: "github_token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, replace: () => "<REDACTED>" },
   { kind: "api_key", re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, replace: () => "<REDACTED>" },
   { kind: "slack_token", re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, replace: () => "<REDACTED>" },
