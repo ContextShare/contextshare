@@ -149,3 +149,50 @@ test('standalone CLI cleanup drains the last scheduled snapshot while its writer
   await closing;
   assert.deepEqual(order,['start','recorded','end']);
 });
+
+test('compaction refreshes only one session and archiving cancels only that writer', async () => {
+  const other = 'ses_fixture_other';
+  const calls = [], recordings = [];
+  const off = {dispose:async () => {}};
+  const start = Promise.withResolvers(), done = Promise.withResolvers(), release = Promise.withResolvers();
+  let context;
+  const read = id => context({sessionID:id,system:[]});
+  const cleanup = await plugin.setup({
+    location:{directory:'project'},
+    session:{
+      get:async ({sessionID:id}) => ({id,parentID:'parent'}),
+      hook:async (_name,callback) => {context=callback; return off;},
+    },
+    tool:{hook:async () => off},
+    event:{subscribe:async function* () {
+      await start.promise;
+      yield {type:'session.compaction.ended',data:{sessionID}};
+      await read(other);
+      await read(sessionID);
+      yield {type:'session.step.ended',data:{sessionID}};
+      yield {type:'session.execution.failed',data:{sessionID:other}};
+      yield {type:'session.archived',data:{sessionID}};
+      yield {type:'session.deleted',data:{sessionID}};
+      yield {type:'session.execution.succeeded',data:{sessionID}};
+      done.resolve();
+    }},
+  },{
+    task:async input => {calls.push(input);},
+    record:async (_client,id,{active}) => {
+      recordings.push({id,active});
+      await release.promise;
+    },
+  });
+  await read(sessionID);
+  await read(other);
+  start.resolve();
+  await done.promise;
+  assert.deepEqual(calls.slice(0,4).map(({id,reset}) => [id,reset]),[
+    [sessionID,true],[other,true],[other,false],[sessionID,true],
+  ]);
+  assert.deepEqual(calls.slice(4),[{adapter:'opencode',id:sessionID,end:true}]);
+  assert.deepEqual(recordings.map(({id,active}) => [id,active()]),[[sessionID,false],[other,true]]);
+  release.resolve();
+  await cleanup();
+  assert.deepEqual(calls.slice(5),[{adapter:'opencode',id:other,end:true}]);
+});

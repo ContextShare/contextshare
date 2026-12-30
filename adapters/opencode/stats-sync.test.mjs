@@ -261,6 +261,10 @@ test('coalesce simultaneous idle events, cancel deleted work, and ignore events 
   const active = [];
   const plugin = await ContextShareStats({client:{}},{record:async (_client, _id, job) => active.push(job.active)});
   const idle = () => plugin.event({event:{type:'session.idle',properties:{sessionID:id}}});
+  const status = (type, sessionID=id) => plugin.event({event:{type:'session.status',properties:{sessionID,status:{type}}}});
+  await status('busy');
+  await status('idle', 'not-a-native-id');
+  assert.equal(active.length,0);
   await Promise.all([idle(),idle(),idle()]);
   assert.equal(active.length,2);
   const pending = idle();
@@ -268,7 +272,12 @@ test('coalesce simultaneous idle events, cancel deleted work, and ignore events 
   plugin.event({event:{type:'session.deleted',properties:{info:{id}}}});
   assert.equal(active.at(-1)(),false);
   await pending;
+  await status('idle');
+  assert.equal(active.length,4);
+  await plugin.event({event:{type:'server.instance.disposed'}});
+  await status('idle');
+  assert.equal(active.length,4);
   plugin.dispose();
   await idle();
-  assert.equal(active.length,3);
+  assert.equal(active.length,4);
 });
