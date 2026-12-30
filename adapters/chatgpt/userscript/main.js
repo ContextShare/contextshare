@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.15
+// @version      1.1.16
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -70,7 +70,7 @@
   // replaces the old elements with copies before rendering the new chat.
   const bindings = new Map();
   const titleOwners = new WeakMap(), projectOwners = new WeakMap();
-  let config, timer, watch, observer, request, timeout;
+  let config, timer, watch, observer, request, timeout, renderDeadline;
   let current, pending, stopped, suspended = false, retryAt = 0, failures = 0;
   let status = 'Not configured.';
   let tab, batch, moving = false, settledAt, walk, waitingSince, projectWait;
@@ -276,6 +276,15 @@
 
   // Insert userscript helpers here.
 
+  function waitForRender(message) {
+    if (batch) return waitForHistory(message);
+    status = message;
+    // Initial layout and CSS visibility can settle without a DOM mutation.
+    // After a short grace period, wait for a real change or resize.
+    renderDeadline ??= Date.now()+15000;
+    if (Date.now()<renderDeadline) queue();
+  }
+
   function waitForHistory(message,retryOrdinary=false) {
     status = !batch && retryOrdinary ? message+' Reload this conversation if it stays incomplete.' : message;
     if (!batch) return retryOrdinary ? queue(1500) : undefined;
@@ -439,9 +448,9 @@
     // authentication state, provider APIs, browser storage or other chats.
     if (!signedIn()) {
       clearReport();
-      return waitForHistory('Waiting for a signed-in ChatGPT conversation.');
+      return waitForRender('Waiting for a signed-in ChatGPT conversation.');
     }
-    if (!main || (walk && !modern)) return waitForHistory('Waiting for the open ChatGPT conversation to render.');
+    if (!main || (walk && !modern)) return waitForRender('Waiting for the open ChatGPT conversation to render.');
     if (Array.from(main.querySelectorAll(streaming)).some(rendered) ||
         (modern && Array.from(document.querySelectorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"]')).some(rendered))) {
       status = 'Waiting for the current reply to finish.';
@@ -453,7 +462,8 @@
     if (message) return waitForHistory(message,true);
     let messages = batch && modern ? historyWindow(main,mounted) : mounted;
     if (!messages) return;
-    if (!messages.length) return waitForHistory('Waiting for readable conversation messages.');
+    if (!messages.length) return waitForRender('Waiting for readable conversation messages.');
+    renderDeadline = undefined;
     let incomplete = false;
     for (const [index,entry] of messages.entries()) {
       // Only a confirmed history walk can reach a preview in this selected window.
@@ -567,7 +577,7 @@
     clearTimeout(timeout);
     try { running?.handle?.abort(); } catch { /* A completed request may have already closed. */ }
     clearTimeout(timer);
-    timer = pending = settledAt = projectWait = undefined;
+    timer = pending = settledAt = projectWait = renderDeadline = undefined;
   }
 
   // Tab storage carries only the remaining same-origin routes and an opaque
@@ -884,6 +894,9 @@
     if (sameConfiguration() && config?.enabled) navigate(true);
   }
   document.addEventListener('visibilitychange',resume);
+  window.addEventListener('resize',()=>{
+    if (renderDeadline && current && stopped!==current) queue();
+  });
   document.addEventListener('scroll',event=>{
     if (current && event.target?.matches?.(timeline)) queue();
   },true);
