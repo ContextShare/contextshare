@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.9
+// @version      1.1.10
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -42,6 +42,8 @@
   const annotatedReply = finalTranscript+' '+assistantOwner+' '+annotation;
   const markdownTarget = '[data-selected-text-overlay-target][data-markdown-text-style]';
   const bodies = '[data-user-message-bubble],'+responseBody;
+  const userHeading = 'h4[data-conversation-role="user"]';
+  const acceptedPrompt = '[data-chatgpt-search-message-ids][data-accepted-prompt-id]';
   const finalSelections = responseBody+' '+selection+','+annotatedReply+' '+markdownTarget;
   const projectId = /^g-p-([a-f\d]{32}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})(?=-|$)/i;
   const historyLinks = 'nav[aria-label="Chat history"] a[href*="/c/"]';
@@ -110,10 +112,15 @@
     }
     const {main,modern} = pane(route);
     if (!main) return {};
-    const mounted = [], ids = new Set();
+    const mounted = [], ids = new Set(), images = [];
     const tracking = batch && !moving;
     for (const entry of entries(main,modern,route)) {
       const {element,id,role} = entry;
+      if (entry.heading) {
+        if (uuid.test(id)) remember(bindings,id,route?.id);
+        if (route && (collecting || tracking)) images.push(entry);
+        continue;
+      }
       if (!uuid.test(id)) continue;
       remember(bindings,id,route?.id);
       if (!route || bindings.get(id)!==route.id || (!collecting && !batch) ||
@@ -127,8 +134,22 @@
       ids.add(id);
       mounted.push({...entry,parts});
     }
-    if (tracking) trackMissingIds(main,modern,mounted);
-    return {main,modern,mounted};
+    // An image prompt has no bubble. Only place it before its own verified
+    // response, and keep incomplete prompts in the history receipt checks.
+    if (images.length && signedIn()) for (const entry of images) {
+      const {turn,id,element} = entry;
+      if (!uuid.test(id) || ids.has(id) || previews.has(id) || bindings.get(id)!==route.id) continue;
+      const reply = only(mounted.filter(item=>item.turn===turn));
+      const count = imageCount(main,route,entry,reply);
+      if (!count) continue;
+      entry.text = '[ChatGPT Web import · '+count+(count===1?' image':' images')+' omitted]';
+      entry.imagePrompt = reply.imagePrompt = element;
+      mounted.splice(mounted.indexOf(reply),0,entry);
+      ids.add(id);
+      if (tracking) historyIds.add(route.id+'/'+id);
+    }
+    if (tracking) trackMissingIds(main,modern,mounted,images);
+    return {main,modern,mounted,incompleteImage:images.some(entry=>!entry.text)};
   }
 
   function* visibleFinals(main) {
@@ -140,7 +161,7 @@
 
   // A turn may appear only while an upload is in flight, before all of its
   // IDs are available. Remember how many bodies need verification, never text.
-  function trackMissingIds(main,modern,mounted) {
+  function trackMissingIds(main,modern,mounted,images) {
     const verified = new Set(mounted.map(entry=>entry.element));
     const replies = new Set(), counts = new Map();
     function count(element,role,valid) {
@@ -163,6 +184,7 @@
       if (!user) replies.add(body.closest('[data-transcript-key]'));
       count(body,user?'user':'assistant',verified.has(body));
     }
+    for (const {element} of images) count(element,'user',verified.has(element));
     if (modern) for (const transcript of visibleFinals(main)) {
       if (!replies.has(transcript)) count(transcript,'assistant',false);
     }
@@ -188,7 +210,7 @@
     // A split screen may contain another conversation, a subagent, or a
     // hidden transcript. Only a unique visible panel tied to this URL qualifies.
     const matches = panels.filter(panel=>{
-      if (!route || !shown(panel)) return false;
+      if (!route || !shown(panel) || !panel.clientHeight) return false;
       const ids = Array.from(panel.querySelectorAll(finalSelections))
         .filter(item=>item.closest(timeline)===panel && shown(item))
         .map(item=>(item.matches(markdownTarget)?item.closest(annotation):item)
@@ -207,6 +229,13 @@
         yield {element,scope,id,role};
       }
       return;
+    }
+    for (const heading of main.querySelectorAll(userHeading)) {
+      const element = heading.closest('[data-transcript-key]');
+      const turn = heading.closest('[data-turn-key]');
+      if (!element || !turn || heading.closest(timeline)!==main || !shown(turn) || !shown(element) ||
+          shown(element.querySelector('[data-user-message-bubble]')) || !element.querySelector('img,[data-accepted-prompt-id]')) continue;
+      yield {element,heading,turn,id:turn.getAttribute('data-turn-key')?.toLowerCase(),role:'user'};
     }
     for (const element of main.querySelectorAll(bodies)) {
       if (element.closest(timeline)!==main) continue;
@@ -359,8 +388,8 @@
     return Array.from(selected.values()).flat();
   }
 
-  function expandControl({element,turn,role}) {
-    if (!turn || role!=='user') return;
+  function expandControl({element,turn,role,heading}) {
+    if (!turn || role!=='user' || heading) return;
     return Array.from(element.querySelectorAll('button')).find(button=>
       button.closest('[data-user-message-bubble]')===element &&
       button.closest('[data-turn-key]')===turn && button.closest(timeline)===element.closest(timeline) &&
@@ -388,7 +417,7 @@
       verified.add(entry.element);
       if (entry.role!=='assistant') continue;
       const text = messageText(entry);
-      if (batch && !modern && text==='') return 'Waiting for the complete assistant reply.';
+      if ((entry.imagePrompt || (batch && !modern)) && text==='') return 'Waiting for the complete assistant reply.';
       if (missingBlocks(entry)) {
         return 'Waiting for the complete code or math block to return.';
       }
@@ -414,7 +443,7 @@
     }
   }
 
-  function collect(route,{main,modern,mounted}) {
+  function collect(route,{main,modern,mounted,incompleteImage}) {
     // Require a visible account control and a normal conversation. Do not read
     // authentication state, provider APIs, browser storage or other chats.
     if (!signedIn()) return waitForHistory('Waiting for a signed-in ChatGPT conversation.');
@@ -425,6 +454,7 @@
       // The last change can be CSS only, outside the mutation filter.
       return queue();
     }
+    if (incompleteImage) return waitForHistory('Waiting for a complete image prompt and its reply.',true);
     const message = missingContent(main,modern,mounted);
     if (message) return waitForHistory(message,true);
     let messages = batch && modern ? historyWindow(main,mounted) : mounted;
@@ -694,7 +724,8 @@
     if (!config?.enabled || !route || route.id !== current) { navigate(); return; }
     if (moving || request || stopped === current || (batch && !sameConfiguration())) return;
     status = 'No new visible messages.';
-    const next = collect(route,bindTurns(route,true));
+    const view = bindTurns(route,true);
+    const next = collect(route,view);
     if (!next) {
       pending = undefined;
       if (next===null) advanceBatch();
@@ -706,7 +737,10 @@
     if (pending !== next) {
       pending = next;
       status = 'Waiting for the visible messages to settle.';
-      return queue(1800);
+      // The first thumbnail can arrive well before its siblings. Give newly
+      // mounted attachment groups longer to settle than ordinary text.
+      const loadingImages = view.mounted.some(entry=>entry.heading && !received.has(route.id+'/'+entry.id));
+      return queue(loadingImages?4500:1800);
     }
     if (!sameConfiguration()) return;
     pending = undefined;
@@ -848,6 +882,7 @@
     observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,
       attributeFilter:['data-message-id','data-message-author-role','aria-busy','hidden','aria-hidden','data-is-streaming',
         'data-chatgpt-selection-message-id','data-chatgpt-selection-conversation-id','data-chatgpt-search-message-ids',
+        'data-accepted-prompt-id','aria-haspopup','alt','aria-label',
         'data-response-body','data-final-response','data-conversation-role','data-message-model-slug','datetime','aria-expanded',
         'data-model-slug','data-model','data-parent-message-id','data-parent-id','data-message-timestamp','data-created-at',
         'data-input-tokens','data-output-tokens','data-cached-tokens','data-reasoning-tokens','data-total-tokens',

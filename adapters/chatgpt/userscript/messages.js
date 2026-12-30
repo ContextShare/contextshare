@@ -4,6 +4,52 @@
   const editor = '.cm-editor,.monaco-editor';
   const codeUI = '.line-number,.line-numbers-rows,[data-line-number],.cm-gutters,'+editor;
 
+  // A rendered attachment group can replace the user bubble entirely.
+  // Compare labels in place. Only the count ever becomes message content.
+  function imageCount(main,route,{turn,element:scope,heading,id},reply) {
+    if (reply?.role!=='assistant' || !rendered(heading) || scope.closest('[data-turn-key]')!==turn ||
+        only(scope.querySelectorAll('h4[data-conversation-role]'))!==heading ||
+        only(Array.from(main.querySelectorAll('[data-turn-key]')).filter(item=>item.closest(timeline)===main &&
+          item.getAttribute('data-turn-key')?.toLowerCase()===id && shown(item)))!==turn) return;
+    const order = turn.querySelectorAll(userHeading+',[data-response-body]');
+    if (order.length!==2 || order[0]!==heading || order[1]!==reply.element) return;
+    const selections = Array.from(turn.querySelectorAll(selection));
+    if (!selections.some(shown) || selections.some(item=>
+        item.getAttribute('data-chatgpt-selection-conversation-id')?.toLowerCase()!==route.id)) return;
+    const target = only(scope.querySelectorAll(acceptedPrompt));
+    const key = turn.getAttribute('data-turn-key');
+    const blocked = '[data-user-message-bubble],[data-response-body],textarea,input,dialog,[role="dialog"],[contenteditable]:not([contenteditable="false" i])';
+    const otherContent = 'pre,code,video,a,canvas,audio,iframe,form,select,[data-code-block],[data-chatgpt-copy-code],.markdown,.whitespace-pre-wrap,'+
+      '[role="progressbar"],[aria-busy="true"],[data-loading="true"],.animate-pulse,'+editor;
+    if (!shown(target) || target.closest('[data-transcript-key]')!==scope ||
+        target.closest('[data-turn-key]')!==turn || target.closest(timeline)!==main ||
+        target.getAttribute('data-chatgpt-search-message-ids')!==key || target.getAttribute('data-accepted-prompt-id')!==key ||
+        scope.closest(blocked) || scope.querySelector(blocked+',[data-transcript-key]') ||
+        target.matches(otherContent) || target.querySelector(otherContent) ||
+        target.innerText?.trim()!=='' || !heading.innerText?.trim() || scope.innerText?.trim()!==heading.innerText.trim()) return;
+    // Reject unresolved gallery slots, including a second group of content.
+    // An optional, separate action row contains only the native edit icon.
+    const images = scope.querySelectorAll('img');
+    const [gallery,actions] = target.children;
+    if (!images.length || images.length>100 || target.children.length>2 || gallery?.tagName!=='DIV' ||
+        gallery.children.length!==images.length) return;
+    if (actions) {
+      const edit = only(actions.querySelectorAll('button'));
+      if (!actions.matches('div[data-content-search-unit-key]') ||
+          !edit?.matches('button[type="button"][aria-label="Edit message"]:not([aria-haspopup])') ||
+          edit.childNodes.length!==1 || !edit.firstElementChild?.matches('svg')) return;
+    }
+    for (const [index,image] of images.entries()) {
+      const button = gallery.children[index];
+      if (!button.matches('button[aria-haspopup]') || button.childNodes.length!==1 || image.parentElement!==button ||
+          !rendered(button) || !rendered(image) || button.parentElement.closest(omitted) || image.closest('.sr-only') || !image.complete) return;
+      const {width,height} = image.getBoundingClientRect();
+      if (!(width>10 && height>10) || !image.getAttribute('alt')?.trim() ||
+          image.getAttribute('alt')!==button.getAttribute('aria-label')) return;
+    }
+    return images.length;
+  }
+
   // ChatGPT marks native buttons contenteditable="false". Still reject an
   // editing host anywhere above them, including plaintext-only and bare attributes.
   const unsafeControl = 'a,[role="link"],form,[form],[formaction],dialog,[role="dialog"],[aria-disabled="true"],'+
@@ -276,13 +322,14 @@
   // the first user bubble. Activity between transcripts precedes a final reply.
   // Keep invalid or unavailable bodies as boundaries so they never lend their
   // metadata to another message.
-  function turnDetails(main,turn) {
+  function turnDetails(main,turn,imagePrompt) {
     const details = new Map();
-    let firstUser = true, timestamp, upcoming = [];
-    for (const item of turn.querySelectorAll(bodies+',time[datetime],'+controls)) {
+    let firstUser = true, timestamp, clocks = 0, upcoming = [];
+    const selector = bodies+',time[datetime],'+controls+(imagePrompt?','+userHeading:'');
+    for (const item of turn.querySelectorAll(selector)) {
       if (item.closest(timeline)!==main || item.closest('[data-turn-key]')!==turn) continue;
-      if (item.matches('[data-user-message-bubble]')) {
-        if (firstUser && timestamp) details.set(item,{timestamp});
+      if (item.matches('[data-user-message-bubble]') || (imagePrompt && item.matches(userHeading))) {
+        if (firstUser && timestamp && (!imagePrompt || clocks===1)) details.set(imagePrompt ?? item,{timestamp});
         firstUser = false;
         upcoming = [];
       } else if (item.matches('[data-response-body]')) {
@@ -290,8 +337,10 @@
         upcoming = [];
       } else {
         const transcript = item.closest('[data-transcript-key]');
+        if (imagePrompt && transcript===imagePrompt) continue;
         if (item.matches('time[datetime]')) {
           if (firstUser && !transcript && shown(item) && !item.closest(excludedMetadata)) {
+            clocks++;
             timestamp ??= instant(item.getAttribute('datetime'));
           }
         } else if (!transcript || (!transcript.matches(finalTranscript) && !transcript.querySelector(bodies))) {
@@ -361,8 +410,10 @@
   }
 
   function messageMetadata(main,turns,entry) {
-    if (entry.turn && !turns.has(entry.turn)) turns.set(entry.turn,turnDetails(main,entry.turn));
-    return metadata(entry,turns.get(entry.turn)?.get(entry.element));
+    if (entry.turn && !turns.has(entry.turn)) turns.set(entry.turn,turnDetails(main,entry.turn,entry.imagePrompt));
+    const details = turns.get(entry.turn)?.get(entry.element);
+    if (entry.heading) return details?.timestamp ? {provider_timestamp:details.timestamp} : {};
+    return metadata(entry,details);
   }
 
   // Allow one late addition per recent receipt. The account may have edited

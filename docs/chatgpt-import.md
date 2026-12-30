@@ -16,6 +16,11 @@ first upload. ContextShare compares up to 64 message IDs at a time with
 your existing private conversation. The check returns only matching
 positions in the list you supplied. It creates no sessions or messages.
 
+If Settings was left open during an update, **Review import** may report
+that the importer could not load. Your input stays in the form and no
+messages have been sent. Keep a copy of pasted JSON before reloading,
+then select the file or paste the JSON again and repeat the review.
+
 For ongoing sync, install the Tampermonkey script. It copies the rendered
 user messages and final assistant replies from signed-in conversations
 you open, including earlier messages on the page. It never reads ChatGPT
@@ -140,6 +145,13 @@ Version 1.1.8 also waits when a prompt is clipped, even if **Show more**
 has not appeared. If a code or math panel in your prompt hides the source
 or shows only part of an editor, reveal the complete text before retrying.
 History sync leaves code and math controls in your prompts alone.
+
+Version 1.1.10 preserves a prompt made entirely of images when the
+page identifies a single completed gallery and its reply. Only the count
+is saved, for example `[ChatGPT Web import · 2 images omitted]`. The
+script waits for thumbnails to settle and for any prompt text to appear.
+If a gallery is incomplete or ambiguous, sync waits. The page can still
+add thumbnails after the 4.5-second check without a loading indicator.
 
 The script skips hidden alternatives,
 secondary panes, thinking summaries, shared and temporary conversations,
