@@ -3,6 +3,23 @@ import { pgTable, text, timestamp, boolean, integer, bigint, bigserial, jsonb, u
 import { sql } from 'drizzle-orm';
 import { APP_VERSION } from './version';
 
+// Give each table fresh column builders. Token expiry is optional, unlike the required grant expiry.
+const createdAtColumn = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+const rowTimestamps = () => ({
+  createdAt: createdAtColumn(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+const requiredExpiry = () => ({
+  createdAt: createdAtColumn(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+const tokenLifecycle = () => ({
+  revoked: boolean('revoked').notNull().default(false),
+  createdAt: createdAtColumn(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+});
+
 export const siteSettings = pgTable('site_settings', {
   id: integer('id').primaryKey(),
   primary: text('primary_color').notNull(),
@@ -18,7 +35,7 @@ export const siteSettings = pgTable('site_settings', {
 // App instance (single row)
 export const appInstance = pgTable('app_instance', {
   id: text('id').primaryKey().$default(() => 'instance_1'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   initializedAt: timestamp('initialized_at', { withTimezone: true }),
   version: text('version').notNull().default(APP_VERSION),
 });
@@ -32,8 +49,7 @@ export const uiAuth = pgTable('ui_auth', {
   tokenHash: text('token_hash').notNull(),
   salt: text('salt').notNull(),
   source: text('source', { enum: ['deploy', 'env', 'user'] }).notNull().default('deploy'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
 });
 
@@ -50,7 +66,7 @@ export const users = pgTable('users', {
   groupsJson: jsonb('groups_json').notNull().default([]),
   componentPreferences: jsonb('component_preferences').notNull().default({}),
   isAdmin: boolean('is_admin').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
 });
 
@@ -69,8 +85,7 @@ export const claims = pgTable('claims', {
   codeHash: text('code_hash').notNull(),
   sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
   principal: text('principal').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ...requiredExpiry(),
   redeemedBy: text('redeemed_by').references(() => users.id, { onDelete: 'set null' }),
   redeemedAt: timestamp('redeemed_at', { withTimezone: true }),
 });
@@ -93,8 +108,7 @@ export const webSessions = pgTable('web_sessions', {
   rememberHours: integer('remember_hours').notNull().default(0),
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   csrfHash: text('csrf_hash').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ...requiredExpiry(),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
 }, (table) => ({
   deviceIdIdx: uniqueIndex('web_sessions_device_id_idx').on(table.deviceId),
@@ -109,8 +123,7 @@ export const oidcLoginStates = pgTable('oidc_login_states', {
   nonce: text('nonce').notNull(),
   codeVerifier: text('code_verifier').notNull(),
   returnTo: text('return_to').notNull().default('/dashboard'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ...requiredExpiry(),
 });
 
 // Topics
@@ -121,8 +134,7 @@ export const topics = pgTable('topics', {
   title: text('title').notNull(),
   description: text('description'),
   archived: boolean('archived').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
 }, (table) => ({
   externalKeyIdx: uniqueIndex('topics_external_key_idx').on(table.externalKey),
 }));
@@ -142,8 +154,7 @@ export const projects = pgTable('projects', {
   ownerUserId: text('owner_user_id').references(() => users.id, { onDelete: 'set null' }),
   syncClockJson: jsonb('sync_clock_json').notNull().default({}),
   archived: boolean('archived').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
 }, (table) => ({
   maintenance: uniqueIndex('projects_maintenance_device').on(table.ownerUserId,table.maintenanceDeviceId).where(sql`${table.maintenanceDeviceId} IS NOT NULL`),
   canonicalKeyIdx: uniqueIndex('projects_canonical_key_key').on(table.canonicalKey),
@@ -155,7 +166,7 @@ export const projectAliases = pgTable('project_aliases', {
   aliasKey: text('alias_key').primaryKey(),
   projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   source: text('source').notNull().default('manual'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 });
 
 // Where a project is checked out, per machine.
@@ -169,16 +180,14 @@ export const projectWorkspaces = pgTable('project_workspaces', {
   defaultBranch: text('default_branch'),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
   syncClockJson: jsonb('sync_clock_json').notNull().default({}),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
 });
 
 // Sprint board name (single row; the "board" the task list lives on).
 export const taskBoards = pgTable('task_boards', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
 });
 
 // Tasks (migration 017): units of work. `topicId` is the category (folder);
@@ -202,8 +211,7 @@ export const tasks = pgTable('tasks', {
   expectedTurns: integer('expected_turns'),
   dueAt: timestamp('due_at', { withTimezone: true }),
   position: doublePrecision('position').notNull().default(0),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
 }, (table) => ({
   topicIdIdx: index('tasks_topic_id_idx').on(table.topicId),
   parentIdIdx: index('tasks_parent_id_idx').on(table.parentId),
@@ -216,7 +224,7 @@ export const taskProjects = pgTable('task_projects', {
   taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
   projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   isPrimary: boolean('is_primary').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 }, (table) => ({
   pk: primaryKey({ columns: [table.taskId, table.projectId] }),
   projectIdIdx: index('task_projects_project_id_idx').on(table.projectId),
@@ -231,7 +239,7 @@ export const taskVersions = pgTable('task_versions', {
   beforeSnapshotJson: jsonb('before_snapshot_json'),
   afterSnapshotJson: jsonb('after_snapshot_json'),
   revertedVersionId: text('reverted_version_id'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 }, (table) => ({
   taskIdCreatedAtIdx: index('task_versions_task_id_created_at_idx').on(table.taskId, table.createdAt),
   revertedVersionIdx: index('task_versions_reverted_version_id_idx').on(table.revertedVersionId),
@@ -245,7 +253,7 @@ export const taskResources = pgTable('task_resources', {
   url: text('url').notNull(),
   kind: text('kind', { enum: ['doc', 'remote', 'local'] }).notNull().default('doc'),
   source: text('source', { enum: ['agent', 'human'] }).notNull().default('human'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 }, (table) => ({
   taskIdIdx: index('task_resources_task_id_idx').on(table.taskId),
 }));
@@ -263,8 +271,7 @@ export const sessions = pgTable('sessions', {
   mode: text('mode', { enum: ['wild', 'exact', 'locked'] }).notNull().default('wild'),
   public: boolean('public').notNull().default(false),
   archived: boolean('archived').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
   // Identity (migration 011). `ownerUserId` is the Casdoor user that owns the
   // session (null = unowned, admin-only). `principal` is the platform identity
@@ -353,10 +360,7 @@ export const sessionTokens = pgTable('session_tokens', {
   salt: text('salt').notNull(),
   name: text('name').notNull(),
   canRenameSession: boolean('can_rename_session').notNull().default(false),
-  revoked: boolean('revoked').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }),
-  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  ...tokenLifecycle(),
   tokenPrefix: text('token_prefix'), // First 16 chars for quick lookup
 });
 
@@ -373,10 +377,7 @@ export const scopedTokens = pgTable('scoped_tokens', {
   folderId: text('folder_id').references(() => topics.id),
   sessionId: text('session_id').references(() => sessions.id),
   permissionsJson: jsonb('permissions_json').default({}),
-  revoked: boolean('revoked').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }),
-  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  ...tokenLifecycle(),
 });
 
 // Session-to-session links: an undirected, optionally labelled relationship so
@@ -388,7 +389,7 @@ export const sessionLinks = pgTable('session_links', {
   sessionA: text('session_a').notNull().references(() => sessions.id),
   sessionB: text('session_b').notNull().references(() => sessions.id),
   label: text('label'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 });
 
 // Temporary bind/sync access codes (migration 019). A code in the URL grants
@@ -401,7 +402,7 @@ export const accessCodes = pgTable('access_codes', {
   codePrefix: text('code_prefix').notNull(),
   sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
   createdBy: text('created_by').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   revoked: boolean('revoked').notNull().default(false),
@@ -429,7 +430,7 @@ export const messages = pgTable('messages', {
   observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
   sourceJson: jsonb('source_json'),
   metadataJson: jsonb('metadata_json').default({}),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   // Plugin message id for multi-machine merges (migration 013); unique per session.
   externalMessageId: text('external_message_id'),
 });
@@ -450,7 +451,7 @@ export const compactions = pgTable('compactions', {
   warningsJson: jsonb('warnings_json'),
   provider: text('provider'),
   baseModel: text('base_model'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   metadataJson: jsonb('metadata_json').default({}),
 });
 
@@ -462,7 +463,7 @@ export const events = pgTable('events', {
   action: text('action').notNull(),
   actor: text('actor').notNull(),
   detailsJson: jsonb('details_json').default({}),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 });
 
 // Schema migrations
@@ -482,10 +483,7 @@ export const serviceCredentials = pgTable('service_credentials', {
   salt: text('salt').notNull(),
   tokenPrefix: text('token_prefix').notNull(),
   principalPrefixesJson: jsonb('principal_prefixes_json').notNull().default([]),
-  revoked: boolean('revoked').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }),
-  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  ...tokenLifecycle(),
   // Migration 014: 'channel' (plugins, /service/*), 'ingress' (AstrBot, broker
   // routes only, astrbot: principals only), 'broker' (the loopback broker).
   kind: text('kind', { enum: ['channel', 'ingress', 'broker'] }).notNull().default('channel'),
@@ -503,8 +501,7 @@ export const turnGrants = pgTable('turn_grants', {
   principal: text('principal').notNull(),
   homeSessionId: text('home_session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
   readableSessionIdsJson: jsonb('readable_session_ids_json').notNull().default([]),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ...requiredExpiry(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   // Migration 014: broker grants (session key `pcp:<grant id>`), the agent the
   // broker policy picked, the delegate credential that may read it, and the
@@ -532,7 +529,7 @@ export const syncedTurns = pgTable('synced_turns', {
   externalKey: text('external_key').notNull(),
   firstOrdinal: integer('first_ordinal').notNull(),
   messageCount: integer('message_count').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 }, (table) => ({
   pk: primaryKey({ columns: [table.sessionId, table.externalKey] }),
 }));
@@ -552,7 +549,7 @@ export const syncConflicts = pgTable('sync_conflicts', {
   lostAt: timestamp('lost_at', { withTimezone: true }),
   lostDevice: text('lost_device'),
   status: text('status', { enum: ['open', 'resolved', 'dismissed'] }).notNull().default('open'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   resolvedAt: timestamp('resolved_at', { withTimezone: true }),
   resolvedBy: text('resolved_by'),
 });
@@ -572,7 +569,7 @@ export const mergeTasks = pgTable('merge_tasks', {
   requestedBy: text('requested_by').notNull(),
   resultValueJson: jsonb('result_value_json'),
   completedBy: text('completed_by'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
   completedAt: timestamp('completed_at', { withTimezone: true }),
 });
 
@@ -587,7 +584,7 @@ export const attachments = pgTable('attachments', {
   sizeBytes: integer('size_bytes').notNull(),
   mimeType: text('mime_type').notNull(),
   filename: text('filename').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 });
 
 // Identity ledger for legacy rows; AI never updates existing messages.
@@ -653,8 +650,7 @@ export const pluginInstances = pgTable('plugin_instances', {
   report: jsonb('report').notNull().default({}),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
   revoked: boolean('revoked').notNull().default(false),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  ...rowTimestamps(),
 }, (t) => ({ ownerIdx: index('plugin_instances_owner_idx').on(t.ownerUserId) }));
 
 export const sessionSpawns = pgTable('session_spawns', {
@@ -662,7 +658,7 @@ export const sessionSpawns = pgTable('session_spawns', {
   parentId: text('parent_id').references(() => sessions.id, { onDelete: 'cascade' }),
   instanceId: text('instance_id').references(() => pluginInstances.id, { onDelete: 'set null' }),
   parentKey: text('parent_key').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 }, t => ({ parentIdx: index('session_spawns_parent_idx').on(t.parentId) }));
 
 export const notificationInbox = pgTable('notification_inbox', {
@@ -720,8 +716,7 @@ export const pluginBindRequests = pgTable('plugin_bind_requests', {
   nextPollAt: timestamp('next_poll_at', { withTimezone: true }),
   pollInterval: integer('poll_interval').notNull().default(5),
   clientType: text('client_type').notNull().default('plugin'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  ...requiredExpiry(),
   approvedAt: timestamp('approved_at', { withTimezone: true }),
   claimedAt: timestamp('claimed_at', { withTimezone: true }),
 }, (t) => ({ expiresIdx: index('plugin_bind_requests_expires_idx').on(t.expiresAt) }));
@@ -733,7 +728,7 @@ export const connectionSessions = pgTable('connection_sessions', {
   purpose: text('purpose').notNull(),
   localKey: text('local_key'),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAtColumn(),
 }, t => ({ pk: primaryKey({ columns: [t.instanceId, t.sessionId, t.purpose] }),
   localKeyIdx: uniqueIndex('connection_sessions_local_key_idx').on(t.instanceId, t.localKey) }));
 

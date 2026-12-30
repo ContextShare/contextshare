@@ -16,9 +16,11 @@ export const TRANSCRIPT_HEADING = /^###\s*@([A-Za-z_]+)\s*$/;
 
 /** Hard limits enforced by the agent ingestion routes. */
 export const MAX_MESSAGES_PER_REQUEST = 50;
+export const MAX_MESSAGES_PER_IMPORT = 500;
 export const MAX_CONTENT_CHARS = 100_000;
 
-export type RecordingMode = 'wild' | 'exact' | 'locked';
+export const RECORDING_MODES = ['wild', 'exact', 'locked'] as const;
+export type RecordingMode = (typeof RECORDING_MODES)[number];
 export const DEFAULT_RECORDING_MODE: RecordingMode = 'wild';
 
 export const RECORDING_GUIDANCE: Record<RecordingMode, string> = {
@@ -178,23 +180,19 @@ function buildRecordingPrompt(opts: {
   ].join('\n');
 }
 
-/** Default token instruction (capability-aware: direct write or produce JSON). */
-export function buildAgentInstruction(
-  recordingUrl: string,
-  accessToken: string,
-  mode: RecordingMode = DEFAULT_RECORDING_MODE,
-): string {
-  return buildRecordingPrompt({
-    headline: 'You are helping the user save this conversation into their ContextShare notebook.',
-    recordingUrl,
-    accessToken,
-    mode,
-    focus: [
-      'Capture each message of this conversation — every user message and every assistant reply, including this one.',
-      'If a direct write fails, output the <PCP_TRANSCRIPT> block for the user to paste instead.',
-    ],
-  });
+function recordingInstruction(headline: string, ...focus: string[]) {
+  return (recordingUrl: string, accessToken: string, mode: RecordingMode = DEFAULT_RECORDING_MODE) =>
+    buildRecordingPrompt({ headline, recordingUrl, accessToken, mode, focus });
 }
+
+const saveHeadline = 'You are helping the user save this conversation into their ContextShare notebook.';
+
+/** Default token instruction (capability-aware: direct write or produce JSON). */
+export const buildAgentInstruction = recordingInstruction(
+  saveHeadline,
+  'Capture each message of this conversation — every user message and every assistant reply, including this one.',
+  'If a direct write fails, output the <PCP_TRANSCRIPT> block for the user to paste instead.',
+);
 
 /**
  * Minimal prompt: URL + token only. The recording URL serves the complete
@@ -216,37 +214,15 @@ export function buildMinimalInstruction(recordingUrl: string, accessToken: strin
 }
 
 /** Import: capture the messages already exchanged in this thread. */
-export function buildImportInstruction(
-  recordingUrl: string,
-  accessToken: string,
-  mode: RecordingMode = DEFAULT_RECORDING_MODE,
-): string {
-  return buildRecordingPrompt({
-    headline: 'You are helping the user save this conversation into their ContextShare notebook.',
-    recordingUrl,
-    accessToken,
-    mode,
-    focus: [
-      'Capture the messages exchanged in THIS conversation/thread so the user has a faithful record of it.',
-      'If you cannot make web requests, output the <PCP_TRANSCRIPT> block for the user to paste — do not refuse.',
-    ],
-  });
-}
+export const buildImportInstruction = recordingInstruction(
+  saveHeadline,
+  'Capture the messages exchanged in THIS conversation/thread so the user has a faithful record of it.',
+  'If you cannot make web requests, output the <PCP_TRANSCRIPT> block for the user to paste — do not refuse.',
+);
 
 /** Export: optionally read prior recorded context, then keep capturing. */
-export function buildExportInstruction(
-  recordingUrl: string,
-  accessToken: string,
-  mode: RecordingMode = DEFAULT_RECORDING_MODE,
-): string {
-  return buildRecordingPrompt({
-    headline: 'You are helping the user keep their ContextShare notebook up to date with this conversation.',
-    recordingUrl,
-    accessToken,
-    mode,
-    focus: [
-      'If you have a web-request tool, first read the already-recorded context (GET the `read_transcript` route with the token) and continue the work from it, then record new messages going forward.',
-      'If you cannot make web requests, output the <PCP_TRANSCRIPT> block for the user to paste instead.',
-    ],
-  });
-}
+export const buildExportInstruction = recordingInstruction(
+  'You are helping the user keep their ContextShare notebook up to date with this conversation.',
+  'If you have a web-request tool, first read the already-recorded context (GET the `read_transcript` route with the token) and continue the work from it, then record new messages going forward.',
+  'If you cannot make web requests, output the <PCP_TRANSCRIPT> block for the user to paste instead.',
+);

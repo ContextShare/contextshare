@@ -50,5 +50,14 @@ export async function saveParsedImport(sessionId: string, parsed: ParsedImport, 
       if (imported.messages > 0) imported.events++;
     }
   }
-  return { ok: true, imported, hadMessages: incoming.length > 0 } as const;
+  let notice: string;
+  if (imported.messages === 0 && imported.compactions > 0) {
+    notice = 'Imported a compact summary. No raw messages were included.';
+  } else if (imported.messages === 0 && incoming.length > 0) {
+    notice = agent ? 'Everything in the payload was already recorded.' : 'Everything in the paste was already recorded.';
+  } else {
+    notice = agent ? 'Imported message-level content.'
+      : `Imported ${imported.messages} message(s)${imported.compactions ? ' and a compact summary' : ''}.`;
+  }
+  return { ok: true, imported, notice } as const;
 }

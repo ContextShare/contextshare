@@ -17,7 +17,7 @@
  */
 
 import type { z } from 'zod';
-import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST, TRANSCRIPT_HEADING } from './agent-protocol';
+import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_IMPORT, MAX_MESSAGES_PER_REQUEST, TRANSCRIPT_HEADING } from './agent-protocol';
 import type { AppendInput } from './message-input';
 import type { createCompactSchema } from './validations';
 
@@ -441,7 +441,7 @@ export function dryRunIngest(rawBody: string): DryRunResult {
     }
   }
 
-  const parsed = parseIngestPayload(rawBody, { maxMessages: 500 });
+  const parsed = parseIngestPayload(rawBody, { maxMessages: MAX_MESSAGES_PER_IMPORT });
   if (parsed.kind === 'error') {
     return {
       valid: false,

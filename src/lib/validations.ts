@@ -1,6 +1,6 @@
 import { mediaInputSchema } from './media';
 import { z } from 'zod';
-import { MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
+import { MAX_MESSAGES_PER_REQUEST, RECORDING_MODES } from './agent-protocol';
 import { messageInputSchema } from './message-input';
 import { sessionMessageContent } from './imported-text';
 import { scopedPermissionsSchema, TOKEN_SCOPES } from './scoped-permissions';
@@ -42,11 +42,7 @@ export const renameTopicSchema = z.object({
 export const createSessionSchema = z.object({
   title: z.string().max(200).optional(),
   topic_id: z.string().min(1).optional(),
-  mode: z.enum(['wild', 'exact', 'locked']).optional(),
-});
-
-export const renameSessionSchema = z.object({
-  title: z.string().min(1).max(200),
+  mode: z.enum(RECORDING_MODES).optional(),
 });
 
 export const updateSessionSchema = z.object({
@@ -55,19 +51,11 @@ export const updateSessionSchema = z.object({
   topic_id: z.string().min(1).nullable().optional(),
   archived: z.boolean().optional(),
   public: z.boolean().optional(),
-  mode: z.enum(['wild', 'exact', 'locked']).optional(),
+  mode: createSessionSchema.shape.mode,
   // Admin only: platform principal (null clears) and attribution class.
   principal: z.string().min(1).max(300).nullable().optional(),
   class: z.enum(['trusted', 'unattributed', 'group']).optional(),
-}).refine((value) => (
-  value.title !== undefined
-  || value.topic_id !== undefined
-  || value.archived !== undefined
-  || value.public !== undefined
-  || value.mode !== undefined
-  || value.principal !== undefined
-  || value.class !== undefined
-), 'At least one session field is required');
+}).refine((value) => Object.values(value).some((field) => field !== undefined), 'At least one session field is required');
 
 // Admin message correction (human only — AI tokens remain append-only).
 export const editMessageSchema = messageInputSchema.pick({ content: true });
@@ -98,23 +86,6 @@ export const createTokenSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   can_rename_session: z.boolean().optional().default(true),
   expires_in: z.enum(EXPIRATION_CHOICES).optional(),
-});
-
-// Setup schemas
-export const unlockSchema = z.object({
-  ui_token: z.string().min(1),
-});
-
-// Error response schema
-export const errorResponseSchema = z.object({
-  error: z.string(),
-  code: z.string(),
-  details: z.record(z.unknown()).optional(),
-});
-
-// Success response schema
-export const successResponseSchema = z.object({
-  success: z.literal(true),
 });
 
 // Scoped token schemas (global token manager). A folder-scoped token must name

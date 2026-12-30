@@ -26,59 +26,49 @@ export interface AgentErrorShape {
   next_steps: string[];
 }
 
+function nonRetryable(status: number, message: string, nextStep: string): AgentErrorShape {
+  return { status, retryable: false, message, next_steps: [nextStep] };
+}
+
+const renewToken = 'Ask the user to generate a new access token from the session detail page.';
+
 /**
  * Canonical agent error definitions. The map keeps wording stable and greppable
  * across call sites instead of ad-hoc strings per route.
  */
 export const AGENT_ERRORS: Record<string, AgentErrorShape> = {
-  UNAUTHORIZED: {
-    status: 401,
-    retryable: false,
-    message: 'Unable to authenticate: agent session recording / bearer token check — missing or invalid access token.',
-    next_steps: ['Send Authorization: Bearer <access-token> using the access token from the recording pair.'],
-  },
-  TOKEN_REVOKED: {
-    status: 401,
-    retryable: false,
-    message: 'Unable to record: agent session recording / token revocation check — the access token was revoked.',
-    next_steps: ['Ask the user to generate a new access token from the session detail page.'],
-  },
-  TOKEN_EXPIRED: {
-    status: 401,
-    retryable: false,
-    message: 'Unable to record: agent session recording / token expiration check — the access token expired.',
-    next_steps: ['Ask the user to generate a new access token from the session detail page.'],
-  },
-  SESSION_MISMATCH: {
-    status: 403,
-    retryable: false,
-    message: 'Unable to record: agent session recording / session scope check — the access token is scoped to a different session.',
-    next_steps: ['Use the recording URL the token was issued for, or ask the user for the matching token.'],
-  },
-  FORBIDDEN: {
-    status: 403,
-    retryable: false,
-    message: 'Unable to perform action: agent session recording / permission check — the access token does not allow this action.',
-    next_steps: ['Record messages only. Ask the user to enable the needed capability when generating the token.'],
-  },
-  NOT_FOUND: {
-    status: 404,
-    retryable: false,
-    message: 'Unable to record: agent session recording / session lookup — the session does not exist.',
-    next_steps: ['Confirm the recording URL with the user; the session may have been deleted.'],
-  },
-  SESSION_ARCHIVED: {
-    status: 403,
-    retryable: false,
-    message: 'Unable to record: agent session recording / session state check — the session is archived and is read-only.',
-    next_steps: ['Ask the user to restore the session before recording more messages.'],
-  },
-  SESSION_LOCKED: {
-    status: 403,
-    retryable: false,
-    message: 'Unable to record: agent session recording / session state check — the session is locked and read-only.',
-    next_steps: ['Read the existing context if you need to continue, but do not append. Ask the user to unlock the session to record more.'],
-  },
+  UNAUTHORIZED: nonRetryable(401,
+    'Unable to authenticate: agent session recording / bearer token check — missing or invalid access token.',
+    'Send Authorization: Bearer <access-token> using the access token from the recording pair.',
+  ),
+  TOKEN_REVOKED: nonRetryable(401,
+    'Unable to record: agent session recording / token revocation check — the access token was revoked.',
+    renewToken,
+  ),
+  TOKEN_EXPIRED: nonRetryable(401,
+    'Unable to record: agent session recording / token expiration check — the access token expired.',
+    renewToken,
+  ),
+  SESSION_MISMATCH: nonRetryable(403,
+    'Unable to record: agent session recording / session scope check — the access token is scoped to a different session.',
+    'Use the recording URL the token was issued for, or ask the user for the matching token.',
+  ),
+  FORBIDDEN: nonRetryable(403,
+    'Unable to perform action: agent session recording / permission check — the access token does not allow this action.',
+    'Record messages only. Ask the user to enable the needed capability when generating the token.',
+  ),
+  NOT_FOUND: nonRetryable(404,
+    'Unable to record: agent session recording / session lookup — the session does not exist.',
+    'Confirm the recording URL with the user; the session may have been deleted.',
+  ),
+  SESSION_ARCHIVED: nonRetryable(403,
+    'Unable to record: agent session recording / session state check — the session is archived and is read-only.',
+    'Ask the user to restore the session before recording more messages.',
+  ),
+  SESSION_LOCKED: nonRetryable(403,
+    'Unable to record: agent session recording / session state check — the session is locked and read-only.',
+    'Read the existing context if you need to continue, but do not append. Ask the user to unlock the session to record more.',
+  ),
   UNPARSEABLE_PAYLOAD: {
     status: 422,
     retryable: true,
@@ -89,12 +79,10 @@ export const AGENT_ERRORS: Record<string, AgentErrorShape> = {
       'Or POST raw transcript text and the server will best-effort parse it.',
     ],
   },
-  VALIDATION_ERROR: {
-    status: 400,
-    retryable: false,
-    message: 'Unable to record: agent session recording / request validation — the request body failed validation.',
-    next_steps: ['Fetch the protocol endpoint to re-read limits, then resend within max_messages_per_request and max_content_chars.'],
-  },
+  VALIDATION_ERROR: nonRetryable(400,
+    'Unable to record: agent session recording / request validation — the request body failed validation.',
+    'Fetch the protocol endpoint to re-read limits, then resend within max_messages_per_request and max_content_chars.',
+  ),
   INTERNAL_ERROR: {
     status: 500,
     retryable: true,

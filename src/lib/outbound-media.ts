@@ -2,11 +2,12 @@ import crypto from 'crypto';
 import sharp from 'sharp';
 import { fileTypeFromBuffer } from 'file-type';
 import { z } from 'zod';
-import { MediaError, normalizeMedia, StoredMedia } from './media';
+import { MediaError, mediaInputSchema, normalizeMedia, StoredMedia } from './media';
 
 export const outboundMediaSchema = z.object({
-  name: z.string().max(128), mime_type: z.string().max(100),
-  data: z.string().min(4).max(8 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+  name: mediaInputSchema.shape.name,
+  mime_type: z.string().max(100),
+  data: mediaInputSchema.shape.data,
 }).strict();
 export type OutboundMediaInput = z.infer<typeof outboundMediaSchema>;
 export type DeliveryMedia = { name: string; mime_type: string; data: string; sha256: string };

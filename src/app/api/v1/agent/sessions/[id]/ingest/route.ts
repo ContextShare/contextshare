@@ -31,12 +31,6 @@ export const POST = recordSession({
     ] : undefined);
   }
 
-  const { imported, hadMessages } = saved;
-  const notice = imported.compactions > 0 && imported.messages === 0
-    ? 'Imported a compact summary. No raw messages were included.'
-    : imported.messages === 0 && hadMessages
-      ? 'Everything in the payload was already recorded.'
-      : 'Imported message-level content.';
-
+  const { imported, notice } = saved;
   return NextResponse.json({ ok: true, session_id: id, imported, notice });
 });

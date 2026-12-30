@@ -1,13 +1,11 @@
 import { NextResponse } from 'next/server';
 import { sessionEndpoint } from '@/lib/session-route';
 import { agentErrorBody } from '@/lib/agent-errors';
+import { MAX_MESSAGES_PER_IMPORT } from '@/lib/agent-protocol';
 import { parseIngestPayload } from '@/lib/ingest';
 import { saveParsedImport } from '@/lib/recording-import';
 
 export const dynamic = 'force-dynamic';
-
-// Human paste-import allows a larger batch than the per-request agent limit.
-const MAX_IMPORT_MESSAGES = 500;
 
 /**
  * Human fallback import: `POST /api/v1/sessions/<id>/import` (UI token). Accepts
@@ -33,7 +31,7 @@ export const POST = sessionEndpoint({
     // Not a JSON envelope; treat the body as the pasted text.
   }
 
-  const result = parseIngestPayload(payload, { maxMessages: MAX_IMPORT_MESSAGES });
+  const result = parseIngestPayload(payload, { maxMessages: MAX_MESSAGES_PER_IMPORT });
 
   if (result.kind === 'error') return NextResponse.json({
     error: 'Unable to import: session import / payload parsing - the pasted text did not match any supported format',
@@ -46,13 +44,7 @@ export const POST = sessionEndpoint({
     error: `Unable to import ${saved.kind}: session import / ${saved.code}`, code: saved.code,
   }, { status: agentErrorBody(saved.code).status });
 
-  const { imported, hadMessages } = saved;
-  const notice = imported.compactions > 0 && imported.messages === 0
-    ? 'Imported a compact summary. No raw messages were included.'
-    : imported.messages === 0 && hadMessages
-      ? 'Everything in the paste was already recorded.'
-      : `Imported ${imported.messages} message(s)${imported.compactions ? ' and a compact summary' : ''}.`;
-
+  const { imported, notice } = saved;
   return NextResponse.json({
     success: true, ok: true, session_id: params.id, imported, skipped: imported.duplicates_skipped, notice,
   });
