@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { db } from './db';
-import { events, sessions, turnGrants, users } from './schema';
+import { sessions, turnGrants, users } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { createClaim, ownerForPrincipal } from './claims';
 import { credentialAllowsPrincipal, INGRESS_PREFIX, ResolvedServiceCredential } from './service-auth';
@@ -213,14 +214,11 @@ export async function createTurnGrant(credential: ResolvedServiceCredential, inp
     if (issued.ok) claim = { code: issued.code, expiresAt: issued.expiresAt };
   }
 
-  await db.insert(events).values({
-    id: createId('evt'),
-    sessionId: home.id,
-    action: 'grant.created',
-    actor: `service:${credential.id}`,
-    detailsJson: { grant_id: grantId, principal: input.principal, chat: input.chat, readable_count: readable.length, ttl_seconds: ttl, claim_issued: Boolean(claim), ...(input.broker ? { origin: 'broker', agent: input.broker.agent } : {}) },
-    createdAt: now,
-  });
+  await audit(db, 'grant.created', `service:${credential.id}`, {
+    grant_id: grantId, principal: input.principal, chat: input.chat, readable_count: readable.length, ttl_seconds: ttl,
+    claim_issued: Boolean(claim),
+    ...(input.broker ? { origin: 'broker', agent: input.broker.agent } : {}),
+  }, now, { sessionId: home.id });
 
   return { ok: true, grantId, homeSessionId: home.id, readableSessionIds: readable, expiresAt, linkedUserId: ownerUserId, claim };
 }

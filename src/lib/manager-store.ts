@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { sessions, topics, events } from './schema';
+import { sessions, topics } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { insertNamedSession } from './session-store';
 import { ensureTaskForSession } from './task-store';
@@ -54,15 +55,10 @@ export async function createSessionRecord(opts: {
     await ensureTaskForSession(sessionId, title, opts.topicId, opts.externalKey ?? null, 'manager', now);
   }
 
-  await db.insert(events).values({
-    id: createId('evt'),
-    sessionId,
-    topicId: opts.topicId,
-    action: 'session.created',
-    actor: 'manager',
-    detailsJson: { title, session_id: sessionId, topic_id: opts.topicId, agent_name: opts.agentName ?? null, device_id: opts.deviceId ?? null, task_id: opts.taskId ?? null },
-    createdAt: now,
-  });
+  await audit(db, 'session.created', 'manager', {
+    title, session_id: sessionId, topic_id: opts.topicId, agent_name: opts.agentName ?? null,
+    device_id: opts.deviceId ?? null, task_id: opts.taskId ?? null,
+  }, now, { sessionId, topicId: opts.topicId });
 
   return { sessionId, title };
 }

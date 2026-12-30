@@ -1,6 +1,7 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from './db';
-import { events, projectAliases, projects, projectWorkspaces } from './schema';
+import { projectAliases, projects, projectWorkspaces } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import {
   canonicalKeyFor,
@@ -98,10 +99,6 @@ async function lookupDefinition(tx: Tx | typeof db, input: {remotes?:string[]; d
 
 function remotesOf(row: ProjectRow): string[] {
   return Array.isArray(row.gitRemotesJson) ? (row.gitRemotesJson as unknown[]).filter((r): r is string => typeof r === 'string') : [];
-}
-
-async function audit(tx: Tx, action: string, actor: string, details: Record<string, unknown>, now: Date) {
-  await tx.insert(events).values({ id: createId('evt'), action, actor, detailsJson: details, createdAt: now });
 }
 
 /**

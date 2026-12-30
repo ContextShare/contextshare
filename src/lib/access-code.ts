@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from './db';
-import { accessCodes, events } from './schema';
+import { accessCodes } from './schema';
+import { audit } from './audit';
 import { createId, generateSalt, generateToken, hashToken, verifyToken } from './auth';
 
 /**
@@ -55,14 +56,9 @@ export async function createAccessCode(sessionId: string, actor: string, now = n
     })
     .returning();
 
-  await db.insert(events).values({
-    id: createId('evt'),
-    sessionId,
-    action: 'access_code.created',
-    actor,
-    detailsJson: { access_code_id: id, expires_at: row.expiresAt.toISOString() },
-    createdAt: now,
-  });
+  await audit(db, 'access_code.created', actor, {
+    access_code_id: id, expires_at: row.expiresAt.toISOString(),
+  }, now, { sessionId });
 
   return { id: row.id, code, sessionId, expiresAt: row.expiresAt };
 }
@@ -93,7 +89,7 @@ export async function touchAccessCode(id: string, now = new Date()) {
 export async function revokeAccessCode(id: string, actor: string, now = new Date()) {
   const [row] = await db.update(accessCodes).set({ revoked: true }).where(eq(accessCodes.id, id)).returning();
   if (row) {
-    await db.insert(events).values({ id: createId('evt'), sessionId: row.sessionId, action: 'access_code.revoked', actor, detailsJson: { access_code_id: id }, createdAt: now });
+    await audit(db, 'access_code.revoked', actor, { access_code_id: id }, now, { sessionId: row.sessionId });
   }
   return row ?? null;
 }

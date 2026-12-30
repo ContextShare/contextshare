@@ -5,8 +5,8 @@ import { attachMedia } from './attachments';
 import { z } from 'zod';
 import { and, eq, isNull, gt, lt, sql } from 'drizzle-orm';
 import { db } from './db';
-import { brokerReplay, events, turnGrants, users } from './schema';
-import { createId } from './auth';
+import { brokerReplay, turnGrants, users } from './schema';
+import { audit } from './audit';
 import { ownerForPrincipal } from './claims';
 import { deriveIngressSigningKey, ResolvedServiceCredential, verifyServiceToken } from './service-auth';
 import { isValidPrincipal } from './session-access';
@@ -253,14 +253,14 @@ export async function prepareBrokerTurn(
   const stored = await appendTurn(grant, `${externalKey}:in`, [{ role: 'user', content: message.text, provider: `astrbot:${stamp.platform}` }], `broker:${broker.id}`, now);
   if (!stored.ok) return stored;
   await attachMedia(grant.homeSessionId, stored.firstOrdinal, `${externalKey}:in`, media);
-  await db.insert(events).values({
-    id: createId('evt'),
-    sessionId: granted.homeSessionId,
-    action: 'broker.turn.prepared',
-    actor: `broker:${broker.id}`,
-    detailsJson: { delivery_route: { platform_id: stamp.platform_id, chat: stamp.chat, recipient: stamp.chat === 'group' ? stamp.group_id : stamp.sender_id }, grant_id: grantId, principal, chat: stamp.chat, agent, linked: Boolean(linkedUser), message_id: stamp.message_id, context_parts: parts.length },
-    createdAt: now,
-  });
+  await audit(db, 'broker.turn.prepared', `broker:${broker.id}`, {
+    delivery_route: {
+      platform_id: stamp.platform_id, chat: stamp.chat,
+      recipient: stamp.chat === 'group' ? stamp.group_id : stamp.sender_id,
+    },
+    grant_id: grantId, principal, chat: stamp.chat, agent, linked: Boolean(linkedUser),
+    message_id: stamp.message_id, context_parts: parts.length,
+  }, now, { sessionId: granted.homeSessionId });
 
   const system = [verifiedSenderBlock({ stamp, principal, linkedUser, agent }),
     'Chat and scoped context only. Do not start agents, execute commands or modify files.', ...parts].join('\n\n');
@@ -309,14 +309,11 @@ export async function completeBrokerTurn(
     recorded = true;
   }
   await revokeGrantById(row.id, now);
-  await db.insert(events).values({
-    id: createId('evt'),
-    sessionId: row.homeSessionId,
-    action: input.status === 'ok' ? 'broker.turn.completed' : 'broker.turn.failed',
-    actor: `broker:${broker.id}`,
-    detailsJson: { grant_id: row.id, agent: row.agent, recorded, attachment_count: outgoing.stored.length, delivery_status: outgoing.stored.length ? 'prepared' : undefined, ...(input.error_code ? { error_code: input.error_code } : {}) },
-    createdAt: now,
-  });
+  await audit(db, input.status === 'ok' ? 'broker.turn.completed' : 'broker.turn.failed', `broker:${broker.id}`, {
+    grant_id: row.id, agent: row.agent, recorded, attachment_count: outgoing.stored.length,
+    delivery_status: outgoing.stored.length ? 'prepared' : undefined,
+    ...(input.error_code ? { error_code: input.error_code } : {}),
+  }, now, { sessionId: row.homeSessionId });
   return { ok: true, recorded, media: outgoing.delivery };
 }
 

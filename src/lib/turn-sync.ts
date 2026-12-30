@@ -2,7 +2,8 @@ import { recordChannelStats } from '@features/stats/sync';
 import { lastImportOrdinal } from './import-receipts';
 import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
 import { db } from './db';
-import { attachments, events, messages, sessions, syncedTurns } from './schema';
+import { attachments, messages, sessions, syncedTurns } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { messageValues, type AppendInput } from './message-input';
 import type { ActiveGrant } from './turn-grants';
@@ -73,15 +74,10 @@ export async function appendTurn(
     }
     await tx.insert(syncedTurns).values({ sessionId: session.id, externalKey, firstOrdinal, messageCount: turn.length, createdAt: now });
     await tx.update(sessions).set({ lastMessageAt: now }).where(eq(sessions.id, session.id));
-    await tx.insert(events).values({
-      id: createId('evt'),
-      sessionId: session.id,
-      topicId: session.topicId,
-      action: 'turn.synced',
-      actor,
-      detailsJson: { grant_id: grant.id, external_key: externalKey, message_count: turn.length, first_ordinal: firstOrdinal },
-      createdAt: now,
-    });
+    await audit(tx, 'turn.synced', actor, {
+      grant_id: grant.id, external_key: externalKey, message_count: turn.length,
+      first_ordinal: firstOrdinal,
+    }, now, { sessionId: session.id, topicId: session.topicId });
     return { ok: true as const, duplicate: false, sessionId: session.id, firstOrdinal, messageCount: turn.length };
   });
 }

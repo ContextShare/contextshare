@@ -1,7 +1,8 @@
 import { lastImportOrdinal, receiptIndex } from './import-receipts';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db';
-import { importReceipts, events, mergeTasks, messages, messageSyncKeys, projects, sessions, syncConflicts } from './schema';
+import { importReceipts, mergeTasks, messages, messageSyncKeys, projects, sessions, syncConflicts } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { messageValues, type MessageInput } from './message-input';
 import { decideFieldWrite, planMessageMerge, readClock, type ClockMap, type ConflictRecord } from './sync-policy';
@@ -123,11 +124,10 @@ export async function applySessionContext(
     if (result.applied.length) set.updatedAt = now;
     if (result.applied.length || result.unchanged.length) await tx.update(sessions).set(set).where(eq(sessions.id, row.id));
     if (result.applied.length || result.conflicts.length || result.skew) {
-      await tx.insert(events).values({
-        id: createId('evt'), sessionId: row.id, topicId: row.topicId, action: 'session.context_synced', actor,
-        detailsJson: { applied: result.applied, kept: result.kept, conflicts: result.conflicts, device: write.device, updated_at: write.at.toISOString(), clock_skew: result.skew },
-        createdAt: now,
-      });
+      await audit(tx, 'session.context_synced', actor, {
+        applied: result.applied, kept: result.kept, conflicts: result.conflicts, device: write.device,
+        updated_at: write.at.toISOString(), clock_skew: result.skew,
+      }, now, { sessionId: row.id, topicId: row.topicId });
     }
     return { ok: true as const, applied: result.applied, kept: result.kept, unchanged: result.unchanged, conflicts: result.conflicts, clock_skew: result.skew };
   });
@@ -152,7 +152,9 @@ export async function applyProjectFields(
     if (result.applied.length) set.updatedAt = now;
     if (result.applied.length || result.unchanged.length) await tx.update(projects).set(set).where(eq(projects.id, row.id));
     if (result.applied.length || result.conflicts.length) {
-      await tx.insert(events).values({ id: createId('evt'), action: 'project.fields_synced', actor, detailsJson: { project_id: row.id, applied: result.applied, kept: result.kept, conflicts: result.conflicts, device: write.device }, createdAt: now });
+      await audit(tx, 'project.fields_synced', actor, {
+        project_id: row.id, applied: result.applied, kept: result.kept, conflicts: result.conflicts, device: write.device,
+      }, now);
     }
     return { ok: true as const, applied: result.applied, kept: result.kept, unchanged: result.unchanged, conflicts: result.conflicts, clock_skew: result.skew };
   });
@@ -212,7 +214,10 @@ export async function mergeSessionMessages(sessionId: string, incoming: MergeMes
     }
     if (plan.append.length || adopted) {
       if (plan.append.length) await tx.update(sessions).set({ lastMessageAt: now }).where(eq(sessions.id, session.id));
-      await tx.insert(events).values({ id: createId('evt'), sessionId: session.id, topicId: session.topicId, action: 'messages.merged', actor, detailsJson: { device, adopted, appended: plan.append.length, duplicates: plan.duplicates, first_ordinal: firstOrdinal }, createdAt: now });
+      await audit(tx, 'messages.merged', actor, {
+        device, adopted, appended: plan.append.length, duplicates: plan.duplicates,
+        first_ordinal: firstOrdinal,
+      }, now, { sessionId: session.id, topicId: session.topicId });
     }
     return { ok: true as const, adopted, appended: plan.append.length, duplicates: plan.duplicates, first_ordinal: plan.append.length ? firstOrdinal : null };
   };
@@ -274,7 +279,9 @@ export async function requestMergeTask(conflictId: string, requestedBy: string, 
       id: createId('mrg'), conflictId, entityType: conflict.entityType, entityId: conflict.entityId, field: conflict.field,
       versionsJson: versions, instructions: MERGE_INSTRUCTIONS, status: 'pending', requestedBy, createdAt: now,
     }).returning();
-    await tx.insert(events).values({ id: createId('evt'), sessionId: conflict.entityType === 'session' ? conflict.entityId : null, action: 'merge_task.requested', actor: requestedBy, detailsJson: { merge_task_id: task.id, conflict_id: conflictId, field: conflict.field }, createdAt: now });
+    await audit(tx, 'merge_task.requested', requestedBy, {
+      merge_task_id: task.id, conflict_id: conflictId, field: conflict.field,
+    }, now, { sessionId: conflict.entityType === 'session' ? conflict.entityId : null });
     return { ok: true as const, created: true, task };
   });
 }

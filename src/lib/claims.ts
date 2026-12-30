@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { and, count, eq, gt } from 'drizzle-orm';
 import { db } from './db';
-import { claimAttempts, claims, events, identities, sessions } from './schema';
+import { claimAttempts, claims, identities, sessions } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { safeEqual } from './oidc';
 import { isValidPrincipal } from './session-access';
@@ -168,14 +169,9 @@ export async function redeemClaim(userId: string, rawCode: unknown, now = new Da
       .update(sessions)
       .set({ ownerUserId: userId, principal: claim.principal, sessionClass: 'trusted', updatedAt: now })
       .where(eq(sessions.id, session.id));
-    await tx.insert(events).values({
-      id: createId('evt'),
-      sessionId: session.id,
-      action: 'identity.claimed',
-      actor: 'human',
-      detailsJson: { user_id: userId, principal: claim.principal, claim_id: claim.id },
-      createdAt: now,
-    });
+    await audit(tx, 'identity.claimed', 'human', {
+      user_id: userId, principal: claim.principal, claim_id: claim.id,
+    }, now, { sessionId: session.id });
     return { ok: true as const, sessionId: session.id, principal: claim.principal };
   });
 

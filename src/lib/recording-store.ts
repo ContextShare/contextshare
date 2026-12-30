@@ -20,7 +20,8 @@ import { lastImportOrdinal, receiptIndex } from './import-receipts';
 
 import { and, eq } from 'drizzle-orm';
 import { db } from './db';
-import { importReceipts, messages, sessions, events, compactions } from './schema';
+import { importReceipts, messages, sessions, compactions } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { normalizeTitle } from './naming';
 import { uniqueSessionTitle } from './session-store';
@@ -65,15 +66,9 @@ async function applySuggestedSessionTitle(
   }
 
   await tx.update(sessions).set({ title: uniqueTitle, updatedAt: new Date() }).where(eq(sessions.id, sessionId));
-  await tx.insert(events).values({
-    id: createId('evt'),
-    sessionId,
-    topicId,
-    action: 'session.renamed',
-    actor,
-    detailsJson: { old_title: currentTitle, suggested_title: suggested, new_title: uniqueTitle },
-    createdAt: new Date(),
-  });
+  await audit(tx, 'session.renamed', actor, {
+    old_title: currentTitle, suggested_title: suggested, new_title: uniqueTitle,
+  }, undefined, { sessionId, topicId });
 
   return uniqueTitle;
 }
@@ -154,19 +149,10 @@ export async function appendMessagesToSession(params: {
       await tx.update(sessions).set({ lastMessageAt: now }).where(eq(sessions.id, sessionId));
     }
 
-    await tx.insert(events).values({
-      id: createId('evt'),
-      sessionId,
-      topicId: session.topicId,
-      action: 'message.appended',
-      actor,
-      detailsJson: {
-        message_count: newCount,
-        first_ordinal: firstNewOrdinal,
-        ...(duplicateCount > 0 ? { skipped_duplicates: duplicateCount } : {}),
-      },
-      createdAt: now,
-    });
+    await audit(tx, 'message.appended', actor, {
+      message_count: newCount, first_ordinal: firstNewOrdinal,
+      ...(duplicateCount > 0 ? { skipped_duplicates: duplicateCount } : {}),
+    }, now, { sessionId, topicId: session.topicId });
 
     let title = session.title;
     if (suggestedTitle) {
@@ -229,15 +215,9 @@ export async function recordCompaction(params: {
       createdAt: now,
     });
 
-    await tx.insert(events).values({
-      id: createId('evt'),
-      sessionId,
-      topicId: session.topicId,
-      action: 'compaction.recorded',
-      actor,
-      detailsJson: { compaction_id: compactionId, summary_chars: compact.summary.length },
-      createdAt: now,
-    });
+    await audit(tx, 'compaction.recorded', actor, {
+      compaction_id: compactionId, summary_chars: compact.summary.length,
+    }, now, { sessionId, topicId: session.topicId });
   });
 
   return {

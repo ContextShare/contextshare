@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, max, ne, sql } from 'drizzle-orm';
 import { db } from './db';
-import { events, projects, sessions, taskBoards, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
+import { projects, sessions, taskBoards, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
+import { audit } from './audit';
 import { createId } from './auth';
 import { generateUniqueTitle } from './naming';
 import { lockTitleAllocation } from './session-store';
@@ -41,10 +42,6 @@ const DEFAULT_BOARD_NAME = 'Sprint Board';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-async function audit(tx: Tx, action: string, actor: string, details: Record<string, unknown>, now: Date) {
-  await tx.insert(events).values({ id: createId('evt'), action, actor, detailsJson: details, createdAt: now });
-}
-
 async function setTaskActor(tx: Tx, actor: string, revertedVersionId?: string) {
   await tx.execute(sql`SELECT set_config('pcp.actor', ${actor}, true)`);
   if (revertedVersionId) await tx.execute(sql`SELECT set_config('pcp.reverted_version_id', ${revertedVersionId}, true)`);
@@ -74,7 +71,7 @@ export async function setBoardName(boardId: string, name: string, actor: string,
     .set({ name, updatedAt: now })
     .where(eq(taskBoards.id, boardId))
     .returning();
-  await db.insert(events).values({ id: createId('evt'), action: 'board.renamed', actor, detailsJson: { name }, createdAt: now });
+  await audit(db, 'board.renamed', actor, { name }, now);
   return row;
 }
 
@@ -178,10 +175,9 @@ async function createTaskRecord(input: CreateTaskInput, actor: string, now: Date
     await audit(tx, 'task.created', actor, { task_id: id, title, topic_id: topicId, parent_id: parentId }, now);
     if (sessionId) {
       await tx.update(sessions).set({ taskId: id, topicId: inheritedTopic, updatedAt: now }).where(eq(sessions.id, sessionId));
-      await tx.insert(events).values({
-        id: createId('evt'), sessionId, action: 'task.session_linked', actor,
-        detailsJson: { task_id: id, session_id: sessionId, auto: true }, createdAt: now,
-      });
+      await audit(tx, 'task.session_linked', actor, {
+        task_id: id, session_id: sessionId, auto: true,
+      }, now, { sessionId });
     }
     return row;
   });
@@ -414,14 +410,16 @@ export async function moveSessionWithTask(sessionId: string, topicId: string | n
     const taskId = session.taskId;
     if (!taskId) {
       await tx.update(sessions).set({ topicId, updatedAt: now }).where(eq(sessions.id, sessionId));
-      await tx.insert(events).values({ id: createId('evt'), sessionId, action: 'session.moved_topic', actor, detailsJson: { topic_id: topicId }, createdAt: now });
+      await audit(tx, 'session.moved_topic', actor, { topic_id: topicId }, now, { sessionId });
       return { movedSessionIds: [session.id], movedTaskId: null };
     }
     const siblings = await tx.select({ id: sessions.id }).from(sessions).where(eq(sessions.taskId, taskId));
     const movedSessionIds = siblings.map((s) => s.id);
     await tx.update(sessions).set({ topicId, updatedAt: now }).where(eq(sessions.taskId, taskId));
     await tx.update(tasks).set({ topicId, updatedAt: now }).where(eq(tasks.id, taskId));
-    await tx.insert(events).values({ id: createId('evt'), sessionId, action: 'task.moved_with_sessions', actor, detailsJson: { task_id: taskId, topic_id: topicId, session_ids: movedSessionIds }, createdAt: now });
+    await audit(tx, 'task.moved_with_sessions', actor, {
+      task_id: taskId, topic_id: topicId, session_ids: movedSessionIds,
+    }, now, { sessionId });
     return { movedSessionIds, movedTaskId: taskId };
   });
 }
