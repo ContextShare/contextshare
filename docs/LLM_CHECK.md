@@ -58,6 +58,12 @@ and prepare checks in the workspace. Never execute a local suite or build.
 
 ## Current round log
 
+- 2026-12-30 UTC · Push `dd5ceea` started Jenkins 240. All 81 standalone,
+  813 application and 567 database tests passed. The worker checked
+  keyboard and touch help for rule evidence, task grouping, shared table
+  controls and private imports. The deployed app and broker reported
+  the pushed revision. Both services and PostgreSQL were healthy.
+
 - 2026-12-30 UTC · Jenkins 238 deployed core 0.4.74 at `cf7a04f` after
   81 standalone, 808 application and 564 database checks, adapter tests
   and the browser suite. Rules 16 published `ff8c838`. Jenkins 239
