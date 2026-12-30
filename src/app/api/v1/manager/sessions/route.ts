@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm';
 import { managerRequest } from '@/lib/manager-route';
 import { db } from '@/lib/db';
 import { sessions, topics, tasks } from '@/lib/schema';
-import { createSessionRecord, findSessionByExternalKey, mintSessionTokenRecord, stampSessionIdentity } from '@/lib/manager-store';
+import { createSessionRecord, findSessionByExternalKey, stampSessionIdentity } from '@/lib/manager-store';
+import { mintSessionTokenRecord } from '@/lib/token-store';
 import { buildRecordingUrl, resolveAppBaseUrl } from '@/lib/recording-url';
 import { normalizeExternalKey } from '@/lib/external-key';
 import { agentTaskTitle } from '@/lib/agent-task-title';
@@ -51,7 +52,7 @@ export async function POST(request: NextRequest) {
 
     async function sessionResponse(session: Pick<typeof sessions.$inferSelect, 'id' | 'topicId' | 'title' | 'mode'>, created: boolean) {
       const minted = tok.permissions.mint_tokens ? await mintSessionTokenRecord({
-        sessionId: session.id, name: created ? 'manager' : 'session-manager', canRename: true, expiresIn: 'never',
+        actor: 'manager', sessionId: session.id, name: created ? 'manager' : 'session-manager', canRename: true, expiresIn: 'never',
       }) : null;
       return NextResponse.json({
         success: true, created, session_id: session.id, title: session.title, folder_id: session.topicId,

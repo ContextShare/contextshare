@@ -50,3 +50,10 @@ export function tokenStatus(
   }
   return 'active';
 }
+
+/** Explicit allowlist shared by service, scoped and recording token lists. */
+export function tokenMetadata(row: {
+  revoked: boolean; createdAt: Date; expiresAt: Date | null; lastUsedAt: Date | null;
+}, now: Date) {
+  return { status: tokenStatus(row, now), created_at: row.createdAt, expires_at: row.expiresAt, last_used_at: row.lastUsedAt };
+}

@@ -1,8 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { managerRequest } from '@/lib/manager-route';
 import { coversSession } from '@/lib/scoped-token';
-import { mintSessionTokenRecord } from '@/lib/manager-store';
-import { sessionTopicId } from '@/lib/link-store';
+import { mintSessionTokenRecord } from '@/lib/token-store';
+import { sessionTopicId } from '@/lib/session-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,7 +37,7 @@ export async function POST(request: NextRequest, { params }: { params: Params })
     }
     const resume = options.purpose === 'resume';
     const name = typeof options.name === 'string' && options.name ? options.name : resume ? 'adapter-resume' : 'manager';
-    const minted = await mintSessionTokenRecord({ sessionId: params.id, name, canRename: !resume, transcriptOnly: resume });
+    const minted = await mintSessionTokenRecord({ actor: 'manager', sessionId: params.id, name, canRename: !resume, transcriptOnly: resume });
     if (!minted) {
       return NextResponse.json({ error: 'Unable to mint token: scoped token manager / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
     }

@@ -149,8 +149,6 @@ export const createScopedTokenSchema = z
     { message: 'session scope requires session_id' },
   );
 
-export const manageScopedTokenSchema = manageTokenSchema;
-
 // Session-to-session link. `label` is optional and free-text (e.g. "records",
 // "continuation", "fork").
 export const createSessionLinkSchema = z.object({
