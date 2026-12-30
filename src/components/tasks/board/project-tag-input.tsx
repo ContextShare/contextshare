@@ -1,129 +1,169 @@
 'use client';
 
-import { CellMenu } from './board-columns';
-
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { GitBranch, Plus, Star, X } from 'lucide-react';
-import { projectInput, taskControl } from '../styles';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
 import { projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
-import type { CreateProjectInput } from './types';
+import { projectInput, taskControl } from '../styles';
+import { CellMenu } from './board-columns';
+import type { TaskRowProps } from './types';
 
 const DEVICE_KINDS = ['linux', 'linux-remote', 'windows', 'macos', 'openclaw-container'] as const;
+const emptyForm = { remote: '', deviceId: '', deviceKind: 'linux', directory: '' };
+type Save = (ids: string[], primaryId: string | null) => Promise<boolean>;
 
-/**
- * Comma-separated project tag input. Type a name, get autocomplete matches;
- * commit with Enter/comma. Multiple projects are allowed, one marked primary.
- * A token with no match opens a "create project" form (remote repo + device +
- * working dir). Every change saves immediately so the board re-groups live.
- */
-export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
+function canAdd(task: TaskItem, projects: TaskProjectRef[], ids: string[], project: TaskProjectRef) {
+  return taskAcceptsProject(task, project) && (!project.maintenance_device_id ||
+    !projects.some(p => p.maintenance_device_id && ids.includes(p.id)));
+}
+
+// A PATCH replaces all links. Check device scope against the growing selection
+// and resolve the entire paste before writing.
+export async function commitProjectTags(task: TaskItem, projects: TaskProjectRef[], value: string, save: Save) {
+  const ids = [...task.project_ids];
+  const remaining: string[] = [];
+  let create: string | undefined;
+  for (const raw of value.split(',')) {
+    const name = raw.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    const matches = projects.filter(p => p.display_name.toLowerCase() === key);
+    if (!matches.length && !create) {
+      create = name;
+    } else if (matches.length !== 1) {
+      remaining.push(name);
+    } else {
+      const project = matches[0];
+      if (ids.includes(project.id)) continue;
+      if (canAdd(task, projects, ids, project)) ids.push(project.id);
+      else remaining.push(name);
+    }
+  }
+  const primary = task.project?.id ?? (task.project_ids.length ? null : ids[0]);
+  if (ids.length !== task.project_ids.length && !await save(ids, primary)) return null;
+  return { token: remaining.join(', '), create };
+}
+
+export function ProjectTagInput({ task, projects, onSave, onCreate }: {
   task: TaskItem;
   projects: TaskProjectRef[];
-  onSave: (projectIds: string[], primaryId: string | null) => void;
-  onCreate: (input: CreateProjectInput) => Promise<string | null>;
-  busy: boolean;
+  onSave: Save;
+  onCreate: TaskRowProps['onCreateProject'];
 }) {
   const [open, setOpen] = useState(false);
   const [token, setToken] = useState('');
-  const [selected, setSelected] = useState<string[]>(task.project_ids);
-  const [primaryId, setPrimaryId] = useState<string | null>(task.project?.id ?? null);
-  const [creating, setCreating] = useState<{ name: string } | null>(null);
-  const [form, setForm] = useState({ remote: '', deviceId: '', deviceKind: 'linux', directory: '' });
+  const [creating, setCreating] = useState<{ name: string; project?: TaskProjectRef } | null>(null);
+  const [form, setForm] = useState(emptyForm);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
 
-  const nameOf = (id: string) => projects.find((p) => p.id === id)?.display_name ?? id;
-  const localChosen = projects.some(p => p.maintenance_device_id && selected.includes(p.id));
-  const compatible = projects.filter(p => taskAcceptsProject(task, p) && (!p.maintenance_device_id || !localChosen));
+  const selected = task.project_ids;
+  const primaryId = task.project?.id ?? null;
+  const nameOf = (id: string) => projects.find(p => p.id === id)?.display_name ?? id;
 
-  function openEditor() {
-    setSelected([...task.project_ids]);
-    setPrimaryId(task.project?.id ?? null);
+  function closeEditor(restoreFocus = true) {
+    if (pending.current) return;
+    setOpen(false);
     setToken('');
     setCreating(null);
-    setOpen(true);
+    setForm(emptyForm);
+    setError('');
+    if (restoreFocus) trigger.current?.focus();
   }
 
-  function persist(ids: string[], prim: string | null) {
-    const nextPrim = prim && ids.includes(prim) ? prim : null;
-    setSelected(ids);
-    setPrimaryId(nextPrim);
-    onSave(ids, nextPrim);
-  }
-
-  function add(id: string) {
-    if (selected.includes(id)) return;
-    persist([...selected, id], primaryId ?? id);
-  }
-
-  function remove(id: string) {
-    persist(selected.filter((x) => x !== id), primaryId === id ? null : primaryId);
-  }
-
-  function makePrimary(id: string) {
-    persist(selected, id);
-  }
-
-  function commitToken(raw: string) {
-    const name = raw.trim().replace(/,+$/, '').trim();
-    if (!name) return;
-    const matches = projects.filter((p) => p.display_name.toLowerCase() === name.toLowerCase());
-    if (matches.length) {
-      if (matches.length !== 1 || !compatible.includes(matches[0])) { setToken(name); return; }
-      add(matches[0].id);
-      setToken('');
-      return;
-    }
-    setCreating({ name });
-    setToken('');
-  }
-
-  function handleChange(value: string) {
-    if (value.includes(',')) {
-      const parts = value.split(',');
-      const last = parts.pop() ?? '';
-      for (const p of parts) commitToken(p);
-      setToken(last);
-    } else {
-      setToken(value);
+  async function change(action: () => Promise<unknown>) {
+    if (pending.current) return;
+    pending.current = true;
+    input.current?.focus();
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+    } catch {
+      setError('The board could not confirm the project change. Check the task before retrying.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
     }
   }
 
-  async function submitCreate() {
-    if (!creating) return;
-    const name = creating.name.trim();
-    if (!name) return;
-    const id = await onCreate({
-      name,
-      remote: form.remote.trim() || undefined,
-      deviceId: form.deviceId.trim() || undefined,
-      deviceKind: form.deviceKind,
-      directory: form.directory.trim() || undefined,
+  async function save(ids: string[], primary: string | null) {
+    const ok = await onSave(ids, primary && ids.includes(primary) ? primary : null);
+    if (!ok) setError('The board did not confirm the project assignment. Check the selected projects and retry.');
+    return ok;
+  }
+
+  function commit(value: string) {
+    if (creating || !value.trim()) return;
+    void change(async () => {
+      const result = await commitProjectTags(task, projects, value, save);
+      if (!result) return;
+      setToken(result.token);
+      if (result.create) setCreating({ name: result.create });
     });
-    if (id) {
-      setCreating(null);
-      setForm({ remote: '', deviceId: '', deviceKind: 'linux', directory: '' });
-      add(id);
-    }
   }
 
-  const q = token.trim().toLowerCase();
-  const exactMatch = q && projects.some((p) => p.display_name.toLowerCase() === q);
-  const suggestions = compatible
-    .filter((p) => !selected.includes(p.id) && (!q || p.display_name.toLowerCase().includes(q)))
-    .slice(0, 8);
+  async function add(project: TaskProjectRef) {
+    if (selected.includes(project.id)) return true;
+    if (!canAdd(task, projects, selected, project)) {
+      setError('The board cannot assign this project because it is archived or outside the task’s device scope.');
+      return false;
+    }
+    return save([...selected, project.id], selected.length ? primaryId : project.id);
+  }
 
-  const displayed = open ? selected : task.project_ids;
-  const label = displayed.length ? displayed.map(nameOf).join(', ') : 'No project';
+  function submitCreate() {
+    if (!creating) return;
+    void change(async () => {
+      const project = creating.project ?? await onCreate({
+        name: creating.name,
+        remote: form.remote.trim() || undefined,
+        deviceId: form.deviceId.trim() || undefined,
+        deviceKind: form.deviceKind,
+        directory: form.directory.trim() || undefined,
+      });
+      if (!project) {
+        setError('The board did not confirm project creation. Check the project details and retry.');
+        return;
+      }
+      // If assignment fails, retry only the link to the confirmed project.
+      setCreating({ ...creating, project });
+      if (!await add(project)) return;
+      setCreating(null);
+      setForm(emptyForm);
+    });
+  }
+
+  const [name, ...rest] = token.split(',').map(part => part.trim());
+  const q = name.toLowerCase();
+  const exactMatch = q && projects.some(p => p.display_name.toLowerCase() === q);
+  const suggestions = open && !creating ? projects.filter(p => !selected.includes(p.id) &&
+    (!q || p.display_name.toLowerCase().includes(q)) && canAdd(task, projects, selected, p)).slice(0, 8) : [];
+  const label = selected.length ? selected.map(nameOf).join(', ') : 'No project';
 
   return (
-    <div className="relative shrink-0">
+    <div className="relative shrink-0" data-project-editor={open ? '' : undefined} aria-busy={busy}
+      onBlur={event => {
+        if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeEditor(false);
+      }}
+      onKeyDown={event => {
+        if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeEditor();
+      }}>
       <button
+        ref={trigger}
+        disabled={busy}
         type="button"
         className="inline-flex w-full items-center gap-1 rounded-md border border-transparent px-2 py-1 text-xs text-slate-500 hover:border-slate-200 hover:text-slate-700 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200"
         onClick={(e) => {
           e.stopPropagation();
-          if (open) setOpen(false);
-          else openEditor();
+          if (open) closeEditor();
+          else setOpen(true);
         }}
         title={label} aria-expanded={open}
       >
@@ -133,18 +173,21 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
 
       {open && (
         <>
-          <button className="fixed inset-0 z-10 cursor-default" onClick={(e) => { e.stopPropagation(); setOpen(false); }} aria-label="Close project editor" tabIndex={-1} type="button" />
+          <button className="fixed inset-0 z-10 cursor-default" onClick={() => closeEditor()} disabled={busy} aria-label="Close project editor" tabIndex={-1} type="button" />
           <CellMenu className="w-80 p-2">
+            {error && <p role="alert" className="mb-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>}
             {selected.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1">
                 {selected.map((id) => (
                   <span key={id} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${id === primaryId ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200' : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>
                     <button type="button" aria-pressed={id === primaryId} aria-label={`Make ${nameOf(id)} primary`}
-                      className="flex size-6 items-center justify-center rounded hover:text-sky-500" onClick={() => makePrimary(id)}>
+                      className="flex size-6 items-center justify-center rounded hover:text-sky-500" disabled={busy}
+                      onClick={() => change(() => save(selected, id))}>
                       <Star size={12} className={id === primaryId ? '' : 'text-slate-400'} />
                     </button>
                     <span className="max-w-[8rem] truncate">{nameOf(id)}</span>
-                    <button type="button" aria-label={`Remove ${nameOf(id)}`} onClick={() => remove(id)}
+                    <button type="button" aria-label={`Remove ${nameOf(id)}`} disabled={busy}
+                      onClick={() => change(() => save(selected.filter(x => x !== id), primaryId))}
                       className="flex size-6 items-center justify-center rounded hover:text-rose-500"><X size={12} /></button>
                   </span>
                 ))}
@@ -152,18 +195,24 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
             )}
 
             <input
+              ref={input}
               autoFocus
+              readOnly={busy || !!creating}
               value={token}
-              onChange={(e) => handleChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
-                if (e.key === 'Enter' || e.key === ',') {
-                  e.preventDefault();
-                  commitToken(token);
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setOpen(false);
+              onChange={event => {
+                const value = event.target.value;
+                setToken(value);
+                const native = event.nativeEvent as InputEvent;
+                if (!native.isComposing && value.includes(',') && (!token.includes(',') || native.inputType === 'insertFromPaste')) {
+                  commit(value);
+                }
+              }}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || busy || creating) return;
+                if (event.key === 'Enter' || event.key === ',') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  commit(token);
                 }
               }}
               placeholder="Type project, comma to add…"
@@ -173,29 +222,39 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
 
             {creating ? (
               <div className="mt-2 space-y-2 border-t border-slate-200 pt-2 dark:border-slate-800">
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Create project “{creating.name}”</p>
-                <input value={form.remote} onChange={(e) => setForm({ ...form, remote: e.target.value })} aria-label="Git remote" placeholder="Git remote (optional, e.g. https://github.com/o/r.git)" className={projectInput} />
-                <div className="grid grid-cols-2 gap-2">
-                  <input value={form.deviceId} onChange={(e) => setForm({ ...form, deviceId: e.target.value })} aria-label="Device id" placeholder="Device id" className={projectInput} />
-                  <select aria-label="Device kind" value={form.deviceKind} onChange={(e) => setForm({ ...form, deviceKind: e.target.value })} className={taskControl + ' w-full'}>
-                    {DEVICE_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-                  </select>
-                </div>
-                <input value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} aria-label="Working directory" placeholder="Working directory on device (optional)" className={projectInput} />
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{creating.project ? 'Add' : 'Create'} project “{creating.name}”</p>
+                {!creating.project && <fieldset disabled={busy} className="space-y-2">
+                  <input autoFocus value={form.remote} onChange={(e) => setForm({ ...form, remote: e.target.value })} aria-label="Git remote" placeholder="Git remote (optional, e.g. https://github.com/o/r.git)" className={projectInput} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input value={form.deviceId} onChange={(e) => setForm({ ...form, deviceId: e.target.value })} aria-label="Device id" placeholder="Device id" className={projectInput} />
+                    <select aria-label="Device kind" value={form.deviceKind} onChange={(e) => setForm({ ...form, deviceKind: e.target.value })} className={taskControl + ' w-full'}>
+                      {DEVICE_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                    </select>
+                  </div>
+                  <input value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} aria-label="Working directory" placeholder="Working directory on device (optional)" className={projectInput} />
+                </fieldset>}
                 <div className="flex gap-2">
-                  <button type="button" onClick={submitCreate} disabled={busy} className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-900/60 dark:bg-slate-900 dark:text-sky-300">Create & add</button>
-                  <button type="button" onClick={() => setCreating(null)} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">Cancel</button>
+                  <button type="button" onClick={submitCreate} disabled={busy} className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-900/60 dark:bg-slate-900 dark:text-sky-300">{creating.project ? 'Retry add' : 'Create & add'}</button>
+                  <button type="button" disabled={busy} onClick={() => {
+                    setToken([creating.name, token].filter(Boolean).join(', '));
+                    setCreating(null);
+                    setForm(emptyForm);
+                    setError('');
+                    input.current?.focus();
+                  }} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">Cancel</button>
                 </div>
               </div>
             ) : (
               <div className="mt-1 max-h-48 overflow-auto">
                 {q && !exactMatch && (
-                  <button type="button" onClick={() => { setCreating({ name: q }); setToken(''); }} className="flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40">
-                    <Plus size={13} /> Create “{q}”
+                  <button type="button" disabled={busy} onClick={() => { setCreating({ name }); setToken(rest.join(', ')); }} className="flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40">
+                    <Plus size={13} /> Create “{name}”
                   </button>
                 )}
                 {suggestions.map((p) => (
-                  <button key={p.id} type="button" onClick={() => { add(p.id); setToken(''); }} className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
+                  <button key={p.id} type="button" disabled={busy} onClick={() => change(async () => {
+                    if (await add(p)) setToken(rest.join(', '));
+                  })} className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
                     <span className="truncate">{p.display_name}</span>
                     <span className="truncate text-xs text-slate-400">{projectScope(p) ?? p.canonical_key}</span>
                   </button>

@@ -24,8 +24,8 @@ export interface TaskRowProps {
   onRename: (task: TaskItem, title: string) => void;
   onSetDue: (task: TaskItem, due: string | null) => void;
   onSetPriority: (task: TaskItem, priority: number | null) => void;
-  onSetProjects: (task: TaskItem, projectIds: string[], primaryId: string | null) => void;
-  onCreateProject: (input: CreateProjectInput) => Promise<string | null>;
+  onSetProjects: (task: TaskItem, projectIds: string[], primaryId: string | null) => Promise<boolean>;
+  onCreateProject: (input: CreateProjectInput) => Promise<TaskProjectRef | null>;
   onSelect: (task: TaskItem) => void;
   onOpen: (task: TaskItem) => void;
   onToggleCollapsed: (task: TaskItem) => void;

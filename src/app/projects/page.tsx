@@ -11,7 +11,7 @@ import { SiteNav } from '@/components/site-nav';
 import { useLiveRefresh } from '@/components/presence';
 import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
-import type { BoardView, SortDir, TaskItem, TaskSortKey } from '@/lib/task-types';
+import type { BoardView, SortDir, TaskItem, TaskProjectRef, TaskSortKey } from '@/lib/task-types';
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
 import { BoardGroups, TaskBranch, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
 import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns';
@@ -46,7 +46,8 @@ export default function ProjectsPage() {
   const [selection, setSelection] = useState<Selection>(null);
 
   const rows = useRef<HTMLElement>(null);
-  const editing = () => !!rows.current?.querySelector('input:focus,textarea:focus,select:focus,[contenteditable]:focus');
+  const projectWrites = useRef(new Set<string>());
+  const editing = () => !!rows.current?.querySelector('input:focus,textarea:focus,select:focus,[contenteditable]:focus,[data-project-editor]');
   const load = useCallback(async (sortKey: TaskSortKey, dirValue: SortDir, signal?: AbortSignal) => {
     if (signal && editing()) return;
     const current = signal ? request.current : ++request.current;
@@ -103,9 +104,11 @@ export default function ProjectsPage() {
   }, [load, user, sort, dir]);
 
 
-  function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, consequence: string) {
+  function mutate<T extends object = object>(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown,
+    consequence: string, applied?: (data: T) => void) {
     const action = { consequence, moduleProcess: 'tasks board / mutation', jsonEndpoint: 'task endpoint' };
-    return submitChange(action, () => fetch(url, jsonMutation(method, body)), setError, () => {
+    return submitChange<T>(action, () => fetch(url, jsonMutation(method, body)), setError, data => {
+      applied?.(data);
       setError('');
       return load(sort, dir);
     });
@@ -116,10 +119,31 @@ export default function ProjectsPage() {
   }
 
   async function setProjects(task: TaskItem, projectIds: string[], primaryId: string | null) {
-    await mutate(`/api/v1/tasks/${encodeURIComponent(task.id)}/projects`, 'PATCH', { project_ids: projectIds, primary_project_id: primaryId }, 'Unable to set task projects');
+    // The same task can be visible in multiple project groups.
+    if (projectWrites.current.has(task.id)) return false;
+    projectWrites.current.add(task.id);
+    try {
+      return await mutate<{success: boolean; project_ids: string[]}>(
+        `/api/v1/tasks/${encodeURIComponent(task.id)}/projects`, 'PATCH',
+        { project_ids: projectIds, primary_project_id: primaryId }, 'Unable to set task projects', data => {
+          if (data?.success !== true || !Array.isArray(data.project_ids) || data.project_ids.length !== projectIds.length ||
+              !projectIds.every(id => data.project_ids.includes(id))) {
+            throw new Error('The server did not confirm the selected projects.');
+          }
+          // Keep the confirmed selection even if the subsequent board reload fails.
+          setBoard(current => current && {
+            ...current,
+            tasks: current.tasks.map(row => row.id === task.id ? {
+              ...row, project_ids: projectIds, project: current.projects.find(p => p.id === primaryId) ?? null,
+            } : row),
+          });
+        });
+    } finally {
+      projectWrites.current.delete(task.id);
+    }
   }
 
-  async function createProject(input: CreateProjectInput): Promise<string | null> {
+  async function createProject(input: CreateProjectInput): Promise<TaskProjectRef | null> {
     const context = requestContext('Unable to create project', 'tasks board / create project');
     try {
       const body: Record<string, unknown> = { display_name: input.name };
@@ -128,9 +152,12 @@ export default function ProjectsPage() {
         body.workspace = { device_id: input.deviceId, device_kind: input.deviceKind, directory: input.directory };
       }
       const res = await fetch('/api/v1/projects', jsonMutation('POST', body));
-      const data = await context.read<{ project?: { id: string } }>(res, 'projects endpoint');
-      if (!res.ok || data.error) { setError(data.error || context.rejected); return null; }
-      return data.project?.id ?? null;
+      const data = await context.read<{ project?: TaskProjectRef }>(res, 'projects endpoint');
+      const project = data.project;
+      if (!res.ok || data.error || !project?.id) { setError(data.error || context.rejected); return null; }
+      setBoard(current => !current || current.projects.some(p => p.id === project.id) ? current :
+        { ...current, projects: [...current.projects, project] });
+      return project;
     } catch (err) {
       setError(context.failed(err));
       return null;

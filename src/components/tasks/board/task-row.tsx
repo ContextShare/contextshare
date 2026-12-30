@@ -137,7 +137,6 @@ export function TaskRow(props: TaskRowProps) {
           projects={projects}
           onSave={(ids, prim) => props.onSetProjects(task, ids, prim)}
           onCreate={props.onCreateProject}
-          busy={false}
         />
       </div>
 
