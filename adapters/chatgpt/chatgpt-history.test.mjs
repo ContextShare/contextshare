@@ -378,6 +378,68 @@ test('a fully mounted prompt becomes readable when its CSS height limit is lifte
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
+test('a clipped first render waits even before a Show more control exists',()=>{
+  for (const history of [false,true]) for (const style of [
+    {overflowY:'hidden'},{overflowY:'clip'},{webkitLineClamp:'3'},
+  ]) {
+    const box=element({style,clientHeight:80,scrollHeight:900,childNodes:[textNode('Preview')]});
+    const app=promptPage(box,[],history);
+    app.tick(4500);
+    assertNoUploadOrNavigation(app);
+    app.assertStatus(/complete prompt text/);
+    box.childNodes.push(textNode(' and remaining text'));
+    box.clientHeight=box.scrollHeight;
+    app.change();app.tick(4000);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Preview and remaining text','Answer']);
+    assert.equal(app.requests[0].data.active_leaf_id,id(2));
+  }
+});
+
+test('a prompt containing math waits for visible source even when the panel unmounts',()=>{
+  for (const history of [false,true]) {
+    const sample=mathSample('  x^2');
+    const box=element({childNodes:[textNode('Before'),sample.block,textNode('After')]});
+    const nested=element({tagName:'BUTTON',innerText:'Show more',click:()=>assert.fail('nested panel control'),
+      closest:key=>key.includes('[data-code-block]')?sample.block:null});
+    const app=promptPage(box,[nested],history);
+    app.tick(4000);
+    assertNoUploadOrNavigation(app);
+    app.assertStatus(/code or math source/);
+    box.childNodes.splice(1,1);app.change();app.tick(3000);
+    assertNoUploadOrNavigation(app);
+    box.childNodes.splice(1,0,sample.block);
+    sample.reveal();app.change();app.tick(4000);
+    assert.equal(sample.clicks,0);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Before\n  x^2\nAfter','Answer']);
+  }
+});
+
+test('a prompt cannot use an editor viewport or an unverified copy attribute as code',()=>{
+  for (const history of [false,true]) for (const partial of [
+    codeSample('Private copy value',{hydrated:true,untrusted:true}),
+    element({matches:selector=>selector.includes('.cm-editor'),childNodes:[textNode('Viewport only')]}),
+  ]) {
+    const box=element({childNodes:[textNode('Before'),partial,textNode('After')]});
+    const app=promptPage(box,[],history);
+    app.tick(4000);
+    assertNoUploadOrNavigation(app);
+    box.childNodes[1]=codeSample('  line 1\nline 2');
+    app.change();app.tick(4000);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Before\n  line 1\nline 2\nAfter','Answer']);
+  }
+});
+
+test('confirmed history omits a page title echoing the opening prompt for a New chat link',()=>{
+  const app=browser({panels:[singleScreen([message(1,'Private question'),message(2,'Reply','assistant')])]});
+  app.document.title='Private question — ChatGPT';
+  confirmHistory(app,[{...historyLink(mainPath),innerText:'New chat'}]);
+  app.tick(4000);
+  assert.equal(app.requests[0].data.title,undefined);
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Private question','Reply']);
+  app.respond();app.tick(4000);
+  app.assertStatus(/History sync finished/);
+});
+
 test('an empty visible prompt blocks its answer until the text arrives',()=>{
   for (const history of [false,true]) {
     const prompt=textNode('  ');

@@ -13,6 +13,22 @@ const turn = (role:string, value:string, parent:string|null, extra:object={})=>{
 };
 
 describe('ChatGPT history review',()=>{
+  it('omits default titles and complete prompt echoes before clipping, but preserves distinct titles',()=>{
+    const opening='Café\n'+ 'example '.repeat(30);
+    const chat={conversation_id:randomUUID(),messages:[{...sample('Intro'),role:'assistant'},sample(opening)]};
+    const review=(title:unknown)=>plan({...chat,title}).batches[0];
+    for (const title of ['New chat', 'ChatGPT', opening.normalize('NFD').toUpperCase().trim()+' – ChatGPT']) {
+      const batch=review(title);
+      expect(batch.title).toBeUndefined();
+      expect(batch.messages).toEqual(chat.messages);
+    }
+    expect(review('A different title').title).toBe('A different title');
+    expect(review('token=synthetic-secret').title).not.toContain('synthetic-secret');
+    expect(()=>review(42)).toThrow();
+    const user=turn('user','Question',null);
+    expect(plan({id:randomUUID(),title:'Question',mapping:{[user.id]:user},current_node:user.id}).batches[0].title).toBeUndefined();
+  });
+
   it('orders conversations by source date and batches on UTF-8 size and turn count',()=>{
     const first=conversation('2024-01-01T12:00:00Z'), last=conversation('2026-01-01T12:00:00Z');
     first.messages = [...Array.from({length:21},()=>sample()),sample('字'.repeat(99999)),sample('文'.repeat(99999))];

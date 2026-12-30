@@ -212,6 +212,47 @@ test('old browser titles cannot follow fresh messages into a different conversat
   }
 });
 
+test('untitled conversations never use a generic label or the opening prompt as their title',()=>{
+  const opening='Private Café\n  notes';
+  for (const title of ['New Chat','  NEW   CHAT — ChatGPT  ','chatgpt','Private Cafe\u0301 notes – ChatGPT']) {
+    const app=browser();
+    app.document.title=title;
+    app.render([message(1,opening),message(2,'Answer','assistant')]);app.tick();
+    assert.equal(app.requests[0].data.title,undefined);
+    assert.equal(app.requests[0].data.messages[0].content,opening);
+    app.respond();
+    // The same title can outlive the opening prompt in a virtualized pane.
+    app.render([message(3,'Later question')]);app.tick();
+    assert.equal(app.requests[1].data.title,undefined);
+    assert.equal(app.state.historyReads,0);
+  }
+});
+
+test('the displayed conversation title takes priority while prompts and folders stay separate',()=>{
+  const project='g-p-'+'f'.repeat(32), opening='Sensitive question';
+  for (const title of ['New chat',opening,'Meeting notes']) {
+    const app=browser({path:'/g/'+project+mainPath,panels:[panel(id(91),[
+      message(1,opening),message(2,'Answer','assistant'),
+    ])]});
+    const node=textNode(title);
+    app.document.title=opening+' - ChatGPT';
+    app.state.menu=element({firstChild:node,childNodes:[node]});
+    app.state.label='Meetings';
+    app.tick();
+    const {data}=app.requests[0];
+    assert.equal(data.title,title==='Meeting notes'?title:undefined);
+    assert.equal(data.project_id,project);
+    assert.equal(data.project_label,'Meetings');
+    assert.equal(data.messages[0].content,opening);
+    assert.equal(app.state.historyReads,0);
+    app.respond();
+    app.state.menu=undefined;
+    app.remountPanels([panel(id(91),[message(3,'Another question'),message(4,'Reply','assistant')])]);
+    app.tick();
+    assert.equal(app.requests[1].data.title,undefined);
+  }
+});
+
 test('streaming turns and turns past the batch limit stay with the original chat',()=>{
   for (const streaming of [true,false]) {
     const app=browser();
