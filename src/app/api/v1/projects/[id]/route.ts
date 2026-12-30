@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
-import { authorizeProject, authorizeProjectWrite, validationError } from '@/lib/project-access';
+import { uiRequest } from '@/lib/ui-route';
+import { authorizeProject, authorizeProjectWrite } from '@/lib/project-access';
+import { validationError } from '@/lib/route-error';
 import { projectDefinitionSchema, updateProjectSchema } from '@/lib/project-validations';
 import { DefinitionError, replaceDefinition } from '@/lib/project-definition';
 import { boundedText } from '@/lib/bounded-body';
@@ -18,38 +19,36 @@ export const dynamic = 'force-dynamic';
 /** Atomically replace the editable definition reviewed on the project page. */
 export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
   const consequence = 'Unable to save the project';
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) return authErrorResponse(auth);
-    const denied = await authorizeProjectWrite(auth.actor, params.id, consequence);
-    if (denied) return authErrorResponse(denied);
+  return uiRequest(request, {
+    consequence, access: actor => authorizeProjectWrite(actor, params.id, consequence),
+    failure(error) {
+      if (error instanceof DefinitionError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+      logError({ consequence, moduleProcess: 'project definition editor', cause: 'reviewed update failed', error });
+      return NextResponse.json({
+        error: 'Unable to save the project. The definition editor could not verify the update. Reload to check for changes.',
+        code: 'INTERNAL_ERROR',
+      }, { status: 500 });
+    },
+  }, async auth => {
     const input = await boundedText(request, 1024 * 1024).then(JSON.parse).catch(() => null);
     const parsed = projectDefinitionSchema.safeParse(input);
     if (!parsed.success) return validationError(consequence,'project definition editor',parsed.error.errors);
     const result = await replaceDefinition(auth.actor,params.id,parsed.data);
     return NextResponse.json({success:true, ...result}, {headers:{'Cache-Control':'no-store'}});
-  } catch (error) {
-    if (error instanceof DefinitionError) return NextResponse.json({error:error.message,code:error.code}, {status:error.status});
-    logError({consequence, moduleProcess:'project definition editor', cause:'reviewed update failed', error});
-    return NextResponse.json({error:'Unable to save the project. The definition editor could not verify the update. Reload to check for changes.',code:'INTERNAL_ERROR'}, {status:500});
-  }
+  });
 }
 
 /** Project detail: remotes, aliases, workspaces per machine, visible sessions, open conflicts (admin). */
 export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
   const consequence = 'Unable to load project';
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) return authErrorResponse(auth);
-    const denied = await authorizeProject(auth.actor, params.id, consequence);
-    if (denied) return authErrorResponse(denied);
+  return uiRequest(request, {
+    consequence, access: actor => authorizeProject(actor, params.id, consequence),
+    moduleProcess: 'project administration / project detail', cause: 'internal error occurred', logCause: 'project, workspace or session query failed',
+  }, async auth => {
     const detail = await projectDetailFor(auth.actor, params.id);
     if (!detail) return NextResponse.json({ error: `${consequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
     return NextResponse.json(detail);
-  } catch (error) {
-    logError({ consequence, moduleProcess: 'project administration / project detail', cause: 'project, workspace or session query failed', error });
-    return NextResponse.json({ error: `${consequence}: project administration / project detail - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }
 
 /**
@@ -60,11 +59,10 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
  */
 export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
   const consequence = 'Unable to update project';
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) return authErrorResponse(auth);
-    const denied = await authorizeProjectWrite(auth.actor, params.id, consequence);
-    if (denied) return authErrorResponse(denied);
+  return uiRequest(request, {
+    consequence, access: actor => authorizeProjectWrite(actor, params.id, consequence),
+    moduleProcess: 'project administration / update project', cause: 'internal error occurred', logCause: 'project write failed',
+  }, async auth => {
     const parsed = updateProjectSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return validationError(consequence, 'project administration / request validation', parsed.error.errors);
     const [row] = await db.select().from(projects).where(eq(projects.id, params.id)).limit(1);
@@ -92,8 +90,5 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     }
     const [fresh] = await db.select().from(projects).where(eq(projects.id, row.id)).limit(1);
     return NextResponse.json({ project: projectJson(fresh), fields, extended });
-  } catch (error) {
-    logError({ consequence, moduleProcess: 'project administration / update project', cause: 'project write failed', error });
-    return NextResponse.json({ error: `${consequence}: project administration / update project - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }

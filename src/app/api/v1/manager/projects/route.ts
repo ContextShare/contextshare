@@ -3,7 +3,7 @@ import { desc } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
 import { projectRequest, projectWrite } from '@/lib/project-access';
-import { ensureProjectSchema } from '@/lib/project-validations';
+import { ensureProjectSchema, projectInput } from '@/lib/project-validations';
 import { ProjectMatchConflict, ensureProject, projectJson, projectWorkspacesFor, workspaceJson } from '@/lib/project-store';
 
 export const dynamic = 'force-dynamic';
@@ -36,15 +36,7 @@ export async function POST(request: NextRequest) {
       code: 'PROJECT_DEFINITION_CONFLICT',
     }, { status: 409 }) : undefined,
   }, ensureProjectSchema, async (body, actor) => {
-    const ws = body.workspace;
-    const result = await ensureProject({
-      canonicalKey: body.canonical_key, displayName: body.display_name, description: body.description,
-      remotes: body.git_remotes, aliases: body.aliases,
-      workspace: ws && {
-        deviceId: ws.device_id, deviceLabel: ws.device_label, deviceKind: ws.device_kind, directory: ws.directory,
-        defaultBranch: ws.default_branch, seenAt: ws.seen_at ? new Date(ws.seen_at) : new Date(), device: ws.device_id,
-      },
-    }, actor);
+    const result = await ensureProject(projectInput(body, 'manager'), actor);
     const out = result.workspace;
     const workspace = out ? { ...workspaceJson(out.workspace), created: out.created, changed: out.changed } : null;
     return NextResponse.json({

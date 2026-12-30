@@ -4,7 +4,7 @@ import { and, eq, exists, or, SQL } from 'drizzle-orm';
 import { db } from './db';
 import { projects, sessions } from './schema';
 import { verifyScopedToken } from './middleware';
-import { routeFailure } from './route-error';
+import { routeFailure, validationError } from './route-error';
 import type { ResolvedScopedToken } from './scoped-token';
 import { visibleSessionsFilter } from './session-access';
 import type { UiActor, UiAuthError } from './ui-auth';
@@ -63,10 +63,6 @@ export async function requireProjectToken(request: NextRequest, consequence: str
     return { response: NextResponse.json({ error: `${consequence}: scoped token permissions / ${need} check - token lacks ${need}`, code: 'FORBIDDEN' }, { status: 403 }) };
   }
   return { token, actor: `scoped:${token.id}` };
-}
-
-export function validationError(consequence: string, moduleProcess: string, details: unknown) {
-  return NextResponse.json({ error: `${consequence}: ${moduleProcess} - invalid request body`, code: 'VALIDATION_ERROR', details }, { status: 400 });
 }
 
 type ProjectAction = {

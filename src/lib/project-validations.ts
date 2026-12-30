@@ -74,6 +74,24 @@ export const ensureProjectSchema = z.object({
   workspace: workspaceSchema.optional(),
 }).refine((v) => v.canonical_key || v.display_name || (v.git_remotes && v.git_remotes.length), 'give canonical_key, display_name or git_remotes');
 
+/** Only a sync client supplies its own device clock. Web edits always use server time. */
+export function workspaceInput(ws: z.infer<typeof workspaceSchema>, source: 'web' | 'manager') {
+  return {
+    deviceId: ws.device_id, deviceLabel: ws.device_label, deviceKind: ws.device_kind,
+    directory: ws.directory, defaultBranch: ws.default_branch,
+    seenAt: source === 'manager' && ws.seen_at ? new Date(ws.seen_at) : new Date(),
+    device: source === 'manager' ? ws.device_id : 'web',
+  };
+}
+
+export function projectInput(body: z.infer<typeof ensureProjectSchema>, source: 'web' | 'manager') {
+  return {
+    canonicalKey: body.canonical_key, displayName: body.display_name, description: body.description,
+    remotes: body.git_remotes, aliases: body.aliases,
+    workspace: body.workspace && workspaceInput(body.workspace, source),
+  };
+}
+
 export const updateProjectSchema = z.object({
   display_name: z.string().min(1).max(200).optional(),
   description: z.string().max(4000).nullable().optional(),
