@@ -1,7 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
 import { expectConcurrentStatuses, expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedMessage, seedTask, type TestSql } from './isolated-postgres';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
 const legacyConfig = { ...config, model: 'fixture-model', reasoning_effort: 'high' };
@@ -26,6 +26,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
   function req(body?: unknown, auth?: string | typeof browser, method = 'POST') {
     return jsonRequest('/api/v1/plugin', method, auth, body);
   }
+  const listInstances = async (user: Login) => (await instances.GET(req(undefined, user, 'GET'))).json();
   function form(fields: Record<string,string>) {
     return new NextRequest('https://pcp.test/oauth/token', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(fields).toString()});
   }
@@ -56,7 +57,8 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await expectStatus(instances.POST(req(body,browser)), 400);
     const data=await pair('fixture');token=data.token;instanceId=data.id;
     const [row]=await raw`SELECT token_hash, desired_config FROM plugin_instances WHERE id=${instanceId}`;expect(row.token_hash).not.toContain(token);expect(row.token_hash).toHaveLength(64);expect(row.desired_config).toEqual(unknownConfig);
-    const list=await (await instances.GET(req(undefined,other,'GET'))).json();expect(list.instances).toHaveLength(0);
+    const list = await listInstances(other);
+    expect(list.instances).toHaveLength(0);
     await expectStatus(instances.PATCH(req({id:instanceId,revision:1,config},other,'PATCH')), 409);
     await expectStatus(instances.GET(req(undefined,token,'GET')), 401);
   });
@@ -66,6 +68,8 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const approve = (auth?: Login, settings = config) => bindApprove.POST(req({bind_id,bind_code,config:settings},auth));
     const poll = (code = poll_code) => bindPoll.POST(req({bind_id,poll_code:code}));
     expect(approval_url).not.toContain('pcpi_');
+    expect(approval_url).not.toContain(poll_code);
+    expect(new URL(approval_url).hash).toBe(`#bind_id=${bind_id}&code=${bind_code}`);
     expect((await expectJson(bindStatus.POST(req({bind_id,bind_code},browser)))).suggested_config).toEqual(unknownConfig);
     await expectStatus(approve(), 401);
     await expectStatus(approve({...browser,csrfValue:'wrong'}), 403);
@@ -88,11 +92,14 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await expectStatus(bindPoll.POST(req({bind_id:pending.bind_id,poll_code:pending.poll_code})), 410);
   });
   it('check-in accepts only instance reports and settings edits compare revisions',async()=>{
-    await expectStatus(checkin.POST(req(report,browser)), 401);
+    const unauthorized = req(report,browser);
+    await expectStatus(checkin.POST(unauthorized), 401);
+    expect(unauthorized.bodyUsed).toBe(false);
     await expectStatus(checkin.POST(req({...report,config},token)), 400);
     await raw`UPDATE plugin_instances SET desired_config=${raw.json(legacyConfig)} WHERE id=${instanceId}`;
     expect((await expectJson(checkin.POST(req(report,token)))).config).toEqual(unknownConfig);
-    const listed=await (await instances.GET(req(undefined,browser,'GET'))).json();expect(listed.instances.find((row:{id:string})=>row.id===instanceId).desired_config).toEqual(unknownConfig);
+    const listed = await listInstances(browser);
+    expect(listed.instances.find((row:{id:string})=>row.id===instanceId).desired_config).toEqual(unknownConfig);
     await expectStatus(instances.PATCH(req({id:instanceId,revision:1,config:legacyConfig},browser,'PATCH')), 200);
     expect((await raw`SELECT desired_config FROM plugin_instances WHERE id=${instanceId}`)[0].desired_config).toEqual(unknownConfig);
     await expectStatus(instances.PATCH(req({id:instanceId,revision:1,config:legacyConfig},browser,'PATCH')), 409);
@@ -102,8 +109,9 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const [first,second]=await Promise.all([sync.POST(req(body,token)),sync.POST(req(body,token))]);expect(first.status).toBe(200);expect(second.status).toBe(200);
     const key=`fixture:codex:${native}`;
     const [owned]=await raw`SELECT id FROM sessions WHERE external_key=${key}`;
+    const resume = () => handoff.POST(req({source_key:key},token));
     await expectStatus(authorize(req({instance_id:instanceId,session_id:owned.id,purpose:'resume'},browser)), 200);
-    await expectStatus(handoff.POST(req({source_key:key},token)), 409);
+    await expectStatus(resume(), 409);
     await expectStatus(sync.POST(req({...body,messages:[],expected_ids:['missing'],expected_hash:'a'.repeat(64)},token)), 409);
     const verify = () => sync.POST(req({...body,messages:[],expected_ids:['turn-one'],
       expected_hash:createHash('sha256').update(JSON.stringify([['turn-one','user','hello']])).digest('hex')},token));
@@ -111,14 +119,14 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     expect(result.sync.state).toBe('synced');
     expect(Number((await raw`SELECT count(*) AS n FROM messages WHERE session_id=${result.session_id}`)[0].n)).toBe(1);
     await expectStatus(sync.POST(req({...body,messages:[{...body.messages[0],content:'different bytes'}]},token)), 409);
-    await expectStatus(handoff.POST(req({source_key:key},token)), 409);
+    await expectStatus(resume(), 409);
     await expectStatus(verify(), 200);
-    expect((await expectJson(handoff.POST(req({source_key:key},token)))).transcript).toContain('hello');
+    expect((await expectJson(resume())).transcript).toContain('hello');
     await raw`UPDATE messages SET content='human edit' WHERE session_id=${result.session_id}`;
-    await expectStatus(handoff.POST(req({source_key:key},token)), 409);
+    await expectStatus(resume(), 409);
     await raw`UPDATE sessions SET owner_user_id='usr_other' WHERE id=${result.session_id}`;
     await expectStatus(sync.POST(req(body,token)), 403);
-    await expectStatus(handoff.POST(req({source_key:key},token)), 404);
+    await expectStatus(resume(), 404);
   });
   it('migration clears legacy model policy without changing identity, sync settings or credentials',async()=>{
     const legacy={...legacyConfig,sync_enabled:false,poll_seconds:90};
@@ -146,10 +154,10 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await raw`UPDATE plugin_instances SET last_confirmed_sync_at='2026-12-03T12:00:00Z',last_seen_at='2026-12-03T12:00:00Z',
       created_at='2026-12-01T12:00:00Z' WHERE id IN (${ids[4]},${ids[6]})`;
     await raw`UPDATE plugin_instances SET last_confirmed_sync_at='2026-12-01T12:00:00Z',last_seen_at='2026-12-10T12:00:00Z' WHERE id=${ids[5]}`;
-    const list=await (await instances.GET(req(undefined,browser,'GET'))).json();
+    const list=await listInstances(browser);
     expect(list.instances.map((row:{id:string})=>row.id).filter((id:string)=>ids.includes(id)))
       .toEqual([...[ids[4],ids[6]].sort().reverse(),ids[5],ids[3],ids[0],ids[1],ids[2]]);
-    const otherList=await (await instances.GET(req(undefined,other,'GET'))).json();
+    const otherList=await listInstances(other);
     expect(otherList.instances.some((row:{id:string})=>ids.includes(row.id))).toBe(false);
   });
   it('renames only an owned display label without changing device identity, reports, sync, credentials or grants', async () => {
@@ -185,6 +193,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
   });
   it('manual purposes enforce owner, resource and operation scope with explicit expiry',async()=>{
     const {GET:transcript}=await import('../src/app/r/[sessionId]/transcript/route');
+    const read = (auth: string, sessionId: string) => transcript(req(undefined, auth, 'GET'), {params:{sessionId}});
     await raw`INSERT INTO sessions(id,title,owner_user_id,class,external_key) VALUES ('ses_scope_a','A','usr_plugin','trusted','scope:a'),('ses_scope_b','B','usr_plugin','trusted','scope:b')`;
     const mint=async(purpose:string,session='ses_scope_a',expires='24h')=>instances.POST(req({label:'Fallback',device_id:'fallback',config,client_type:'manual',purpose,session_id:session,expires_in:expires},browser));
     await expectStatus(mint('resume'), 400);
@@ -193,16 +202,18 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const body={session_id:'ses_scope_a',fingerprint,messages:[{external_id:'manual-one',role:'user',content:'one'}]};
     await expectStatus(sync.POST(req(body,upload.token)), 200);
     await expectStatus(sync.POST(req({...body,session_id:'ses_scope_b'},upload.token)), 403);
-    await expectStatus(sync.POST(req(body,resume.token)), 403);
-    await expectStatus(transcript(req(undefined,resume.token,'GET'),{params:{sessionId:'ses_scope_a'}}), 200);
-    await expectStatus(transcript(req(undefined,resume.token,'GET'),{params:{sessionId:'ses_scope_b'}}), 403);
-    await expectStatus(transcript(req(undefined,upload.token,'GET'),{params:{sessionId:'ses_scope_a'}}), 403);
+    const forbidden = req(body,resume.token);
+    await expectStatus(sync.POST(forbidden), 403);
+    expect(forbidden.bodyUsed).toBe(false);
+    await expectStatus(read(resume.token, 'ses_scope_a'), 200);
+    await expectStatus(read(resume.token, 'ses_scope_b'), 403);
+    await expectStatus(read(upload.token, 'ses_scope_a'), 403);
     await expectStatus(authorize(req({instance_id:upload.id,session_id:'ses_scope_b',purpose:'resume'},browser)), 403);
     const manager=await import('../src/app/api/v1/manager/sessions/[id]/tokens/route');
     await expectStatus(manager.POST(req({},upload.token),{params:{id:'ses_scope_a'}}), 401);
     await raw`UPDATE sessions SET owner_user_id='usr_other' WHERE id='ses_scope_a'`;
     await expectStatus(sync.POST(req(body,upload.token)), 403);
-    await expectStatus(transcript(req(undefined,resume.token,'GET'),{params:{sessionId:'ses_scope_a'}}), 403);
+    await expectStatus(read(resume.token, 'ses_scope_a'), 403);
     await expectStatus(mint('upload'), 403);
     await raw`UPDATE plugin_instances SET credential_expires_at=now()-interval '1 second' WHERE id=${upload.id}`;
     await expectStatus(checkin.POST(req({},upload.token)), 401);
@@ -243,31 +254,35 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const source=await pair('source');
     const destination=await pair('destination');
     const body={native_id:native,title:'Check canonical identity',fingerprint,messages:[{external_id:'canonical-one',role:'user',content:'canonical content'}]};
-    const first=await (await sync.POST(req(body,source.token))).json();
+    const {session_id} = await (await sync.POST(req(body,source.token))).json();
+    const resume = () => handoff.POST(req({session_id}, destination.token));
+    const grant = (user: Login, scope: object) => authorize(req({instance_id:destination.id, session_id, ...scope}, user));
+    const upload = {purpose:'upload', native_id:native};
     const verified={...body,messages:[],expected_ids:['canonical-one'],expected_hash:createHash('sha256').update(JSON.stringify([['canonical-one','user','canonical content']])).digest('hex')};
     await expectStatus(sync.POST(req(verified,source.token)), 200);
-    await expectStatus(handoff.POST(req({session_id:first.session_id},destination.token)), 200);
-    await expectStatus(authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'resume'},other)), 403);
-    await expectStatus(authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'resume'},browser)), 200);
-    await expectStatus(handoff.POST(req({session_id:first.session_id},destination.token)), 200);
-    await expectStatus(authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'upload',native_id:native},browser)), 200);
+    await expectStatus(resume(), 200);
+    await expectStatus(grant(other, {purpose:'resume'}), 403);
+    await expectStatus(grant(browser, {purpose:'resume'}), 200);
+    await expectStatus(resume(), 200);
+    await expectStatus(grant(browser, upload), 200);
     await expectStatus(sync.POST(req(body,destination.token)), 403);
     await expectStatus(sync.POST(req(verified,destination.token)), 403);
-    expect(Number((await raw`SELECT count(*) AS n FROM messages WHERE session_id=${first.session_id}`)[0].n)).toBe(1);
-    expect((await raw`SELECT external_key FROM sessions WHERE id=${first.session_id}`)[0].external_key).toBe(`source:codex:${native}`);
+    expect(Number((await raw`SELECT count(*) AS n FROM messages WHERE session_id=${session_id}`)[0].n)).toBe(1);
+    expect((await raw`SELECT external_key FROM sessions WHERE id=${session_id}`)[0].external_key).toBe(`source:codex:${native}`);
     const {POST:presence}=await import('../src/app/api/v1/plugin/presence/route');
-    await expectStatus(presence(req({native_id:native,completions:['continued']},destination.token)), 200);
+    const reportCompletion = (id: string) => presence(req({native_id:native, completions:[id]}, destination.token));
+    await expectStatus(reportCompletion('continued'), 200);
     await raw`UPDATE connection_sessions SET expires_at=now()-interval '1 second' WHERE instance_id=${destination.id} AND purpose='upload'`;
-    await expectStatus(presence(req({native_id:native,completions:['expired']},destination.token)), 404);
-    await expectStatus(authorize(req({instance_id:destination.id,session_id:first.session_id,purpose:'upload',native_id:native},browser)), 200);
-    await expectStatus(presence(req({native_id:native,completions:['renewed']},destination.token)), 200);
+    await expectStatus(reportCompletion('expired'), 404);
+    await expectStatus(grant(browser, upload), 200);
+    await expectStatus(reportCompletion('renewed'), 200);
     await raw`UPDATE connection_sessions SET expires_at=now()-interval '1 second' WHERE instance_id IN (${destination.id},${source.id})`;
     await expectStatus(sync.POST(req(body,source.token)), 403);
     await expectStatus(sync.POST(req(body,destination.token)), 403);
-    await expectStatus(handoff.POST(req({session_id:first.session_id},destination.token)), 200);
+    await expectStatus(resume(), 200);
     await expectStatus(instances.PATCH(req({id:destination.id,revision:1,revoke:true},browser,'PATCH')), 200);
     await expectStatus(checkin.POST(req({},destination.token)), 401);
-    await expectStatus(handoff.POST(req({session_id:first.session_id},destination.token)), 401);
+    await expectStatus(resume(), 401);
   });
   it('retries a historical leased child in place with selected preview and read-only task context',async()=>{
     const {POST:start}=await import('../src/app/api/v1/plugin/lifecycle/route');
@@ -276,9 +291,9 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const {GET:detail}=await import('../src/app/api/v1/sessions/[id]/route');
     const device=await pair('windows');
     await raw`UPDATE plugin_instances SET report='{"platform":"win32"}' WHERE id=${device.id}`;
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('tsk_parent','Parent work','usr_plugin')`;
+    await seedTask(raw, 'tsk_parent', 'Parent work', 'usr_plugin');
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES('ses_original','Original','tsk_parent','usr_plugin'),('ses_hidden','Unselected','tsk_parent','usr_plugin')`;
-    await raw`INSERT INTO messages(id,session_id,role,content,ordinal,observed_at) VALUES('msg_original','ses_original','user','First',1,now())`;
+    await seedMessage(raw, 'msg_original', 'ses_original', 1, 'user', 'First');
     const run={native_id:randomUUID(),run_id:randomUUID()};
     const key=`windows:codex:${run.native_id}`;
     await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES('tsk_old','Continue Parent work','usr_plugin','tsk_parent')`;
@@ -335,6 +350,8 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     expect((await expectJson(exchange(pending.device_code), 400)).error).toBe('authorization_pending');
     expect((await expectJson(exchange(pending.device_code), 400)).error).toBe('slow_down');
     const bindId=String(pending.device_code).split('.')[0];
+    expect(pending.verification_uri_complete).toBe(pending.verification_uri+'#bind_id='+bindId+'&code='+pending.user_code);
+    expect(pending.expires_in).toBe(600);
     await raw`UPDATE plugin_bind_requests SET next_poll_at=null WHERE id=${bindId}`;
     await expectStatus(bindApprove.POST(req({bind_id:bindId,bind_code:pending.user_code,config},browser)), 200);
     await raw`UPDATE plugin_bind_requests SET next_poll_at=null WHERE id=${bindId}`;
@@ -425,5 +442,22 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await expectStatus(instances.PATCH(req({id:instanceId,revision:2,revoke:true},browser,'PATCH')), 200);
     await expectStatus(checkin.POST(req({},token)), 401);
     await expectStatus(sync.POST(req({},token)), 401);
+  });
+  it('shares the last enrollment slot between simultaneous plugin and OAuth requests',async()=>{
+    await raw`INSERT INTO plugin_bind_requests
+      (id,code_hash,device_id,label,plugin_version,platform,poll_hash,credential_hash,expires_at)
+      SELECT 'capacity-'||i, lpad(to_hex(i),64,'0'), 'test', 'Test', '0.0.0', 'linux', repeat('a',64), repeat('b',64), now()+interval '1 hour'
+      FROM generate_series(1,999-(SELECT count(*)::int FROM plugin_bind_requests WHERE expires_at>now())) i`;
+    const label = 'Concurrent enrollment';
+    try {
+      const plugin = bindRequest.POST(req({device_id:'last',label,plugin_version:'0.4.1',
+        platform:'linux',capabilities:[],credential_hash:'c'.repeat(64)}));
+      const oauth = deviceAuthorization.POST(form({client_id:'pcp-sync',label}));
+      const [a,b] = await Promise.all([plugin,oauth]);
+      expect([[201,429],[429,200]]).toContainEqual([a.status,b.status]);
+      expect((await raw`SELECT count(*)::int AS total FROM plugin_bind_requests WHERE expires_at>now()`)[0].total).toBe(1000);
+    } finally {
+      await raw`DELETE FROM plugin_bind_requests WHERE id LIKE 'capacity-%' OR label=${label}`;
+    }
   });
 });

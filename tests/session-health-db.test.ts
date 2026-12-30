@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expectStatus, expectConcurrentStatuses, authRequest, loginPair, type Login } from './route-request';
-import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedMemberAndAdmin, seedMessage, seedTask, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 import type { SessionHealth } from '../src/lib/session-health/contract';
 import { approvalInstalled } from '@features/approval/metadata';
@@ -67,7 +67,7 @@ postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixtu
     return hash;
   }
   async function createSession(id: string) {
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${'t-'+id},'Private task','reader')`;
+    await seedTask(sql, 't-' + id, 'Private task', 'reader');
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,agent_name,device_id,external_key)
       VALUES (${id},'Private session','reader',${'t-'+id},'codex','desk',${'desk:codex:'+id})`;
   }
@@ -91,7 +91,7 @@ postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixtu
       await createSession(id);
       if (id === 'edited') await sql`UPDATE tasks SET description='Revised requirements' WHERE id='t-edited'`;
       if (id === 'moved') {
-        await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('destination','New task','reader')`;
+        await seedTask(sql, 'destination', 'New task', 'reader');
         await sql`UPDATE sessions SET task_id='destination' WHERE id='moved'`;
       }
       await importTurn(id,'assistant',earlier);
@@ -259,8 +259,7 @@ postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixtu
     await sql`UPDATE messages SET content=${answer} WHERE id='edits-2'`;
     expect(await read('edits')).toMatchObject({verified:true,superseded:true,owner:null,agent:null});
     await decide('edits');
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES ('next','edits',3,'user','More work',now())`;
+    await seedMessage(sql, 'next', 'edits', 3, 'user', 'More work');
     expect((await read('edits')).verified).toBe(false);
     await confirm('edits');
     expect(await read('edits')).toMatchObject({superseded:true,owner:null,activity:'unknown',agent:null});
@@ -292,7 +291,7 @@ postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixtu
     await sql`UPDATE sessions SET owner_user_id='other' WHERE id='scope'`;
     await sql`UPDATE sessions SET owner_user_id='reader' WHERE id='scope'`;
     expect((await read('scope')).superseded).toBe(true);
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('parent','Parent','reader')`;
+    await seedTask(sql, 'parent', 'Parent', 'reader');
     await sql`UPDATE tasks SET parent_id='parent' WHERE id='t-scope'`;
     await decide('scope');
     await sql`INSERT INTO task_published_briefs(task_id,publisher,revision,body)

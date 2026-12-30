@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { expectJsonExcludes, expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import type postgres from 'postgres';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedTask, type TestSql } from './isolated-postgres';
 import { encryptConnection, proof, type SmtpConnection } from '../src/lib/notifications/smtp-config';
 import type { NotificationHistoryGroup, NotificationInbox, NotificationsProviders } from '../src/lib/notification-types';
 
@@ -39,16 +39,19 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
   let db: TestSql;
   let owner: Login, other: Login;
   let smtpId:string|undefined;
-  let smtp: typeof import('../src/app/api/v1/notifications/smtp/route');
-  let providers: typeof import('../src/app/api/v1/notifications/providers/route');
-  let testMail: typeof import('../src/app/api/v1/notifications/providers/test/route');
-  let verify: typeof import('../src/app/api/v1/notifications/providers/verify/route');
-  let inbox: typeof import('../src/app/api/v1/notifications/inbox/route');
-  let history: typeof import('../src/app/api/v1/notifications/history/route');
-  let devices: typeof import('../src/app/api/v1/notifications/devices/route');
-  let device: typeof import('../src/app/api/v1/notifications/devices/[id]/route');
-  let barkTest: typeof import('../src/app/api/v1/notifications/devices/[id]/test/route');
-  let legacy: typeof import('../src/app/api/v1/notifications/route');
+  const loadApi = async () => ({
+    smtp: await import('../src/app/api/v1/notifications/smtp/route'),
+    providers: await import('../src/app/api/v1/notifications/providers/route'),
+    testMail: await import('../src/app/api/v1/notifications/providers/test/route'),
+    verify: await import('../src/app/api/v1/notifications/providers/verify/route'),
+    inbox: await import('../src/app/api/v1/notifications/inbox/route'),
+    history: await import('../src/app/api/v1/notifications/history/route'),
+    devices: await import('../src/app/api/v1/notifications/devices/route'),
+    device: await import('../src/app/api/v1/notifications/devices/[id]/route'),
+    barkTest: await import('../src/app/api/v1/notifications/devices/[id]/test/route'),
+    legacy: await import('../src/app/api/v1/notifications/route'),
+  });
+  let api: Awaited<ReturnType<typeof loadApi>>;
   let dispatch: typeof import('../src/lib/notification-dispatch').dispatchNotifications;
   beforeAll(async () => {
     db = await fixture.setup({PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), PCP_BREAK_GLASS_ADMIN_LOGIN: '0'});
@@ -56,16 +59,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
       ('owner','https://example.test','owner','Owner',${address},false),
       ('other','https://example.test','admin','Other',NULL,true)`;
     [owner, other] = await loginPair(loginFor, 'owner', 'other');
-    smtp = await import('../src/app/api/v1/notifications/smtp/route');
-    providers = await import('../src/app/api/v1/notifications/providers/route');
-    testMail = await import('../src/app/api/v1/notifications/providers/test/route');
-    verify = await import('../src/app/api/v1/notifications/providers/verify/route');
-    inbox = await import('../src/app/api/v1/notifications/inbox/route');
-    history = await import('../src/app/api/v1/notifications/history/route');
-    devices = await import('../src/app/api/v1/notifications/devices/route');
-    device = await import('../src/app/api/v1/notifications/devices/[id]/route');
-    barkTest = await import('../src/app/api/v1/notifications/devices/[id]/test/route');
-    legacy = await import('../src/app/api/v1/notifications/route');
+    api = await loadApi();
     ({dispatchNotifications: dispatch} = await import('../src/lib/notification-dispatch'));
   }, 30000);
 
@@ -83,33 +77,32 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     await db`UPDATE users SET email=${address}, groups_json='[]', is_admin=false WHERE id='owner'`;
   });
 
-  const read = (login = owner) => response<NotificationsProviders>(providers.GET(request('GET', login)));
-  const events = (query = '', login = owner) => response<NotificationInbox>(inbox.GET(request('GET', login, undefined, query)));
-  const activity = (query = '', login = owner) => response<History>(history.GET(
+  const read = (login = owner) => response<NotificationsProviders>(api.providers.GET(request('GET', login)));
+  const events = (query = '', login = owner) => response<NotificationInbox>(api.inbox.GET(request('GET', login, undefined, query)));
+  const activity = (query = '', login = owner) => response<History>(api.history.GET(
     request('GET', login, undefined, '?group_by=event' + query)));
-  const web = (subscriptions: string[], login = owner) => response(providers.PUT(request('PUT', login, {provider:'web', subscriptions})));
+  const web = (subscriptions: string[], login = owner) => response(api.providers.PUT(request('PUT', login, {provider:'web', subscriptions})));
   const defaults = (subscriptions:string[], login=owner) =>
-    response(providers.PUT(request('PUT', login, {provider:'defaults', subscriptions})));
-  const sender = (config:SmtpConnection, login=other) => smtp.PUT(request('PUT',login,config));
+    response(api.providers.PUT(request('PUT', login, {provider:'defaults', subscriptions})));
+  const sender = (config:SmtpConnection, login=other) => api.smtp.PUT(request('PUT',login,config));
   const subscriber = (id:string|undefined, target:string, enabled:boolean, subscriptions:string[], follow_defaults=false, login=owner) =>
-    providers.PUT(request('PUT',login,{provider:'smtp', id, target, nickname:'Inbox', enabled, subscriptions, follow_defaults}));
+    api.providers.PUT(request('PUT',login,{provider:'smtp', id, target, nickname:'Inbox', enabled, subscriptions, follow_defaults}));
   async function email(enabled:boolean, subscriptions=['task.created']) {
     const result = await subscriber(smtpId,address,enabled,subscriptions);
     if (result.ok) smtpId = (await result.clone().json()).id;
     return result;
   }
-  const test = (login=owner, id=smtpId) => testMail.POST(request('POST', login, {provider:'smtp',id}));
-  const confirm = (code:string, login=owner, id=smtpId) => verify.POST(request('POST', login, {code,id}));
+  const test = (login=owner, id=smtpId) => api.testMail.POST(request('POST', login, {provider:'smtp',id}));
+  const confirm = (code:string, login=owner, id=smtpId) => api.verify.POST(request('POST', login, {code,id}));
   const remove = async () => {
-    const result = await providers.DELETE(request('DELETE', owner, undefined, '?provider=smtp&id='+smtpId));
+    const result = await api.providers.DELETE(request('DELETE', owner, undefined, '?provider=smtp&id='+smtpId));
     if (result.ok) smtpId = undefined;
     return result;
   };
-  const mark = (change: object, login = owner) => inbox.PATCH(request('PATCH', login, change));
-  const bark = (subscriptions: string[], login = owner) => response<{device:{id:string}}>(devices.POST(request('POST', login,
+  const mark = (change: object, login = owner) => api.inbox.PATCH(request('PATCH', login, change));
+  const bark = (subscriptions: string[], login = owner) => response<{device:{id:string}}>(api.devices.POST(request('POST', login,
     {nickname:'Phone', device_key:'synthetic-device-key', subscriptions})), 201);
-  const create = (id: string, title = 'Test task', ownerId = 'owner') =>
-    db`INSERT INTO tasks(id,title,owner_user_id) VALUES(${id},${title},${ownerId})`;
+  const create = (id: string, title = 'Test task', ownerId = 'owner') => seedTask(db, id, title, ownerId);
   const unlock = () => db`UPDATE notification_smtp_rate SET last_test_at=now()-interval '2 minutes'`;
   async function challenge(id=smtpId) {
     expect(await response(test(owner,id))).toEqual({ok:true, verification_required:true});
@@ -131,19 +124,19 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
   }
 
   it('requires a personal login, current group and CSRF for every new write', async () => {
-    for (const get of [providers.GET, inbox.GET, history.GET]) {
+    for (const get of [api.providers.GET, api.inbox.GET, api.history.GET]) {
       await response(get(request('GET')), 401);
       await response(get(request('GET', 'pcpi_' + 'a'.repeat(64))), 401);
     }
     const stale = {...owner, csrfValue: other.csrfValue};
-    await response(providers.PUT(request('PUT', stale, {provider:'web', subscriptions:[]})), 403);
-    await response(providers.DELETE(request('DELETE', stale, undefined, '?provider=smtp')), 403);
+    await response(api.providers.PUT(request('PUT', stale, {provider:'web', subscriptions:[]})), 403);
+    await response(api.providers.DELETE(request('DELETE', stale, undefined, '?provider=smtp')), 403);
     await response(mark({all:true}, stale), 403);
     await response(test(stale), 403);
     await response(confirm('000000', stale), 403);
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'members');
-    await response(providers.GET(request('GET', owner)), 403);
-    await response(inbox.GET(request('GET', owner)), 403);
+    await response(api.providers.GET(request('GET', owner)), 403);
+    await response(api.inbox.GET(request('GET', owner)), 403);
     expect((await read(other)).smtp.subscribers).toEqual([]);
     await db`UPDATE users SET groups_json='["members"]' WHERE id='owner'`;
     expect(await read()).toMatchObject({web:{subscriptions:[]}, bark:{devices:[]}, smtp:{configured:false}});
@@ -155,15 +148,15 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     for (const body of [{provider:'other', subscriptions:[]}, {provider:'web', subscriptions:['unknown']},
       {provider:'web', subscriptions:['a'.repeat(17 * 1024)]}, {provider:'web', subscriptions:[], user_id:'other'},
       {provider:'smtp', enabled:false, subscriptions:[], connection:{...connection, host:'127.0.0.1'}}]) {
-      await response(providers.PUT(request('PUT', owner, body)), 400);
+      await response(api.providers.PUT(request('PUT', owner, body)), 400);
     }
     for (const query of ['?before=0', '?before=9223372036854775808', '?before=3&before=4', '?limit=51', '?limit=1.5']) {
-      for (const get of [inbox.GET, history.GET]) await response(get(request('GET', owner, undefined, query)), 400);
+      for (const get of [api.inbox.GET, api.history.GET]) await response(get(request('GET', owner, undefined, query)), 400);
     }
     await response(mark({all:true, id:'1'}), 400);
     await response(mark({read:true, id:'0'}), 400);
-    await response(testMail.POST(request('POST', owner, {provider:'smtp', to:'other@example.test'})), 400);
-    await response(providers.DELETE(request('DELETE', owner, undefined, '?provider=web')), 400);
+    await response(api.testMail.POST(request('POST', owner, {provider:'smtp', to:'other@example.test'})), 400);
+    await response(api.providers.DELETE(request('DELETE', owner, undefined, '?provider=web')), 400);
     expect(await db`SELECT 1 FROM notification_settings`).toHaveLength(0);
     expect(send.smtp).not.toHaveBeenCalled();
   });
@@ -171,7 +164,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
   it('keeps web, SMTP and Bark registrations independent, including legacy routes and migration replays', async () => {
     await web(['task.created', 'task.created']);
     await configureDisabledEmail();
-    await response(legacy.PUT(request('PUT', owner, {device_key:'legacy-device-key', subscriptions:['task.created']})));
+    await response(api.legacy.PUT(request('PUT', owner, {device_key:'legacy-device-key', subscriptions:['task.created']})));
     await create('before');
     await dispatch();
     await create('after');
@@ -190,13 +183,13 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     expect(view.smtp).toMatchObject({configured:true, subscribers:[{target:address, enabled:false, verified:false}]});
     expect(view.bark.devices.map(row => row.id)).toEqual(['legacy']);
     expectJsonExcludes(view, connection.host, connection.username, connection.password, connection.sender, 'legacy-device-key');
-    expect(await response(devices.GET(request('GET', owner)))).toEqual({devices:view.bark.devices});
+    expect(await response(api.devices.GET(request('GET', owner)))).toEqual({devices:view.bark.devices});
     for (const id of [smtpId!,'web']) {
-      await response(device.DELETE(request('DELETE', owner), {params:{id}}), 404);
-      await response(device.PUT(request('PUT', owner, {nickname:'Try', subscriptions:[]}), {params:{id}}), 404);
-      await response(barkTest.POST(request('POST', owner), {params:{id}}), 404);
+      await response(api.device.DELETE(request('DELETE', owner), {params:{id}}), 404);
+      await response(api.device.PUT(request('PUT', owner, {nickname:'Try', subscriptions:[]}), {params:{id}}), 404);
+      await response(api.barkTest.POST(request('POST', owner), {params:{id}}), 404);
     }
-    await response(legacy.DELETE(request('DELETE', owner)));
+    await response(api.legacy.DELETE(request('DELETE', owner)));
     expect(await read()).toMatchObject({bark:{devices:[]}, smtp:{configured:true}, web:view.web});
     expect(await db`SELECT 1 FROM notification_deliveries`).toHaveLength(0);
     expect(await db`SELECT 1 FROM notification_inbox`).toHaveLength(2);
@@ -206,8 +199,8 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
 
   it('keeps the site sender admin-only and exposes no credentials in preferences or audits', async () => {
     for (const method of ['GET','PUT','DELETE'] as const) {
-      await response(smtp[method](request(method)),401);
-      await response(smtp[method](request(method,owner,method==='PUT' ? connection : undefined)),403);
+      await response(api.smtp[method](request(method)),401);
+      await response(api.smtp[method](request(method,owner,method==='PUT' ? connection : undefined)),403);
     }
     await response(sender(connection,{...other,csrfValue:owner.csrfValue}),403);
     await response(sender({...connection,host:'127.0.0.1'}),400);
@@ -215,7 +208,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     await response(email(false));
     await response(test(),409);
     await response(sender(connection));
-    const saved = await response(smtp.GET(request('GET',other)));
+    const saved = await response(api.smtp.GET(request('GET',other)));
     expect(saved).toMatchObject({configured:true,host:connection.host,port:587,tls:'starttls',sender:connection.sender});
     const personal = await read();
     expect(personal.smtp).toMatchObject({configured:true,subscribers:[{target:address,verified:false,enabled:false}]});
@@ -225,7 +218,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     expectJsonExcludes([saved,personal,audits], connection.password, connection.username, encrypted.encrypted_config);
     expectJsonExcludes([personal,audits], connection.sender, connection.host);
     expect(encrypted.encrypted_config).not.toContain(connection.password);
-    await response(smtp.DELETE(request('DELETE',other)));
+    await response(api.smtp.DELETE(request('DELETE',other)));
     expect((await read()).smtp).toMatchObject({configured:false, subscribers:[{target:address}]});
     expect(send.smtp).not.toHaveBeenCalled();
   });
@@ -279,7 +272,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     const inherited = {nickname:'Mobile',device_key:'synthetic-inherited',follow_defaults:true,
       subscriptions:['session.completed'],enabled:true};
     const {device:mobile} = await response<{device:{id:string;target:string}}>(
-      devices.POST(request('POST',owner,inherited)),201);
+      api.devices.POST(request('POST',owner,inherited)),201);
     expect(mobile).toMatchObject({enabled:true,follow_defaults:true,subscriptions:['task.created']});
     expect(mobile.target).toMatch(/^••••ited$/);
     const {device:custom} = await bark(['task.created']);
@@ -305,10 +298,10 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     expect(webOnly).toHaveLength(2);
     expect(webOnly[0].attempts).toHaveLength(1);
     expect(webOnly[0].attempts[0].body).toContain('<REDACTED>');
-    await response(device.PUT(request('PUT',owner,{...inherited,device_key:undefined,enabled:false}),{params:mobile}));
+    await response(api.device.PUT(request('PUT',owner,{...inherited,device_key:undefined,enabled:false}),{params:mobile}));
     expect(await dispatch()).toBe(1);
     expect(send.smtp).toHaveBeenCalledTimes(1);
-    await response(providers.PUT(request('PUT',owner,{provider:'web',enabled:false,follow_defaults:true,subscriptions:[]})));
+    await response(api.providers.PUT(request('PUT',owner,{provider:'web',enabled:false,follow_defaults:true,subscriptions:[]})));
     await defaults(['task.moved']);
     expect((await read()).web).toEqual({enabled:false,follow_defaults:true,subscriptions:['task.moved']});
     expect((await read()).bark.devices.find(item => item.id===mobile.id)?.enabled).toBe(false);
@@ -319,12 +312,12 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
   });
 
   it('serializes simultaneous default changes and enrollment, and never trusts client copies of defaults', async () => {
-    await Promise.all([defaults(['session.created']),response(devices.POST(request('POST',owner,{
+    await Promise.all([defaults(['session.created']),response(api.devices.POST(request('POST',owner,{
       nickname:'Tablet',device_key:'synthetic-tablet',subscriptions:['task.created'],follow_defaults:true,
     })),201)]);
     expect((await read()).bark.devices[0].subscriptions).toEqual(['session.created']);
     const id = (await read()).bark.devices[0].id;
-    await Promise.all([defaults(['task.created']),response(device.PUT(request('PUT',owner,{
+    await Promise.all([defaults(['task.created']),response(api.device.PUT(request('PUT',owner,{
       nickname:'Tablet',follow_defaults:true,subscriptions:['plugin.outdated'],
     }),{params:{id}}))]);
     expect((await read()).bark.devices[0].subscriptions).toEqual(['task.created']);
@@ -355,7 +348,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     await response(subscriber(undefined,'unknown@example.test\nBcc: outsider@example.test',false,[]),400);
     await response(subscriber(id,alternative,true,[]),409);
     await response(subscriber(id,alternative,false,[],false,other),404);
-    await response(providers.DELETE(request('DELETE',other,undefined,'?provider=smtp&id='+id)),404);
+    await response(api.providers.DELETE(request('DELETE',other,undefined,'?provider=smtp&id='+id)),404);
     await response(test(owner,id),429);
     await unlock();
     const code = await challenge(id);
@@ -529,7 +522,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     expect(await dispatch()).toBe(1);
     expect((await activity('&device_id='+smtpId)).history[0].attempts.map(row => row.status)).toEqual(['sent','retrying']);
     expect((await activity('&device_id=' + phone.id)).history[0].attempts).toHaveLength(1);
-    const flat = await response<{history:{provider:string}[]}>(history.GET(request('GET', owner, undefined, '?limit=1')));
+    const flat = await response<{history:{provider:string}[]}>(api.history.GET(request('GET', owner, undefined, '?limit=1')));
     expect(flat.history[0].provider).toBe('smtp');
     expect((await activity('',other)).history).toEqual([]);
     await db`UPDATE tasks SET owner_user_id='other' WHERE id='first'`;
@@ -546,8 +539,8 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     send.bark.mockResolvedValueOnce('retry');
     expect(await dispatch()).toBe(2);
     expect((await activity()).history[0].attempts).toHaveLength(2);
-    await response(device.DELETE(request('DELETE',owner),{params:phone}));
-    await response(smtp.DELETE(request('DELETE',other)));
+    await response(api.device.DELETE(request('DELETE',owner),{params:phone}));
+    await response(api.smtp.DELETE(request('DELETE',other)));
     expect(await dispatch()).toBe(0);
     const [group] = (await activity()).history;
     expect(group.attempts).toHaveLength(4);
@@ -586,12 +579,12 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     const {device:phone} = await bark(['task.created']);
     await create('subscription');
     await response(email(true, []));
-    await response(device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:[]}), {params:phone}));
+    await response(api.device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:[]}), {params:phone}));
     expect(await dispatch()).toBe(0);
     await response(email(true));
-    await response(device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:['task.created']}), {params:phone}));
+    await response(api.device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:['task.created']}), {params:phone}));
     await create('credentials');
-    await response(device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:[], device_key:'rotated-key'}), {params:phone}));
+    await response(api.device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:[], device_key:'rotated-key'}), {params:phone}));
     await configureDisabledEmail();
     expect(await dispatch()).toBe(0);
     expect(send.smtp).not.toHaveBeenCalled();

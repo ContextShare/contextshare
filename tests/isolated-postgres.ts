@@ -121,3 +121,17 @@ export function seedSyncPlugin(sql: TestSql, id: string, owner: string, device: 
   return sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
     VALUES (${id},${owner},${device},${label},${hash},${config},now()+interval '1 day')`;
 }
+
+export function seedTask(sql: TestSql, id: string, title: string, owner: string) {
+  return sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${id},${title},${owner})`;
+}
+
+export function seedMessage(sql: TestSql, id: string, session: string, ordinal: number, role: string, content: string) {
+  return sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
+    VALUES (${id},${session},${ordinal},${role},${content},now())`;
+}
+
+export function seedContextPolicy(sql: TestSql, task: string, owner: string, enabled: boolean, instances: string[]) {
+  return sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+    VALUES (${task},${owner},${enabled},${sql.json(instances)})`;
+}

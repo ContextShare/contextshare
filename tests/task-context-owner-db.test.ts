@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { expectConcurrentStatuses, expectStatus, authRequest, loginPair, type Login } from './route-request';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedContextPolicy, seedMessage, seedTask, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 
 const endpoints = ['brief', 'context-policy'] as const;
@@ -146,10 +146,9 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
 
   it('pages published briefs, rejects stale copies and appends only the reviewed accessible fields',async()=>{
     const task='brief-history';
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Brief history','owner')`;
+    await seedTask(sql, task, 'Brief history', 'owner');
     await sql`INSERT INTO sessions(id,owner_user_id,title,task_id) VALUES ('brief-source','owner','Source',${task})`;
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES ('brief-ref','brief-source',1,'user','Never include this transcript',now())`;
+    await seedMessage(sql, 'brief-ref', 'brief-source', 1, 'user', 'Never include this transcript');
     for (let revision=0;revision<7;revision++) {
       expect((await request('brief',task,owner,{...draft,revision,goal:'Goal '+(revision+1),
         constraints:'Keep line one.\nKeep line two.',sources:revision===1?['brief-ref']:[]})).status).toBe(200);
@@ -207,8 +206,7 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
   });
 
   it('removes foreign or unavailable device IDs from existing settings and validates every update', async () => {
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('stale','owner',true,'["owner-device","other-device","unknown"]')`;
+    await seedContextPolicy(sql, 'stale', 'owner', true, ['owner-device', 'other-device', 'unknown']);
     const result = await request('context-policy','stale',owner);
     expect(result.data.policy.instance_ids).toEqual(['owner-device']);
     expect(JSON.stringify(result.data)).not.toMatch(/other-device|unknown/);

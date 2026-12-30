@@ -2,7 +2,7 @@ import { beforeAll, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expectStatus, expectConcurrentStatuses, jsonRequest } from './route-request';
-import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedContextPolicy, seedSyncPlugin, seedTask, type TestSql } from './isolated-postgres';
 
 const hash = (s:string) => createHash('sha256').update(s).digest('hex');
 const token = (id:string) => `pcpi_${hash(id)}`;
@@ -31,7 +31,7 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     await device('other','other','v');
     for(const id of ['old1','old2']) {
       const key=`${id}:codex:${id==='old1' ? duplicate.toUpperCase() : duplicate}`;
-      await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES(${id},${id},'u')`;
+      await seedTask(raw, id, id, 'u');
       await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,agent_name,device_id,external_key)
         VALUES(${id},${id},${id},'u','codex',${id},${key})`;
       await raw`INSERT INTO connection_sessions(instance_id,session_id,purpose,local_key) VALUES(${id},${id},'upload',${key})`;
@@ -160,8 +160,7 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     await raw`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES
       ('isolated-root','Parent',NULL,'u'),('isolated-home','Home','isolated-root','u'),
       ('isolated-sibling','Neighbor','isolated-root','u')`;
-    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('isolated-root','u',true,'["a"]')`;
+    await seedContextPolicy(raw, 'isolated-root', 'u', true, ['a']);
     await raw`UPDATE sessions SET task_id='isolated-home' WHERE id=${target.session_id}`;
     const { db } = await import('../src/lib/db');
     const { pluginInstances } = await import('../src/lib/schema');
@@ -170,8 +169,7 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     const [reader]=await db.select().from(pluginInstances).where(eq(pluginInstances.id,'b'));
     const read=()=>contextScope(reader,target.session_id,launch.run_id);
     expect(await read()).toBeNull();
-    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('isolated-home','u',true,'["a","b"]')`;
+    await seedContextPolicy(raw, 'isolated-home', 'u', true, ['a', 'b']);
     const scope=await read();
     expect(scope?.ancestors.map(t=>t.id)).toEqual(['isolated-home']);
     expect(scope?.siblings).toEqual([]);

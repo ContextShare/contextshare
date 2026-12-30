@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { authRequest, expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedContextPolicy, seedMessage, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
@@ -18,13 +18,16 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   const run = randomUUID();
   let sql: TestSql;
   let browser: Login;
-  let context: typeof import('../src/lib/task-context');
-  let plugin: typeof import('../src/lib/plugin-auth');
-  let index: typeof import('../src/app/api/v1/agent/context/route');
-  let listing: typeof import('../src/app/api/v1/agent/context/tasks/route');
-  let detail: typeof import('../src/app/api/v1/agent/context/tasks/[id]/route');
-  let history: typeof import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
-  let search: typeof import('../src/app/api/v1/agent/context/search/route');
+  const loadApi = async () => ({
+    context: await import('../src/lib/task-context'),
+    plugin: await import('../src/lib/plugin-auth'),
+    index: await import('../src/app/api/v1/agent/context/route'),
+    listing: await import('../src/app/api/v1/agent/context/tasks/route'),
+    detail: await import('../src/app/api/v1/agent/context/tasks/[id]/route'),
+    history: await import('../src/app/api/v1/agent/context/sources/[id]/messages/route'),
+    search: await import('../src/app/api/v1/agent/context/search/route'),
+  });
+  let api: Awaited<ReturnType<typeof loadApi>>;
 
   beforeAll(async () => {
     sql = await fixture.migrate({
@@ -33,13 +36,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','test','1','First'),('other','test','2','Second')`;
     browser = await loginFor('owner');
-    context = await import('../src/lib/task-context');
-    plugin = await import('../src/lib/plugin-auth');
-    index = await import('../src/app/api/v1/agent/context/route');
-    listing = await import('../src/app/api/v1/agent/context/tasks/route');
-    detail = await import('../src/app/api/v1/agent/context/tasks/[id]/route');
-    history = await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
-    search = await import('../src/app/api/v1/agent/context/search/route');
+    api = await loadApi();
   }, 30_000);
 
   beforeEach(async () => {
@@ -95,8 +92,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
 
   const request = (bearer: string, query = '') => authRequest('/api/v1/agent/context' + query, 'GET', bearer);
   async function issue(home = 's-home') {
-    const actor = await plugin.authenticatePlugin(request(credential(home === 'scoped' ? 'manual' : 'reader')));
-    return context.mintContextGrant(actor!, home, run);
+    const actor = await api.plugin.authenticatePlugin(request(credential(home === 'scoped' ? 'manual' : 'reader')));
+    return api.context.mintContextGrant(actor!, home, run);
   }
   async function token(home?: string) {
     const grant = await issue(home);
@@ -104,19 +101,19 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     return grant.access_token;
   }
   const read = (reply: Promise<Response>) => expectJson(reply, 200, 'no-store');
-  const readManifest = (bearer: string, query = '') => read(index.GET(request(bearer, query)));
-  const page = (bearer: string, id: string, query = '') => history.GET(request(bearer, query), { params: { id } });
+  const readManifest = (bearer: string, query = '') => read(api.index.GET(request(bearer, query)));
+  const page = (bearer: string, id: string, query = '') => api.history.GET(request(bearer, query), { params: { id } });
   async function expectPages(bearer: string, id: string, status: number, query = '', ...more: string[]) {
     for (const suffix of [query, ...more]) await expectStatus(page(bearer, id, suffix), status, id + suffix);
   }
   async function expectHidden(bearer: string, ...ids: string[]) {
     for (const id of ids) await expectPages(bearer, id, 404);
   }
-  const list = (bearer: string, level: string, offset = 0) => listing.GET(request(bearer,'/tasks?level='+level+'&offset='+offset));
+  const list = (bearer: string, level: string, offset = 0) => api.listing.GET(request(bearer,'/tasks?level='+level+'&offset='+offset));
   const taskPage = (bearer: string, id: string, query: string) =>
-    detail.GET(request(bearer, '/tasks/' + id + '?' + query), {params:{id}});
+    api.detail.GET(request(bearer, '/tasks/' + id + '?' + query), {params:{id}});
   const task = (bearer: string, id: string, offset = 0) => taskPage(bearer, id, 'offset=' + offset);
-  const find = (bearer: string, q: string) => search.GET(request(bearer, '?q=' + encodeURIComponent(q)));
+  const find = (bearer: string, q: string) => api.search.GET(request(bearer, '?q=' + encodeURIComponent(q)));
   async function bridge(body: object) {
     const links = await vi.importActual<{ POST(request: NextRequest): Promise<Response> }>(
       '../src/app/api/v1/task-bridges/route',
@@ -158,7 +155,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       ['child','cousin','deep','empty','left','pinned','right','root','sibling']);
     expect(tree.tasks.every((t:{relation:string})=>t.relation==='tree')).toBe(true);
     for (const query of ['','?level=L1','?level=L2&level=L3','?level=L2&offset=-1','?level=L3&offset=1.5']) {
-      await expectStatus(listing.GET(request(access,'/tasks'+query)), 400);
+      await expectStatus(api.listing.GET(request(access,'/tasks'+query)), 400);
     }
     await expectStatus(task(access,'remote',-1), 400);
   });
@@ -245,9 +242,9 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const path = '/tasks?level=L3&cursor='+first.next_cursor;
     // Archiving revokes prior grants. A new grant for the same writer
     // can continue from the original position after reauthorization.
-    await expectStatus(listing.GET(request(access,path)), 401);
+    await expectStatus(api.listing.GET(request(access,path)), 401);
     const fresh=await token();
-    const resume = () => listing.GET(request(fresh,path));
+    const resume = () => api.listing.GET(request(fresh,path));
     expect(await read(resume())).toEqual(second);
     await sql`DELETE FROM task_projects WHERE task_id='home' AND project_id='p'`;
     expect(await read(resume())).not.toHaveProperty('project_sessions');
@@ -265,7 +262,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const expected=await read(list(access,'L3',first.next_offset));
     expect(expected.project_sessions[0].id).toBe('a-solo');
     await sql`DELETE FROM task_projects WHERE task_id=${first.tasks[0].id} AND project_id='p'`;
-    expect(await read(listing.GET(request(access,'/tasks?level=L3&cursor='+first.next_cursor)))).toEqual(expected);
+    expect(await read(api.listing.GET(request(access,'/tasks?level=L3&cursor='+first.next_cursor)))).toEqual(expected);
   });
 
   it('limits project-only transcripts to conversation and rechecks membership even for saved cursors', async () => {
@@ -310,7 +307,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect(all.filter(t=>t.session_count===0 && t.title.length===180)).toHaveLength(53);
     const cursor = first.next_cursor;
     expect(cursor).toMatch(/^[A-Za-z0-9_-]{24,2048}$/);
-    const next = (bearer:string,query:string) => listing.GET(request(bearer,'/tasks?'+query));
+    const next = (bearer:string,query:string) => api.listing.GET(request(bearer,'/tasks?'+query));
     for (const query of ['level=L3&cursor='+cursor,'level=L2&cursor='+cursor+'&offset=0',
       'level=L2&cursor='+cursor+'&cursor='+cursor,'level=L2&cursor=','level=L2&cursor='+cursor+'A']) {
       await expectStatus(next(access,query), 400);
@@ -353,8 +350,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       kind:'detail',level:'direct',task_id:'home',bytes:Buffer.byteLength(JSON.stringify(result)),
     }));
     expect(JSON.stringify(measurements)).not.toMatch(/s-remote|Remote task|Current task description|Needle|Documented/);
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('outside','owner',true,'["different"]')`;
+    await seedContextPolicy(sql, 'outside', 'owner', true, ['different']);
     await expectStatus(task(access,'remote'), 404);
     await expectPages(access, 's-remote', 404, '?task_id=remote&snapshot='+direct.snapshot);
   });
@@ -456,7 +452,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       const req=request(bearer,'?level=L1');
       req.headers.set('x-pcp-l1-revision',l1.revision);
       req.headers.set('x-pcp-rules-revision',l1.rules_revision);
-      return read(index.GET(req));
+      return read(api.index.GET(req));
     };
     await sql`UPDATE sessions SET title='Older edited',updated_at=now()+interval '1 day' WHERE id='late-1'`;
     expect(await repeat()).toMatchObject({unchanged:true,sources:[]});
@@ -503,8 +499,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       'revision=current&revision=prior','revision=bad%00','revision=current&offset=2147483647']) {
       await expectStatus(get(bad), 400);
     }
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('remote','owner',false,'[]')`;
+    await seedContextPolicy(sql, 'remote', 'owner', false, []);
     await expectStatus(get('revision='+id), 404);
     await expectStatus(get('versions=1'), 404);
   });
@@ -606,8 +601,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       FROM context_history_snapshots WHERE grant_hash=${hash(bearer)} AND source_id='s-left'`;
     expect(saved).toEqual({type:'object',copied:false});
     const cursor='?task_id=left&limit=2&after='+first.next_after+'&snapshot='+first.snapshot;
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES ('after','s-left',20002,'user','Later',now())`;
+    await seedMessage(sql, 'after', 's-left', 20002, 'user', 'Later');
     const last=await read(page(bearer,'s-left',cursor));
     expect(last.messages.map((m:{content:string})=>m.content)).toEqual(['Last']);
     expect(last.next_after).toBeNull();
@@ -655,8 +649,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect(await read(next())).toEqual(afterArchive);
     await expectStatus(next('&versions=1'), 400);
     await expectStatus(next('&offset=10'), 400);
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('third','owner',false,'[]')`;
+    await seedContextPolicy(sql, 'third', 'owner', false, []);
     await expectStatus(next(), 404);
   });
 
@@ -726,8 +719,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   it('drops locked sources from active grants, fresh manifests, publication links and search', async () => {
     await sql`INSERT INTO sessions(id,title,task_id,owner_user_id,mode)
       VALUES ('previous','Previous','home','owner','exact')`;
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES ('previous-turn','previous',1,'user','Earlier turn',now())`;
+    await seedMessage(sql, 'previous-turn', 'previous', 1, 'user', 'Earlier turn');
     await sql`INSERT INTO task_published_briefs(task_id,revision,publisher,body)
       VALUES ('home',1,'owner','{"goal":"Home","sources":["previous-turn"]}')`;
     const access = await token();
@@ -782,7 +774,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect(new Set([...first.sources,...next.sources].map(byId)).size).toBe(64);
     const { snapshot } = await read(page(access,'s-deep'));
     const grants = await Promise.all([token(),token()]);
-    const status = await Promise.all(grants.map(t=>index.GET(request(t)).then(r=>r.status)));
+    const status = await Promise.all(grants.map(t=>api.index.GET(request(t)).then(r=>r.status)));
     expect(status.slice().sort()).toEqual([200,401]);
     await expectPages(access, 's-deep', 401);
     await expectPages(grants[status.indexOf(200)], 's-deep', 400, '?snapshot='+snapshot);
@@ -792,8 +784,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   it('rejects stale grants after adding a boundary and cannot restore them by removing it', async () => {
     const before = await token();
     await read(page(before,'s-deep'));
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('right','owner',true,'["reader"]')`;
+    await seedContextPolicy(sql, 'right', 'owner', true, ['reader']);
     await expectPages(before, 's-deep', 403);
     const restricted = await token();
     await expectHidden(restricted, 's-deep');
@@ -810,8 +801,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
 
   it('preserves scoped permissions and cuts off transferred policies, cycles and excessively deep branches', async () => {
     expect(await issue('scoped')).toEqual({enabled:false});
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('root','owner',true,'["manual","reader"]')`;
+    await seedContextPolicy(sql, 'root', 'owner', true, ['manual', 'reader']);
     const local = await token('scoped');
     await expectPages(local, 's-sibling', 200);
     await expectHidden(local, 's-child','s-cousin','s-deep','s-remote');

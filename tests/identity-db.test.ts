@@ -37,10 +37,16 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     const body = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
     return { status: res.status, headers: res.headers, body };
   }
+  const currentUser = (browser?: Browser) => call('me', 'GET', '/api/v1/auth/me', { browser });
+  const sessions = (opts?: RequestOptions) => call('sessions', 'GET', '/api/v1/sessions', opts);
+  const createSession = (browser: Browser, title: string, csrf = true) =>
+    call('sessions', 'POST', '/api/v1/sessions', { browser, csrf, body: { title } });
+  const seedPrincipalSession = (id: string, title: string, principal: string, kind: 'trusted' | 'group') =>
+    lib.db.execute(lib.sql`INSERT INTO sessions (id, title, principal, class) VALUES (${id}, ${title}, ${principal}, ${kind})`);
   const sessionAccess = (browser: Browser, id: string, status: number) =>
     expectStatus(call('session', 'GET', '', { browser }, { id }), status);
   const sessionIds = async (browser: Browser) =>
-    (await call('sessions', 'GET', '/api/v1/sessions', { browser })).body.sessions.map((row: {id: string}) => row.id);
+    (await sessions({ browser })).body.sessions.map((row: {id: string}) => row.id);
   const redeem = (browser: Browser, code: string, status: number, { csrf }: Pick<RequestOptions, 'csrf'> = {}) =>
     expectStatus(call('redeem', 'POST', '/api/v1/claims/redeem', { browser, csrf, body: { code } }), status);
   const appendMessage = (bearer: string, id: string, content: string) =>
@@ -132,20 +138,20 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
   });
 
   it('anonymous callers get 401 from UI APIs', async () => {
-    await expectStatus(call('sessions', 'GET', '/api/v1/sessions'), 401);
-    await expectStatus(call('me', 'GET', '/api/v1/auth/me'), 401);
+    await expectStatus(sessions(), 401);
+    await expectStatus(currentUser(), 401);
     await expectStatus(call('session', 'GET', '/api/v1/sessions/ses_x', {}, { id: 'ses_x' }), 401);
   });
 
   it('break-glass admin token is rejected unless explicitly enabled', async () => {
-    const disabled = await expectStatus(call('sessions', 'GET', '/api/v1/sessions', { bearer: ADMIN_TOKEN }), 401);
+    const disabled = await expectStatus(sessions({ bearer: ADMIN_TOKEN }), 401);
     expect(disabled.body.code).toBe('BREAK_GLASS_DISABLED');
     await expectStatus(call('check', 'GET', '/api/v1/auth/check', { bearer: ADMIN_TOKEN }), 401);
 
     process.env.PCP_BREAK_GLASS_ADMIN_LOGIN = '1';
     try {
-      await expectStatus(call('sessions', 'GET', '/api/v1/sessions', { bearer: ADMIN_TOKEN }), 200);
-      await expectStatus(call('sessions', 'GET', '/api/v1/sessions', { bearer: 'wrong-token-value-wrong-token-value' }), 401);
+      await expectStatus(sessions({ bearer: ADMIN_TOKEN }), 200);
+      await expectStatus(sessions({ bearer: 'wrong-token-value-wrong-token-value' }), 401);
     } finally {
       delete process.env.PCP_BREAK_GLASS_ADMIN_LOGIN;
     }
@@ -201,9 +207,9 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     bob = (await signIn({ sub: 'sub-bob', name: 'bob', groups: ['trance-0/app-pcp'] })).browser;
     admin = (await signIn({ sub: 'sub-admin', name: 'ncadmin', groups: ['trance-0/app-pcp', 'trance-0/admin-pcp'] })).browser;
 
-    const me = await call('me', 'GET', '/api/v1/auth/me', { browser: alice });
+    const me = await currentUser(alice);
     expect(me.body).toMatchObject({ display_name: 'alice', is_admin: false, method: 'oidc' });
-    expect((await call('me', 'GET', '/api/v1/auth/me', { browser: admin })).body.is_admin).toBe(true);
+    expect((await currentUser(admin)).body.is_admin).toBe(true);
   });
 
   it('uses the explicit same-origin idle period bound to the OIDC state, never the callback query', async () => {
@@ -217,7 +223,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     for (const name of ['__Host-pcp_session', '__Host-pcp_csrf']) {
       expect(cookies.find(cookie => cookie.startsWith(name + '='))).toMatch(/Max-Age=172800\b/i);
     }
-    const me = await call('me', 'GET', '/api/v1/auth/me', { browser: result.browser });
+    const me = await currentUser(result.browser);
     expect(me.body).toMatchObject({ remember_hours: 48, device_id: expect.any(String) });
     const { lookupWebSession } = await import('../src/lib/web-session');
     expect(await lookupWebSession(result.browser.session)).toMatchObject({ createdAt: new Date(authTime * 1000) });
@@ -242,14 +248,14 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     const first = (await signIn({ sub: 'sub-carol', name: 'carol', groups: ['trance-0/app-pcp'] })).browser;
     const second = (await signIn({ sub: 'sub-carol', name: 'carol', groups: ['trance-0/app-pcp'] }, first)).browser;
     expect(second.session).not.toBe(first.session);
-    await expectStatus(call('me', 'GET', '/api/v1/auth/me', { browser: first }), 401);
-    await expectStatus(call('me', 'GET', '/api/v1/auth/me', { browser: second }), 200);
+    await expectStatus(currentUser(first), 401);
+    await expectStatus(currentUser(second), 200);
   });
 
   it('state-changing requests need the CSRF header', async () => {
-    const res = await expectStatus(call('sessions', 'POST', '/api/v1/sessions', { browser: alice, csrf: false, body: { title: 'x' } }), 403);
+    const res = await expectStatus(createSession(alice, 'x', false), 403);
     expect(res.body.code).toBe('CSRF_REJECTED');
-    await expectStatus(call('sessions', 'POST', '/api/v1/sessions', { browser: { ...alice, csrf: bob.csrf }, body: { title: 'x' } }), 403);
+    await expectStatus(createSession({ ...alice, csrf: bob.csrf }, 'x'), 403);
   });
 
   let aliceSession = '';
@@ -257,8 +263,8 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
   let unownedSession = '';
 
   it('non-owners get 403 on another user\'s session; admins see all', async () => {
-    aliceSession = (await call('sessions', 'POST', '/api/v1/sessions', { browser: alice, body: { title: 'alice notes' } })).body.id;
-    bobSession = (await call('sessions', 'POST', '/api/v1/sessions', { browser: bob, body: { title: 'bob notes' } })).body.id;
+    aliceSession = (await createSession(alice, 'alice notes')).body.id;
+    bobSession = (await createSession(bob, 'bob notes')).body.id;
     unownedSession = 'ses_unowned_1';
     await lib.db.execute(lib.sql`INSERT INTO sessions (id, title) VALUES (${unownedSession}, 'imported')`);
 
@@ -285,7 +291,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
 
   it('claim codes link the principal, are single-use, expire and reject wrong codes', async () => {
     const dm = 'ses_dm_1';
-    await lib.db.execute(lib.sql`INSERT INTO sessions (id, title, principal, class) VALUES (${dm}, 'telegram dm', 'telegram:111', 'trusted')`);
+    await seedPrincipalSession(dm, 'telegram dm', 'telegram:111', 'trusted');
     await sessionAccess(alice, dm, 403);
 
     const issued = await expectStatus(call('claims', 'POST', '', { browser: admin, body: {} }, { id: dm }), 200);
@@ -307,7 +313,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     expect(again.body.code).toBe('CLAIM_ALREADY_REDEEMED');
 
     const expiredDm = 'ses_dm_expired';
-    await lib.db.execute(lib.sql`INSERT INTO sessions (id, title, principal, class) VALUES (${expiredDm}, 'old dm', 'telegram:222', 'trusted')`);
+    await seedPrincipalSession(expiredDm, 'old dm', 'telegram:222', 'trusted');
     const expired = await lib.createClaim(expiredDm, 'telegram:222', new Date(Date.now() - 16 * 60 * 1000));
     expect(expired.ok).toBe(true);
     const late = await redeem(bob, expired.ok ? expired.code : '', 410);
@@ -325,7 +331,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     await sessionAccess(alice, later, 200);
 
     const group = 'ses_group_1';
-    await lib.db.execute(lib.sql`INSERT INTO sessions (id, title, principal, class) VALUES (${group}, 'group', 'telegram:111', 'group')`);
+    await seedPrincipalSession(group, 'group', 'telegram:111', 'group');
     await sessionAccess(alice, group, 403);
     await sessionAccess(admin, group, 200);
     await expectStatus(call('claims', 'POST', '', { browser: admin, body: {} }, { id: group }), 409);
@@ -336,7 +342,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
 
   it('a principal linked to one user cannot be claimed by another', async () => {
     const other = 'ses_dm_other';
-    await lib.db.execute(lib.sql`INSERT INTO sessions (id, title, principal, class) VALUES (${other}, 'dm', 'telegram:111', 'trusted')`);
+    await seedPrincipalSession(other, 'dm', 'telegram:111', 'trusted');
     const claim = await lib.createClaim(other, 'telegram:111');
     const res = await redeem(bob, claim.ok ? claim.code : '', 409);
     expect(res.body.code).toBe('PRINCIPAL_LINKED_ELSEWHERE');
@@ -357,7 +363,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     const count = await lib.db.execute(lib.sql`SELECT count(*)::int AS n FROM messages WHERE session_id = ${aliceSession}`);
     expect(count[0].n).toBe(1);
     // Agent tokens are not web UI credentials.
-    await expectStatus(call('sessions', 'GET', '/api/v1/sessions', { bearer: token }), 401);
+    await expectStatus(sessions({ bearer: token }), 401);
   });
 
   it('issues a transcript-only resume token scoped to the selected session', async () => {
@@ -401,6 +407,6 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
   it('logout revokes the server-side session', async () => {
     await expectStatus(call('logout', 'POST', '/auth/logout', { browser: bob, csrf: false }), 403);
     await expectStatus(call('logout', 'POST', '/auth/logout', { browser: bob }), 200);
-    await expectStatus(call('me', 'GET', '/api/v1/auth/me', { browser: bob }), 401);
+    await expectStatus(currentUser(bob), 401);
   });
 });

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expectJsonExcludes, expectStatus, authRequest, expectJson, jsonRequest } from './route-request';
-import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedContextPolicy, seedMessage, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 
 const secret=()=>'pcpi_'+randomBytes(32).toString('hex');
@@ -10,26 +10,29 @@ const ack={method:'hook',definition:true,history:true,rules:true};
 
 postgresSuite('receipts', 'writer-confirmed context retrievals (disposable PostgreSQL)', fixture => {
   let sql:TestSql;
-  let plugin:typeof import('../src/lib/plugin-auth');
-  let context:typeof import('../src/lib/task-context');
-  let index:typeof import('../src/app/api/v1/agent/context/route');
-  let messages:typeof import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
-  let feedback:typeof import('../src/app/api/v1/plugin/context-feedback/route');
+  const loadApi = async () => ({
+    plugin: await import('../src/lib/plugin-auth'),
+    context: await import('../src/lib/task-context'),
+    index: await import('../src/app/api/v1/agent/context/route'),
+    feedback: await import('../src/app/api/v1/plugin/context-feedback/route'),
+    messages: await import('../src/app/api/v1/agent/context/sources/[id]/messages/route'),
+  });
+  let api: Awaited<ReturnType<typeof loadApi>>;
   const request=(bearer:string,path='?level=L1',extra={})=>
     authRequest('/api/v1/agent/context'+path,'GET',bearer,undefined,{'content-type':'application/json',...extra});
   async function grant(){
-    const device=await plugin.authenticatePlugin(request(cred));
-    const result=await context.mintContextGrant(device!,session,run);
+    const device=await api.plugin.authenticatePlugin(request(cred));
+    const result=await api.context.mintContextGrant(device!,session,run);
     if (!result.enabled) throw Error('Missing fixture read grant');
     return result.access_token;
   }
   async function post(receipt:string, fields:object,status=200, key=cred){
     const body={session_id:session,task_id:home,run_id:run,receipt,...fields};
-    const reply=await expectJson(feedback.POST(jsonRequest('/api/v1/plugin/context-feedback','POST',key,body)),status);
+    const reply=await expectJson(api.feedback.POST(jsonRequest('/api/v1/plugin/context-feedback','POST',key,body)),status);
     if (status===200) expect(reply).toEqual({ok:true});
   }
   async function read(bearer:string) {
-    const response = await expectStatus(index.GET(request(bearer)), 200);
+    const response = await expectStatus(api.index.GET(request(bearer)), 200);
     const id=response.headers.get('x-pcp-retrieval');
     expect(id).toMatch(/^[a-f0-9-]{36}$/);
     return {id:id!,payload:await response.json()};
@@ -38,11 +41,7 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
   beforeAll(async()=>{
     sql = await fixture.migrate();
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('self','test','me','Home')`;
-    plugin=await import('../src/lib/plugin-auth');
-    context=await import('../src/lib/task-context');
-    index=await import('../src/app/api/v1/agent/context/route');
-    feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
-    messages=await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
+    api = await loadApi();
   },30000);
   beforeEach(async()=>{
     fixture.assertIsolated();
@@ -51,8 +50,7 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
       ('work','My brief','self','Use 東京'),('moved','Changed','self',NULL)`;
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,context_summary) VALUES
       ('writer','Home run','self','work',NULL),('peer','Hidden title','self','work','A previous step')`;
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES('m','peer',1,'user','Earlier request',now())`;
+    await seedMessage(sql, 'm', 'peer', 1, 'user', 'Earlier request');
     await seedSyncPlugin(sql, 'device', 'self', 'pc', 'Local', cred);
     await seedSyncPlugin(sql, 'another', 'self', 'other', 'Second', foreign);
     await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
@@ -83,7 +81,7 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
     const rows=await sql`SELECT method,definition_included,history_included,rules_included,feedback,feedback_at>=received_at AS valid
       FROM context_retrievals WHERE receipt=${id}`;
     expect([...rows]).toEqual([{method:'hook',definition_included:true,history_included:false,rules_included:false,feedback:'useful',valid:true}]);
-    const cached=await index.GET(request(bearer,'?level=L1',{'x-pcp-l1-revision':payload.revision,
+    const cached=await api.index.GET(request(bearer,'?level=L1',{'x-pcp-l1-revision':payload.revision,
       'x-pcp-rules-revision':payload.rules_revision,prefer:'return=minimal'}));
     expect(cached.status).toBe(204);
     expect(cached.headers.has('x-pcp-retrieval')).toBe(false);
@@ -103,7 +101,7 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
   });
 
   it('a manual transcript read confirms history only, even when the plugin claims every section',async()=>{
-    const result = await expectStatus(messages.GET(request(await grant(),'/sources/peer/messages'),{params:{id:'peer'}}), 200);
+    const result = await expectStatus(api.messages.GET(request(await grant(),'/sources/peer/messages'),{params:{id:'peer'}}), 200);
     const id=result.headers.get('x-pcp-retrieval')!;
     await post(id,{...ack,method:'read'});
     const [row]=await sql`SELECT e.details_json d,r.history_included,r.definition_included,r.rules_included
@@ -135,7 +133,7 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
     await sql`UPDATE sessions SET task_id='moved' WHERE id='writer'`;
     await post(id,rate,403);
     await sql`UPDATE sessions SET task_id='work' WHERE id='writer'`;
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids) VALUES ('work','self',false,'[]')`;
+    await seedContextPolicy(sql, 'work', 'self', false, []);
     await post(id,rate,403);
     await sql`UPDATE task_context_policies SET enabled=true,instance_ids='["device"]' WHERE task_id='work'`;
     await post(id,rate,409);

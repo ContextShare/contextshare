@@ -1,7 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
 import { expectConcurrentStatuses, authRequest, expectJson, expectStatus, loginFor, loginPair, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedTask, type TestSql } from './isolated-postgres';
 
 postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
   let raw: TestSql;
@@ -20,6 +20,8 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     revert = await import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
     task = await import('../src/app/api/v1/tasks/[id]/route');
   }, 30000);
+  const linkSession = (id: string, title: string, ownerId: string, taskId: string) =>
+    raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES (${id},${title},${ownerId},${taskId})`;
   const patch = (id: string, body: Record<string, unknown>, user = owner) =>
     task.PATCH(authRequest('/api/v1/tasks/' + id, 'PATCH', user, body), {params:{id}});
   const versions = (id: string, user: Login | null, query = '') =>
@@ -51,7 +53,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     expect(await expectJson(revisions('fields',owner,'&before=bad'), 400, 'private, no-store')).toEqual({
       error:'Unable to list task versions: task history / list versions - invalid history cursor',
     });
-    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('fields-linked','Work','member','fields')`;
+    await linkSession('fields-linked', 'Work', 'member', 'fields');
     const linked = await expectStatus(task.GET(authRequest('/api/v1/tasks/fields', 'GET', member), {params:{id:'fields'}}), 200);
     expect(linked.headers.get('cache-control')).toContain('no-store');
     expect(await linked.json()).toMatchObject({viewer_is_owner:false});
@@ -94,7 +96,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
   });
 
   it('serializes competing edits from history and refuses stale saves even when values match again',async()=>{
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('draft','Original','owner')`;
+    await seedTask(raw, 'draft', 'Original', 'owner');
     const page = await (await revisions('draft')).json();
     const save = {confirm:true,version_id:page.items[0].id,expected_revision:page.revision};
     await expectConcurrentStatuses(['One','Two'].map(title=>
@@ -132,14 +134,14 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     expect(second.next).toBeNull();
     expect((await (await page()).json()).changes[0]).toMatchObject({previous:'revision 7',saved:null});
     await expectStatus(page(owner,'&before=bad'), 400);
-    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('desc-linked','Work','member','desc')`;
+    await linkSession('desc-linked', 'Work', 'member', 'desc');
     await expectStatus(page(member), 404);
     await expectStatus(page(member,'&before='+first.next), 404);
     expect((await (await page()).json()).read_only).toBe(true);
   });
 
   it('serializes concurrent description edits and records only the winning change', async () => {
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('race','Checklist','owner')`;
+    await seedTask(raw, 'race', 'Checklist', 'owner');
     const results = await expectConcurrentStatuses([
       patch('race',{description:'[x] First',expected_description:null}),
       patch('race',{description:'[x] Second',expected_description:''}),
@@ -171,15 +173,17 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
   });
 
   it('accepts legacy clients and unrelated changes while comparing the exact original text', async () => {
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('compat','Compatibility','owner')`;
+    await seedTask(raw, 'compat', 'Compatibility', 'owner');
     const original = '  First\r\n[ ] Second  ';
-    await expectStatus(patch('compat',{description:original}), 200);
-    await expectStatus(patch('compat',{priority:1}), 200);
-    await expectStatus(patch('compat',{expected_description:original}), 400);
-    await expectStatus(patch('compat',{expected_description:original,priority:0}), 400);
-    await expectStatus(patch('compat',{expected_description:42,description:''}), 400);
-    await expectStatus(patch('compat',{expected_description:original.trim(),description:''}), 409);
-    await expectStatus(patch('compat',{expected_description:original,description:''}), 200);
+    for (const [body, status] of [
+      [{ description: original }, 200],
+      [{ priority: 1 }, 200],
+      [{ expected_description: original }, 400],
+      [{ expected_description: original, priority: 0 }, 400],
+      [{ expected_description: 42, description: '' }, 400],
+      [{ expected_description: original.trim(), description: '' }, 409],
+      [{ expected_description: original, description: '' }, 200],
+    ] as const) await expectStatus(patch('compat', body), status);
     const conflict = await expectJson(patch('compat',{expected_description:original,description:'Stale'}), 409);
     expect(conflict).toMatchObject({current_description:null});
     expect(await raw`SELECT priority,description FROM tasks WHERE id='compat'`)
@@ -231,7 +235,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     await expectStatus(undo(v.id), 400);
   });
   it('checks placement and access when reverting session moves', async () => {
-    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('s','Work','owner','a')`;
+    await linkSession('s', 'Work', 'owner', 'a');
     await raw`UPDATE sessions SET task_id='b' WHERE id='s'`;
     const v = (await list()).find(v=>v.action==='task.session_linked')!;
     await raw`UPDATE sessions SET task_id='c' WHERE id='s'`;
@@ -239,7 +243,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     await raw`UPDATE sessions SET task_id='b' WHERE id='s'`;
     await expectStatus(undo(v.id), 200);
     expect(await raw`SELECT task_id FROM sessions WHERE id='s'`).toEqual([{task_id:'a'}]);
-    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('other','Other','member','a')`;
+    await linkSession('other', 'Other', 'member', 'a');
     expect(await list(member)).toEqual([]);
     await expectStatus(undo(v.id,true,member), 404);
   });

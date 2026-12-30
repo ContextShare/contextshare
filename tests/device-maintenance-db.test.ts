@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedMemberAndAdmin, seedTask, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it } from 'vitest';
 
 postgresSuite('device_maintenance', 'device maintenance projects (PostgreSQL)', fixture => {
@@ -138,7 +138,7 @@ postgresSuite('device_maintenance', 'device maintenance projects (PostgreSQL)', 
 
   it('validates existing and later task links, unarchiving and cross-device continuations',async()=>{
     const {setTaskProjects,linkTaskSession}=await import('../src/lib/task-store');
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('tsk_task','Disk optimization','owner')`;
+    await seedTask(raw, 'tsk_task', 'Disk optimization', 'owner');
     await raw`INSERT INTO sessions(id,task_id,title,owner_user_id,device_id,class) VALUES
       ('ses_source','tsk_task','Source','owner','workstation','trusted'),
       ('remote','tsk_task','Remote','owner','spare','trusted')`;
@@ -162,7 +162,7 @@ postgresSuite('device_maintenance', 'device maintenance projects (PostgreSQL)', 
   });
 
   it('serializes a racing task assignment and incompatible attachment',async()=>{
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('race','Concurrent check','owner')`;
+    await seedTask(raw, 'race', 'Concurrent check', 'owner');
     const writes=await Promise.allSettled([
       raw`INSERT INTO task_projects(task_id,project_id) VALUES ('race',${local})`,
       raw`INSERT INTO sessions(id,title,task_id,device_id,owner_user_id) VALUES ('race','Conflict','race','spare','owner')`,
