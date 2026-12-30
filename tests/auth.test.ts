@@ -1,7 +1,20 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { generateToken, generateSalt, hashToken, verifyToken, createId } from '../src/lib/auth';
+import { bearerToken } from '../src/lib/auth-failure';
 
 describe('auth', () => {
+  it('requires the exact Bearer prefix and leaves the credential untouched for its verifier', () => {
+    const area = 'Unable to authenticate: session token validation';
+    for (const header of [null, '', 'Bearer', 'bearer token', 'Bearer\ttoken', 'Basic token']) {
+      expect(bearerToken(header, area)).toEqual({
+        error: `${area} / bearer header validation - missing or invalid authorization header`,
+        code: 'UNAUTHORIZED', status: 401,
+      });
+    }
+    expect(bearerToken('Bearer ', area)).toBe('');
+    expect(bearerToken('Bearer  token ', area)).toBe(' token ');
+  });
+
   describe('generateToken', () => {
     it('should generate a 64-character hex string', () => {
       const token = generateToken();
