@@ -60,12 +60,12 @@ export async function GET(request: NextRequest) {
         id: events.id,
         action: events.action,
         actor: events.actor,
-        sessionId: events.sessionId,
-        topicId: events.topicId,
+        session_id: events.sessionId,
+        session_title: sessions.title,
+        topic_id: events.topicId,
         details: events.detailsJson,
         detailsText: search ? sql<string | null>`${events.detailsJson}::text` : sql<null>`NULL`,
         createdAt: events.createdAt,
-        sessionTitle: sessions.title,
       })
       .from(events)
       .leftJoin(sessions, eq(events.sessionId, sessions.id))
@@ -78,16 +78,11 @@ export async function GET(request: NextRequest) {
     const visibleRows = rows.slice(0, limit);
 
     return privateJson({
-      events: visibleRows.map((row) => ({
-        id: row.id,
-        action: row.action,
-        actor: row.actor,
-        session_id: row.sessionId,
-        session_title: row.sessionTitle,
-        topic_id: row.topicId,
-        details: row.details ?? {},
-        ...(search ? { details_text: row.detailsText } : {}),
-        created_at: row.createdAt,
+      events: visibleRows.map(({ details, detailsText, createdAt, ...event }) => ({
+        ...event,
+        details: details ?? {},
+        ...(search ? { details_text: detailsText } : {}),
+        created_at: createdAt,
       })),
       limit,
       page,

@@ -5,6 +5,16 @@ import { events, sessions, sessionTokens } from './schema';
 import { uniqueTokenName } from './session-store';
 import { DEFAULT_EXPIRATION, resolveExpiresAt, type ExpirationChoice } from './token-expiration';
 
+// Keep secrets and lookup prefixes out of both session token lists and exports.
+export const sessionTokenMetadataFields = {
+  name: sessionTokens.name,
+  canRenameSession: sessionTokens.canRenameSession,
+  revoked: sessionTokens.revoked,
+  createdAt: sessionTokens.createdAt,
+  expiresAt: sessionTokens.expiresAt,
+  lastUsedAt: sessionTokens.lastUsedAt,
+};
+
 export async function newTokenSecret() {
   const token = generateToken();
   const salt = generateSalt();

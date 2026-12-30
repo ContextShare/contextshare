@@ -3,16 +3,13 @@ import { visibleTasksFilter } from './board-access';
 import { db } from './db';
 import { visibleProjectsFilter } from './project-access';
 import { projectAliases, projects, sessions, taskProjects, tasks } from './schema';
+import { literalLike } from './search-sql';
 import type { FilterKey, SearchQuery } from './search-query';
 import { visibleSessionsFilter } from './session-access';
 import type { UiActor } from './ui-auth';
 
-// Escape the escape character before the LIKE wildcards, including when the
-// value is a bound column in a batch of autocomplete candidates.
-export function literalLike(q: string | SQL) {
-  if (typeof q === 'string') return `%${q.replace(/[\\%_]/g, '\\$&')}%`;
-  return sql`'%' || replace(replace(replace(${q}, chr(92), chr(92)||chr(92)), '%', chr(92)||'%'), '_', chr(92)||'_') || '%'`;
-}
+export { literalLike };
+
 export function aliasMatch(q: string | SQL) {
   return and(eq(projectAliases.projectId, projects.id), ilike(projectAliases.aliasKey, literalLike(q)));
 }

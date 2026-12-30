@@ -4,6 +4,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { uiRequest } from '@/lib/ui-route';
 import { db } from '@/lib/db';
 import { sessions, topics, messages, sessionTokens, events, appInstance } from '@/lib/schema';
+import { sessionTokenMetadataFields } from '@/lib/token-store';
 import { inArray } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -19,15 +20,8 @@ export async function GET(request: NextRequest) {
     const allTopics = await db.select().from(topics).where(visibleTopicsFilter(actor));
     const allSessions = await db.select().from(sessions).where(visible);
     const allMessages = await db.select().from(messages).where(visible && inArray(messages.sessionId,ids));
-    const allTokens = await db.select({ 
-      id: sessionTokens.id, 
-      sessionId: sessionTokens.sessionId, 
-      name: sessionTokens.name, 
-      canRenameSession: sessionTokens.canRenameSession,
-      revoked: sessionTokens.revoked,
-      createdAt: sessionTokens.createdAt,
-      expiresAt: sessionTokens.expiresAt,
-      lastUsedAt: sessionTokens.lastUsedAt
+    const allTokens = await db.select({
+      id: sessionTokens.id, sessionId: sessionTokens.sessionId, ...sessionTokenMetadataFields,
     }).from(sessionTokens).where(visible && inArray(sessionTokens.sessionId,ids));
     const allEvents = await db.select().from(events).where(visible && inArray(events.sessionId,ids));
 

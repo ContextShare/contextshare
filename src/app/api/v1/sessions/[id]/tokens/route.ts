@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { sessionTokens } from '@/lib/schema';
 import { validationError } from '@/lib/route-error';
 import { changeToken } from '@/lib/token-route';
-import { mintSessionTokenRecord } from '@/lib/token-store';
+import { mintSessionTokenRecord, sessionTokenMetadataFields } from '@/lib/token-store';
 import { sessionNotFound, sessionEndpoint } from '@/lib/session-route';
 import { createTokenSchema } from '@/lib/validations';
 import { tokenMetadata } from '@/lib/token-expiration';
@@ -21,15 +21,7 @@ export const GET = sessionEndpoint({
   cause: 'token metadata query failed',
 }, async params => {
   const rows = await db
-    .select({
-      id: sessionTokens.id,
-      name: sessionTokens.name,
-      canRenameSession: sessionTokens.canRenameSession,
-      revoked: sessionTokens.revoked,
-      createdAt: sessionTokens.createdAt,
-      expiresAt: sessionTokens.expiresAt,
-      lastUsedAt: sessionTokens.lastUsedAt,
-    })
+    .select({ id: sessionTokens.id, ...sessionTokenMetadataFields })
     .from(sessionTokens)
     .where(eq(sessionTokens.sessionId, params.id))
     .orderBy(desc(sessionTokens.createdAt));

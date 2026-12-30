@@ -6,6 +6,7 @@ import { attachments, messages, sessions, syncedTurns } from './schema';
 import { audit } from './audit';
 import { createId } from './auth';
 import { messageValues, type AppendInput } from './message-input';
+import { literalLike, messageResultFields, sessionTitles } from './search-sql';
 import type { ActiveGrant } from './turn-grants';
 
 /**
@@ -94,12 +95,9 @@ export interface RecalledMessage {
 /** Most recent messages across the readable set (or one readable session). */
 export async function recallMessages(sessionIds: string[], limit: number): Promise<{ sessions: Array<{ id: string; title: string }>; messages: RecalledMessage[] }> {
   if (sessionIds.length === 0) return { sessions: [], messages: [] };
-  const sessionRows = await db
-    .select({ id: sessions.id, title: sessions.title })
-    .from(sessions)
-    .where(inArray(sessions.id, sessionIds));
+  const sessionRows = await sessionTitles(sessionIds);
   const rows = await db
-    .select({ session_id: messages.sessionId, ordinal: messages.ordinal, role: messages.role, content: messages.content, created_at: messages.createdAt })
+    .select(messageResultFields)
     .from(messages)
     .where(inArray(messages.sessionId, sessionIds))
     .orderBy(desc(messages.createdAt), desc(messages.ordinal))
@@ -107,17 +105,13 @@ export async function recallMessages(sessionIds: string[], limit: number): Promi
   return { sessions: sessionRows, messages: await withAttachments(rows.reverse()) };
 }
 
-function escapeLike(value: string) {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
-}
-
 /** Case-insensitive substring search over the readable set. */
 export async function searchMessages(sessionIds: string[], query: string, limit: number): Promise<RecalledMessage[]> {
   if (sessionIds.length === 0) return [];
   const rows = await db
-    .select({ session_id: messages.sessionId, ordinal: messages.ordinal, role: messages.role, content: messages.content, created_at: messages.createdAt })
+    .select(messageResultFields)
     .from(messages)
-    .where(and(inArray(messages.sessionId, sessionIds), ilike(messages.content, `%${escapeLike(query)}%`)))
+    .where(and(inArray(messages.sessionId, sessionIds), ilike(messages.content, literalLike(query))))
     .orderBy(desc(messages.createdAt))
     .limit(limit);
   return withAttachments(rows);

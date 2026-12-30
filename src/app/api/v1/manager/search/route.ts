@@ -1,15 +1,11 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
+import { and, desc, eq, ilike } from 'drizzle-orm';
 import { managerRequest } from '@/lib/manager-route';
 import { db } from '@/lib/db';
-import { messages, sessions } from '@/lib/schema';
+import { messages } from '@/lib/schema';
+import { literalLike, messageResultFields, sessionTitles } from '@/lib/search-sql';
 
 export const dynamic = 'force-dynamic';
-
-/** Escape LIKE wildcards so a user query is matched literally. */
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
 
 /**
  * Self-hosted retrieval (the "RAG" layer): `POST /api/v1/manager/search` with a
@@ -36,37 +32,22 @@ export async function POST(request: NextRequest) {
     if (tok.scope === 'folder' && tok.folderId) conditions.push(eq(messages.topicId, tok.folderId));
     else if (tok.scope === 'session' && tok.sessionId) conditions.push(eq(messages.sessionId, tok.sessionId));
     if (sessionId) conditions.push(eq(messages.sessionId, sessionId));
-    for (const term of terms) conditions.push(ilike(messages.content, `%${escapeLike(term)}%`));
+    for (const term of terms) conditions.push(ilike(messages.content, literalLike(term)));
 
     const rows = await db
-      .select({
-        id: messages.id,
-        sessionId: messages.sessionId,
-        role: messages.role,
-        content: messages.content,
-        ordinal: messages.ordinal,
-        createdAt: messages.createdAt,
-      })
+      .select({ id: messages.id, ...messageResultFields })
       .from(messages)
       .where(and(...conditions))
       .orderBy(desc(messages.createdAt))
       .limit(limit);
 
-    const sessionIds = [...new Set(rows.map((r) => r.sessionId))];
-    const sessionRows = sessionIds.length
-      ? await db.select({ id: sessions.id, title: sessions.title }).from(sessions).where(inArray(sessions.id, sessionIds))
-      : [];
+    const sessionIds = [...new Set(rows.map((r) => r.session_id))];
+    const sessionRows = await sessionTitles(sessionIds);
     const titleById = new Map(sessionRows.map((s) => [s.id, s.title]));
 
     return NextResponse.json({
-      results: rows.map((r) => ({
-        id: r.id,
-        session_id: r.sessionId,
-        session_title: titleById.get(r.sessionId) ?? null,
-        role: r.role,
-        content: r.content,
-        ordinal: r.ordinal,
-        created_at: r.createdAt,
+      results: rows.map(({ id, session_id, role, content, ordinal, created_at }) => ({
+        id, session_id, session_title: titleById.get(session_id) ?? null, role, content, ordinal, created_at,
       })),
     });
   });
