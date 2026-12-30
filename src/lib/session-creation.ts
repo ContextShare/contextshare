@@ -3,31 +3,26 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createId } from './auth';
 import { authorizeTopic } from './board-access';
 import { db } from './db';
-import { routeFailure } from './route-error';
+import { validationError } from './route-error';
 import { events, topics } from './schema';
 import { insertNamedSession } from './session-store';
 import { ensureTaskForSession } from './task-store';
-import { authenticateUi, authErrorResponse } from './ui-auth';
+import { humanEvent } from './ui-event';
+import { uiRequest } from './ui-route';
 import { createSessionSchema } from './validations';
 
 /** The legacy topic route authorizes its path before parsing JSON, ignores
  * body overrides for topic and mode, and reports the path topic in its audit. */
-export async function createUiSession(request: NextRequest, pathTopic?: string) {
+export function createUiSession(request: NextRequest, pathTopic?: string) {
   const consequence = 'Unable to create session';
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) return authErrorResponse(auth);
-    const { actor } = auth;
-    if (pathTopic !== undefined) {
-      const denied = await authorizeTopic(actor, pathTopic, 'Unable to create session in topic');
-      if (denied) return authErrorResponse(denied);
-    }
+  return uiRequest(request, {
+    access: pathTopic === undefined ? 'signed-in' : actor => authorizeTopic(actor, pathTopic, 'Unable to create session in topic'),
+    consequence, moduleProcess: 'session administration / create session transaction',
+    cause: 'topic lookup, session insert, or audit event insert failed',
+  }, async ({ actor }) => {
     const body = pathTopic === undefined ? await request.json().catch(() => ({})) : await request.json();
     const parsed = createSessionSchema.safeParse(body);
-    if (!parsed.success) return NextResponse.json({
-      error: 'Unable to create session: session administration / request validation - invalid request body',
-      code: 'VALIDATION_ERROR', details: parsed.error.errors,
-    }, { status: 400 });
+    if (!parsed.success) return validationError(consequence, 'session administration / request validation', parsed.error.errors);
 
     const topicId = pathTopic ?? parsed.data.topic_id ?? null;
     if (topicId !== null) {
@@ -53,17 +48,12 @@ export async function createUiSession(request: NextRequest, pathTopic?: string) 
     });
     const task = await ensureTaskForSession(sessionId, title, topicId, null, 'human');
     const finalTopic = pathTopic ?? task.topicId;
-    await db.insert(events).values({
-      id: createId('evt'), sessionId, topicId: finalTopic, action: 'session.created', actor: 'human',
-      detailsJson: { title, session_id: sessionId, ...(pathTopic === undefined && { topic_id: finalTopic }) },
-      createdAt: new Date(),
-    });
+    await db.insert(events).values(humanEvent({ sessionId, topicId: finalTopic }, 'session.created', {
+      title, session_id: sessionId, ...(pathTopic === undefined && { topic_id: finalTopic }),
+    }));
     return NextResponse.json({
       success: true, id: sessionId, topic_id: finalTopic, title, archived: false,
       created_at: new Date().toISOString(), last_message_at: null,
     });
-  } catch (error) {
-    return routeFailure(error, consequence, 'session administration / create session transaction',
-      'topic lookup, session insert, or audit event insert failed');
-  }
+  });
 }

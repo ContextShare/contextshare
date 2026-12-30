@@ -1,63 +1,36 @@
-import { NextResponse, NextRequest } from 'next/server';
-import { db } from '@/lib/db';
-import { messages, events } from '@/lib/schema';
-import { createId } from '@/lib/auth';
-import { sessionRequest } from '@/lib/session-route';
-import { deleteMessagesSchema } from '@/lib/validations';
 import { and, eq, inArray } from 'drizzle-orm';
+import { NextResponse, type NextRequest } from 'next/server';
+import { db } from '@/lib/db';
+import { validationError } from '@/lib/route-error';
+import { events, messages } from '@/lib/schema';
+import { sessionRequest } from '@/lib/session-route';
+import { humanEvent } from '@/lib/ui-event';
+import { deleteMessagesSchema } from '@/lib/validations';
 
 export const dynamic = 'force-dynamic';
 
-/**
- * Admin bulk message deletion (UI token). Used to remove wrongly-recorded or
- * wrongly-imported messages. `POST /api/v1/sessions/<id>/messages/delete` with
- * `{ message_ids: [...] }` (one or many). Hard delete; ordinals keep their gaps,
- * which is fine because new appends use max(ordinal)+1.
- */
-export async function POST(
-  request: NextRequest,
-  { params }: { params: { id: string } },
-) {
-  return sessionRequest(request, params.id, {
-    consequence: 'Unable to delete messages',
-    moduleProcess: 'session message correction / bulk delete transaction',
+/** Bulk corrections leave gaps in the ordinals. New appends continue at max(ordinal) + 1. */
+export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
+  const consequence = 'Unable to delete messages';
+  const sessionId = params.id;
+  return sessionRequest(request, sessionId, {
+    consequence, moduleProcess: 'session message correction / bulk delete transaction',
     cause: 'ownership lookup, delete, or audit event insert failed',
   }, async () => {
-    const body = await request.json().catch(() => ({}));
-    const validation = deleteMessagesSchema.safeParse(body);
-    if (!validation.success) {
-      return NextResponse.json(
-        {
-          error: 'Unable to delete messages: session message correction / request validation - message_ids is required',
-          code: 'VALIDATION_ERROR',
-          details: validation.error.errors,
-        },
-        { status: 400 },
-      );
-    }
+    const parsed = deleteMessagesSchema.safeParse(await request.json().catch(() => ({})));
+    if (!parsed.success) return validationError(consequence, 'session message correction / request validation',
+      parsed.error.errors, 'message_ids is required');
 
-    // Only delete ids that actually belong to this session.
-    const owned = await db
-      .select({ id: messages.id })
-      .from(messages)
-      .where(and(eq(messages.sessionId, params.id), inArray(messages.id, validation.data.message_ids)));
+    const scope = eq(messages.sessionId, sessionId);
+    const owned = await db.select({ id: messages.id }).from(messages)
+      .where(and(scope, inArray(messages.id, parsed.data.message_ids)));
+    const ids = owned.map(row => row.id);
+    if (!ids.length) return NextResponse.json({ success: true, deleted: 0 });
 
-    const ids = owned.map((row) => row.id);
-    if (ids.length === 0) {
-      return NextResponse.json({ success: true, deleted: 0 });
-    }
-
-    await db.delete(messages).where(and(eq(messages.sessionId, params.id), inArray(messages.id, ids)));
-
-    await db.insert(events).values({
-      id: createId('evt'),
-      sessionId: params.id,
-      action: 'message.deleted',
-      actor: 'human',
-      detailsJson: { deleted_count: ids.length, message_ids: ids },
-      createdAt: new Date(),
-    });
-
+    await db.delete(messages).where(and(scope, inArray(messages.id, ids)));
+    await db.insert(events).values(humanEvent({ sessionId }, 'message.deleted', {
+      deleted_count: ids.length, message_ids: ids,
+    }));
     return NextResponse.json({ success: true, deleted: ids.length });
   });
 }

@@ -1,58 +1,38 @@
-import { authorizeTopic } from '@/lib/board-access';
-import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
-import { db } from '@/lib/db';
-import { topics, sessions } from '@/lib/schema';
-import { createUiSession } from '@/lib/session-creation';
-import { routeFailure } from '@/lib/route-error';
 import { and, desc, eq } from 'drizzle-orm';
+import { NextResponse, type NextRequest } from 'next/server';
+import { authorizeTopic } from '@/lib/board-access';
+import { db } from '@/lib/db';
+import { sessions, topics } from '@/lib/schema';
 import { visibleSessionsFilter } from '@/lib/session-access';
+import { createUiSession } from '@/lib/session-creation';
+import { uiRequest } from '@/lib/ui-route';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { id: string } }
-) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) return authErrorResponse(authResult);
+type Context = { params: { id: string } };
 
-    const denied = await authorizeTopic(authResult.actor, params.id, 'Unable to list sessions');
-    if (denied) return authErrorResponse(denied);
+export async function GET(request: NextRequest, { params }: Context) {
+  const consequence = 'Unable to list sessions';
+  return uiRequest(request, {
+    access: actor => authorizeTopic(actor, params.id, consequence),
+    consequence, moduleProcess: 'session administration / list sessions query',
+    cause: 'topic lookup or session list query failed',
+  }, async ({ actor }) => {
     const [topic] = await db.select().from(topics).where(eq(topics.id, params.id));
+    if (!topic) return NextResponse.json({
+      error: `${consequence}: session administration / topic lookup - topic not found`, code: 'NOT_FOUND',
+    }, { status: 404 });
 
-    if (!topic) {
-      return NextResponse.json(
-        {
-          error: 'Unable to list sessions: session administration / topic lookup - topic not found',
-          code: 'NOT_FOUND',
-        },
-        { status: 404 },
-      );
-    }
-
-    const topicSessions = await db
-      .select({
-        id: sessions.id,
-        topic_id: sessions.topicId,
-        title: sessions.title,
-        archived: sessions.archived,
-        created_at: sessions.createdAt,
-        updated_at: sessions.updatedAt,
-        last_message_at: sessions.lastMessageAt,
-      })
-      .from(sessions)
-      .where(and(eq(sessions.topicId, params.id), visibleSessionsFilter(authResult.actor)))
+    const rows = await db.select({
+      id: sessions.id, topic_id: sessions.topicId, title: sessions.title, archived: sessions.archived,
+      created_at: sessions.createdAt, updated_at: sessions.updatedAt, last_message_at: sessions.lastMessageAt,
+    }).from(sessions)
+      .where(and(eq(sessions.topicId, params.id), visibleSessionsFilter(actor)))
       .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt));
-
-    return NextResponse.json({ sessions: topicSessions });
-  } catch (error) {
-    return routeFailure(error, 'Unable to list sessions', 'session administration / list sessions query',
-      'topic lookup or session list query failed');
-  }
+    return NextResponse.json({ sessions: rows });
+  });
 }
 
-export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(request: NextRequest, { params }: Context) {
   return createUiSession(request, params.id);
 }
