@@ -25,7 +25,18 @@ async function runtimeDatabaseReady(sql, version) {
         ('059_oidc_provider','oidc_provider_v1'),('060_service_diagnostics','service_diagnostics_v1'),
         ('061_device_maintenance','device_maintenance_v1'),('062_task_rule_decisions','task_rule_decisions_v1'),
         ('063_context_retrievals','context_retrievals_v1'),('064_notification_subscribers','notification_subscribers_v1'),
-        ('065_rule_evidence','rule_evidence_v1'))) = 15
+        ('065_rule_evidence','rule_evidence_v1'),('066_markdown_conditional_rules','markdown_conditional_rules_v1'),
+        ('067_task_grouping','task_grouping_v1'),('068_chatgpt_import','chatgpt_import_v1'),
+        ('069_approval_branch_numbers','approval_branch_numbers_v1'),
+        ('070_approval_html_previews','approval_html_previews_v1'))) = 20
+      AND to_regclass('public.approval_html_previews') IS NOT NULL
+      AND to_regclass('public.approval_branch_numbers') IS NOT NULL
+      AND to_regclass('public.chatgpt_import_tokens') IS NOT NULL
+      AND to_regclass('public.chatgpt_conversations') IS NOT NULL
+      AND to_regclass('public.chatgpt_import_receipts') IS NOT NULL
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.chatgpt_import_receipts')
+        AND attname='ordinal' AND NOT attisdropped AND attnotnull AND atttypid='integer'::regtype)
+      AND to_regclass('public.rule_task_grouping') IS NOT NULL
       AND to_regclass('public.rule_condition_checks') IS NOT NULL
       AND to_regclass('public.rule_application_reports') IS NOT NULL
       AND to_regclass('public.rule_source_scans') IS NOT NULL
@@ -57,6 +68,9 @@ async function runtimeDatabaseReady(sql, version) {
           ('service_diagnostics','enabled'),('service_diagnostics','revision'),
           ('task_asset_versions','asset_id'),('task_asset_versions','version'),('task_asset_versions','sha256'),
           ('task_asset_versions','size_bytes'),('task_asset_versions','saved_at'),
+          ('approval_html_previews','approval_id'),('approval_html_previews','revision'),
+          ('approval_html_previews','option_id'),('approval_html_previews','asset_id'),
+          ('approval_html_previews','sha256'),('approval_html_previews','html'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
           ('rule_revisions','paths'),('rule_revisions','applicability'),
           ('rule_source_scans','files'),('rule_condition_checks','evidence'),('rule_application_reports','evidence'),
@@ -118,11 +132,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 065.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 070.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 065.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 070.');
   process.exitCode = 1;
 });

@@ -180,6 +180,13 @@ DO \$\$ BEGIN
         '049_session_health', '050_task_assets', '051_conditional_rules', '052_notification_providers',
         '053_task_bridges', '054_site_settings', '055_session_stats_details', '056_task_asset_versions')) <> 11
       OR to_regclass('public.task_asset_versions') IS NULL
+      OR (SELECT count(*) FROM schema_migrations WHERE version IN ('066_markdown_conditional_rules',
+        '067_task_grouping','068_chatgpt_import','069_approval_branch_numbers','070_approval_html_previews')) <> 5
+      OR to_regclass('public.rule_task_grouping') IS NULL
+      OR to_regclass('public.approval_branch_numbers') IS NULL
+      OR to_regclass('public.approval_html_previews') IS NULL
+      OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+        AND table_name='chatgpt_import_receipts' AND column_name='ordinal' AND is_nullable='NO')
       OR to_regclass('public.task_bridges') IS NULL
   THEN RAISE EXCEPTION 'Component migrations did not preserve the fixture'; END IF;
 END \$\$;
@@ -260,11 +267,15 @@ run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF 
   -e PCP_TEST_BLOB_HASH -e PCP_TEST_BLOB_BYTES -e GIT_COMMIT
 for component in rules forest search task_checklist bridge context_usage context_levels; do
   extra=()
-  if [[ $component == rules ]]; then extra=(-e PCP_TEST_PLUGIN); fi
+  if [[ $component == rules ]]; then
+    extra=(-e PCP_TEST_PLUGIN -v "$PWD/deploy/jenkins/rules_library_browser.mjs:/checks/rules_library_browser.mjs:ro")
+  fi
   run_check "deploy/jenkins/${component}_browser.mjs" "${extra[@]}" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \
     -e PCP_TEST_SEARCH_URL -e PCP_TEST_SEARCH_INDEX="$SEARCH" -e GIT_COMMIT
 done
+run_check deploy/jenkins/chatgpt_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_DATABASE_URL -e GIT_COMMIT \
+  -v "$PWD/adapters/chatgpt/contextshare-chatgpt.user.js:/checks/contextshare-chatgpt.user.js:ro"
 run_check deploy/jenkins/settings_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF -e PCP_TEST_DATABASE_URL -e GIT_COMMIT -e PCP_ADMIN_TOKEN
 run_check deploy/jenkins/notifications_browser.mjs -e PCP_TEST_DATABASE_URL -e GIT_COMMIT
 docker exec "$APP" node deploy/jenkins/verify_runtime.js

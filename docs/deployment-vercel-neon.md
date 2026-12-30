@@ -157,6 +157,15 @@ email sender in **Admin Settings → Outgoing email**. Each recipient
 verifies its own address under **Settings → Notifications**. Review
 [notification setup](notifications.md) before enabling mail.
 
+For core 0.4.66, verify [migrations 066–070](migrations.md#core-0466) and
+the matching component versions. Build with the pinned shared UI library.
+The static userscript route reads `adapters/chatgpt/contextshare-chatgpt.user.js`
+during the build. Keep the source in the build context. Check that the
+response begins with the Tampermonkey metadata and matches the source
+byte for byte. The distributed script is bound to `pcp.trance-0.com`.
+Review its destination and Settings instructions before using another host.
+Approval uploads live in PostgreSQL and need no extra writable directory.
+
 ## Troubleshooting
 
 - **Setup status unavailable.** Check that the deployment can reach the

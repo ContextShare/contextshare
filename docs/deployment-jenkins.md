@@ -23,13 +23,19 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
-Core 0.4.62 adds the context receipt and subscriber migrations 063 and
-064. Pair it with Conditional Rules 0.4.4 and Stats 0.6.1 or compatible
-successors. Verify the component publications and browser fixtures
-against the combined build. Runtime verification checks both migration records,
-the shared SMTP settings row and the notification triggers. A mixed set of integration
-contracts fails validation before rollout. Confirm the plugin tag, Windows
-job and archive checksum before advertising the update to enrolled devices.
+Core 0.4.66 uses ContextShare CDK 0.4.2, Conditional Rules 0.4.7,
+Approval 0.2.4 and Artifacts 0.3.3. Publish the pinned library and
+compatible component packages before the core rollout. The restored
+database must include migrations 066 through 070 for Markdown rules,
+owner-defined task parents, browser imports, branch labels and private
+HTML previews. Verify the migration records, SMTP settings and notification
+triggers before switching traffic. Check that old rule snapshots survive
+replay and that preview files remain visible only to their owner.
+
+Run the browser checks with the packaged Codex 0.4.31 adapter. Verify
+the plugin tag, Windows job and archive checksum before advertising the
+update to enrolled devices. Browser import remains off until its owner
+installs the userscript and configures a scoped token.
 
 A clean checkout builds standalone by default. Initialize the pinned `lib`
 submodule first. Jenkins checks the plain image for missing feature routes,
@@ -167,7 +173,7 @@ runs the Python protocol and adapter tests, builds the Codex archive twice
 under different directory permissions and compares checksums. The installer
 checks the revision and file hashes. Jenkins then uses the native Codex CLI
 with temporary profiles and networking off to verify a fresh install and
-an upgrade from the published 0.4.11 archive. A separate container downloads
+an upgrade from the published 0.4.12 archive. A separate container downloads
 the pinned CLI and prior archive without access to those profiles. Neither
 container can change the worker's installed plugins.
 The browser tests unpack that verified archive into a fresh client directory.
