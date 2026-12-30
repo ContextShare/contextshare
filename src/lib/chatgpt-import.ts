@@ -58,7 +58,7 @@ async function destination(tx: LifecycleTx, owner: string, actor: string, batch:
   return {id,topicId:common.topicId};
 }
 
-const digest = (m: Message) => sha256Hex(JSON.stringify([m.role,m.content]));
+const digest = (m: {role:string;content:string}) => sha256Hex(JSON.stringify([m.role,m.content]));
 // The original UUID stays in the private receipt. Stats joins on the same
 // opaque external key as other recorded messages.
 const externalId = (id: string) => sha256Hex('chatgpt:'+id)+':0';
@@ -168,7 +168,7 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     const saved = unique.get(message.id);
     unique.set(message.id,saved ? enrich(saved,incoming) : incoming);
   }
-  const ids = [...unique.keys()].map(id=>sql`${id}::uuid`);
+  const ids = [...unique.keys(),...(batch.following_message_ids ?? [])].map(id=>sql`${id}::uuid`);
   const receipts = await tx.execute<{message_id:string; digest:string; ordinal:number}>(sql`
     SELECT message_id,digest,ordinal FROM chatgpt_import_receipts
     WHERE session_id=${sessionId} AND message_id IN (${sql.join(ids,sql`,`)})`);
@@ -178,7 +178,18 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     inArray(messages.ordinal,receipts.map(r=>r.ordinal)))).for('update') : [];
   const byOrdinal = new Map(stored.map(m=>[m.ordinal,m]));
   const start = await lastImportOrdinal(tx,sessionId);
-  const fresh: Recorded[] = [], changed: Recorded[] = [];
+  const fresh: (Recorded & {before?:number})[] = [], changed: Recorded[] = [];
+  function original(id: string) {
+    const receipt = prior.get(id);
+    const row = receipt && byOrdinal.get(receipt.ordinal);
+    if (row && (row.externalMessageId==='chatgpt:'+id || row.externalMessageId===externalId(id))) return row;
+  }
+  // Every run of new rows precedes the next verified overlap, if there
+  // is one. Store only the local ordinal, never a provider ID or position.
+  let pending = 0;
+  function placeBefore(ordinal: number) {
+    while (pending<fresh.length) fresh[pending++].before = ordinal;
+  }
   for (const message of unique.values()) {
     const receipt = prior.get(message.id);
     if (!receipt) {
@@ -186,10 +197,10 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
       continue;
     }
     if (receipt.digest!==digest(message)) conflict();
-    const row = byOrdinal.get(receipt.ordinal);
+    const row = original(message.id);
     // Never revive a removed or compacted message, or modify an owner's edit.
-    if (!row || row.role!==message.role || row.content!==message.content ||
-        (row.externalMessageId!=='chatgpt:'+message.id && row.externalMessageId!==externalId(message.id))) continue;
+    if (!row || row.role!==message.role || row.content!==message.content) continue;
+    placeBefore(row.ordinal);
     const saved = importMessage.safeParse({
       ...(row.metadataJson as object),id:message.id,role:row.role,content:row.content,
       ...(row.BaseModel ? {model:row.BaseModel} : {}),
@@ -202,9 +213,17 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     changed.push({message:merged,messageId:row.id,ordinal:row.ordinal});
   }
   if (fresh.length) {
+    // A split history import can identify the following turn without
+    // sending its content twice. Only a live, unedited receipt qualifies.
+    for (const id of batch.following_message_ids ?? []) {
+      if (pending===fresh.length) break;
+      const row = original(id);
+      if (row && prior.get(id)?.digest===digest(row)) placeBefore(row.ordinal);
+    }
     const now = new Date();
-    await tx.insert(messages).values(fresh.map(({message:m,messageId:id,ordinal})=>({
+    await tx.insert(messages).values(fresh.map(({message:m,messageId:id,ordinal,before})=>({
       id,sessionId,topicId,ordinal,role:m.role,content:m.content,
+      sourceJson:before ? {chatgpt_before_ordinal:before} : null,
       provider:'chatgpt',observedAt:now,createdAt:now,...fields(m),
     })));
     const rows = fresh.map(({message:m,ordinal})=>sql`(${sessionId},${m.id}::uuid,${digest(m)},${ordinal})`);

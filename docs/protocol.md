@@ -904,7 +904,9 @@ to list the pages and confirm a project link for a task-only folder.
 See the [browser import contract](protocol-connections.md#chatgpt-browser-import)
 for browser credentials and owner imports through
 `POST /api/v1/chatgpt-import/history`. The two paths share conversation
-IDs, message receipts and optional measurements.
+IDs, message receipts and optional measurements. A split upload may send
+`following_message_ids` so Dashboard can show earlier turns before a
+verified message while preserving the recording cursor.
 
 An owner can set an [automatic approval policy](protocol-connections.md#automatic-approval)
 for new questions and revisions. The owner can inspect each decision in History.

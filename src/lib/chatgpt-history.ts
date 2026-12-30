@@ -123,22 +123,33 @@ export function historyPlan(source: string) {
   const time = (c: Batch) => Date.parse(c.created_at ?? c.messages.find(m=>m.provider_timestamp)?.provider_timestamp
     ?? c.updated_at ?? '') || Infinity;
   const batches: Batch[] = [];
-  for (const {messages,...header} of conversations.sort((a,b)=>time(a)-time(b))) {
-    let batch = {...header,messages:[] as Turn[]};
+  for (const {messages,following_message_ids,...header} of conversations.sort((a,b)=>time(a)-time(b))) {
+    let batch: Batch = {...header,messages:[]};
     const empty = size(batch);
     let bytes = empty;
-    for (const turn of messages) {
+    function finish(offset: number) {
+      // An older page can end just before a previously imported turn. Give
+      // the server a bounded lookahead without duplicating text or receipts.
+      const upcoming = messages.slice(offset,offset+maxBatchMessages).map(m=>m.id);
+      const ids = [...new Set([...upcoming,...(following_message_ids ?? [])])].slice(0,maxBatchMessages);
+      if (!batch.messages.some(m=>ids.includes(m.id))) {
+        while (ids.length && bytes + size({following_message_ids:ids}) - 1 > maxBatchBytes) ids.pop();
+        if (ids.length) batch.following_message_ids = ids;
+      }
+      batches.push(batch);
+    }
+    for (const [index,turn] of messages.entries()) {
       const extra = size(turn);
       if (empty + extra > maxBatchBytes) throw Error('Message exceeds batch limit');
-      if (batch.messages.length === maxBatchMessages || bytes + extra + 1 > maxBatchBytes) {
-        batches.push(batch);
+      if (batch.messages.length === maxBatchMessages || (batch.messages.length>0 && bytes + extra + 1 > maxBatchBytes)) {
+        finish(index);
         batch = {...header,messages:[]};
         bytes = empty;
       }
       bytes += extra + Number(batch.messages.length > 0);
       batch.messages.push(turn);
     }
-    batches.push(batch);
+    finish(messages.length);
   }
   return {batches,conversations:conversations.length,turns,skipped,redactions};
 }

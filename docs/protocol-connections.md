@@ -526,6 +526,7 @@ The optional conversation fields are listed below.
 | `source_url` | Only `https://chatgpt.com/c/<conversation_id>` with the matching lowercase UUID is accepted. The owner’s resume link is derived from the private mapping. |
 | `created_at`, `updated_at` | Source instants in ISO 8601 format with a time zone. |
 | `active_leaf_id` | UUID of the selected branch tip. Omit this when only part of the branch is visible. |
+| `following_message_ids` | An ordered list of 1–20 distinct UUIDs for turns following this chunk. Omit IDs in `messages`. These IDs are optional ordering hints and do not count as imported messages. |
 
 Every message needs a UUID `id`, `role` (`user`, `assistant` or `tool`) and
 nonempty text `content` up to 100,000 characters. A tool result also needs
@@ -561,4 +562,19 @@ accepted. Retries across tabs, authentication methods and replacement tokens
 can fill in missing details. Existing message positions, owner edits and
 deletions survive. A changed role or text for an existing ID returns 409 and
 rolls back the whole batch. Revoked or expired import credentials return 401.
+
+For each run of new turns, the server checks the next already recorded
+message in the batch, then the optional following IDs. A match requires
+a live ChatGPT message with its original role, text and identity in the
+same owner's conversation. The server records only the matched local
+ordinal in the new rows' `source_json.chatgpt_before_ordinal`. Dashboard
+shows the new turns before that message while review cursors, message
+numbers and Stats keep append order. If no match survives, Dashboard
+uses append order. A retry leaves existing rows' ordering hints intact.
+
+Successful browser imports advertise support with the response header
+`X-ContextShare-ChatGPT-Order: following_message_ids`. The userscript
+uses the first following ID acknowledged with this header when earlier
+turns appear late. It waits for confirmation before sending later turns.
+With an older server it omits the optional field.
 See [browser setup](chatgpt-import.md) for installation and scope.

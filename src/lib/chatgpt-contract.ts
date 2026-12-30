@@ -67,8 +67,12 @@ export const importSchema = z.object({
   created_at:instant.optional(),
   updated_at:instant.optional(),
   active_leaf_id:uuid.optional(),
+  following_message_ids:z.array(uuid).min(1).max(maxBatchMessages).optional(),
   messages:z.array(importMessage).min(1).max(maxBatchMessages),
 }).strict().refine(batch=>
+  (!batch.following_message_ids ||
+    (new Set(batch.following_message_ids).size===batch.following_message_ids.length &&
+     !batch.messages.some(m=>batch.following_message_ids?.includes(m.id)))) &&
   !(batch.project_label_unavailable && batch.project_label) &&
   (batch.source_url===undefined || batch.source_url==='https://chatgpt.com/c/'+batch.conversation_id) &&
   (!batch.created_at || !batch.updated_at || Date.parse(batch.created_at)<=Date.parse(batch.updated_at)));
