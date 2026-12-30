@@ -443,12 +443,21 @@
   function lateMetadata(main,messages,turns,body) {
     for (const entry of messages) {
       const {id,role} = entry;
-      const receipt = supplements.get(id);
-      if (!receipt?.digest || receipt.role!==role || Date.now()>receipt.until || expandControl(entry)) continue;
+      const update = historyUpdates.get(id);
+      if (update?.leaf) continue;
+      const receipt = update?.receipt ?? supplements.get(id);
+      // Only an already attempted, identical update may outlive the window
+      // for discovering new fields. Never extend the conversation deadline.
+      if (!receipt?.digest || receipt.role!==role || (!update && Date.now()>receipt.until) || expandControl(entry)) continue;
       const additions = messageMetadata(main,turns,entry);
       // A partial usage report or tool list should never be merged with a
       // potentially different measurement from a later render.
       for (const name of receipt.fields) delete additions[name];
+      // A new top-level field can appear during backoff. Retry only the
+      // original addition and verify its complete values, including arrays.
+      if (update) for (const name of Object.keys(additions)) {
+        if (!update.fields.includes(name)) delete additions[name];
+      }
       if (!Object.keys(additions).length) continue;
       const content = importText(entry);
       if (!content || entry.clipped || !validMessageContent(content)) continue;
@@ -459,18 +468,30 @@
 
   async function verifySupplement(route,next,body) {
     const {id,content} = body.messages[0];
-    const receipt = supplements.get(id);
+    const history = batch;
+    const update = historyUpdates.get(id);
+    const receipt = update?.receipt ?? supplements.get(id);
     const job = {};
     request = job;
-    const digest = await digestContent(content);
+    const [digest,fingerprint] = await Promise.all([
+      digestContent(content),history && digestContent(JSON.stringify(body.messages[0])),
+    ]);
     if (request!==job || !sameConfiguration()) return;
     request = undefined;
     if (chat()?.id!==route.id) return navigate();
-    if (!digest || !receipt?.digest || !digest.every((byte,i)=>receipt.digest[i]===byte)) {
+    if (batch!==history) return queue();
+    if (history && !checkHistoryPage()) return;
+    const matches = (value,expected)=>value && expected && value.length===expected.length &&
+      value.every((byte,i)=>expected[i]===byte);
+    if (update && !matches(fingerprint,update.fingerprint)) return waitForHistory(waitingForUpdate);
+    if (!matches(digest,receipt?.digest) || (history && !fingerprint)) {
+      if (update) return waitForHistory(waitingForUpdate);
       supplements.delete(id);
       return queue();
     }
     // A page or its account can change while the browser computes a digest.
     if (collect(route,bindTurns(route,true))!==next) return queue();
-    send(route,next,body);
+    const verified = update ?? (history && {receipt,fingerprint,fields:Object.keys(body.messages[0])});
+    if (verified) historyUpdates.set(id,verified);
+    send(route,next,body,verified);
   }

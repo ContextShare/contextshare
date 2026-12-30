@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.14
+// @version      1.1.15
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -519,7 +519,11 @@
     for (const entry of messages) {
       const {id,role} = entry;
       if (id===next) break;
-      const changedLeaf = leaf===id && lastLeaf.get(route.id)!==id;
+      const update = historyUpdates.get(id);
+      // A non-leaf replay cannot confirm a branch change. An interrupted
+      // metadata addition must go back through verifySupplement instead.
+      if (update && (!update.leaf || leaf!==id || update.role!==role)) continue;
+      const changedLeaf = leaf===id && (update?.leaf || lastLeaf.get(route.id)!==id);
       if (acknowledged(route.id+'/'+id) && !changedLeaf) continue;
       const content = importText(entry);
       if (!content || entry.clipped) continue;
@@ -570,6 +574,7 @@
   // configuration revision across full navigations. Never persist the transcript.
   function clearHistory() {
     historyIds.clear();
+    historyUpdates.clear();
     unresolved.clear();
     rejected.clear();
     pausedPath = undefined;
@@ -612,12 +617,12 @@
       if (walk?.anchor) return returnHome('finish');
     }
     // Virtualization can remove the middle after probing without changing Home.
-    if (unresolved.size || rejected.size || Array.from(historyIds).some(key=>!received.has(key))) {
+    if (historyUpdates.size || unresolved.size || rejected.size || Array.from(historyIds).some(key=>!received.has(key))) {
       if (walk && !walk.rechecked) {
         walk.rechecked = true;
         return returnHome('deliver');
       }
-      return waitForHistory('Waiting for previously visible messages to return and sync.');
+      return waitForHistory(historyUpdates.size ? waitingForUpdate : 'Waiting for previously visible messages to return and sync.');
     }
     const paths = batch.paths.slice(1);
     if (paths.length) openNext({...batch,paths});
@@ -696,13 +701,15 @@
     send(route,next,body);
   }
 
-  function send(route,next,body) {
+  function send(route,next,body,verifiedUpdate) {
     // An active leaf or metadata update can repeat an acknowledged ID.
     // Keep its ordering support, but require another receipt before counting it.
-    for (const {id} of body.messages) {
+    for (const {id,role} of body.messages) {
       const key = route.id+'/'+id;
       const receipt = received.get(key);
-      if (receipt) received.set(key,receipt.ordered ? rechecking.ordered : rechecking.plain);
+      if (!receipt) continue;
+      received.set(key,receipt.ordered ? rechecking.ordered : rechecking.plain);
+      if (batch && body.active_leaf_id===id) historyUpdates.set(id,{leaf:true,role});
     }
     const job = {};
     request = job;
@@ -720,9 +727,13 @@
         reportChat = route.id;
         for (const message of body.messages) {
           const {id} = message;
+          const update = historyUpdates.get(id);
+          if (update && (update.leaf ? body.active_leaf_id!==id || message.role!==update.role :
+              verifiedUpdate!==update)) continue;
           if (received.has(route.id+'/'+id)) supplements.delete(id);
           else rememberMetadata(message);
           received.set(route.id+'/'+id,order ? confirmed.ordered : confirmed.plain);
+          historyUpdates.delete(id);
           rejected.delete(route.id+'/'+id);
           previews.delete(id);
         }
@@ -738,7 +749,9 @@
         status = 'Sync paused because the import token was rejected. Configure a new token.';
         if (history) showStatus();
       } else if (response?.status >= 400 && response.status < 500 && ![408,429].includes(response.status)) {
-        if (batch) for (const {id} of body.messages) rejected.add(route.id+'/'+id);
+        if (batch) for (const {id} of body.messages) {
+          if (!historyUpdates.has(id)) rejected.add(route.id+'/'+id);
+        }
         stopSync(rejectionReason(response.status,result?.code));
       } else {
         retryAt = Date.now()+Math.min(300000,5000*2**failures++);
@@ -801,7 +814,12 @@
     supplements.clear();
     // Ask the server to recheck even acknowledged IDs for edits. Its
     // receipts protect against duplicates and preserve owner changes.
-    for (const key of received.keys()) if (key.startsWith(route.id+'/')) received.delete(key);
+    // Repeated updates still need their original receipt to reconstruct the
+    // right kind of retry, even when this command aborts the in-flight POST.
+    const prefix = route.id+'/';
+    for (const key of received.keys()) {
+      if (key.startsWith(prefix) && !historyUpdates.has(key.slice(prefix.length))) received.delete(key);
+    }
     retryAt = 0;
     stopped = pending = undefined;
     queue(0);

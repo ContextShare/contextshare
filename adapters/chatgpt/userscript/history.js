@@ -149,8 +149,10 @@
     });
   }
 
-  // A rejected update to an acknowledged turn still needs a fresh receipt.
-  // Keep this obligation in memory, separate from the earlier receipts.
+  // A repeat must earn its own receipt, even if its request is interrupted
+  // before the server can reject it. Keep no text across retries.
+  const historyUpdates = new Map();
+  const waitingForUpdate = 'Waiting for an unconfirmed message update to return and sync.';
   const rejected = new Set();
   const acknowledged = (key,ordered=false)=>!rejected.has(key) && (ordered ? received.get(key)?.ordered : received.has(key));
 
