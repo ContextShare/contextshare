@@ -927,7 +927,13 @@ Published rules contain a condition and a Markdown action. A registered writer c
 With Conditional Rules installed and enabled, `POST /api/v1/plugin/rules`
 accepts an authenticated device writer's `session_id`, `run_id`, `task_id`,
 opaque L1 candidate `key` and boolean `applies`. Supply `evidence` for a session check.
-Refresh L1 and use only `rules.text`. To report use, send the same binding and
+Refresh L1 and use only `rules.text`. For an applied candidate in a ready
+selection, `actionRange` gives the start and exclusive end in UTF-16 code
+units. In JavaScript, read `rules.text.slice(...candidate.actionRange)`.
+Identical actions can share a range. Other decisions and withheld selections
+omit the field. Older servers may omit ranges entirely.
+
+To report use, send the same binding and
 key with `receipt`, `applied` and `evidence` after acknowledgement. Context tokens
 are read-only. Matching retries are idempotent. See [rule evidence and writer
 requirements](protocol-components.md#private-conditional-rules) for scope and conflicts.

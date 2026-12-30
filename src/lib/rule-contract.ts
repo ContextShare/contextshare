@@ -11,6 +11,8 @@ export type DeliveredRules = {
     key: string; title: string; condition: string; revision: number;
     scope?: 'global' | 'project' | 'task'; checked?: boolean; needsPaths?: boolean;
     paths: string[]; decision: 'apply' | 'skip' | 'pending'; overrideUntil?: string;
+    /** Selected Markdown in rules.text, in UTF-16 units with an exclusive end. */
+    actionRange?: [start: number, end: number];
   }>;
   issues: string[];
 };
