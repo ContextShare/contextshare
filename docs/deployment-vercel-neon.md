@@ -161,6 +161,9 @@ Deploy core 0.4.74 with CDK 0.4.6 before publishing Conditional Rules
 0.4.11. The earlier Rules 0.4.10 package works throughout the upgrade.
 Then deploy core 0.4.75 with CDK 0.4.7 before publishing the
 [packages that share the byte formatter](deployment-jenkins.md#controller-source-and-private-env).
+For Rules 0.4.18, deploy core 0.4.83 with CDK 0.4.10 first. The shared
+cursor pager is part of the host build. Rules 0.4.17 remains compatible
+during the upgrade.
 For core 0.4.69 and later, verify [migrations 066–070](migrations.md#core-0466),
 [project links for approval previews](migrations.md#core-0468),
 [history, folder and policy records](migrations.md#core-0469) and

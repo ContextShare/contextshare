@@ -36,8 +36,11 @@ backup and deployment resolve the heads again and verify them without waiting.
 Core 0.4.80 pins ContextShare CDK 0.4.9. Deploy that host before publishing
 Approval 0.2.12, Artifacts 0.3.10, Rules 0.4.16, Search 0.2.3 and Stats 0.6.8.
 The packages use shared account checks. Stats and Artifacts also share
-page visibility and sign-in handling. Jenkins checks the exact minimum for each
-package, including earlier versions during the transition. The restored
+page visibility and sign-in handling. Stats 0.6.9 requires core 0.4.81.
+Approval 0.2.13 and Rules 0.4.17 require core 0.4.82. Deploy core 0.4.83
+with CDK 0.4.10 before Rules 0.4.18 uses the shared cursor pager.
+Jenkins checks each package's exact minimum, including earlier versions
+during the transition. The restored
 database must include migrations 066 through 074 for Markdown rules,
 owner-defined task parents, browser imports, branch labels, private
 HTML previews, project links, source history, folder grouping and approval policies.
