@@ -1,4 +1,5 @@
 import { NextResponse, NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { managerRequest } from '@/lib/manager-route';
 import { coversSession } from '@/lib/scoped-token';
 import { mintSessionTokenRecord } from '@/lib/token-store';
@@ -42,7 +43,7 @@ export async function POST(request: NextRequest, { params }: { params: Params })
       return NextResponse.json({ error: 'Unable to mint token: scoped token manager / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
     }
 
-    return NextResponse.json({
+    return privateJson({
       success: true,
       session_id: params.id,
       access_token: minted.token,
@@ -51,6 +52,6 @@ export async function POST(request: NextRequest, { params }: { params: Params })
       expires_at: minted.expiresAt ? minted.expiresAt.toISOString() : null,
       purpose: resume ? 'resume' : 'recording',
       ...(resume ? { transcript_url: `/r/${encodeURIComponent(params.id)}/transcript` } : {}),
-    }, { headers: { 'Cache-Control': 'private, no-store' } });
+    });
   });
 }

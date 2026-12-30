@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { createHash } from 'crypto';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -102,8 +103,8 @@ export async function POST(request: NextRequest) {
       state: mismatch ? 'failed' : verified ? 'synced' : 'queued', lastError: mismatch ? 'REMOTE_TRANSCRIPT_MISMATCH' : null }, tx);
     if (mismatch) return pluginError('REMOTE_TRANSCRIPT_MISMATCH', 409);
     if (verified) await tx.update(pluginInstances).set({ lastConfirmedSyncAt: new Date() }).where(eq(pluginInstances.id, instance.id));
-    return NextResponse.json({ session_id: session.id, external_key: key, verified, appended: merged.appended, sync: syncReceiptJson(receipt),
-      ...(statsWriter ? {stats_version: 1, stats_timing_version: 1, stats_detail_version: 1} : {}) }, {headers: {'Cache-Control': 'private, no-store'}});
+    return privateJson({ session_id: session.id, external_key: key, verified, appended: merged.appended, sync: syncReceiptJson(receipt),
+      ...(statsWriter ? {stats_version: 1, stats_timing_version: 1, stats_detail_version: 1} : {}) });
   }); } catch (error) {
     if (error instanceof LifecycleError) return pluginError(error.code,error.status);
     throw error;

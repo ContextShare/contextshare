@@ -18,3 +18,8 @@ export async function boundedText(request: Request, limit = 12 * 1024 * 1024, op
     return options?.strictUtf8 ? new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes) : bytes.toString('utf8');
   } finally { reader.releaseLock(); }
 }
+
+/** For routes that treat unreadable, oversized and malformed JSON as invalid input. */
+export function boundedJson(request: Request, limit: number): Promise<unknown> {
+  return boundedText(request, limit).then(JSON.parse).catch(() => null);
+}

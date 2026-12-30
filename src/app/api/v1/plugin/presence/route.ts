@@ -5,7 +5,7 @@ import { db } from '@/lib/db';
 import { sessions, connectionSessions } from '@/lib/schema';
 import { authenticatePlugin, authorizeConnectionSession, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { readSiteSettings } from '@/lib/site-settings';
 import { completionId, presenceReport, recordSessionPresence, validLease } from '@/lib/session-presence-store';
 
@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
   if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);
   if (instance.purpose !== 'upload') return pluginError('UPLOAD_PURPOSE_REQUIRED', 403);
   if (!pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED', 409);
-  const parsed = schema.safeParse(await boundedText(request, 8192).then(JSON.parse).catch(() => null));
+  const parsed = schema.safeParse(await boundedJson(request, 8192));
   if (!parsed.success) return pluginError('INVALID_PRESENCE_REPORT', 400);
   const body = parsed.data;
   const localKey = `${instance.deviceId}:codex:${body.native_id}`;

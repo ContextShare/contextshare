@@ -8,7 +8,7 @@ import { authenticateUi } from '@/lib/ui-auth';
 import { lockContextOwner } from '@/lib/task-context-owner';
 import { LifecycleError } from '@/lib/session-writer-lock';
 import { contextJson, contextError } from '@/lib/context-response';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 
 export const dynamic='force-dynamic';
 const pageSize=5;
@@ -20,7 +20,7 @@ async function brief(request:NextRequest,{params:{id}}:{params:{id:string}}){
   try {
     const auth=await authenticateUi(request);
     if('error' in auth)return contextJson({code:auth.code,error:auth.error},auth.status);
-    const data=request.method==='PUT'?schema.safeParse(await boundedText(request,32768).then(JSON.parse).catch(()=>null)):null;
+    const data=request.method==='PUT'?schema.safeParse(await boundedJson(request,32768)):null;
     return await db.transaction(async tx=>{
       const owner=await lockContextOwner(tx,request,auth.actor,id,'BRIEF_OWNER_REQUIRED');
       if(!data) {

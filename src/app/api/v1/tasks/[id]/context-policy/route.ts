@@ -11,7 +11,7 @@ import { LifecycleError } from '@/lib/session-writer-lock';
 import { type ContextPolicy } from '@/lib/task-context';
 import { accountDevice } from '@/lib/plugin-auth';
 import { contextJson, contextError } from '@/lib/context-response';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 export const dynamic='force-dynamic';
 import { launchKey } from '@/lib/launch-parent';
 const schema=z.object({enabled:z.boolean(),instance_ids:z.array(z.string().min(1).max(100)).max(100),revision:z.number().int().nonnegative(),launch_key:launchKey.nullable().optional()}).strict();
@@ -44,7 +44,7 @@ export async function PUT(request:NextRequest,{params}:{params:{id:string}}) {
   try {
     const auth=await authenticateUi(request);
     if('error' in auth)return contextJson({code:auth.code,error:auth.error},auth.status);
-    const body=schema.safeParse(await boundedText(request,16384).then(JSON.parse).catch(()=>null));
+    const body=schema.safeParse(await boundedJson(request,16384));
     if(!body.success)throw new LifecycleError('INVALID_CONTEXT_POLICY',400);
     const b=body.data;
     return await db.transaction(async tx=>{

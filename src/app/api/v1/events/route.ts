@@ -1,5 +1,6 @@
 import { visibleSessionIds } from '@/lib/session-access';
 import { NextResponse, NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { desc, eq, and, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { authenticateUi } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
@@ -78,7 +79,7 @@ export async function GET(request: NextRequest) {
     const hasMore = rows.length > limit;
     const visibleRows = rows.slice(0, limit);
 
-    return NextResponse.json({
+    return privateJson({
       events: visibleRows.map((row) => ({
         id: row.id,
         action: row.action,
@@ -94,7 +95,7 @@ export async function GET(request: NextRequest) {
       page,
       query: search,
       has_more: hasMore && page < MAX_PAGE,
-    }, { headers: { 'Cache-Control': 'private, no-store' } });
+    });
   } catch (error) {
     return routeFailure(error, 'Unable to read the activity log', 'admin diagnostics / event query',
       'internal error occurred',

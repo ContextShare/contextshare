@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { db } from '@/lib/db';
 import { completeDelegation } from '@/lib/delegation-completion';
 import { adapter, nativeId } from '@/lib/launch-parent';
@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
   if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
   if (!accountDevice(instance)) return pluginError('DEVICE_REQUIRED',403);
   if (!pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED',409);
-  const body = completion.safeParse(await boundedText(request,4096).then(JSON.parse).catch(()=>null));
+  const body = completion.safeParse(await boundedJson(request,4096));
   if (!body.success) return pluginError('INVALID_DELEGATION_COMPLETION',400);
   try {
     const result = await db.transaction(tx=>completeDelegation(tx,instance,body.data));

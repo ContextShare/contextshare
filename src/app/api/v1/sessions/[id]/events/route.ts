@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { db } from '@/lib/db';
 import { events, sessions } from '@/lib/schema';
 import { sessionNotFound, sessionEndpoint } from '@/lib/session-route';
@@ -27,9 +28,8 @@ export const GET = sessionEndpoint({
     .from(events)
     .where(eq(events.sessionId, params.id))
     .orderBy(desc(events.createdAt),desc(events.id));
-  const headers = {'Cache-Control':'private, no-store'};
-  if (!query.has('page')) return NextResponse.json({events:await history},{headers});
+  if (!query.has('page')) return privateJson({events:await history});
   const rows = await history.offset((page-1)*size).limit(size+1);
-  return NextResponse.json({events:rows.slice(0,size).map(({id,action,actor,createdAt})=>({id,action,actor,createdAt})),
-    page, hasMore:rows.length>size},{headers});
+  return privateJson({events:rows.slice(0,size).map(({id,action,actor,createdAt})=>({id,action,actor,createdAt})),
+    page, hasMore:rows.length>size});
 });

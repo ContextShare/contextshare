@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { searchEndpoint } from '@/lib/search-access';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { searchProjectTags, searchTaskNames, searchSessionContent } from '@/lib/search-catalog';
 import { parseSearch } from '@/lib/search-query';
 import { searchFilters } from '@/lib/search-filters';
@@ -9,11 +10,12 @@ import { resources, isSearchScope, type SearchCategory, type SearchCounts, type 
 
 export const dynamic = 'force-dynamic';
 export const POST = searchEndpoint(async (request, actor, enhanced) => {
-  const body = await boundedText(request, 8192).then(text => JSON.parse(text)).catch(() => null);
+  const input = await boundedJson(request, 8192);
+  const body = input && typeof input === 'object' ? input as Record<string, unknown> : null;
   const q = typeof body?.q === 'string' ? body.q.trim() : '';
-  const scope: unknown = body?.scope ?? 'all';
+  const scope = body?.scope ?? 'all';
   const mode = body?.mode ?? 'hybrid';
-  if (!q || q.includes('\0') || q.length > 500 || !isSearchScope(scope) || !['keyword', 'hybrid'].includes(mode)) {
+  if (!q || q.includes('\0') || q.length > 500 || !isSearchScope(scope) || (mode !== 'keyword' && mode !== 'hybrid')) {
     return NextResponse.json({ error: 'Unable to search: enter 1–500 characters and choose a valid search scope and mode.' }, { status: 400 });
   }
   let query;
@@ -49,5 +51,5 @@ export const POST = searchEndpoint(async (request, actor, enhanced) => {
   for (const key of resources) if (selected(key) && extra[key]) data[key] = extra[key].hits;
   const error = scope === 'all' ? (!projects && !tasks && !session ? 'Unable to search: all categories are unavailable.' : undefined)
     : categoryErrors[scope];
-  return NextResponse.json({ ...data, error }, { status: error ? 503 : 200, headers: { 'Cache-Control': 'private, no-store' } });
+  return privateJson({ ...data, error }, error ? 503 : 200);
 });

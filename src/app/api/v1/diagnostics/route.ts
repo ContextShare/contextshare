@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { sql } from 'drizzle-orm';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
@@ -9,7 +10,6 @@ import { featureReport } from '@/lib/feature-report';
 import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 
 export const dynamic = 'force-dynamic';
-const headers = { 'Cache-Control': 'private, no-store' };
 
 /**
  * What this deployment actually is: `GET /api/v1/diagnostics` with the admin
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
     // Upgrade notices use the same destination. Keep the version available
     // without running probes or returning any other deployment details.
     if (!auth.actor.isAdmin || !(await serviceDiagnosticsEnabled())) {
-      return NextResponse.json({ debug_enabled: false, build: { version: APP_VERSION } }, { headers });
+      return privateJson({ debug_enabled: false, build: { version: APP_VERSION } });
     }
 
     // Each probe is isolated: a database that is down must still yield a
@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
     const branch = process.env.VERCEL_GIT_COMMIT_REF || '';
     const environment = process.env.VERCEL_ENV || process.env.NODE_ENV || '';
 
-    return NextResponse.json({
+    return privateJson({
       debug_enabled: true,
       build: {
         version: APP_VERSION,
@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
       migrations,
       config: validateRuntimeConfig(process.env).issues,
       features: featureReport(migrations.map((row) => row.version)),
-    }, { headers });
+    });
   } catch (error) {
     return routeFailure(error, 'Unable to read diagnostics', 'admin diagnostics / report assembly',
       'internal error occurred',

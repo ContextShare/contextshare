@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { db } from '@/lib/db';
 import { sessionTokens } from '@/lib/schema';
 import { validationError } from '@/lib/route-error';
@@ -74,8 +75,8 @@ export const POST = sessionEndpoint({
   const recordingUrl = buildRecordingUrl(baseUrl, params.id);
 
   if (resume) {
-    return NextResponse.json({ success: true, session_id: params.id, recording_url: recordingUrl,
-      access_token: token, expires_at: expiresAt?.toISOString() }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson({ success: true, session_id: params.id, recording_url: recordingUrl,
+      access_token: token, expires_at: expiresAt?.toISOString() });
   }
   // The token (and the instruction containing it) are returned ONLY here.
   return NextResponse.json({

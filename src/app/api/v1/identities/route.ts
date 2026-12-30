@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { uiRequest } from '@/lib/ui-route';
 import { db } from '@/lib/db';
@@ -30,7 +31,7 @@ export async function GET(request: NextRequest) {
       .innerJoin(users, eq(users.id, identities.userId))
       .orderBy(desc(identities.linkedAt));
     const rows = actor.isAdmin ? await query : await query.where(eq(identities.userId, actor.userId));
-    return NextResponse.json({ identities: rows }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson({ identities: rows });
   });
 }
 

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { createHash } from 'crypto';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -21,10 +22,10 @@ export async function POST(request: NextRequest) {
     if (!receipt || receipt.state !== 'synced' || !receipt.sourceFingerprint || !receipt.confirmedAt) return pluginError('HANDOFF_UNVERIFIED', 409);
     const turns = await tx.select({ role: messages.role, content: messages.content, ordinal: messages.ordinal }).from(messages).where(eq(messages.sessionId, row.id)).orderBy(asc(messages.ordinal));
     if (!turns.length || turns.at(-1)!.ordinal > receipt.cursor || receipt.snapshotHash !== createHash('sha256').update(JSON.stringify(turns)).digest('hex')) return pluginError('HANDOFF_UNVERIFIED', 409);
-    return NextResponse.json({ verified: true, source_key: b.data.source_key, source_fingerprint: receipt.sourceFingerprint,
+    return privateJson({ verified: true, source_key: b.data.source_key, source_fingerprint: receipt.sourceFingerprint,
       confirmed_at: receipt.confirmedAt, session_id: row.id,
       transcript: buildTranscriptDocument({ sessionId: row.id, title: row.title, mode: normalizeRecordingMode(row.mode), messages: turns }),
       notice: 'Verified recorded snapshot. Changes still on an offline source and native provider state are not included.',
-    }, { headers: { 'Cache-Control': 'private, no-store' } });
+    });
   });
 }

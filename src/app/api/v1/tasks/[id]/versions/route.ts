@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { privateJson } from "@/lib/private-json";
 import type { UiActor } from "@/lib/ui-auth";
 import { uiRequest } from "@/lib/ui-route";
 import { logError } from "@/lib/logging";
@@ -11,19 +12,18 @@ import { saveTaskRevisionSchema } from "@/lib/task-validations";
 import { saveTaskRevision, taskRevisionPage } from "@/lib/task-revisions";
 
 export const dynamic = "force-dynamic";
-const headers = { "Cache-Control": "private, no-store" };
 
 function historyError(error: unknown, consequence: string, moduleProcess: string) {
-  if (error instanceof TaskError) return NextResponse.json({
+  if (error instanceof TaskError) return privateJson({
     error: `${consequence}: ${moduleProcess} - ${error.message}`,
-  }, {status:error.status, headers});
+  }, error.status);
 }
 
 // An existing session can expose the task without granting history access.
 // Check current ownership alongside the changes and project description text only.
 async function descriptions(actor: UiActor, id: string, before: string | null) {
   if (before !== null && !/^tver_[0-9a-f]{32}$/.test(before))
-    return NextResponse.json({error:"Invalid history cursor."}, {status:400, headers});
+    return privateJson({error:"Invalid history cursor."}, 400);
   const size = 5;
   const rows = await db.execute<{id:string|null; actor:string; created_at:string; previous:string|null; saved:string|null}>(sql`
     SELECT page.* FROM tasks t
@@ -42,11 +42,11 @@ async function descriptions(actor: UiActor, id: string, before: string | null) {
     ) page ON true
     WHERE t.id=${id} AND ${actor.isAdmin ? sql`true` : sql`t.owner_user_id=${actor.userId}`}
     ORDER BY page.created_at DESC, page.id DESC`);
-  if (!rows.length) return NextResponse.json({error:"History unavailable."}, {status:404, headers});
+  if (!rows.length) return privateJson({error:"History unavailable."}, 404);
   const changes = rows[0].id ? rows.slice(0, size) : [];
   const denied = changes.length && await authorizeTaskWrite(actor,id,"Unable to restore task description");
-  return NextResponse.json({changes, next:rows.length>size ? changes[size-1].id : null,
-    ...(denied && {read_only:true})},{headers});
+  return privateJson({changes, next:rows.length>size ? changes[size-1].id : null,
+    ...(denied && {read_only:true})});
 }
 
 export async function GET(
@@ -65,13 +65,13 @@ export async function GET(
     if (query.get("field") === "task") {
       const page = await taskRevisionPage(auth.actor,params.id,query.get("before"));
       const denied = await authorizeTaskWrite(auth.actor,params.id,"Unable to restore task version");
-      return NextResponse.json({...page,read_only:!!denied},{headers});
+      return privateJson({...page,read_only:!!denied});
     }
     const versions = await taskVersionList(auth.actor, params.id);
     if (!versions) return NextResponse.json({
       error: `${consequence}: task history / task lookup - task not found`, code: "NOT_FOUND",
     }, {status:404});
-    return NextResponse.json({ versions }, {headers});
+    return privateJson({ versions });
   });
 }
 
@@ -84,14 +84,14 @@ export async function POST(request:NextRequest,{params}:{params:{id:string}}) {
       const known = historyError(error, consequence, moduleProcess);
       if (known) return known;
       logError({consequence,moduleProcess,cause:"task revision write failed",error});
-      return NextResponse.json({error:`${consequence}: ${moduleProcess} - internal error occurred`},{status:500,headers});
+      return privateJson({error:`${consequence}: ${moduleProcess} - internal error occurred`}, 500);
     },
   }, async auth => {
     const input = saveTaskRevisionSchema.safeParse(await request.json().catch(()=>null));
-    if (!input.success) return NextResponse.json({
+    if (!input.success) return privateJson({
       error: `${consequence}: ${moduleProcess} - invalid revision, draft or confirmation`,
-    }, {status:400,headers});
+    }, 400);
     await saveTaskRevision(auth.actor,params.id,input.data);
-    return NextResponse.json({success:true,id:params.id},{headers});
+    return privateJson({success:true,id:params.id});
   });
 }

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { authenticateUi, authErrorResponse, requireAdmin } from '@/lib/ui-auth';
@@ -28,9 +29,6 @@ const update = z.union([
     bellSeconds:seconds('bellSeconds')}).strict(),
 ]);
 
-function reply(body: unknown, status = 200) {
-  return NextResponse.json(body, {status, headers:{'Cache-Control':'private, no-store'}});
-}
 async function deployment() {
   const oidc = await effectiveOidcConfig();
   const mode = process.env.PCP_RULES_DELIVERY;

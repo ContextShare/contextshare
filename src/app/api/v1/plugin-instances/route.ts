@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { randomBytes } from 'crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -27,14 +28,14 @@ export async function GET(request: NextRequest) {
     desc(pluginInstances.createdAt), desc(pluginInstances.id),
   );
   const release = releaseInfo();
-  return NextResponse.json({ instances: rows.map(row => {
+  return privateJson({ instances: rows.map(row => {
     const report = row.report as { plugin_version?: string };
     return { ...row,
       outdated: row.client_type !== 'manual' && !row.revoked && !!row.expires_at && row.expires_at.getTime() > Date.now()
         && isPluginOutdated(report?.plugin_version, release.version),
       desired_config: normalizePluginConfig(pluginConfigSchema.parse(row.desired_config))
     };
-  }), release }, { headers: { 'Cache-Control': 'private, no-store' } });
+  }), release });
 }
 export async function POST(request: NextRequest) {
   const auth = await authenticateUi(request);

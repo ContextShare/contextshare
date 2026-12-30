@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { uiRequest } from '@/lib/ui-route';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { chatGPTResumeUrl } from '@/lib/chatgpt-session';
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
       ...(resume_url ? {resume_url} : {}),
       parent_session_id: session.parent_session_id && visible.has(session.parent_session_id) ? session.parent_session_id : null,
     }));
-    return NextResponse.json({ sessions: rows }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson({ sessions: rows });
   });
 }
 

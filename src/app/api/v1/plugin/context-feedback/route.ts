@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { db } from '@/lib/db';
 import { oidcMember } from '@/lib/oidc-access';
 import { accountDevice, authenticatePlugin, pluginError } from '@/lib/plugin-auth';
@@ -22,7 +22,7 @@ const schema = z.union([
 export async function POST(request: NextRequest) {
   const instance = await authenticatePlugin(request);
   if (!instance || !accountDevice(instance)) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
-  const parsed = schema.safeParse(await boundedText(request,2048).then(JSON.parse).catch(()=>null));
+  const parsed = schema.safeParse(await boundedJson(request,2048));
   if (!parsed.success) return pluginError('INVALID_CONTEXT_FEEDBACK',400);
   const body = parsed.data;
   const {session_id:session,task_id:task,run_id:run,receipt} = body;

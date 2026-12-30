@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { createHash } from 'node:crypto';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
@@ -32,7 +32,6 @@ export const GET = sessionEndpoint({
       .where(and(eq(messages.sessionId, id), append ? gt(messages.ordinal, after) : undefined))
       .orderBy(asc(messages.ordinal));
     const ordinal = rows.at(-1)?.ordinal ?? (append ? after : 0);
-    return NextResponse.json({ messages: rows, append, cursor: cursor(id, session.generation, ordinal) },
-      { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson({ messages: rows, append, cursor: cursor(id, session.generation, ordinal) });
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 });

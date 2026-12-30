@@ -1,8 +1,9 @@
 import { and, desc, eq, or, sql } from 'drizzle-orm';
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply, privateResponse } from '@/lib/private-json';
 import { z } from 'zod';
 import { createId } from '@/lib/auth';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { ABSOLUTE_TTL_MS, HOUR_MS, rememberHours } from '@/lib/browser-retention';
 import { db } from '@/lib/db';
 import { events, webSessions } from '@/lib/schema';
@@ -15,25 +16,19 @@ const operations = z.discriminatedUnion('action', [
   z.object({ action: z.literal('revoke'), current_device_id: z.string().uuid(), device_id: z.string().uuid() }).strict(),
 ]);
 
-const headers = { 'Cache-Control': 'private, no-store' };
-const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers });
 const expired = () => reply({ error: 'Sign in again to manage devices. Your browser session changed or expired.' }, 401);
 const denied = () => reply({ error: 'Device settings require an OIDC sign-in. This login cannot manage other sessions.' }, 403);
 
 async function devices(request: NextRequest) {
   const auth = await authenticateUi(request);
-  if ('error' in auth) {
-    const failed = authErrorResponse(auth);
-    failed.headers.set('Cache-Control', headers['Cache-Control']);
-    return failed;
-  }
+  if ('error' in auth) return privateResponse(authErrorResponse(auth));
   const cookie = request.cookies.get(SESSION_COOKIE)?.value;
   if (auth.actor.kind !== 'user' || !cookie) return denied();
   const owner = auth.actor.userId;
   const hash = sha256Hex(cookie);
   const csrf = request.headers.get(CSRF_HEADER);
   const input = request.method === 'GET' ? null
-    : operations.safeParse(await boundedText(request, 512).then(JSON.parse).catch(() => null));
+    : operations.safeParse(await boundedJson(request, 512));
   if (input && !input.success) return reply({ error: 'The device request failed because its action or identifier is invalid.' }, 400);
   const op = input?.data;
 

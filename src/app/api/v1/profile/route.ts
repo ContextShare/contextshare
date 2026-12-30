@@ -1,11 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson, privateResponse } from '@/lib/private-json';
 import { profileStats } from '@/lib/profile-stats';
 import { logError } from '@/lib/logging';
 import { effectiveOidcConfig } from '@/lib/oidc-provider';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 
 export const dynamic = 'force-dynamic';
-const headers = { 'Cache-Control': 'private, no-store' };
 
 async function accountUrl() {
   const oidc = await effectiveOidcConfig();
@@ -17,19 +17,15 @@ async function accountUrl() {
 
 export async function GET(request: NextRequest) {
   const auth = await authenticateUi(request);
-  if ('error' in auth) {
-    const response = authErrorResponse(auth);
-    response.headers.set('Cache-Control', headers['Cache-Control']);
-    return response;
-  }
+  if ('error' in auth) return privateResponse(authErrorResponse(auth));
   const { actor } = auth;
-  if (actor.kind !== 'user') return NextResponse.json({ account_url: null, stats: null }, { headers });
+  if (actor.kind !== 'user') return privateJson({ account_url: null, stats: null });
   try {
     const stats = await profileStats(actor);
-    if (!stats) return NextResponse.json({ error: 'Unable to load the profile because this account no longer exists.' }, { status: 401, headers });
-    return NextResponse.json({ account_url: await accountUrl(), stats }, { headers });
+    if (!stats) return privateJson({ error: 'Unable to load the profile because this account no longer exists.' }, 401);
+    return privateJson({ account_url: await accountUrl(), stats });
   } catch (error) {
     logError({ consequence: 'Unable to load account statistics', moduleProcess: 'profile / account usage', cause: 'query failed', error });
-    return NextResponse.json({ error: 'Unable to load account statistics because the profile query failed.' }, { status: 500, headers });
+    return privateJson({ error: 'Unable to load account statistics because the profile query failed.' }, 500);
   }
 }

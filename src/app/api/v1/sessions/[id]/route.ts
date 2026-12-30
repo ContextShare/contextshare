@@ -1,5 +1,6 @@
 import { authorizeTaskWrite, authorizeTopic } from '@/lib/board-access';
 import { NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
 import { isValidPrincipal } from '@/lib/session-access';
 import { ownerForPrincipal } from '@/lib/claims';
@@ -50,8 +51,7 @@ export const GET = sessionEndpoint({
   if (withResume && agentName==='chatgpt-web') {
     // A missing or stale conversation map must never fall back to the
     // local agent continuation flow.
-    return NextResponse.json(resumeUrl ? {...detail,resume:{type:agentName,url:resumeUrl}} : detail,
-      {headers:{'Cache-Control':'private, no-store'}});
+    return privateJson(resumeUrl ? {...detail,resume:{type:agentName,url:resumeUrl}} : detail);
   }
   if (withResume && authResult.actor.kind==='user' && session.ownerUserId===authResult.userId) {
     const preview=await resumePreview(session.id,authResult.userId,taskId);
@@ -60,8 +60,7 @@ export const GET = sessionEndpoint({
       const [last]=await db.execute(sql`SELECT c.platform,c.created_at,c.destination_id FROM session_continuations c
           JOIN sessions d ON d.id=c.destination_id WHERE c.source_id=${session.id} AND c.owner_user_id=${authResult.userId}
           AND d.owner_user_id=c.owner_user_id AND d.class<>'group' ORDER BY c.created_at DESC LIMIT 1`);
-      return NextResponse.json({...detail,resume:{parent:parent??null,last,revision:preview.revision,state:preview.state}},
-        {headers:{'Cache-Control':'private, no-store'}});
+      return privateJson({...detail,resume:{parent:parent??null,last,revision:preview.revision,state:preview.state}});
     }
   }
   return NextResponse.json(detail);

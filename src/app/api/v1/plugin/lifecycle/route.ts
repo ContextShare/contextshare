@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { updateLifecycleMetadata } from '@/lib/session-lifecycle';
 import { recordingSession } from '@/lib/delegation-recording';
 import { acquireInTransaction, heartbeatSessionWriterLock, releaseSessionWriterLock, LifecycleError } from '@/lib/session-writer-lock';
@@ -23,7 +23,7 @@ const schema = z.object({native_id:nativeId.optional(),adapter:adapter.optional(
 export async function POST(request: NextRequest) {
   const instance = await authenticatePlugin(request);
   if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
-  const parsed = schema.safeParse(await boundedText(request,16384).then(JSON.parse).catch(()=>null));
+  const parsed = schema.safeParse(await boundedJson(request,16384));
   if (!parsed.success) return pluginError('INVALID_LIFECYCLE_REQUEST',400);
   const b=parsed.data, owner=`plugin:${instance.id}`;
   if (b.action !== 'end' && !pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED',409);

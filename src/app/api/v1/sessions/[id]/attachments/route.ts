@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { and, eq } from 'drizzle-orm';
 import { artifactAccessCurrent, attachmentForbidden } from '@/lib/artifact-access';
 import { db } from '@/lib/db';
@@ -20,6 +21,6 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       .innerJoin(messages, and(eq(messages.id, attachments.messageId), eq(messages.sessionId, attachments.sessionId)))
       .where(eq(attachments.sessionId, params.id));
     if (!await artifactAccessCurrent(request, auth.actor, 'core', params.id)) return attachmentForbidden();
-    return NextResponse.json({ attachments: rows }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson({ attachments: rows });
   } catch (error) { return serviceInternalError('Unable to list attachments', 'media/session lookup', 'attachment lookup failed', error); }
 }

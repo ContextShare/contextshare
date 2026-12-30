@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { sessions } from '@/lib/schema';
 import { verifyScopedToken } from '@/lib/middleware';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { completionId, presenceReport, recordSessionPresence, validLease } from '@/lib/session-presence-store';
 
 const reporterKind = z.enum(['codex', 'opencode']);
@@ -18,7 +18,7 @@ export async function POST(request: NextRequest, { params }: { params: { key: st
   const token = auth.token;
   if (!token.permissions.create_sessions || token.scope === 'session')
     return NextResponse.json({ error: 'Session writer required' }, { status: 403 });
-  const data = report.safeParse(await boundedText(request, 4096).then(JSON.parse).catch(() => null));
+  const data = report.safeParse(await boundedJson(request, 4096));
   if (!data.success || ('run' in data.data && !validLease(data.data)))
     return NextResponse.json({ error: 'Invalid presence report' }, { status: 400 });
   const [session] = await db

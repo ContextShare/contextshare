@@ -1,5 +1,6 @@
 import { authorizeTaskReferences } from '@/lib/board-access';
 import { NextRequest, NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
 import { validationError } from '@/lib/route-error';
 import { taskJson, taskRequest } from '@/lib/task-route';
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     }
     const detail = await taskDetail(auth.actor, params.id, page);
     if (!detail) return NextResponse.json({ error: `${consequence}: task administration / task lookup - task not found`, code: 'NOT_FOUND' }, { status: 404 });
-    return NextResponse.json(detail, { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson(detail);
   });
 }
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { desc, eq } from 'drizzle-orm';
 import { requireAdmin } from '@/lib/ui-auth';
 import { validationError } from '@/lib/route-error';
@@ -20,7 +21,7 @@ export async function GET(request: NextRequest) {
   }, async () => {
     const rows = await db.select().from(serviceCredentials).orderBy(desc(serviceCredentials.createdAt));
     const now = new Date();
-    return NextResponse.json({
+    return privateJson({
       credentials: rows.map((row) => ({
         id: row.id,
         name: row.name,
@@ -28,7 +29,7 @@ export async function GET(request: NextRequest) {
         principal_prefixes: row.principalPrefixesJson,
         ...tokenMetadata(row, now),
       })),
-    }, { headers: { 'Cache-Control': 'private, no-store' } });
+    });
   });
 }
 
@@ -53,7 +54,7 @@ export async function POST(request: NextRequest) {
     await db.insert(events).values(humanEvent({}, 'service_credential.created', {
       credential_id: id, name: parsed.data.name, principal_prefixes: parsed.data.principal_prefixes, by: actor.userId,
     }, now));
-    return NextResponse.json({ success: true, id, token, expires_at: expiresAt?.toISOString() ?? null }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return privateJson({ success: true, id, token, expires_at: expiresAt?.toISOString() ?? null });
   });
 }
 

@@ -7,7 +7,7 @@ import { authorizeProject, authorizeProjectWrite } from '@/lib/project-access';
 import { validationError } from '@/lib/route-error';
 import { projectDefinitionSchema, updateProjectSchema } from '@/lib/project-validations';
 import { DefinitionError, replaceDefinition } from '@/lib/project-definition';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { ensureProject, projectJson } from '@/lib/project-store';
 import { projectDetailFor } from '@/lib/project-views';
 import { applyProjectFields } from '@/lib/sync-store';
@@ -30,8 +30,7 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
       }, { status: 500 });
     },
   }, async auth => {
-    const input = await boundedText(request, 1024 * 1024).then(JSON.parse).catch(() => null);
-    const parsed = projectDefinitionSchema.safeParse(input);
+    const parsed = projectDefinitionSchema.safeParse(await boundedJson(request, 1024 * 1024));
     if (!parsed.success) return validationError(consequence,'project definition editor',parsed.error.errors);
     const result = await replaceDefinition(auth.actor,params.id,parsed.data);
     return NextResponse.json({success:true, ...result}, {headers:{'Cache-Control':'no-store'}});

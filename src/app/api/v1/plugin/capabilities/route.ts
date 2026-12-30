@@ -1,11 +1,10 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { accountDevice, authenticatePlugin } from '@/lib/plugin-auth';
 import { pluginConfigSchema, releaseInfo } from '@/lib/plugin-contract';
 import { ownerApproval } from '@features/approval/server';
 
 export const dynamic = 'force-dynamic';
-const reply = (body: unknown, status = 200) =>
-  NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 
 // Discovery also runs before the first prompt has a title or a writer.
 // Only the waiter may authorize a question for a particular run.

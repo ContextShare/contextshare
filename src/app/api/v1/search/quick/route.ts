@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { searchEndpoint } from '@/lib/search-access';
 import { parseSearch } from '@/lib/search-query';
 import { searchFilters } from '@/lib/search-filters';
@@ -11,9 +11,10 @@ import { quickSearch } from '@features/search/engine';
 export const dynamic = 'force-dynamic';
 
 export const POST = searchEndpoint(async (request, actor, enhanced) => {
-  const body = await boundedText(request, 8192).then(text => JSON.parse(text)).catch(() => null);
+  const input = await boundedJson(request, 8192);
+  const body = input && typeof input === 'object' ? input as Record<string, unknown> : null;
   const q = typeof body?.q === 'string' ? body.q.trim() : '';
-  if (request.nextUrl.search || !q || q.length > 500 || q.includes('\0') || Object.keys(body).length !== 1) {
+  if (request.nextUrl.search || !body || !q || q.length > 500 || q.includes('\0') || Object.keys(body).length !== 1) {
     return NextResponse.json({error: 'Enter 1–500 characters for a quick search.'}, {status: 400});
   }
   let query;

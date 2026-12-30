@@ -1,9 +1,10 @@
 import { activeAccount } from '@/lib/oidc-access';
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { componentIds } from '@/lib/component-contract';
 import { componentAvailable, componentSettings } from '@/lib/component-settings';
 import { localizePendingApprovals } from '@features/approval/server';
@@ -13,8 +14,6 @@ import { csrfMatches, CSRF_HEADER, SESSION_COOKIE, sha256Hex } from '@/lib/web-s
 export const dynamic = 'force-dynamic';
 
 const changeSchema = z.object({ id: z.enum(componentIds), enabled: z.boolean() }).strict();
-const reply = (body: unknown, status = 200) =>
-  NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 const failure = (code: string, status: number) =>
   reply({ code, error: 'Unable to access component preferences.' }, status);
 
@@ -30,9 +29,7 @@ async function handle(request: NextRequest, write: boolean) {
     }
     if (!cookie) return failure('SESSION_EXPIRED', 401);
 
-    const change = write ? changeSchema.safeParse(
-      await boundedText(request, 1024).then(raw => JSON.parse(raw)).catch(() => null),
-    ) : null;
+    const change = write ? changeSchema.safeParse(await boundedJson(request, 1024)) : null;
     if (change && !change.success) return failure('INVALID_COMPONENT_PREFERENCE', 400);
     const patch = change?.data;
     return await db.transaction(async tx => {

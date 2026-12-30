@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson } from '@/lib/private-json';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 
 export const dynamic = 'force-dynamic';
@@ -7,7 +8,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   const auth = await authenticateUi(request);
   if ('error' in auth) return authErrorResponse(auth);
-  return NextResponse.json({
+  return privateJson({
     user_id: auth.actor.userId,
     display_name: auth.actor.displayName,
     picture_url: auth.actor.kind === 'user' ? auth.actor.pictureUrl : null,
@@ -17,5 +18,5 @@ export async function GET(request: NextRequest) {
     device_id: auth.deviceId,
     session_expires_at: auth.sessionExpiresAt?.toISOString() ?? null,
     server_time: new Date().toISOString(),
-  }, { headers: { 'Cache-Control': 'private, no-store' } });
+  });
 }
