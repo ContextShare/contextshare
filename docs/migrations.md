@@ -504,3 +504,24 @@ against an existing schema. Verify the ledger checksum `rule_evidence_v1`,
 the three tables and `rule_deliveries_identity`. Keep the verified backup
 and the component manifest together. A rollback that restores non-null
 project IDs needs a matching backup if any global rules have been created.
+
+## Core 0.4.66
+
+Take a verified database backup, retain the previous component manifest
+and apply the following in order. Both setup and deployment use the same
+ledger. Repeat initialization on a restored copy before upgrading.
+
+| Migration | Effect and verification |
+| --- | --- |
+| 066 | Converts eligible stored `AGENT.md` and `AGENTS.md` instructions into scoped Markdown drafts. Compare the body digest, condition and path filters. Repeating the import must preserve edited and retired copies. |
+| 067 | Adds the per-owner task grouping table and the unique default index. Existing task parents stay unchanged. |
+| 068 | Adds browser import token hashes, conversation links and message receipts with permanent ordinals. No browser is connected automatically. |
+| 069 | Adds the approval branch counter. Existing integer revisions remain valid. |
+| 070 | Adds immutable approval HTML pages. Check the approval foreign key, distinct option pins and digest constraint. |
+
+Use ContextRules 0.4.7, ContextApproval 0.2.4 and ContextArtifacts 0.3.3
+with this host. Check the migration ledger and runtime health before
+publishing imported drafts or enabling grouping. On rollback, stop new
+imports and edits, preserve the additive tables and restore the matching
+application and component versions together. Retain all new decisions,
+message receipts and original instruction history.

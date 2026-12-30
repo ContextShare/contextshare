@@ -417,7 +417,7 @@ Supply one action per request.
 | Action | Additional fields | Result |
 | --- | --- | --- |
 | `answer` | `id`, `revision`, `choice_id`, optional `reason` | First winning choice and decision UUID in `item` |
-| `clarify` | `id`, `revision`, `text` | Follow-up awaiting the original adapter |
+| `clarify` | `id`, `revision`, `text`, optional `source_revision` | Follow-up on the current or selected earlier prompt |
 | `local` | `id`, `revision` | Close remote review without choosing an option |
 | `preview` | `items`, 1–100 unique ID and revision pairs | `preview_id`, `expires_at`, `eligible` and `skipped` |
 | `confirm` | `preview_id` and `items` equal to the ordered eligible list including each `choice_id` | `accepted` IDs and `skipped` with reasons |
@@ -452,3 +452,56 @@ advantage, drawback and mandatory model confidence. The plugin checks
 before contacting PCP and the API independently rejects invalid creates and revisions
 with HTTP 400. Use finite numbers in [0, 1] totaling one within 0.001.
 Legacy questions without valid estimates remain readable and rank last. See [the design](components/approval.md).
+
+### Approval revisions and HTML uploads
+
+Use the current integer `revision` for every update. The read-only
+`revision_label` can be dotted. A branch request from a selected prompt
+sets `source_revision` on the reviewer's `clarify`. The waiting agent
+receives `clarification_source` with the selected `revision`, `label` and
+`question`. The next `revise` creates a new snapshot. A branch from a
+closed request uses `create` with both `source_id` and `source_revision`,
+a fresh request ID and the same authorized task. It requires a new review.
+
+An option's `demo` holds an immutable `asset_id`, `version` and lowercase
+`sha256`. On `create` and `revise` only, a writer may attach `previews`,
+an array of `{option_id, html}`. Each option may occur once. Pages must
+be nonblank UTF-8, at most 16 KiB each and 40 KiB in aggregate. The full
+encoded body including pins and writer details must fit the 64 KiB limit.
+Each upload uses version 1 and the SHA-256 digest of the original page
+bytes. To derive its UUID, hash the compact UTF-8 JSON array
+`["pcp.approval.html.v1", request_id, new_revision, option_id, sha256]`
+with SHA-256, take the first 16 bytes and set UUID version 8 and the RFC
+variant. Use the lowercase ID and numeric target revision, starting at 1.
+The server recomputes the pin and saves all pages with the question in
+one transaction. Reuse an unchanged page only for the same option in the
+same request. Retries must preserve all original bytes.
+
+Only pins enter question history and plugin replies. The owner's
+[approval folders](protocol-components.md#private-approval-folders) provide
+the matching pages. Opening a preview never answers a question.
+
+## ChatGPT browser import
+
+`GET /chatgpt-import` lists the signed-in owner's token metadata. An OIDC
+session and CSRF header are required for writes. `POST /chatgpt-import` takes
+an optional name (up to 80 characters) and `expires_in` of `1h`, `24h`, `7d` or
+`30d` (default). A 201 response includes the new plaintext token once.
+`PATCH /chatgpt-import` with `{token_id, revoke:true}` revokes that owner's token.
+Only a digest is stored. All responses are private and uncached.
+
+`POST /agent/chatgpt` accepts an import-only bearer token. The JSON body
+contains a UUID `conversation_id`, optional `title` and `project_label`, and
+1–20 `messages` with UUID `id`, `role` (`user` or `assistant`) and text `content`.
+If the conversation belongs to a project with no readable name, use
+`project_label_unavailable: true` in place of `project_label`. This
+preserves the import without applying the unlabeled default. Omit both
+fields for a conversation outside any project.
+The maximum is 100,000 characters per message and 500 KiB per request.
+The server rejects malformed UTF-8 before recording any message digest.
+The server assigns a private task and session on first import. It filters
+duplicate message IDs across tabs and replacement tokens. A reply contains
+`{ok:true, session_id, accepted}`, where `accepted` counts only new messages.
+Reusing a message ID with changed text or role returns 409. Revoked or
+expired credentials return 401. Other session or task IDs are never accepted.
+See [browser setup](chatgpt-import.md) for installation and scope.

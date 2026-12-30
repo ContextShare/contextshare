@@ -1,5 +1,5 @@
 /** Read authenticated media requests without buffering an unbounded body. */
-export async function boundedText(request: Request, limit = 12 * 1024 * 1024) {
+export async function boundedText(request: Request, limit = 12 * 1024 * 1024, options?: {strictUtf8:boolean}) {
   const reader = request.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
@@ -12,6 +12,9 @@ export async function boundedText(request: Request, limit = 12 * 1024 * 1024) {
       if (total > limit) { await reader.cancel(); throw new Error('BODY_TOO_LARGE'); }
       chunks.push(value);
     }
-    return Buffer.concat(chunks).toString('utf8');
+    const bytes = Buffer.concat(chunks);
+    // For content pinned by digest, a replacement character would change
+    // the submitted bytes. Preserve the old decoding for other callers.
+    return options?.strictUtf8 ? new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes) : bytes.toString('utf8');
   } finally { reader.releaseLock(); }
 }

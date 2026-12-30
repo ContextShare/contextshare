@@ -37,6 +37,47 @@ export type Visual = {kind: 'demo'; page: DemoDocument} | {kind: 'html'; html: s
 const taskId = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
+// Private approval uploads use a separate UUIDv8 namespace. Task files
+// continue to use their generated UUIDv4 identifiers and version histories.
+export function approvalUpload(pin: DemoReference) {
+  return pin.asset_id[14] === '8';
+}
+
+export type ApprovalFolderQuery = {approval?:string; project?:string; task?:string; page:number};
+export type ApprovalFolder = {
+  id:string; title:string; task_id:string; task_title:string; project_id:string | null;
+  project_name:string | null; file_count:number;
+};
+export type ApprovalFolderData = {
+  folder:ApprovalFolder;
+  files:{name:string; revision:number; label:string; option_id:string; size:number; pin:DemoReference}[];
+} | {folders:ApprovalFolder[]; total:number; page:number; limit:number};
+
+export function approvalFolderQuery(params: URLSearchParams): ApprovalFolderQuery | null {
+  const folder = params.get('approval_folder');
+  const allowed = folder === 'all' ? ['approval_folder','task_id','project_id','page'] : ['approval_folder'];
+  if (Array.from(params.keys()).some(k => !allowed.includes(k) || params.getAll(k).length !== 1)) return null;
+  if (folder !== 'all') return folder && uuid.test(folder) ? {approval:folder.toLowerCase(),page:1} : null;
+  const project = params.get('project_id') ?? undefined;
+  const task = params.get('task_id') ?? undefined;
+  const page = params.get('page') ?? '1';
+  if ((project !== undefined && (task !== undefined || !taskId.test(project))) ||
+      (task !== undefined && !taskId.test(task)) || !/^[1-9]\d{0,8}$/.test(page)) return null;
+  return {task,project,page:Number(page)};
+}
+
+export function approvalFolderParams({approval,task,project,page}: Partial<ApprovalFolderQuery> = {}) {
+  const params = new URLSearchParams({approval_folder:approval ?? 'all'});
+  if (project) params.set('project_id',project);
+  if (task) params.set('task_id',task);
+  if (page && page !== 1) params.set('page',String(page));
+  return params;
+}
+
+export function approvalFolderLink(query: Partial<ApprovalFolderQuery> = {}) {
+  return '/artifacts?' + approvalFolderParams(query);
+}
+
 // Pinned links never fall back to the current head. Return null for an
 // invalid pin and undefined for an ordinary, unversioned folder/file URL.
 export function previewSource(params: URLSearchParams): PreviewSource | null | undefined {
@@ -49,6 +90,7 @@ export function previewSource(params: URLSearchParams): PreviewSource | null | u
   const pin = demoReference.safeParse({asset_id: params.get('file_id'), version: Number(version), sha256: params.get('sha256')});
   if (!taskId.test(task) || !/^[1-9]\d{0,3}$/.test(version) || !pin.success ||
       (approval !== undefined && !uuid.test(approval))) return null;
+  if (approvalUpload(pin.data) && (!approval || pin.data.version !== 1)) return null;
   return {task, approval, pin: pin.data};
 }
 
@@ -70,7 +112,7 @@ export function matchesPin(value: unknown, pin: DemoReference): value is Preview
   const doc = value as Partial<PreviewDocument> | null;
   return !!doc?.file && doc.file.id === pin.asset_id && doc.file.version === pin.version &&
     doc.file.sha256 === pin.sha256 && typeof doc.file.name === 'string' && typeof doc.content === 'string' &&
-    new TextEncoder().encode(doc.content).length <= 65536;
+    new TextEncoder().encode(doc.content).length <= (approvalUpload(pin) ? 16384 : 65536);
 }
 
 export function parseDemo(value: unknown, pin: DemoReference): DemoDocument | null {

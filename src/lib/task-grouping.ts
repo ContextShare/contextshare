@@ -1,0 +1,160 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { redactSecrets } from './ingest-export';
+import { oidcMember } from './oidc-access';
+import type { Connection } from './plugin-auth';
+import type { LifecycleTx } from './session-writer-lock';
+
+export type TaskGroup = { label: string; parentId: string; isDefault: boolean };
+type Rule = { id: string; revision: number };
+type Parent = { id: string; topicId: string | null };
+type Mapping = { version: string | null; rule: Rule | null; groups: TaskGroup[] };
+export type TaskGrouping = Mapping & {
+  rules: (Rule & { title: string })[];
+  parents: (Parent & { title: string })[];
+};
+
+export function ruleDeliveryEnabled(owner: string): boolean {
+  const mode = process.env.PCP_RULES_DELIVERY;
+  return !!owner && (mode === 'true' || mode === 'owner-sha256:' + createHash('sha256').update(owner).digest('hex'));
+}
+
+const key = (value: string) => value.trim().normalize('NFC').toLowerCase();
+
+// Only an unrestricted account rule can coordinate a task before any
+// project or changed path is known. A pending draft leaves the active
+// publication in force. A new publication requires explicit confirmation.
+function publications(owner: string) {
+  return sql`SELECT n.id,v.revision,v.title FROM rule_nodes n
+    JOIN LATERAL (
+      SELECT revision,title,state,paths,applicability,digest FROM rule_revisions
+      WHERE owner_id=n.owner_id AND node_id=n.id AND state<>'draft' ORDER BY revision DESC LIMIT 1
+    ) v ON v.state='published' AND v.paths='[]'::jsonb
+    JOIN rule_bodies b ON b.owner_id=n.owner_id AND b.digest=v.digest
+    WHERE n.owner_id=${owner} AND n.kind='addition' AND n.project_id IS NULL
+      AND n.task_id IS NULL AND n.repository='pcp:global' AND v.applicability ~ '[^[:space:]]'
+      AND b.body ~ '[^[:space:]]' AND encode(sha256(convert_to(b.body,'UTF8')),'hex')=b.digest`;
+}
+
+// An authorized device must not inherit a different project, a sharing
+// boundary or another account's topic just because a label matched.
+function allowedParent(owner: string) {
+  return sql`t.owner_user_id=${owner} AND t.parent_id IS NULL AND NOT t.completed
+    AND (t.topic_id IS NULL OR EXISTS (SELECT FROM topics c WHERE c.id=t.topic_id AND NOT c.archived
+      AND c.owner_user_id=${owner}))
+    AND NOT EXISTS (SELECT FROM task_context_policies p WHERE p.task_id=t.id)
+    AND NOT EXISTS (SELECT FROM task_projects p WHERE p.task_id=t.id)
+    AND NOT EXISTS (SELECT FROM rule_task_projects p WHERE p.task_id=t.id)
+    AND NOT EXISTS (SELECT FROM sessions s WHERE s.task_id=t.id AND (s.project_id IS NOT NULL
+      OR s.owner_user_id IS DISTINCT FROM ${owner} OR s.public OR s.class='group' OR s.mode='locked'))`;
+}
+
+// The library route supplies an authenticated, CSRF-checked owner and
+// serializes writes with the same advisory lock used for rule publication.
+export async function readTaskGrouping(tx: LifecycleTx, owner: string): Promise<TaskGrouping> {
+  const rules = await tx.execute<Rule & {title:string}>(sql`${publications(owner)} ORDER BY v.title,n.id`);
+  const parents = await tx.execute<Parent & {title:string}>(sql`
+    SELECT t.id,t.topic_id AS "topicId",t.title FROM tasks t WHERE ${allowedParent(owner)}
+    ORDER BY lower(t.title),t.id`);
+  const rows = await tx.execute<TaskGroup & Rule & {version:string}>(sql`
+    SELECT version,node_id AS id,revision,label,parent_id AS "parentId",is_default AS "isDefault"
+    FROM rule_task_grouping WHERE owner_id=${owner} ORDER BY label_key`);
+  const current = rows[0];
+  return {
+    version:current?.version ?? null,
+    rule:current ? {id:current.id,revision:current.revision} : null,
+    groups:rows.map(({label,parentId,isDefault})=>({label,parentId,isDefault})),
+    rules:Array.from(rules), parents:Array.from(parents),
+  };
+}
+
+export async function saveTaskGrouping(tx: LifecycleTx, owner: string, input: Mapping) {
+  const {rule,version,groups} = input;
+  const [existing] = await tx.execute<{version:string}>(sql`
+    SELECT version FROM rule_task_grouping WHERE owner_id=${owner} LIMIT 1 FOR UPDATE`);
+  if ((existing?.version ?? null)!==version || !!rule!==!!groups.length) return false;
+  if (groups.filter(g=>g.isDefault).length>1 || new Set(groups.map(g=>key(g.label))).size!==groups.length) return false;
+  if (rule) {
+    const [current] = await tx.execute(sql`SELECT 1 FROM (${publications(owner)}) r
+      WHERE r.id=${rule.id}::uuid AND r.revision=${rule.revision}`);
+    if (!current) return false;
+    const ids = [...new Set(groups.map(g=>g.parentId))];
+    const usable = await tx.execute(sql`SELECT t.id FROM tasks t WHERE ${allowedParent(owner)}
+      AND t.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)) FOR SHARE OF t`);
+    if (usable.length!==ids.length) return false;
+  }
+  await tx.execute(sql`DELETE FROM rule_task_grouping WHERE owner_id=${owner}`);
+  if (rule) {
+    const rows = groups.map(g=>({...g,label:g.label.trim(),key:key(g.label)}));
+    await tx.execute(sql`INSERT INTO rule_task_grouping(owner_id,version,node_id,revision,label,label_key,parent_id,is_default)
+      SELECT ${owner},${randomUUID()}::uuid,${rule.id}::uuid,${rule.revision},label,key,"parentId","isDefault"
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) g(label text,key text,"parentId" text,"isDefault" boolean)`);
+  }
+  return true;
+}
+
+async function groupingEnabled(tx: LifecycleTx, owner: string) {
+  if (!ruleDeliveryEnabled(owner)) return false;
+  const { componentEnabled } = await import('./component-settings');
+  return componentEnabled('contextrules',owner,tx);
+}
+
+function activeMappings(owner: string) {
+  return sql`FROM rule_task_grouping g
+    JOIN tasks t ON t.id=g.parent_id
+    JOIN (${publications(owner)}) r ON r.id=g.node_id AND r.revision=g.revision
+    JOIN users u ON u.id=g.owner_id
+    WHERE g.owner_id=${owner} AND ${allowedParent(owner)} AND ${oidcMember({strict:true})}`;
+}
+
+// Naming precedes registration, so a task grant cannot exist yet. Offer
+// only short, inert labels to the enrolling account's own upload device.
+// Recheck every mapping again on creation, even after a recent check-in.
+export async function taskGroupingLabels(tx: LifecycleTx, instance: Connection) {
+  const owner=instance.ownerUserId;
+  if (!await groupingEnabled(tx,owner)) return;
+  const rows = await tx.execute<{label:string}>(sql`
+    SELECT g.label ${activeMappings(owner)}
+      AND EXISTS (SELECT FROM plugin_instances i WHERE i.id=${instance.id} AND i.owner_user_id=u.id
+        AND i.token_hash=${instance.tokenHash} AND i.device_id=${instance.deviceId} AND NOT i.revoked
+        AND i.credential_expires_at>now() AND i.purpose='upload' AND i.scope_session_id IS NULL
+        AND i.client_type IN ('plugin','helper') AND i.desired_config->'sync_enabled'='true'::jsonb)
+    ORDER BY g.label_key LIMIT 128`);
+  const labels:string[]=[];
+  let length=2;
+  for (const {label} of rows) {
+    if (label.length>64 || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N}._ -]*$/u.test(label) ||
+        label.trim()!==label || label.includes('  ') || redactSecrets(label).redactions.length) continue;
+    if (length+label.length+3>2048) break;
+    labels.push(label);
+    length+=label.length+3;
+  }
+  if (labels.length) return {version:1,labels};
+}
+
+type GroupHint = {label?: string; title?: string; topicId?: string | null};
+
+// Call only while creating a new, unassigned task. Conversation text is
+// never classified. An explicit unknown label cannot trigger the fallback.
+export async function resolveTaskGroup(tx: LifecycleTx, owner: string, hints: GroupHint): Promise<Parent | null> {
+  if (!await groupingEnabled(tx,owner)) return null;
+  let label = hints.label;
+  if (hints.topicId) {
+    const [topic] = await tx.execute<{title:string}>(sql`SELECT title FROM topics WHERE id=${hints.topicId}
+      AND owner_user_id=${owner} AND NOT archived FOR SHARE`);
+    if (!topic) return null;
+    label ??= topic.title;
+  }
+  if (label===undefined && hints.title) {
+    const named = /^\[([^\]\r\n]+)\]\s*.+/u.exec(hints.title) ?? /^([^:\r\n]+):\s+.+/u.exec(hints.title);
+    label = named?.[1];
+  }
+  if (label!==undefined && (!label.trim() || label.length>256)) return null;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(51,hashtext(${owner}))`);
+  const rows = await tx.execute<Parent>(sql`
+    SELECT t.id,t.topic_id AS "topicId" ${activeMappings(owner)}
+      AND ${label===undefined ? sql`g.is_default` : sql`g.label_key=${key(label)}`}
+      ${hints.topicId ? sql`AND t.topic_id=${hints.topicId}` : sql``}
+    FOR SHARE OF t,g`);
+  return rows.length===1 ? rows[0] : null;
+}

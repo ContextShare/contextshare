@@ -126,22 +126,22 @@ export async function POST(request: NextRequest) {
     });
 
     // Invariant: every session has a task. Auto-create one named after it.
-    await ensureTaskForSession(sessionId, title, topicId, null, 'human');
+    const task = await ensureTaskForSession(sessionId, title, topicId, null, 'human');
 
     await db.insert(events).values({
       id: createId('evt'),
       sessionId,
-      topicId,
+      topicId: task.topicId,
       action: 'session.created',
       actor: 'human',
-      detailsJson: { title, session_id: sessionId, topic_id: topicId },
+      detailsJson: { title, session_id: sessionId, topic_id: task.topicId },
       createdAt: new Date(),
     });
 
     return NextResponse.json({
       success: true,
       id: sessionId,
-      topic_id: topicId,
+      topic_id: task.topicId,
       title,
       archived: false,
       created_at: new Date().toISOString(),

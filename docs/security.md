@@ -365,6 +365,14 @@ a generic authenticated link and never accept choices. Treat every response
 as data, preserve native consent and stop for local reconciliation if delivery
 is uncertain. See [the protocol](protocol-connections.md#approval-decisions).
 
+Every question revision is immutable. Opening a page, selecting a past
+revision or requesting a branch never selects an answer. Both the CLI
+and server enforce page size, content and pin checks. The CLI accepts
+only explicitly selected sibling HTML files. An API response cannot
+supply a local filename. Each project folder and preview read checks the
+original owner's current access. The HTML viewer uses an isolated frame
+with scripting and networking disabled. Only use fictional preview data.
+
 The latest message link carries only a question ID. On each open, a single
 database snapshot checks the browser session, account membership, task,
 project, device binding and current session visibility before returning one
@@ -372,16 +380,33 @@ recorded message. This read also works for a visible closed question. It
 cannot read an archived, locked, group or reassigned session. It issues no
 agent grant and never copies the message into a notification or decision.
 
+## Browser import credentials
+
+The optional [ChatGPT userscript](chatgpt-import.md) accepts a dedicated
+expiring ContextShare import token. It stores that credential in the script
+manager. Only its digest is retained on the server. The token authenticates
+the append endpoint alone. It grants no access to read existing sessions,
+edit tasks, change rules or approve decisions. Revoke it in Settings when
+disconnecting a browser. A token does not identify the ChatGPT account.
+Use separate profiles and pause sync before switching accounts.
+
+Imports include the visible title, project label and rendered text in the
+open conversation. Redaction filters catch common credential formats but
+cannot detect arbitrary private information. Never open confidential chats
+with import enabled unless the destination account may store them. Site
+administrators can read sessions under the normal access policy. Grouped
+tasks can be discoverable through existing context-sharing policies.
+
 ## Private project instructions and task files
 
 The Rules library rechecks personal sign-in, CSRF, group, preferences,
 project identity, task ancestry and ownership. Every draft and publication
-has a separate revision. Git mirrors never execute or enter automatic
+has a separate revision. Historical snapshots stay out of automated
 delivery. Path filters cannot authorize a reader. Import only reviewed,
-secret-free Markdown and preserve the original Git checkout.
+secret-free Markdown and preserve the original files.
 
 Global rules belong to one owner. They do not expand task access. Copying
-a mirror creates a private draft from server-held bytes and source metadata.
+an eligible instruction creates a private draft from the stored content.
 The writer must have received a matching offer to record a condition check.
 Application reports also require an acknowledged instruction in the same
 run and task. Current authorization gates history, including session moves,

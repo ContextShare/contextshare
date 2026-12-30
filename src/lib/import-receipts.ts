@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { eq, max } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import type { db } from './db';
-import { importReceipts, messages } from './schema';
+import type { importReceipts } from './schema';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Receipt = typeof importReceipts.$inferSelect;
@@ -18,7 +18,12 @@ export function receiptIndex(rows: Receipt[]) {
 }
 
 export async function lastImportOrdinal(tx: Tx, id: string) {
-  const [live] = await tx.select({ n: max(messages.ordinal) }).from(messages).where(eq(messages.sessionId, id));
-  const [retired] = await tx.select({ n: max(importReceipts.ordinal) }).from(importReceipts).where(eq(importReceipts.sessionId, id));
-  return Math.max(live?.n ?? 0, retired?.n ?? 0);
+  // Every writer shares the same sequence, even if a previously imported
+  // turn at the end of a session has been removed by its owner.
+  const [row] = await tx.execute<{n:number}>(sql`SELECT greatest(0,
+    (SELECT max(ordinal) FROM messages WHERE session_id=${id}),
+    (SELECT max(ordinal) FROM import_compaction_receipts WHERE session_id=${id}),
+    (SELECT max(ordinal) FROM chatgpt_import_receipts WHERE session_id=${id})
+  ) AS n`);
+  return row.n;
 }

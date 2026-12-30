@@ -35,6 +35,29 @@ The unit of organization is a PCP task. A native agent's parent/child thread IDs
 are separate identities; they must be explicitly mapped to PCP task/session IDs.
 Shared directory, project tag, category, or similar title is not that mapping.
 
+## Grouping new tasks
+
+An owner can [map labels to existing parent tasks](components/rules.md#group-new-tasks)
+under **Rules → PCP global → Task grouping**. An eligible new task
+inherits its parent's category. Its session stays on that new task.
+A parent and its children can appear in each other's authorized L2 or
+L3 results. Automatic L1 history stays on the current task. Grouping
+creates no context grant and leaves access checks in force for every read.
+
+For a new task outside a project, a Codex, Claude Code or OpenCode naming
+prompt can offer the account's current labels. A title such as
+`[Course notes] Outline the lecture` selects the mapped parent. The
+server also recognizes `Course notes: Outline the lecture`, including
+when the thread already has a title at registration. It never searches
+the conversation for a match. A session with an explicit unknown label
+stays ungrouped. Only an unlabeled session can use an optional default.
+
+The server checks ownership, publication, delivery settings and the
+chosen parent again when creating the task. An existing assignment,
+a pending child session, a continuation or project evidence takes
+precedence. Renaming a task or changing a mapping leaves earlier work
+in place. Owners can still choose a root or parent directly on the board.
+
 ## Context feedback
 
 Open **Stats → Remote context** to compare transferred bytes by session.
@@ -81,6 +104,12 @@ selected. The link requires an eligible personal account and access
 to that task's rules. Viewing a task through a linked session alone
 does not grant access. A published brief takes precedence over the
 description in the effective prompt.
+
+The task owner can use the history icon at the lower right of an existing
+published brief to review earlier versions. Scroll up for newer versions
+or down for older ones. Confirm **Apply** to publish a copy with the goal,
+constraints, acceptance criteria and sources still available on the task.
+Earlier versions stay available. Recovery sessions are read-only.
 
 ## Retrieval levels
 
@@ -144,7 +173,7 @@ owner edits the current description.
 ### Task bridges
 
 On the reader task, open the history panel and choose a source under a
-different root. Review each direction separately in **Components → Approvals**.
+different root. Review each direction separately in **Approvals**.
 A bridge places the source in L2 for that exact reader. It never changes the
 task tree, supplies instructions, grants writes or adds another owner. The
 bulk recommendation button skips these decisions. Revoke a shortcut from

@@ -914,3 +914,40 @@ subscribers use a verified target address. Legacy personal SMTP credentials
 stay excluded from delivery. Each destination's attempts keep the shared
 event ID and their own device ID. A deferred session creation trigger
 resolves final ownership at commit.
+
+## Conditional rules and grouping
+
+Migration 066 reuses the stored Markdown and its digest, retaining existing
+revisions. A rule's applicability text describes when to act. Its body
+specifies the action. Optional paths narrow the scope. Eligible instruction
+snapshots in active projects become unpublished drafts for review. Condition
+checks, applied outcomes and delivery receipts remain separate records.
+
+`rule_task_grouping` maps an owner's normalized labels to eligible root
+task IDs. A mapping pins a global rule and its exact published revision.
+One version UUID protects a mapping update from concurrent edits. A
+partial unique index permits at most one unlabeled default per owner.
+The mapping is consulted only when a new task needs a parent.
+
+## Browser conversation imports
+
+`chatgpt_import_tokens` stores a token digest, owner, display name, timestamps
+and revocation state. `chatgpt_conversations` maps the owner's conversation
+UUID to one private session. `chatgpt_import_receipts` records the original
+digest and ordinal for each session and message UUID. Retries preserve
+owner edits, removals and compaction. Writers skip ordinals of removed
+imports when allocating positions. Tokens can rotate independently of
+the session and message identities.
+
+## Approval branches and private examples
+
+Approval history stores each question snapshot with optional display and
+source labels. Integer revisions guard writes. `approval_branch_numbers`
+keeps a counter for each opaque branch key so concurrent writers cannot
+issue the same sibling label. A branch never inherits a decision.
+
+`approval_html_previews` stores one immutable UTF-8 page per approval,
+revision and option. Each row has a unique UUID and a checked SHA-256
+digest. Its approval supplies the owner, task, session and project. Deleting
+the approval removes its pages. The Artifacts folder is a view of these
+records. It has no separately writable path or upload directory.

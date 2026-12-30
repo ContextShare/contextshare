@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { LifecycleTx } from '@/lib/session-writer-lock';
 import type { Owner } from '@/lib/session-health/evidence';
+import type { ApprovalFolderData, ApprovalFolderQuery, DemoReference, PreviewDocument } from '@/lib/artifact-preview';
 
 // A restored database can contain old grants and questions. Without the
 // component, neither settings nor a deployment switch can reactivate them.
@@ -24,6 +25,16 @@ export async function approvalNotification(_owner: string, _question: string, _r
 }
 
 export async function visibleDemo(_tx: LifecycleTx, _actor: Owner, _id: string, _task: string,
-  _pin: import('@/lib/artifact-preview').DemoReference) {
+  _pin: DemoReference) {
   return false;
+}
+
+export async function readApprovalPreview(_tx: LifecycleTx, _actor: Owner, _approval: string, _task: string,
+  _pin: DemoReference): Promise<PreviewDocument | null> {
+  return null;
+}
+
+export async function approvalFolders(_tx: LifecycleTx, _actor: Owner,
+  _query: ApprovalFolderQuery): Promise<ApprovalFolderData | null> {
+  return null;
 }

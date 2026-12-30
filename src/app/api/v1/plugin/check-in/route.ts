@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
 import { workspaceRoots } from '@/lib/workspace-keys';
+import { taskGroupingLabels } from '@/lib/task-grouping';
 import { db } from '@/lib/db';
 import { pluginInstances } from '@/lib/schema';
-import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
+import { accountDevice, authenticatePlugin, pluginError } from '@/lib/plugin-auth';
 import { isPluginOutdated, normalizePluginConfig, pluginConfigSchema, pluginReportSchema, releaseInfo } from '@/lib/plugin-contract';
 export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
@@ -36,8 +37,11 @@ export async function POST(request: NextRequest) {
   });
   if (!row) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);
   const config=normalizePluginConfig(pluginConfigSchema.parse(row.desiredConfig));
-  const workspace_roots=config.sync_enabled ? await db.transaction(tx=>workspaceRoots(tx,row)) : undefined;
-  return NextResponse.json({ workspace_roots, instance_id: row.id, device_id: row.deviceId, revision: row.revision,
+  const hints=config.sync_enabled && accountDevice(row) ? await db.transaction(async tx=>({
+    workspace_roots:await workspaceRoots(tx,row),
+    task_grouping:await taskGroupingLabels(tx,instance),
+  })) : {};
+  return NextResponse.json({ ...hints, instance_id: row.id, device_id: row.deviceId, revision: row.revision,
     credential_expires_at: row.credentialExpiresAt, client_type: row.clientType, purpose: row.purpose, session_id: row.scopeSessionId,
     config, release: { ...release, update_available: outdated } }, { headers: { 'Cache-Control': 'no-store' } });
 }

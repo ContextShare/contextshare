@@ -5,6 +5,7 @@ import { createId } from './auth';
 import { generateUniqueTitle } from './naming';
 import { lockTitleAllocation } from './session-store';
 import { agentTaskTitle } from './agent-task-title';
+import { resolveTaskGroup } from './task-grouping';
 import { visibleSessionsFilter } from './session-access';
 import { visibleTasksFilter, visibleTopicsFilter } from './board-access';
 import { visibleProjectsFilter } from './project-access';
@@ -78,7 +79,7 @@ export async function setBoardName(boardId: string, name: string, actor: string,
 }
 
 /** Position just after the last sibling (tasks with the same parent/category). */
-async function nextSiblingPosition(tx: Tx, topicId: string | null, parentId: string | null): Promise<number> {
+export async function nextSiblingPosition(tx: Tx, topicId: string | null, parentId: string | null): Promise<number> {
   const where = parentId
     ? eq(tasks.parentId, parentId)
     : topicId
@@ -124,13 +125,27 @@ async function createTaskRecord(input: CreateTaskInput, actor: string, now: Date
 
     await lockTitleAllocation(tx);
     let ownerUserId = input.ownerUserId;
+    let inheritedTopic: string | undefined;
     if (sessionId) {
       // Use the stored session identity. An unowned import must remain unowned.
-      const [session] = await tx.select({ owner: sessions.ownerUserId, task: sessions.taskId })
+      const [session] = await tx.select({ owner: sessions.ownerUserId, task: sessions.taskId,
+        project: sessions.projectId, topic: sessions.topicId, mode: sessions.mode, public: sessions.public,
+        archived: sessions.archived, kind: sessions.sessionClass })
         .from(sessions).where(eq(sessions.id, sessionId)).for('update');
       if (!session) throw new TaskError('session not found', 404);
       if (session.task) throw new TaskError('session already has a task', 409);
       ownerUserId = session.owner ?? undefined;
+      // Only auto-paired private web sessions participate. An explicit
+      // category wins over a title prefix and the configured default.
+      if (actor==='human' && ownerUserId && topicId===session.topic && !parentId && !input.projectIds?.length &&
+          !session.project && !session.archived && !session.public && session.mode!=='locked' && session.kind==='trusted') {
+        const group = await resolveTaskGroup(tx,ownerUserId,{topicId,title:input.title ?? undefined});
+        if (group) {
+          parentId=group.id;
+          topicId=group.topicId;
+          if (topicId && topicId!==session.topic) inheritedTopic=topicId;
+        }
+      }
     }
     const existing = await tx.select({ title: tasks.title }).from(tasks);
     const title = generateUniqueTitle(input.title, existing.map((t) => t.title), DEFAULT_TASK_TITLE, 200);
@@ -162,7 +177,7 @@ async function createTaskRecord(input: CreateTaskInput, actor: string, now: Date
 
     await audit(tx, 'task.created', actor, { task_id: id, title, topic_id: topicId, parent_id: parentId }, now);
     if (sessionId) {
-      await tx.update(sessions).set({ taskId: id, updatedAt: now }).where(eq(sessions.id, sessionId));
+      await tx.update(sessions).set({ taskId: id, topicId: inheritedTopic, updatedAt: now }).where(eq(sessions.id, sessionId));
       await tx.insert(events).values({
         id: createId('evt'), sessionId, action: 'task.session_linked', actor,
         detailsJson: { task_id: id, session_id: sessionId, auto: true }, createdAt: now,

@@ -6,8 +6,8 @@
  *   if the stored session does — the UI warns about this).
  * - Wild export runs a conservative redaction pass and records what was redacted.
  *
- * Tokens are credentials for transport only and are NEVER part of message
- * content, so they never appear in an export.
+ * Transport credentials are never added to the export. A pasted token
+ * can still occur in stored text and must be handled like any other secret.
  */
 
 import { INGEST_SCHEMA_VERSION } from './agent-schema';
@@ -38,6 +38,7 @@ export interface ExportCompaction {
 // placeholder and reports the kind of redaction (never the value).
 const SECRET_PATTERNS: Array<{ kind: string; re: RegExp; replace: (m: string, ...g: string[]) => string }> = [
   { kind: 'bearer_token', re: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, replace: () => 'Bearer <REDACTED>' },
+  { kind: 'pcp_token', re: /pcp(?:[bcims]|_cgpt)_[0-9a-f]{16,}/gi, replace: () => '<REDACTED>' },
   { kind: 'postgres_url', re: /\b(postgres(?:ql)?:\/\/[^:\s]+:)[^@\s]+(@)/gi, replace: (_m, a, b) => `${a}<REDACTED>${b}` },
   { kind: 'private_key', re: /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g, replace: () => '<REDACTED:private_key>' },
   { kind: 'aws_access_key', re: /\bAKIA[0-9A-Z]{16}\b/g, replace: () => '<REDACTED>' },
@@ -75,25 +76,27 @@ export interface IngestExportOptions {
 /** Build a `pcp_ingest` JSON object from recorded messages. */
 export function buildIngestExport(messages: ExportMessage[], options: IngestExportOptions) {
   const warnings: string[] = [];
-  let anyRedacted = false;
+  const title = options.suggestedTitle ?? null;
+  const suggestedTitle = options.mode === 'wild' && title ? redactSecrets(title).text : title;
+  let anyRedacted = suggestedTitle !== title;
 
   const outMessages = messages.map((message) => {
     const redactions: string[] = [];
-    let content = message.content;
-    if (options.mode === 'wild') {
-      const r = redactSecrets(message.content);
-      content = r.text;
-      redactions.push(...r.redactions);
-      if (r.redactions.length) anyRedacted = true;
+    function field(value: string) {
+      if (options.mode === 'strict') return value;
+      const result = redactSecrets(value);
+      redactions.push(...result.redactions);
+      if (result.redactions.length) anyRedacted = true;
+      return result.text;
     }
     return {
       role: message.role,
-      content,
+      content: field(message.content),
       content_type: 'text/markdown',
       created_at: null as string | null,
       observed_at: observedOf(message),
-      provider: message.provider ?? 'unknown',
-      base_model: modelOf(message),
+      provider: field(message.provider ?? 'unknown'),
+      base_model: field(modelOf(message)),
       source: { recorded_by: 'pcp_export', confidence: 'exact' },
       metadata: { sensitive_redactions: redactions },
     };
@@ -109,27 +112,40 @@ export function buildIngestExport(messages: ExportMessage[], options: IngestExpo
     schema_version: INGEST_SCHEMA_VERSION,
     session_id: options.sessionId,
     mode: options.mode,
-    suggested_session_title: options.suggestedTitle ?? null,
+    suggested_session_title: suggestedTitle,
     messages: outMessages,
     compaction: null,
     warnings,
   };
 }
 
+// Timeline entries and other compaction details can contain nested JSON.
+function redactDetails(value: unknown): unknown {
+  if (typeof value === 'string') return redactSecrets(value).text;
+  if (Array.isArray(value)) return value.map(redactDetails);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) =>
+      [redactSecrets(key).text, redactDetails(entry)]));
+  }
+  return value;
+}
+
 /** Build a `pcp_compact` JSON object from a stored compaction. */
-export function buildCompactExport(compaction: ExportCompaction, options: { sessionId: string; mode: 'wild' | 'strict'; suggestedTitle?: string | null }) {
-  const summary = options.mode === 'wild' ? redactSecrets(compaction.summary).text : compaction.summary;
+export function buildCompactExport(compaction: ExportCompaction, options: IngestExportOptions) {
+  const title = options.suggestedTitle ?? null;
+  const wild = options.mode === 'wild';
+  const details = (value: unknown) => wild ? redactDetails(value ?? []) : value ?? [];
   return {
     schema_version: INGEST_SCHEMA_VERSION,
     session_id: options.sessionId,
     mode: options.mode,
-    suggested_session_title: options.suggestedTitle ?? null,
-    summary,
-    timeline: compaction.timeline ?? [],
-    decisions: compaction.decisions ?? [],
-    requirements: compaction.requirements ?? [],
-    open_questions: compaction.open_questions ?? [],
-    artifacts: compaction.artifacts ?? [],
+    suggested_session_title: wild && title ? redactSecrets(title).text : title,
+    summary: wild ? redactSecrets(compaction.summary).text : compaction.summary,
+    timeline: details(compaction.timeline),
+    decisions: details(compaction.decisions),
+    requirements: details(compaction.requirements),
+    open_questions: details(compaction.open_questions),
+    artifacts: details(compaction.artifacts),
     warnings: [] as string[],
   };
 }

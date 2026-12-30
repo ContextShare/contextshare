@@ -59,15 +59,18 @@ overlap once. Callers without the detail capability omit both actions.
 
 ## Task prompts and conditional rules
 
-`GET /api/v1/rules/tasks` lists the signed-in owner’s task IDs, titles,
-completion flags and visible parent IDs. Add `?task_id=...` for the
+`GET /api/v1/rules/tasks` lists tasks with a current positive rule
+decision, with the owner's task IDs, titles, completion flags and nearest
+visible parent IDs. Add `?all=1` to choose a new target or
+`?include_task_id=...` for a direct link to one additional eligible task.
+Add `?task_id=...` for the
 [assembled task prompt](components/rules.md) with source revisions.
 A disabled sharing policy or invalid ancestry returns no prompt text.
 Unknown and foreign tasks both return 404.
 
 Use `?project_id=...` alone to list the owner’s linked tasks for a
 project. The response contains `projectId` and `tasks` with `id`, `title`
-and `completed`. The nearest links, sharing boundary and repository
+and `completed`. The nearest links, sharing boundary and project
 restriction apply. A launch hint alone cannot add a task. The selector
 confers no access. Opening the prompt rechecks the task and project.
 
@@ -81,6 +84,14 @@ numbers following an ownership change. An inherited sharing policy has
 revision zero. The list of connections reflects eligible owner uploads.
 A policy belonging to another account cannot be edited or used to preview
 the prompt.
+
+`GET /api/v1/tasks/:id/brief?history=1` returns up to five publications
+for that owner, newest first. Each item includes `revision`, `published_at`
+and `body`. The response contains the current `revision`, these `items`
+and an exclusive `next` cursor for `before`. A null cursor ends the list.
+A recovery session receives `read_only: true`. To restore a publication,
+submit its reviewed body and the current revision with the normal PUT.
+The service rechecks source access and appends a publication.
 
 `POST /api/v1/rules/preview` checks browser authorization, CSRF and the
 Conditional Rules switch. It accepts `paths` (null or a subset of the four
@@ -296,18 +307,24 @@ Every POST and PUT also requires the session CSRF header. Responses are
 private and uncached. Unowned project metadata is admin-only. Even an
 administrator cannot read another owner's rule bodies.
 
-- GET with optional `task_id` lists available repositories and applicable
-  bindings. `global` is the owner's private `pcp:global` scope. Project
-  `scan` records the last verified head, time, file count and discrepancies,
-  or an unavailable result. Add `project_id` and `rule_id` for the newest
-  64 revisions.
+- GET with optional `task_id` lists available projects and applicable
+  bindings. `global` is the owner's private `pcp:global` scope. Add
+  `project_id` and `rule_id` to read history. Pass `before` and a
+  `limit` up to 64 for older revisions.
+- GET with `grouping=1` lists the current configuration, eligible
+  publications and parent tasks. PUT with `action: "setGrouping"` replaces
+  this owner's versioned mapping. See [the contract](components/rules.md#configure-grouping-through-the-library).
+- GET with `activity=export&project_id=...` returns Markdown for the
+  selected scope. Supply `task_id` or `defaults=1` to narrow it, or
+  `rule_id` and optional `revision` for one rule. Each rule includes
+  trigger counts and the distinct task and session pairs that applied it.
 - GET with `activity=summary&project_id=...` returns up to 50 published
   rule summaries, triggers, actions, confirmed reads, byte counts and votes.
   Select `sort=reads|applies|recent|useful|cost`. Use the returned `next`
   as `offset`. Add `defaults=1` for new tasks or `task_id` for a linked task.
   `activity=history` requires the project and rule IDs and optionally the
-  task. Pass `next` as `before` for the next 20 events. The first project
-  summary includes instruction file metadata without the source bodies.
+  task. Pass `next` as `before` for the next 20 events. The summary accepts
+  a page `limit` of 10, 25 or 50.
 - GET with `activity=sessions` accepts a literal `q` and an `offset` and lists
   up to 30 eligible owner sessions. `activity=session` requires `task_id` and
   `session_id`. Optional filters are `project_id`, `scope=global|project|task`
@@ -328,9 +345,7 @@ administrator cannot read another owner's rule bodies.
   to end it early. A stale change returns 409. A draft can contain 64 KiB of
   UTF-8 text and up to 16 exact or recursive directory conditions.
   Use `projectId: "pcp:global"` and `taskId: null` for account additions.
-  Use `copySource` with the current project, null task, mirror `id` and
-  `revision` to create a private draft with a server-supplied citation.
-  A previous copy of the same source and digest blocks a duplicate.
+  Every draft needs a nonblank Markdown action in `text`.
 
 Agent delivery defaults to off. For one account set `PCP_RULES_DELIVERY`
 to `owner-sha256:` followed by the lowercase SHA-256 digest of the account’s
@@ -377,6 +392,17 @@ session and task ownership. No device file API is exposed.
 [Session outcomes](session-health.md) use GET and PUT on
 `/api/v1/sessions/:id/health`, with a revision required for owner changes.
 The read-only batch route `/api/v1/sessions/health` accepts up to 50 IDs.
+
+## Private approval folders
+
+`GET /api/v1/artifacts/approvals?approval_folder=all` lists 20 private
+folders per page. Supply a positive `page` and optionally one `project_id`
+or `task_id`. A single `approval_folder=UUID` returns metadata and file
+pins for that request. Use the exact task, file, version, digest and
+`approval_id` on the pinned read. A fresh owner and scope check guards
+both calls. Neither an agent credential nor the folder name grants access.
+The [upload contract](protocol-connections.md#approval-revisions-and-html-uploads)
+is restricted to the original active approval writer.
 
 ## Context receipts
 

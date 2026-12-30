@@ -11,6 +11,7 @@ import { contextJson, contextError } from '@/lib/context-response';
 import { boundedText } from '@/lib/bounded-body';
 
 export const dynamic='force-dynamic';
+const pageSize=5;
 const schema=z.object({revision:z.number().int().nonnegative(),goal:z.string().trim().min(1).max(1500),
   constraints:z.string().max(1500), acceptance:z.string().max(1500),
   sources:z.array(z.string().trim().min(1).max(200)).max(12)}).strict();
@@ -23,10 +24,19 @@ async function brief(request:NextRequest,{params:{id}}:{params:{id:string}}){
     return await db.transaction(async tx=>{
       const owner=await lockContextOwner(tx,request,auth.actor,id,'BRIEF_OWNER_REQUIRED');
       if(!data) {
+        const query=request.nextUrl.searchParams;
+        const history=query.has('history');
+        const before=history ? query.get('before') : null;
+        if(history && (query.get('history')!=='1' || query.getAll('history').length!==1 ||
+            query.getAll('before').length>1 || (before!==null &&
+              (!/^[1-9]\d{0,9}$/.test(before) || Number(before)>2147483647)))) {
+          throw new LifecycleError('INVALID_BRIEF_CURSOR',400);
+        }
         // A cited message may have moved, become private or been removed
-        // since publication. Preserve the order of the remaining references.
-        const [latest]=await tx.execute(sql`
-          SELECT b.revision,jsonb_build_object('goal',b.body->>'goal',
+        // since publication. Recheck each version and preserve source order.
+        const rows=await tx.execute<{revision:number;body:unknown;published_at?:string}>(sql`
+          SELECT b.revision,${history ? sql`b.published_at,` : sql``}
+            jsonb_build_object('goal',b.body->>'goal',
             'constraints',coalesce(b.body->>'constraints',''),'acceptance',coalesce(b.body->>'acceptance',''),
             'sources',(SELECT coalesce(jsonb_agg(m.id ORDER BY ref.ord),'[]'::jsonb)
               FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(b.body->'sources')='array'
@@ -34,8 +44,18 @@ async function brief(request:NextRequest,{params:{id}}:{params:{id:string}}){
               JOIN messages m ON m.id=ref.message_id JOIN sessions s ON s.id=m.session_id
               WHERE s.task_id=b.task_id AND s.owner_user_id=b.publisher AND NOT s.archived AND s.class<>'group')
           ) AS body FROM task_published_briefs b
-          WHERE b.task_id=${id} AND b.publisher=${owner} ORDER BY b.revision DESC LIMIT 1`);
-        return contextJson(latest ?? {revision:0,body:null});
+          WHERE b.task_id=${id} AND b.publisher=${owner}
+            ${before ? sql`AND b.revision<${Number(before)}` : sql``}
+          ORDER BY b.revision DESC LIMIT ${history ? pageSize+1 : 1}`);
+        if(!history) return contextJson(rows[0] ?? {revision:0,body:null});
+        // The task lock keeps the reviewed head stable across both reads.
+        // Another publisher's intervening revisions are never selectable.
+        const latest=before ? (await tx.execute<{revision:number}>(sql`
+          SELECT revision FROM task_published_briefs WHERE task_id=${id} AND publisher=${owner}
+          ORDER BY revision DESC LIMIT 1`))[0] : rows[0];
+        return contextJson({revision:latest?.revision ?? 0,items:rows.slice(0,pageSize),
+          ...(auth.method==='recovery' && {read_only:true}),
+          next:rows.length>pageSize ? String(rows[pageSize-1].revision) : null});
       }
       if(!data.success)throw new LifecycleError('INVALID_BRIEF',400);
       const {revision,...body}=data.data;

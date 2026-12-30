@@ -10,6 +10,8 @@ import { launchParent, type LaunchHints } from './launch-parent';
 import { resolveBinding } from './session-binding';
 import { resumeParent, recordContinuation } from './session-continuation';
 import { assignNewSession } from './project-assignment';
+import { resolveTaskGroup } from './task-grouping';
+import { LOCAL_DISK, workspaceRootKey } from './workspace-keys';
 import { recordSpawn } from './session-spawns';
 export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string};
 
@@ -72,6 +74,26 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   if (isNew && accountDevice(instance)) {
     const assigned = await assignNewSession(tx,instance.ownerUserId,instance.id,session.id,body);
     if (assigned) session = await lockSession(tx,session.id);
+    // Only the fresh, automatically paired task can be grouped. Never
+    // reinterpret an unresolved workspace, pending spawn or continuation.
+    else if (!body.resume_from && !body.parent_native_id && !body.project_key && !session.projectId &&
+      !body.workspace_keys?.some(k=>k!==workspaceRootKey(instance.id,LOCAL_DISK))) {
+      const parent = await resolveTaskGroup(tx,instance.ownerUserId,{title:body.title});
+      if (parent && session.taskId) {
+        const actor = 'plugin:'+instance.id;
+        await tx.execute(sql`SELECT set_config('pcp.actor',${actor},true)`);
+        const [grouped] = await tx.execute(sql`UPDATE tasks SET parent_id=${parent.id},topic_id=${parent.topicId},
+            position=coalesce((SELECT max(position) FROM tasks WHERE parent_id=${parent.id}),0)+1
+          WHERE id=${session.taskId} AND owner_user_id=${instance.ownerUserId} AND parent_id IS NULL
+            AND external_key=${key} AND NOT EXISTS (SELECT FROM task_projects WHERE task_id=${session.taskId})
+          RETURNING id`);
+        if (grouped) {
+          await tx.insert(events).values({id:createId('evt'),sessionId:session.id,action:'task.grouped',actor,
+            detailsJson:{task_id:session.taskId,parent_id:parent.id}});
+          session = await lockSession(tx,session.id);
+        }
+      }
+    }
   }
   for (const childId of linkedChildren) {
     if (childId!==session.id) await assignNewSession(tx,instance.ownerUserId,instance.id,childId,{});
