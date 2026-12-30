@@ -16,7 +16,7 @@
  * result; the route turns `{ kind: 'error' }` into structured retry guidance.
  */
 
-import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
+import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST, TRANSCRIPT_HEADING } from './agent-protocol';
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool' | 'correction';
 
@@ -184,9 +184,6 @@ function coerceCombined(value: unknown, limit: number): IngestResult | null {
   if (compact && compact.summary) return { kind: 'compact', compact, suggestedTitle };
   return null;
 }
-
-/** Canonical transcript heading: `### @role` alone on its line. */
-const TRANSCRIPT_HEADING = /^###\s*@([A-Za-z_]+)\s*$/;
 
 /** Strip the heading escape produced by the transcript renderer (`\### @` -> `### @`). */
 function unescapeTranscriptLine(line: string): string {

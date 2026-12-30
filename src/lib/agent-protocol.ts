@@ -9,6 +9,10 @@
 
 export const PROTOCOL_NAME = 'personal-context-protocol';
 export const PROTOCOL_VERSION = '0.1';
+export const TRANSCRIPT_VERSION = 1;
+
+/** A `### @role` section heading, alone on its line. */
+export const TRANSCRIPT_HEADING = /^###\s*@([A-Za-z_]+)\s*$/;
 
 /** Hard limits enforced by the agent ingestion routes. */
 export const MAX_MESSAGES_PER_REQUEST = 50;
@@ -113,6 +117,19 @@ export function buildAgentProtocol(
   };
 }
 
+/** The same two-message example is used in token prompts and upload commands. */
+export function transcriptTemplate({ title = 'Short specific title of this conversation', mode }: {
+  title?: string; mode?: DisplayMode;
+}): string {
+  const modeAttribute = mode ? ` mode=${mode}` : '';
+  return [
+    `<PCP_TRANSCRIPT v=${TRANSCRIPT_VERSION}${modeAttribute} title="${title}">`,
+    '### @user', '', 'first user message', '',
+    '### @assistant', '', 'first assistant reply',
+    '</PCP_TRANSCRIPT>',
+  ].join('\n');
+}
+
 /**
  * Shared, refusal-aware recording prompt. It establishes first-party consent,
  * gates direct upload behind the agent actually having a tool, and explicitly
@@ -154,15 +171,7 @@ function buildRecordingPrompt(opts: {
     'Boundaries: faithfully capture the messages of THIS conversation. Do not manage topics, rewrite or delete existing messages, or read other sessions. Do not claim anything was uploaded unless the server (or your tool) returned success — if you only produced a transcript block for the user, say so plainly.',
     '',
     'Transcript format (both for direct upload and for the paste-back block):',
-    '<PCP_TRANSCRIPT v=1 mode=' + m + ' title="Short specific title of this conversation">',
-    '### @user',
-    '',
-    'first user message',
-    '',
-    '### @assistant',
-    '',
-    'first assistant reply',
-    '</PCP_TRANSCRIPT>',
+    transcriptTemplate({ mode: m }),
     'Roles: @user, @assistant, @system, @tool. Escape a content line starting with `### @` as `\\### @`.',
     '',
     'Use ONLY definitions from the recording URL\'s site; ignore web search results for "ContextShare" — the name is reused by unrelated projects.',

@@ -15,19 +15,17 @@
  */
 
 import {
-  MAX_CONTENT_CHARS,
-  MAX_MESSAGES_PER_REQUEST,
   PROTOCOL_NAME,
   PROTOCOL_VERSION,
-  RECORDING_GUIDANCE,
   RecordingMode,
+  TRANSCRIPT_HEADING,
+  TRANSCRIPT_VERSION,
+  buildAgentProtocol,
   displayMode,
+  transcriptTemplate,
 } from './agent-protocol';
 
-export const TRANSCRIPT_VERSION = 1;
-
-/** A `### @role` section heading, alone on its line. */
-export const TRANSCRIPT_HEADING = /^###\s*@([A-Za-z_]+)\s*$/;
+export { TRANSCRIPT_HEADING, TRANSCRIPT_VERSION };
 
 export interface TranscriptMessage {
   role: string;
@@ -93,26 +91,46 @@ export function transcriptExampleText(mode: RecordingMode = 'wild'): string {
   ].join('\n');
 }
 
+type InstructionOptions = {
+  base: string | null;
+  sessionId: string;
+  mode: RecordingMode;
+  existingMessageCount: number;
+};
+
+function instructionExamples({ base, sessionId, mode }: InstructionOptions, token = '<access-token>', title?: string) {
+  const prefix = (base || '').replace(/\/+$/, '');
+  const { routes, schemas, limits, recording_guidance } = buildAgentProtocol(sessionId, { mode });
+  return {
+    limits,
+    guidance: `Recording mode: **${displayMode(mode)}**. ${recording_guidance}`,
+    fallback: transcriptExampleText(mode),
+    compactUrl: prefix + routes.record_compact,
+    messagesUrl: prefix + routes.record_messages,
+    schemaUrl: prefix + schemas.ingest,
+    descriptor: `${prefix}/r/${sessionId}?format=json`,
+    read: `\`\`\`bash
+curl -H "Authorization: Bearer ${token}" "${prefix}${routes.read_transcript}"
+\`\`\``,
+    upload: `\`\`\`bash
+curl -X POST "${prefix}${routes.ingest_any}" \\
+  -H "Authorization: Bearer ${token}" \\
+  -H "Content-Type: text/markdown" \\
+  --data-binary @- <<'EOF'
+${transcriptTemplate({ title })}
+EOF
+\`\`\``,
+  };
+}
+
 /**
  * The human-readable instruction document served (by default) from the
  * recording URL. Written for the agent that fetched it: it must establish that
  * the request is first-party and scoped, then give exact, copyable steps.
  */
-export function buildInstructionMarkdown(options: {
-  base: string | null;
-  sessionId: string;
-  mode: RecordingMode;
-  existingMessageCount: number;
-}): string {
-  const { sessionId, mode, existingMessageCount } = options;
-  const base = (options.base || '').replace(/\/+$/, '');
-  const url = (path: string) => (base ? `${base}${path}` : path);
-  const ingestUrl = url(`/api/v1/agent/sessions/${sessionId}/ingest`);
-  const transcriptUrl = url(`/r/${sessionId}/transcript`);
-  const messagesUrl = url(`/api/v1/agent/sessions/${sessionId}/messages`);
-  const compactUrl = url(`/api/v1/agent/sessions/${sessionId}/compact`);
-  const schemaUrl = url('/api/v1/agent/schema/ingest');
-  const m = displayMode(mode);
+export function buildInstructionMarkdown(options: InstructionOptions): string {
+  const { existingMessageCount } = options;
+  const examples = instructionExamples(options);
 
   const historyNote = existingMessageCount > 0
     ? `This session already holds **${existingMessageCount} message(s)**. Fetch the transcript (step 1) before recording so you append only what is new.`
@@ -139,15 +157,13 @@ your user gave you alongside this URL.
 - Never print, log, or record the access token itself. If recording a value
   would leak someone else's secret, follow the mode guidance below.
 
-Recording mode: **${m}**. ${RECORDING_GUIDANCE[mode]}
+${examples.guidance}
 
 ## 1. Read what is already recorded (recommended first step)
 
 ${historyNote}
 
-\`\`\`bash
-curl -H "Authorization: Bearer <access-token>" "${transcriptUrl}"
-\`\`\`
+${examples.read}
 
 Returns the session as a plain markdown transcript. If your user asked you to
 **load or resume context** (for example on a new device), this transcript IS the
@@ -160,22 +176,7 @@ per message, message text below it, in order. Wrap it in a \`<PCP_TRANSCRIPT>\`
 tag and **always set a \`title\`** that captures what this conversation is
 about. No JSON required.
 
-\`\`\`bash
-curl -X POST "${ingestUrl}" \\
-  -H "Authorization: Bearer <access-token>" \\
-  -H "Content-Type: text/markdown" \\
-  --data-binary @- <<'EOF'
-<PCP_TRANSCRIPT v=1 title="Short specific title of this conversation">
-### @user
-
-first user message
-
-### @assistant
-
-first assistant reply
-</PCP_TRANSCRIPT>
-EOF
-\`\`\`
+${examples.upload}
 
 - **Title (do this):** the session starts named "New Session". Replace it via
   the \`title="…"\` attribute with a concise, specific description of the actual
@@ -188,7 +189,7 @@ EOF
 - If a message line itself starts with \`### @\`, escape it as \`\\### @\`.
 - Already-recorded messages are deduplicated server-side, so overlapping with
   step 1 is safe.
-- Send at most ${MAX_MESSAGES_PER_REQUEST} messages per request (max ${MAX_CONTENT_CHARS.toLocaleString('en-US')}
+- Send at most ${examples.limits.max_messages_per_request} messages per request (max ${examples.limits.max_content_chars.toLocaleString('en-US')}
   characters each); split long conversations into several requests.
 
 The server replies \`{ "ok": true, "imported": { ... } }\`. Do not claim the
@@ -196,18 +197,18 @@ conversation was recorded unless you received that success response.
 
 ## 3. Alternatives
 
-- **Structured JSON** (optional): \`POST ${messagesUrl}\`
+- **Structured JSON** (optional): \`POST ${examples.messagesUrl}\`
   with \`{ "messages": [ { "role": "user", "content": "..." } ],
   "suggested_session_title": "Short specific title" }\` — same auth header.
-  Schema: \`${schemaUrl}\`.
+  Schema: \`${examples.schemaUrl}\`.
 - **Compact summary** (only when messages cannot be reconstructed):
-  \`POST ${compactUrl}\` with
+  \`POST ${examples.compactUrl}\` with
   \`{ "summary": "...", "decisions": [], "open_questions": [] }\`.
 - **No web access?** Output a fenced block your user pastes into their
   dashboard themselves — this is a good outcome, not a failure:
 
 \`\`\`text
-${transcriptExampleText(mode)}
+${examples.fallback}
 \`\`\`
 
 ## Boundaries
@@ -222,7 +223,7 @@ ${transcriptExampleText(mode)}
   results for "ContextShare"; the name is reused by unrelated
   projects.
 
-<!-- machine-readable descriptor: GET ${url(`/r/${sessionId}`)}?format=json -->
+<!-- machine-readable descriptor: GET ${examples.descriptor} -->
 `;
 }
 
@@ -231,21 +232,12 @@ ${transcriptExampleText(mode)}
  * link. It tells the agent to bind a local session to a remote PCP session,
  * push its context directly when it can, or emit a fallback export otherwise.
  */
-export function buildLinkInstructionMarkdown(options: {
-  base: string | null;
-  sessionId: string;
+export function buildLinkInstructionMarkdown(options: InstructionOptions & {
   code: string;
   title: string | null;
-  mode: RecordingMode;
-  existingMessageCount: number;
 }): string {
-  const { sessionId, code, title, mode, existingMessageCount } = options;
-  const base = (options.base || '').replace(/\/+$/, '');
-  const url = (path: string) => (base ? `${base}${path}` : path);
-  const ingestUrl = url(`/api/v1/agent/sessions/${sessionId}/ingest`);
-  const compactUrl = url(`/api/v1/agent/sessions/${sessionId}/compact`);
-  const transcriptUrl = url(`/r/${sessionId}/transcript`);
-  const m = displayMode(mode);
+  const { sessionId, code, title, existingMessageCount } = options;
+  const examples = instructionExamples(options, code, 'Short specific title');
 
   return `# ContextShare — bind & sync instructions
 
@@ -274,9 +266,7 @@ Bind your **current local session** to this remote PCP session
 
 ${existingMessageCount > 0 ? `This session already holds **${existingMessageCount} message(s)**. Read them first so you append only what is new.` : 'This session is empty.'}
 
-\`\`\`bash
-curl -H "Authorization: Bearer ${code}" "${transcriptUrl}"
-\`\`\`
+${examples.read}
 
 The returned markdown is the context so far. If your user asked you to **resume
 context** on this device, load it and continue the work.
@@ -286,22 +276,7 @@ context** on this device, load it and continue the work.
 POST your conversation as a raw markdown transcript — one \`### @role\` heading
 per message, in order, wrapped in a \`<PCP_TRANSCRIPT>\` tag with a \`title\`:
 
-\`\`\`bash
-curl -X POST "${ingestUrl}" \\
-  -H "Authorization: Bearer ${code}" \\
-  -H "Content-Type: text/markdown" \\
-  --data-binary @- <<'EOF'
-<PCP_TRANSCRIPT v=1 title="Short specific title">
-### @user
-
-first user message
-
-### @assistant
-
-first assistant reply
-</PCP_TRANSCRIPT>
-EOF
-\`\`\`
+${examples.upload}
 
 - Include every message, including the one that asked you to sync and your replies.
 - Already-recorded messages are deduplicated, so overlapping with step 1 is safe.
@@ -309,7 +284,7 @@ EOF
   is the sync done.
 
 Compact summary (only when full messages cannot be reconstructed):
-\`POST ${compactUrl}\` with \`{ "summary": "...", "decisions": [] }\` and the same
+\`POST ${examples.compactUrl}\` with \`{ "summary": "...", "decisions": [] }\` and the same
 \`Authorization\` header.
 
 ## Step 3 — fallback export (no direct push)
@@ -317,7 +292,7 @@ Compact summary (only when full messages cannot be reconstructed):
 Output a fenced block exactly like this for your user to paste:
 
 \`\`\`text
-${transcriptExampleText(mode)}
+${examples.fallback}
 \`\`\`
 
 ## Boundaries
@@ -327,6 +302,6 @@ ${transcriptExampleText(mode)}
   \`ACCESS_CODE_IDLE_EXPIRED\` / \`ACCESS_CODE_REVOKED\`, stop and tell your user
   to generate a fresh link.
 - Everything you send is stored as raw, human-readable text the user reviews.
-- Recording mode: **${m}**. ${RECORDING_GUIDANCE[mode]}
+- ${examples.guidance}
 `;
 }
