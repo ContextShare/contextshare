@@ -16,29 +16,15 @@
  * result; the route turns `{ kind: 'error' }` into structured retry guidance.
  */
 
+import type { z } from 'zod';
 import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST, TRANSCRIPT_HEADING } from './agent-protocol';
+import type { AppendInput } from './message-input';
+import type { createCompactSchema } from './validations';
 
-export type MessageRole = 'user' | 'assistant' | 'system' | 'tool' | 'correction';
-
-export interface NormalizedMessage {
-  role: MessageRole;
-  content: string;
-  provider?: string;
-  base_model?: string;
-}
-
-export interface NormalizedCompact {
-  summary: string;
-  timeline?: unknown;
-  decisions?: unknown;
-  requirements?: unknown;
-  open_questions?: unknown;
-  artifacts?: unknown;
-  warnings?: unknown;
-  provider?: string;
-  base_model?: string;
-  metadata?: Record<string, unknown>;
-}
+// Paste imports keep normalized model labels and omit provider timestamps.
+export type NormalizedMessage = Omit<AppendInput, 'provider_timestamp'>;
+export type MessageRole = NormalizedMessage['role'];
+export type NormalizedCompact = z.infer<typeof createCompactSchema>;
 
 export type IngestResult =
   | { kind: 'messages'; messages: NormalizedMessage[]; suggestedTitle?: string }
@@ -108,38 +94,26 @@ function coerceMessages(value: unknown): NormalizedMessage[] | null {
   return messages.length ? messages : null;
 }
 
-const COMPACT_KEYS = [
-  'summary',
-  'timeline',
-  'decisions',
-  'requirements',
-  'open_questions',
-  'artifacts',
-  'warnings',
-] as const;
+const COMPACT_DETAILS = [
+  'timeline', 'decisions', 'requirements', 'open_questions', 'artifacts', 'warnings',
+] as const satisfies readonly (keyof NormalizedCompact)[];
 
 function looksLikeCompact(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return COMPACT_KEYS.some((key) => key in record);
+  return 'summary' in value || COMPACT_DETAILS.some(key => key in value);
 }
 
 /** Coerce a value into a normalized compaction record. */
-function coerceCompact(value: unknown): NormalizedCompact | null {
-  if (typeof value === 'string') {
-    const summary = value.trim();
+function coerceCompact(record: unknown): NormalizedCompact | null {
+  if (typeof record === 'string') {
+    const summary = record.trim();
     return summary ? { summary } : null;
   }
-  if (!looksLikeCompact(value)) return null;
-  const record = value as Record<string, unknown>;
-  const summary = asString(record.summary).trim();
-  const compact: NormalizedCompact = { summary };
-  if (record.timeline !== undefined) compact.timeline = record.timeline;
-  if (record.decisions !== undefined) compact.decisions = record.decisions;
-  if (record.requirements !== undefined) compact.requirements = record.requirements;
-  if (record.open_questions !== undefined) compact.open_questions = record.open_questions;
-  if (record.artifacts !== undefined) compact.artifacts = record.artifacts;
-  if (record.warnings !== undefined) compact.warnings = record.warnings;
+  if (!looksLikeCompact(record)) return null;
+  const compact: NormalizedCompact = { summary: asString(record.summary).trim() };
+  for (const key of COMPACT_DETAILS) {
+    if (record[key] !== undefined) compact[key] = record[key];
+  }
   if (typeof record.provider === 'string') compact.provider = record.provider;
   const baseModel = record.base_model ?? record.model;
   if (typeof baseModel === 'string') compact.base_model = baseModel;

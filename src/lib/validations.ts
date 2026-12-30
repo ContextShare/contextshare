@@ -1,6 +1,6 @@
 import { mediaInputSchema } from './media';
 import { z } from 'zod';
-import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
+import { MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
 import { messageInputSchema } from './message-input';
 import { sessionMessageContent } from './imported-text';
 import { scopedPermissionsSchema, TOKEN_SCOPES } from './scoped-permissions';
@@ -15,15 +15,15 @@ export const appendMessagesSchema = z.object({
 
 // Compaction schema (agent compact + ingest routes)
 export const createCompactSchema = z.object({
-  summary: z.string().min(1).max(MAX_CONTENT_CHARS),
+  summary: messageInputSchema.shape.content,
   timeline: z.unknown().optional(),
   decisions: z.unknown().optional(),
   requirements: z.unknown().optional(),
   open_questions: z.unknown().optional(),
   artifacts: z.unknown().optional(),
   warnings: z.unknown().optional(),
-  provider: z.string().max(100).optional(),
-  base_model: z.string().max(100).optional(),
+  provider: messageInputSchema.shape.provider,
+  base_model: messageInputSchema.shape.base_model,
   metadata: z.record(z.unknown()).optional(),
 });
 
@@ -70,9 +70,7 @@ export const updateSessionSchema = z.object({
 ), 'At least one session field is required');
 
 // Admin message correction (human only — AI tokens remain append-only).
-export const editMessageSchema = z.object({
-  content: z.string().min(1).max(MAX_CONTENT_CHARS),
-});
+export const editMessageSchema = messageInputSchema.pick({ content: true });
 
 // Only an existing message over the ordinary limit can use the portable text limit.
 export const editLongMessageSchema = z.object({

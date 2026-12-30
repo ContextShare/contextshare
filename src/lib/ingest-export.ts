@@ -10,29 +10,22 @@
  * can still occur in stored text and must be handled like any other secret.
  */
 
-import { INGEST_SCHEMA_VERSION } from './agent-schema';
+import type { TranscriptMessage } from './agent-markdown';
+import { INGEST_SCHEMA_VERSION, type INGEST_MODES } from './agent-schema';
+import type { NormalizedCompact } from './ingest';
 
-export interface ExportMessage {
-  role: string;
-  content: string;
+interface ExportModel {
   provider?: string | null;
   base_model?: string | null;
+}
+
+export interface ExportMessage extends TranscriptMessage, ExportModel {
   BaseModel?: string | null;
   observed_at?: string | null;
   observedAt?: string | null;
 }
 
-export interface ExportCompaction {
-  summary: string;
-  timeline?: unknown;
-  decisions?: unknown;
-  requirements?: unknown;
-  open_questions?: unknown;
-  artifacts?: unknown;
-  warnings?: unknown;
-  provider?: string | null;
-  base_model?: string | null;
-}
+export type ExportCompaction = Omit<NormalizedCompact, 'metadata' | keyof ExportModel> & ExportModel;
 
 // High-precision secret patterns. Each replaces only the sensitive value with a
 // placeholder and reports the kind of redaction (never the value).
@@ -69,7 +62,7 @@ const modelOf = (m: ExportMessage) => m.base_model ?? m.BaseModel ?? 'unknown';
 
 export interface IngestExportOptions {
   sessionId: string;
-  mode: 'wild' | 'strict';
+  mode: keyof typeof INGEST_MODES;
   suggestedTitle?: string | null;
 }
 
