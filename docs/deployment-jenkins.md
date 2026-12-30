@@ -23,8 +23,18 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
+If two component jobs overlap, GitHub can expose a new head before its
+package is ready. During initial staging Jenkins pins each head once and
+polls for its exact commit directory once per second for up to 30 seconds.
+The five checks run in parallel. The CDK publisher checks the archive and
+metadata in a temporary sibling directory, then renames it atomically.
+An unavailable component registry, incomplete directory, invalid source or
+checksum mismatch stops staging immediately. A timeout also stops staging.
+Jenkins never substitutes an older package. Both release checks before
+backup and deployment resolve the heads again and verify them without waiting.
+
 Core 0.4.78 pins ContextShare CDK 0.4.8. Deploy that host before publishing
-Approval 0.2.11, Artifacts 0.3.9, Rules 0.4.14, Search 0.2.2 and Stats 0.6.7.
+Approval 0.2.11, Artifacts 0.3.9, Rules 0.4.15, Search 0.2.2 and Stats 0.6.7.
 The new packages use shared database fixtures. Private panels also use the
 new cancellable read hook. Jenkins checks the exact minimum for each
 package, including earlier versions during the transition. The restored

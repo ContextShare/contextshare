@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
+from stat import S_ISDIR
+from time import sleep
 import io
 import json
 import re
@@ -10,6 +12,7 @@ import sys
 import tarfile
 
 registry = Path('/var/lib/jenkins/pcp-packages')
+publication_wait_seconds = 30
 stage = Path('.pcp-components')
 contracts = json.loads(Path('deploy/component-files.json').read_text())
 integration = 'contextshare.host.v1'
@@ -33,7 +36,26 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def resolve(name):
+def wait_for_publication(folder):
+    # CDK checks the files in a sibling directory, then renames it atomically.
+    # Only a missing commit directory can mean publication is still in flight.
+    for attempt in range(publication_wait_seconds + 1):
+        try:
+            entry = folder.lstat()
+        except FileNotFoundError:
+            if not folder.parent.is_dir():
+                raise
+            if attempt == publication_wait_seconds:
+                raise TimeoutError(f'Component staging blocked after {attempt}s waiting for {folder}') from None
+            if not attempt:
+                print(f'Waiting up to {publication_wait_seconds}s for {folder}', flush=True)
+            sleep(1)
+        else:
+            require(S_ISDIR(entry.st_mode), f'invalid publication directory {folder}')
+            return
+
+
+def resolve(name, *, wait=False):
     contract = contracts[name]['contract']
     files = list(contracts[name]['library']) + ['host/' + f for f in contracts[name]['host']]
     repo = 'ContextShare/' + name
@@ -43,6 +65,8 @@ def resolve(name):
     require(re.fullmatch(r'[0-9a-f]{40}\trefs/heads/main', ref), name + ' branch')
     commit = ref[:40]
     folder = registry / name / commit
+    if wait:
+        wait_for_publication(folder)
     archive = name + '-' + commit + '.tgz'
     source = (folder / 'source.json').read_bytes()
     require(json.loads(source) == dict(repository=repo, commit=commit), name + ' source')
@@ -87,8 +111,9 @@ def inspect_archive(name, data, commit, files, contract, repository):
 
 
 def main(mode):
+    require(mode in ('stage', 'verify'), 'invalid mode')
     with ThreadPoolExecutor(max_workers=5) as pool:
-        releases = list(pool.map(resolve, contracts))
+        releases = list(pool.map(lambda name: resolve(name, wait=mode == 'stage'), contracts))
     lock = {name: record for name, record, _ in releases}
     manifest = stage / 'components.json'
     if mode == 'verify':
@@ -97,7 +122,6 @@ def main(mode):
             for file, data in files.items():
                 require((stage / name / file).read_bytes() == data, name + ' staged bytes')
         return
-    require(mode == 'stage', 'invalid mode')
     stage.mkdir()
     for name, _, files in releases:
         (stage / name).mkdir()
