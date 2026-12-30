@@ -104,14 +104,15 @@ async function openChat(page,source,n,{tab={},accepted=[],alternate=false}={}) {
 function handoff(log,paths,total=2) {
   assert.deepEqual(log.routes,[origin+paths[0]]);
   const initial = paths.length===total;
-  assert.deepEqual(log.tabEvents,initial ? ['read','saved','read','navigate'] :
-    ['read','saved','read','saved','read','navigate']);
+  assert.deepEqual(log.tabEvents,initial ? ['read','read','saved','read','navigate'] :
+    ['read','read','saved','read','read','saved','read','navigate']);
   const saved = log.saved.at(-1);
-  const until = saved.contextShareHistory.until;
+  const {until,transfer} = saved.contextShareHistory;
   assert.ok(Number.isSafeInteger(until));
+  assert.match(transfer,/^[a-f0-9]{32}$/);
   // Check every write, including consumption on arrival. A token, transcript
   // or other additional field in any intermediate queue must fail the check.
-  const expected = {contextShareHistory:{paths,total,revision,scroll:true,showSource:true,showCodeSource:true,until}};
+  const expected = {contextShareHistory:{paths,total,revision,scroll:true,showSource:true,showCodeSource:true,until,transfer}};
   assert.deepEqual(log.saved,initial?[expected]:[{},expected]);
   return saved;
 }
@@ -318,7 +319,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.equal(await readStatus(page),finished);
     const newer = await page.evaluate(()=>window.fixture);
     assert.deepEqual(newer.saved,[{}]);
-    assert.deepEqual(newer.tabEvents,['read','saved','read']);
+    assert.deepEqual(newer.tabEvents,['read','read','saved','read']);
     assert.deepEqual(newer.routes,[]);
     assert.deepEqual(newer.posts,[{body:sent,valid:true,accepted:0,top:0}]);
     assert.deepEqual([...start.alerts,...older.alerts,...newer.alerts],[]);

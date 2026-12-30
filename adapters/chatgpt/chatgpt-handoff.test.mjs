@@ -38,10 +38,13 @@ function assertRecoveredChat(app,chat,delay,tab=other) {
 
 test('waits for the save callback and readback before navigating exactly once',()=>{
   const app=startDeparture({
-    save:[{delay:1200,repeat:10}],read:[{},{delay:800,repeat:10}],
+    save:[{delay:1200,repeat:10}],read:[{},{},{delay:800,repeat:10}],
   });
   assertPendingTab(app,1199);
-  assertPendingTab(app,800,{...other,contextShareHistory:{...history,until:1801000}});
+  assertNoUploadOrNavigation(app,800);
+  const {transfer}=app.state.tab.contextShareHistory;
+  assert.match(transfer,/^[a-f0-9]{32}$/);
+  assert.deepEqual(app.state.tab,{...other,contextShareHistory:{...history,until:1801000,transfer}});
   app.tick(11000);
   assert.deepEqual(app.state.navigations,[origin+mainPath]);
   assert.deepEqual(app.requests,[]);
@@ -102,7 +105,7 @@ test('cancelling, pausing or changing configuration disarms a pending departure'
 
 test('pagehide preserves a successful handoff and a restored document cannot remove a newer queue',()=>{
   for (const elapsed of [1000,30500]) {
-    const app=startDeparture({read:[{},{},{delay:2000}]});
+    const app=startDeparture({read:[{},{},{},{delay:2000}]});
     app.tick(elapsed);app.leave();
     assert.equal(app.state.tab.contextShareHistory.total,2);
     const newer=structuredClone(arriving);
@@ -116,7 +119,7 @@ test('pagehide preserves a successful handoff and a restored document cannot rem
 
 test('departure recovery never overwrites a replacement job even if storage fails',()=>{
   for (const silent of [false,true]) {
-    const app=startDeparture({read:[{},{},{silent}]});
+    const app=startDeparture({read:[{},{},{},{silent}]});
     const newer=structuredClone(arriving);
     app.state.tab=newer;
     app.tick(45000);
@@ -157,7 +160,7 @@ test('hidden arrival does not report an obsolete or explicitly cancelled queue',
 
 test('initial tab read and verified removal precede ordinary and manual uploads',()=>{
   const app=browser({config,tab:arriving,tabIO:{
-    read:[{delay:3000,repeat:50},{delay:2000,repeat:50}],save:[{delay:3000,repeat:50}],
+    read:[{delay:3000,repeat:50},{},{delay:2000,repeat:50}],save:[{delay:3000,repeat:50}],
   }});
   app.action('Sync this chat now');
   app.action(batchCommand);
@@ -205,7 +208,8 @@ test('refuses any change in the approved job, including later paths and permissi
 test('save errors and readback failures stop a handoff even if a callback arrives later',()=>{
   for (const tabIO of [
     {save:[{error:true}]},{save:[{discard:true}]},{save:[{silent:true}]},{save:[{delay:12000}]},
-    {read:[{},{error:true}]},{read:[{},{silent:true}]},{read:[{},{delay:5500}],save:[{delay:5000}]},
+    {read:[{},{error:true}]},{read:[{},{silent:true}]},
+    {read:[{},{},{error:true}]},{read:[{},{},{silent:true}]},{read:[{},{},{delay:5500}],save:[{delay:5000}]},
   ]) {
     const app=startDeparture(tabIO);
     app.tick(10000);
@@ -216,11 +220,58 @@ test('save errors and readback failures stop a handoff even if a callback arrive
   }
 });
 
+test('history saves preserve fields added since arrival and refuse to replace another queue',()=>{
+  for (const replaced of [false,true]) {
+    const app=browser({path:'/',config});
+    const latest={...(replaced?arriving:{}),unrelated:{updated:true}};
+    app.state.tab=latest;
+    confirmHistory(app);
+    if (replaced) {
+      assertPendingTab(app,15000,latest);
+      app.assertStatus(storageError);
+    } else {
+      assert.deepEqual(app.state.tab.unrelated,latest.unrelated);
+      assert.deepEqual(app.state.navigations,[origin+mainPath]);
+    }
+  }
+});
+
+test('a stale arrival snapshot cannot consume a newer job or roll back unrelated data',()=>{
+  for (const replaced of [false,true]) {
+    const app=browser({config,tab:arriving,tabIO:{read:[{delay:500}]}});
+    const latest={unrelated:{updated:true}};
+    const job={...history,until:replaced?65000:60000};
+    app.state.tab={...latest,contextShareHistory:job};
+    app.action('Cancel history sync');
+    if (replaced) {
+      assertPendingTab(app,15000,{...latest,contextShareHistory:job});
+      app.assertStatus(storageError);
+    } else {
+      app.tick(5000);
+      assertNoQueuedNavigation(app,latest);
+      assert.equal(app.requests.length,1);
+    }
+  }
+});
+
+test('a cancelled or timed-out readback never erases a replacement or newer tab fields',()=>{
+  for (const delay of [500,12000]) for (const replace of [false,true]) {
+    const app=startDeparture({read:[{},{},{delay}]});
+    const job=structuredClone(app.state.tab.contextShareHistory);
+    const latest={unrelated:{updated:true}};
+    if (replace) job.transfer=job.transfer.replace(/^./,c=>c==='0'?'1':'0');
+    app.state.tab={...latest,contextShareHistory:job};
+    app.action('Cancel history sync');
+    assertPendingTab(app,15000,replace?{...latest,contextShareHistory:job}:latest);
+    if (delay>10000) app.assertStatus(storageError);
+  }
+});
+
 test('unverified restoration stays stopped across mutations, retries and delayed callbacks',()=>{
   for (const tabIO of [
     {read:[{error:true}]},{read:[{silent:true}]},{read:[{delay:12000}]},
     {save:[{error:true}]},{save:[{discard:true}]},{save:[{silent:true}]},
-    {read:[{},{error:true}]},{read:[{delay:4000},{delay:4000}],save:[{delay:3000}]},
+    {read:[{},{error:true}]},{read:[{},{},{error:true}]},{read:[{delay:4000},{},{delay:4000}],save:[{delay:3000}]},
   ]) {
     const app=browser({config,tab:arriving,tabIO});
     app.tick(10000);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { Script, createContext } from 'node:vm';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomFillSync } from 'node:crypto';
 import { assembleUserscript } from './userscript/assemble.mjs';
 
 const source = assembleUserscript(fileURLToPath(new URL('./userscript/',import.meta.url)));
@@ -300,7 +300,7 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
   }
   const context = createContext({
     window,location,document,TextEncoder,URLSearchParams,Date:class extends Date {static now(){return now;}},
-    crypto:{randomUUID,subtle},
+    crypto:{randomUUID,getRandomValues:randomFillSync,subtle},
     getComputedStyle:node=>({display:'block',visibility:'visible',opacity:'1',...node.style}),
     MutationObserver:class {
       constructor(fn){this.fn=fn;}
