@@ -208,32 +208,41 @@ async function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): Pr
   };
 }
 
-export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', dir?: SortDir): Promise<BoardView> {
-  const board = await ensureBoard(boardIdFor(actor));
+/** The board and detail use the same visible task tree. Even a single
+ * task rolls up turns and activity from all its visible descendants. */
+async function loadTaskTree(actor: UiActor, { taskId, chronological = false }: {
+  taskId?: string; chronological?: boolean;
+}) {
   const [topicRows, projectResult, links, counts, taskRows, maintenanceProjects] = await Promise.all([
     db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
     projectMeta(actor),
     taskProjectLinks(actor),
-    sessionCounts(actor, sort === 'started'),
+    sessionCounts(actor, chronological),
     db.select().from(tasks).where(visibleTasksFilter(actor)),
-    eligibleMaintenanceProjects(actor),
+    eligibleMaintenanceProjects(actor, taskId),
   ]);
 
+  const subtaskCount = new Map<string, number>();
   const meta: TaskMeta = {
     taskIds: new Set(taskRows.map(t => t.id)),
     topics: await topicTitles(actor),
     projects: projectResult.refs,
     projectIds: links.projectIds,
     primaryProject: links.primaryProject,
-    subtaskCount: new Map(),
+    subtaskCount,
     sessionCount: counts.sessionCount,
     maintenanceDevice: counts.maintenanceDevice,
     maintenanceProjects,
-    turns: counts.turns,
-    lastActivity: counts.lastActivity,
+    turns: rollupTurns(taskRows, counts.turns, subtaskCount),
+    lastActivity: rollupActivity(taskRows, counts.lastActivity),
   };
-  meta.turns = rollupTurns(taskRows, counts.turns, meta.subtaskCount);
-  meta.lastActivity = rollupActivity(taskRows, counts.lastActivity);
+  return { taskRows, topicRows, projectResult, counts, meta };
+}
+
+export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', dir?: SortDir): Promise<BoardView> {
+  const board = await ensureBoard(boardIdFor(actor));
+  const { taskRows, topicRows, projectResult, counts, meta } =
+    await loadTaskTree(actor, { chronological: sort === 'started' });
 
   const categories = topicRows.map((t) => {
     let open = 0;
@@ -293,32 +302,7 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
   const [row] = await db.select().from(tasks).where(and(eq(tasks.id, id),visibleTasksFilter(actor))).limit(1);
   if (!row) return null;
 
-  const [topicRows, projectResult, links, counts, maintenanceProjects] = await Promise.all([
-    db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
-    projectMeta(actor),
-    taskProjectLinks(actor),
-    sessionCounts(actor),
-    eligibleMaintenanceProjects(actor,id),
-  ]);
-
-  const allTasks = await db.select().from(tasks).where(visibleTasksFilter(actor));
-  const meta: TaskMeta = {
-    taskIds: new Set(allTasks.map(t => t.id)),
-    topics: await topicTitles(actor),
-    projects: projectResult.refs,
-    projectIds: links.projectIds,
-    primaryProject: links.primaryProject,
-    subtaskCount: new Map(),
-    sessionCount: counts.sessionCount,
-    maintenanceDevice: counts.maintenanceDevice,
-    maintenanceProjects,
-    turns: counts.turns,
-    lastActivity: counts.lastActivity,
-  };
-  // Roll turns and last-activity up through the full subtree, so a task's
-  // current_turns and last_activity_at include its subtasks' sessions too.
-  meta.turns = rollupTurns(allTasks, counts.turns, meta.subtaskCount);
-  meta.lastActivity = rollupActivity(allTasks, counts.lastActivity);
+  const { topicRows, projectResult, meta } = await loadTaskTree(actor, { taskId: id });
   const task = await buildTaskItem(row, meta);
 
   const categories = topicRows.map((t) => ({ id: t.id, title: t.title, open_count: 0, completed_count: 0 }));

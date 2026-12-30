@@ -1,29 +1,23 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
-import { authorizeSession } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { sessions } from '@/lib/schema';
 import { createId } from '@/lib/auth';
-import { routeFailure } from '@/lib/route-error';
-import { eq, sql } from 'drizzle-orm';
+import { sessionRequest } from '@/lib/session-route';
+import { eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
-
-
-
 
 export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) return authErrorResponse(authResult);
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to archive session');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to archive session',
+    moduleProcess: 'session administration / archive session update',
+    cause: 'session lookup, archive update, or audit event insert failed',
+  }, async () => {
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, params.id));
-    
+
     if (!existing) {
       return NextResponse.json(
         { error: 'Unable to archive session: session administration / session lookup - session not found', code: 'NOT_FOUND' },
@@ -44,8 +38,5 @@ export async function POST(
     });
 
     return NextResponse.json({ success: true, id: params.id, archived: true });
-  } catch (error) {
-    return routeFailure(error, 'Unable to archive session', 'session administration / archive session update',
-      'session lookup, archive update, or audit event insert failed');
-  }
+  });
 }

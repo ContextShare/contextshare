@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { taskSchedule } from './task-validations';
 import { CANONICAL_KEY_PATTERN, DEVICE_KINDS, MAX_DEFINITION_REMOTES, MAX_REMOTES, uniqueRemotes, normalizeDirectory, normalizeRemote, workspacePath } from './project-identity';
 
 /** Request bodies for the project, workspace and sync APIs (migration 013). */
@@ -88,19 +89,21 @@ export const taskAttributesSchema = z.object({
   title: z.string().max(200).optional(),
   category_id: z.string().min(1).max(100).nullable().optional(),
   project_id: z.string().min(1).max(100).nullable().optional(),
-  priority: z.number().int().min(0).max(3).nullable().optional(),
-  expected_turns: z.number().int().min(0).max(100000).nullable().optional(),
-  due_at: z.string().datetime().nullable().optional(),
+  ...taskSchedule,
 });
 
 export const managerTaskSchema = taskAttributesSchema.extend({
   session_id: z.string().min(1).optional(),
 });
 
-export const sessionContextSchema = z.object({
+const sessionContextFields = {
   project_id: z.string().min(1).max(100).nullable().optional(),
   context_title: z.string().max(300).nullable().optional(),
   context_summary: z.string().max(20000).nullable().optional(),
+};
+
+export const sessionContextSchema = z.object({
+  ...sessionContextFields,
   // Migration 018: which agent hosted this session on which machine, and the
   // task it belongs to.
   agent_name: z.string().max(100).nullable().optional(),
@@ -112,11 +115,10 @@ export const sessionContextSchema = z.object({
   base_updated_at: fieldBases.optional(),
 }).refine((v) => v.project_id !== undefined || v.context_title !== undefined || v.context_summary !== undefined || v.agent_name !== undefined || v.task_id !== undefined, 'give project_id, context_title, context_summary, agent_name or task_id');
 
-export const uiSessionContextSchema = z.object({
-  project_id: z.string().min(1).max(100).nullable().optional(),
-  context_title: z.string().max(300).nullable().optional(),
-  context_summary: z.string().max(20000).nullable().optional(),
-}).refine((v) => v.project_id !== undefined || v.context_title !== undefined || v.context_summary !== undefined, 'give project_id, context_title or context_summary');
+export const uiSessionContextSchema = z.object(sessionContextFields).refine(
+  (v) => v.project_id !== undefined || v.context_title !== undefined || v.context_summary !== undefined,
+  'give project_id, context_title or context_summary',
+);
 
 export const mergeMessagesSchema = z.object({
   device_id: deviceId,

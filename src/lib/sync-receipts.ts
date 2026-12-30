@@ -43,13 +43,9 @@ export async function upsertSyncReceipt(input: {
 }, executor: Pick<typeof db, 'insert'> = db) {
   const now = input.now ?? new Date();
   const confirmedAt = input.state === 'synced' ? now : null;
-  const writer = {
+  const values = {
     statsInstanceId: input.statsWriter?.instanceId ?? null,
     statsRunId: input.statsWriter?.runId ?? null,
-  };
-  const [row] = await executor.insert(syncReceipts).values({
-    ...writer,
-    sessionId: input.sessionId,
     snapshotHash: input.snapshotHash ?? null,
     sourceKey: input.sourceKey,
     provider: input.provider,
@@ -63,25 +59,9 @@ export async function upsertSyncReceipt(input: {
     confirmedAt,
     deploymentVersion: input.deploymentVersion ?? null,
     updatedAt: now,
-  }).onConflictDoUpdate({
-    target: syncReceipts.sessionId,
-    set: {
-      ...writer,
-      snapshotHash: input.snapshotHash ?? null,
-      sourceKey: input.sourceKey,
-      provider: input.provider,
-      deviceId: input.deviceId ?? null,
-      sourceFingerprint: input.sourceFingerprint ?? null,
-      sourceUpdatedAt: input.sourceUpdatedAt ?? null,
-      cursor: input.cursor ?? 0,
-      state: input.state,
-      lastError: input.lastError ?? null,
-      attemptedAt: now,
-      confirmedAt,
-      deploymentVersion: input.deploymentVersion ?? null,
-      updatedAt: now,
-    },
-  }).returning();
+  };
+  const [row] = await executor.insert(syncReceipts).values({ sessionId: input.sessionId, ...values })
+    .onConflictDoUpdate({ target: syncReceipts.sessionId, set: values }).returning();
   return row;
 }
 

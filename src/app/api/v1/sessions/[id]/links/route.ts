@@ -1,11 +1,11 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { and, eq, or, inArray } from 'drizzle-orm';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { authErrorResponse } from '@/lib/ui-auth';
 import { authorizeSession, canAccessSession, linkedPrincipalsFor } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { sessionLinks, sessions } from '@/lib/schema';
 import { createId } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { sessionRequest } from '@/lib/session-route';
 import { createSessionLinkSchema } from '@/lib/validations';
 
 export const dynamic = 'force-dynamic';
@@ -14,14 +14,11 @@ interface Params { id: string; }
 
 /** List every link attached to a session, with the linked session's title. */
 export async function GET(request: NextRequest, { params }: { params: Params }) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to list session links');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to list links', access: 'Unable to list session links',
+    moduleProcess: 'session link administration / link list query',
+    cause: 'link or session query failed',
+  }, async authResult => {
     const rows = await db
       .select()
       .from(sessionLinks)
@@ -55,30 +52,17 @@ export async function GET(request: NextRequest, { params }: { params: Params }) 
     });
 
     return NextResponse.json({ links });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to list links',
-      moduleProcess: 'session link administration / link list query',
-      cause: 'link or session query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to list links: session link administration / link list query - link or session query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 /** Create an undirected link between this session and another. */
 export async function POST(request: NextRequest, { params }: { params: Params }) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to link sessions');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to create link', access: 'Unable to link sessions',
+    moduleProcess: 'session link administration / create link transaction',
+    cause: 'internal error occurred',
+    logCause: 'session lookup, link insert, or duplicate check failed',
+  }, async authResult => {
     const body = await request.json().catch(() => ({}));
     const validation = createSessionLinkSchema.safeParse(body);
     if (!validation.success) {
@@ -134,30 +118,16 @@ export async function POST(request: NextRequest, { params }: { params: Params })
     });
 
     return NextResponse.json({ success: true, id, label: validation.data.label ?? null, created_at: now.toISOString() });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to create link',
-      moduleProcess: 'session link administration / create link transaction',
-      cause: 'session lookup, link insert, or duplicate check failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to create link: session link administration / create link transaction - internal error occurred', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 /** Remove a link by its id. */
 export async function DELETE(request: NextRequest, { params }: { params: Params }) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to unlink sessions');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to delete link', access: 'Unable to unlink sessions',
+    moduleProcess: 'session link administration / permanent link deletion',
+    cause: 'link delete failed',
+  }, async () => {
     const body = await request.json().catch(() => ({}));
     const linkId = typeof body.link_id === 'string' ? body.link_id.trim() : '';
     if (!linkId) {
@@ -173,16 +143,5 @@ export async function DELETE(request: NextRequest, { params }: { params: Params 
       or(eq(sessionLinks.sessionA, params.id), eq(sessionLinks.sessionB, params.id)),
     ));
     return NextResponse.json({ success: true, id: linkId, deleted: true });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to delete link',
-      moduleProcess: 'session link administration / permanent link deletion',
-      cause: 'link delete failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to delete link: session link administration / permanent link deletion - link delete failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }

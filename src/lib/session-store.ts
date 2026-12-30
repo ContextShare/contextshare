@@ -1,9 +1,18 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { db } from './db';
-import { sessions, sessionTokens, tasks } from './schema';
+import { messages, sessions, sessionTokens, tasks } from './schema';
 import { DEFAULT_SESSION_TITLE, generateUniqueTitle } from './naming';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Only after the caller verifies public visibility or a scoped session token.
+ * Keep private message metadata out of both transcript responses. */
+export function transcriptMessages(sessionId: string) {
+  return db.select({
+    id: messages.id, ordinal: messages.ordinal, role: messages.role, content: messages.content,
+    provider: messages.provider, base_model: messages.BaseModel, observed_at: messages.observedAt,
+  }).from(messages).where(eq(messages.sessionId, sessionId)).orderBy(asc(messages.ordinal));
+}
 
 // Different native keys (and even different bases, e.g. "Foo" and "Foo 2")
 // can compete for the same name. Hold the lock through the actual write.

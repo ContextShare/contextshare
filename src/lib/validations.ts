@@ -149,15 +149,7 @@ export const createScopedTokenSchema = z
     { message: 'session scope requires session_id' },
   );
 
-export const manageScopedTokenSchema = z
-  .object({
-    token_id: z.string().min(1),
-    name: z.string().min(1).max(100).optional(),
-    revoke: z.boolean().optional(),
-  })
-  .refine((value) => value.name !== undefined || value.revoke === true, {
-    message: 'Provide a new name or revoke: true',
-  });
+export const manageScopedTokenSchema = manageTokenSchema;
 
 // Session-to-session link. `label` is optional and free-text (e.g. "records",
 // "continuation", "fork").
@@ -186,7 +178,7 @@ export const syncTurnSchema = z.object({
   media: z.array(mediaInputSchema.extend({ message_index: z.number().int().min(0).max(49) })).max(4).optional(),
   session_key: sessionKeySchema,
   external_key: z.string().min(1).max(200),
-  messages: z.array(messageInputSchema).min(1).max(MAX_MESSAGES_PER_REQUEST),
+  messages: appendMessagesSchema.shape.messages,
 }).strict();
 
 export const recallSchema = z.object({

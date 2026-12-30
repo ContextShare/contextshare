@@ -9,6 +9,13 @@ const expectedTurns = z.number().int().min(0).max(100000).nullable();
 // Optional ISO-8601 deadline, or null to clear.
 const dueAt = z.string().datetime().nullable();
 
+// Both UI edits and sync writes distinguish an omitted field from a reset.
+export const taskSchedule = {
+  priority: priority.optional(),
+  expected_turns: expectedTurns.optional(),
+  due_at: dueAt.optional(),
+};
+
 export const createTaskSchema = z.object({
   title: z.string().max(200).optional(),
   description: z.string().max(4000).optional(),
@@ -16,9 +23,7 @@ export const createTaskSchema = z.object({
   // unassigned task; a subtask (parent_id) inherits its parent's category.
   topic_id: z.string().min(1).nullable().optional(),
   parent_id: z.string().min(1).nullable().optional(),
-  priority: priority.optional(),
-  expected_turns: expectedTurns.optional(),
-  due_at: dueAt.optional(),
+  ...taskSchedule,
   // Repo-tag projects. `primary_project_id` must be inside `project_ids`.
   project_ids: z.array(z.string().min(1)).max(50).optional(),
   primary_project_id: z.string().min(1).nullable().optional(),
@@ -33,9 +38,7 @@ export const updateTaskSchema = z
     topic_id: z.string().min(1).nullable().optional(),
     parent_id: z.string().min(1).nullable().optional(),
     completed: z.boolean().optional(),
-    priority: priority.optional(),
-    expected_turns: expectedTurns.optional(),
-    due_at: dueAt.optional(),
+    ...taskSchedule,
     position: z.number().optional(),
   })
   .refine(

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ZodSchema } from 'zod';
 import { verifyServiceCredential, ResolvedServiceCredential } from './service-auth';
 import { findActiveGrant, ActiveGrant } from './turn-grants';
-import { logError } from './logging';
+import { routeFailure } from './route-error';
 
 /**
  * Shared prologue for /api/v1/service/* routes: verify the service credential,
@@ -51,6 +51,5 @@ export async function serviceRequest<T extends { session_key: string }>(
 }
 
 export function serviceInternalError(consequence: string, moduleProcess: string, cause: string, error: unknown) {
-  logError({ consequence, moduleProcess, cause, error });
-  return NextResponse.json({ error: `${consequence}: ${moduleProcess} - ${cause}`, code: 'INTERNAL_ERROR' }, { status: 500 });
+  return routeFailure(error, consequence, moduleProcess, cause);
 }

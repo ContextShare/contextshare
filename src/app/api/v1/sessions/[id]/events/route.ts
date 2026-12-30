@@ -1,31 +1,23 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
-import { authorizeSession } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { events, sessions } from '@/lib/schema';
-import { logError } from '@/lib/logging';
+import { sessionRequest } from '@/lib/session-route';
 import { desc, eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
-
-
-
 
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to list session events');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to get events', access: 'Unable to list session events',
+    moduleProcess: 'session review / event list query',
+    cause: 'session lookup or event query failed',
+  }, async () => {
     // Verify session exists
     const [session] = await db.select().from(sessions).where(eq(sessions.id, params.id));
-    
+
     if (!session) {
       return NextResponse.json(
         { error: 'Unable to get events: session review / session lookup - session not found', code: 'NOT_FOUND' },
@@ -49,16 +41,5 @@ export async function GET(
     const rows = await history.offset((page-1)*size).limit(size+1);
     return NextResponse.json({events:rows.slice(0,size).map(({id,action,actor,createdAt})=>({id,action,actor,createdAt})),
       page, hasMore:rows.length>size},{headers});
-  } catch (error) {
-    logError({
-      consequence: 'Unable to get events',
-      moduleProcess: 'session review / event list query',
-      cause: 'session lookup or event query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to get events: session review / event list query - session lookup or event query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 }
-    );
-  }
+  });
 }

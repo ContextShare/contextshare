@@ -1,10 +1,9 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { createHash } from 'node:crypto';
-import { authorizeSession, visibleSessionsFilter } from '@/lib/session-access';
+import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { messages, sessionHealthRevisions, sessions } from '@/lib/schema';
-import { logError } from '@/lib/logging';
+import { sessionRequest } from '@/lib/session-route';
 import { and, asc, eq, gt } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -18,14 +17,11 @@ export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to review session');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to get messages', access: 'Unable to review session',
+    moduleProcess: 'session review / message list query',
+    cause: 'session lookup or message query failed',
+  }, async authResult => {
     const { id } = params;
     const after = Number(request.nextUrl.searchParams.get('after'));
     const prior = request.nextUrl.searchParams.get('cursor');
@@ -49,16 +45,5 @@ export async function GET(
       return NextResponse.json({ messages: rows, append, cursor: cursor(id, session.generation, ordinal) },
         { headers: { 'Cache-Control': 'private, no-store' } });
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to get messages',
-      moduleProcess: 'session review / message list query',
-      cause: 'session lookup or message query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to get messages: session review / message list query - session lookup or message query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 }
-    );
-  }
+  });
 }

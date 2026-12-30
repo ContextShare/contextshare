@@ -1,10 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
-import { authorizeSession } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { sessionTokens, sessions, events } from '@/lib/schema';
 import { generateToken, generateSalt, hashToken, createId } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { sessionRequest } from '@/lib/session-route';
 import { createTokenSchema, manageTokenSchema } from '@/lib/validations';
 import { DEFAULT_EXPIRATION, resolveExpiresAt, tokenStatus } from '@/lib/token-expiration';
 import { buildRecordingUrl, resolveAppBaseUrl } from '@/lib/recording-url';
@@ -19,14 +17,11 @@ export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to manage session tokens');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to list tokens', access: 'Unable to manage session tokens',
+    moduleProcess: 'session token administration / token list query',
+    cause: 'token metadata query failed',
+  }, async () => {
     const rows = await db
       .select({
         id: sessionTokens.id,
@@ -53,18 +48,7 @@ export async function GET(
     }));
 
     return NextResponse.json({ tokens });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to list tokens',
-      moduleProcess: 'session token administration / token list query',
-      cause: 'token metadata query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to list tokens: session token administration / token list query - token metadata query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 /** Rename and/or revoke an issued token. Revoked tokens are rejected everywhere. */
@@ -72,14 +56,11 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to manage session tokens');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to update token', access: 'Unable to manage session tokens',
+    moduleProcess: 'session token administration / manage token update',
+    cause: 'token lookup, rename, revoke update, or audit event insert failed',
+  }, async () => {
     const body = await request.json().catch(() => ({}));
     const validation = manageTokenSchema.safeParse(body);
     if (!validation.success) {
@@ -132,32 +113,18 @@ export async function PATCH(
     }
 
     return NextResponse.json({ success: true, id: token.id, revoked: validation.data.revoke === true || token.revoked });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to update token',
-      moduleProcess: 'session token administration / manage token update',
-      cause: 'token lookup, rename, revoke update, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to update token: session token administration / manage token update - token lookup, rename, revoke update, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to manage session tokens');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to create token', access: 'Unable to manage session tokens',
+    moduleProcess: 'session token administration / create scoped token transaction',
+    cause: 'session lookup, token hash, token insert, or audit event insert failed',
+  }, async () => {
     const body = await request.json();
     const validation = createTokenSchema.safeParse(body);
 
@@ -251,21 +218,7 @@ export async function POST(
       status: 'active',
       created_at: now.toISOString(),
     });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to create token',
-      moduleProcess: 'session token administration / create scoped token transaction',
-      cause: 'session lookup, token hash, token insert, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      {
-        error: 'Unable to create token: session token administration / create scoped token transaction - session lookup, token hash, token insert, or audit event insert failed',
-        code: 'INTERNAL_ERROR',
-      },
-      { status: 500 },
-    );
-  }
+  });
 }
 
 /** Permanently delete a token from the database (undo countdown completed). */
@@ -273,14 +226,11 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
-    const denied = await authorizeSession(authResult.actor, params.id, 'Unable to manage session tokens');
-    if (denied) return authErrorResponse(denied);
-
+  return sessionRequest(request, params.id, {
+    consequence: 'Unable to delete token', access: 'Unable to manage session tokens',
+    moduleProcess: 'session token administration / permanent token deletion',
+    cause: 'token lookup or delete failed',
+  }, async () => {
     const body = await request.json().catch(() => ({}));
     const tokenId = typeof body.token_id === 'string' ? body.token_id.trim() : '';
 
@@ -315,16 +265,5 @@ export async function DELETE(
     });
 
     return NextResponse.json({ success: true, id: token.id, deleted: true });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to delete token',
-      moduleProcess: 'session token administration / permanent token deletion',
-      cause: 'token lookup or delete failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to delete token: session token administration / permanent token deletion - token lookup or delete failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
-  }
+  });
 }

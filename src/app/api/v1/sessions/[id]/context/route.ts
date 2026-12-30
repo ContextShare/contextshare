@@ -1,14 +1,13 @@
-import { authorizeSession } from '@/lib/session-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { sessions } from '@/lib/schema';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { authErrorResponse } from '@/lib/ui-auth';
 import { authorizeProject, validationError } from '@/lib/project-access';
 import { uiSessionContextSchema } from '@/lib/project-validations';
 import { applySessionContext } from '@/lib/sync-store';
 import { readClock } from '@/lib/sync-policy';
-import { logError } from '@/lib/logging';
+import { sessionRequest } from '@/lib/session-route';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,11 +18,12 @@ export const dynamic = 'force-dynamic';
  */
 export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
   const consequence = 'Unable to update session context';
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) return authErrorResponse(auth);
-    const denied = await authorizeSession(auth.actor, params.id, consequence);
-    if (denied) return authErrorResponse(denied);
+  return sessionRequest(request, params.id, {
+    consequence,
+    moduleProcess: 'session administration / update context',
+    cause: 'internal error occurred',
+    logCause: 'session context write failed',
+  }, async auth => {
     const parsed = uiSessionContextSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return validationError(consequence, 'session administration / context validation', parsed.error.errors);
     if (parsed.data.project_id) {
@@ -40,8 +40,5 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     const outcome = await applySessionContext(params.id, parsed.data, { at: new Date(), device: 'web', base }, `human:${auth.actor.userId}`);
     if (!outcome.ok) return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
     return NextResponse.json(outcome);
-  } catch (error) {
-    logError({ consequence, moduleProcess: 'session administration / update context', cause: 'session context write failed', error });
-    return NextResponse.json({ error: `${consequence}: session administration / update context - internal error occurred`, code: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  });
 }

@@ -1,8 +1,9 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { messages, sessions, topics } from '@/lib/schema';
-import { logError } from '@/lib/logging';
-import { asc, eq } from 'drizzle-orm';
+import { sessions, topics } from '@/lib/schema';
+import { routeFailure } from '@/lib/route-error';
+import { transcriptMessages } from '@/lib/session-store';
+import { eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,19 +38,7 @@ export async function GET(
       );
     }
 
-    const sessionMessages = await db
-      .select({
-        id: messages.id,
-        ordinal: messages.ordinal,
-        role: messages.role,
-        content: messages.content,
-        provider: messages.provider,
-        base_model: messages.BaseModel,
-        observed_at: messages.observedAt,
-      })
-      .from(messages)
-      .where(eq(messages.sessionId, params.id))
-      .orderBy(asc(messages.ordinal));
+    const sessionMessages = await transcriptMessages(params.id);
 
     return NextResponse.json({
       session: {
@@ -62,15 +51,7 @@ export async function GET(
       messages: sessionMessages,
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to view public session',
-      moduleProcess: 'public session view / read query',
-      cause: 'session lookup or message query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to view public session: public session view / read query - session lookup or message query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to view public session', 'public session view / read query',
+      'session lookup or message query failed');
   }
 }
