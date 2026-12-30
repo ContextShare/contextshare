@@ -47,7 +47,7 @@ function turn(data) {
 }
 
 const tool = (attrs,hidden=false)=>element({getAttribute:attributes(attrs),getClientRects:()=>hidden?[]:[{}]});
-function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign=false,nonCode=false,
+function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign=false,nonCode=false,extraCopy=false,
   action='Copy code',untrusted=false,language=true,markdownCopy=false}={}) {
   const marker='[data-code-block]:is([data-language],[data-markdown-copy])';
   const wrapper=element({
@@ -64,7 +64,7 @@ function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign
     matches:key=>key==='[data-code-block]' || ((language || markdownCopy) && key===marker) ||
       (markdownCopy && key==='[data-markdown-copy]'),
     getClientRects:()=>hidden?[]:[{}],
-    querySelectorAll:key=>key==='button[aria-label^="Copy code"]' && action.startsWith('Copy code')?[button]:
+    querySelectorAll:key=>key==='button[aria-label^="Copy code"]' && action.startsWith('Copy code')?(extraCopy?[button,{...button}]:[button]):
       key==='code' && !hydrated?[source]:[],
   });
   const button=element({tagName:'BUTTON',getAttribute:attributes({'aria-label':action}),
@@ -87,23 +87,31 @@ function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign
   return hydrated?wrapper:block;
 }
 
-function mathSample(text) {
+function mathSample(text,{codePreview=false,type='button',editable='false'}={}) {
   let visible=false, clicks=0;
-  const source=element({matches:key=>key==='[inert]' && !visible});
-  const preview=element({querySelector:key=>key==='math'?element():null,getClientRects:()=>visible?[]:[{}]});
-  const toolbar=element({querySelectorAll:key=>key==='button'?[show,wrap,copy]:[]});
+  const local=key=>key==='[data-code-block]'?block:
+    key==='[data-response-body]'?block.parentElement:block.parentElement.closest(key);
+  const source=element({matches:key=>key==='[inert]' && !visible,querySelectorAll:key=>key==='code'?[code]:[]});
+  const marker=element({tagName:codePreview?'CODE':'math',closest:local,getClientRects:()=>visible?[]:[{}],
+    childNodes:[{nodeType:3,get nodeValue(){assert.fail('read rendered preview as source');}}]});
+  const preview=element({querySelector:key=>key==='math,code' || (!codePreview && key==='math')?marker:null,
+    querySelectorAll:key=>codePreview && key==='code'?[marker]:[],getClientRects:()=>visible?[]:[{}]});
+  const toolbar=element({querySelector:key=>key==='button'?show:null,querySelectorAll:key=>key==='button'?[show,wrap,copy]:[]});
   const block=element({
     children:[toolbar,source,preview],childNodes:[toolbar,source,preview],
     matches:key=>['[data-code-block]','[data-code-block]:is([data-language],[data-markdown-copy])',
       '[data-code-block][data-language][data-markdown-copy]'].includes(key),
-    closest:key=>key==='[data-response-body]'?block.parentElement:block.parentElement.closest(key),
-    querySelectorAll:key=>key==='button[aria-label^="Copy code"]'?[copy]:key==='code'?[code]:[],
+    closest:local,
+    querySelectorAll:key=>key==='button[aria-label^="Copy code"]'?[copy]:key==='code'?(codePreview?[code,marker]:[code]):[],
   });
   const button=label=>element({tagName:'BUTTON',parentElement:toolbar,
-    getAttribute:attributes({'aria-label':label}),closest:key=>key==='[data-code-block]'?block:null,
+    getAttribute:attributes({'aria-label':label,type:'button'}),closest:local,
     click:()=>assert.fail('unrelated toolbar action'),
   });
   const show=button(), wrap=button('Enable word wrap'), copy=button('Copy code');
+  show.getAttribute=attributes({type,contenteditable:editable});
+  show.closest=key=>key.includes('[contenteditable]') && editable!==null &&
+    !(editable==='false' && key.includes(':not([contenteditable="false"'))?show:local(key);
   show.innerText='Show source';
   show.click=()=>{clicks++;};
   const code=element({tagName:'CODE',getClientRects:()=>visible?[{}]:[],
@@ -111,7 +119,7 @@ function mathSample(text) {
     childNodes:[{nodeType:3,get nodeValue(){assert.ok(visible,'read inactive source');return text;}}],
   });
   source.childNodes=[code];
-  return {block,show,wrap,copy,preview,get clicks(){return clicks;},
+  return {block,toolbar,show,wrap,copy,preview,marker,source,code,get clicks(){return clicks;},
     reveal(){visible=true;show.innerText='Show preview';}};
 }
 

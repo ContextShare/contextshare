@@ -237,11 +237,12 @@ function mathPage(samples,confirm=true,options={}) {
   return app;
 }
 
-test('only confirmed history reveals each math source once and waits for the visible code',()=>{
-  const a=mathSample('  x^2'), b=mathSample('y + z');
+test('confirmed history reveals each native math or code preview once and waits for the visible source',()=>{
+  const a=mathSample('  x^2'), b=mathSample('y + z',{codePreview:true});
   const wrapped=codeSample('Wrapped',{hydrated:true,markdownCopy:true});
   const app=mathPage([a,b,{block:wrapped}]);
   assert.match(app.state.confirmations.at(-1),/Show source/);
+  assert.match(app.state.confirmations.at(-1),/code and math previews/);
   app.tick(4000);
   assert.deepEqual([a.clicks,b.clicks],[1,0]);
   assert.deepEqual(app.requests,[]);
@@ -262,6 +263,19 @@ test('only confirmed history reveals each math source once and waits for the vis
   app.respond();app.tick(4000);
   assert.deepEqual([a.clicks,b.clicks],[1,1]);
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('a visible code preview never substitutes for a hidden source during a view change',()=>{
+  const sample=mathSample('    complete source  ',{codePreview:true,type:null,editable:null});
+  const app=mathPage([sample]);
+  app.tick(3000);
+  assert.equal(sample.clicks,1);
+  sample.source.matches=()=>false;
+  app.change();app.tick(3000);
+  assertNoUploadOrNavigation(app);
+  sample.reveal();app.change();app.tick(4000);
+  assert.equal(sample.clicks,1);
+  assert.equal(app.requests[0].data.messages[0].content,'Before\n    complete source  \nAfter');
 });
 
 test('a hidden source or unfinished math panel cannot leave only the surrounding prose on retry',()=>{
@@ -297,10 +311,10 @@ test('a hidden source or unfinished math panel cannot leave only the surrounding
 });
 
 test('ordinary sync and old queues require manual Show source',()=>{
-  for (const options of [{},{config:{...setup,revision:'old'},tab:{contextShareHistory:{
+  for (const codePreview of [false,true]) for (const options of [{},{config:{...setup,revision:'old'},tab:{contextShareHistory:{
     revision:'old',paths:[mainPath],total:1,until:60000,scroll:true,
   }}}]) {
-    const sample=mathSample('x^3');
+    const sample=mathSample('x^3',{codePreview});
     const app=mathPage([sample],false,options);
     app.tick(3000);app.assertStatus(/Choose Show source/);
     assert.equal(sample.clicks,0);
@@ -310,15 +324,36 @@ test('ordinary sync and old queues require manual Show source',()=>{
   }
 });
 
+test('a history queue confirmed for math alone cannot switch a code preview',()=>{
+  const sample=mathSample('complete',{codePreview:true});
+  const app=mathPage([sample],false,{config:{...setup,revision:'old'},tab:{contextShareHistory:{
+    revision:'old',paths:[mainPath],total:1,until:60000,scroll:true,showSource:true,
+  }}});
+  app.tick(4000);
+  app.assertStatus(/Choose Show source/);
+  assert.equal(sample.clicks,0);
+  assertNoUploadOrNavigation(app);
+});
+
 test('an unsafe, hidden or unrecognized source toolbar blocks history without clicking',()=>{
+  const foreign=(node,selector)=>{
+    const closest=node.closest;
+    node.closest=key=>key.includes(selector)?element():closest(key);
+  };
   for (const change of [
     ({show})=>{show.innerText='Show source link';},
+    ({show})=>{show.getAttribute=attributes({type:'submit'});},
     ({show})=>{show.disabled=true;},
+    ({show})=>{show.form=element();},
+    ({show})=>{show.isContentEditable=true;},
     ({show})=>{show.getClientRects=()=>[];},
     ({show})=>{show.querySelector=key=>key.includes('[role="link"]')?element():null;},
-    ...['a,','form','[contenteditable]'].map(selector=>({show,block})=>{
-      show.closest=key=>key==='[data-code-block]'?block:key.includes(selector)?element():null;
-    }),
+    ...['a,','form','[contenteditable]','[role="dialog"]','[data-user-message-bubble]','[data-code-block]',
+      '[data-response-body]','[data-turn-key]','[data-transcript-key]','[data-app-action-timeline-scroll]']
+      .map(selector=>({show})=>foreign(show,selector)),
+    ({marker})=>foreign(marker,'[data-code-block]'),
+    ({toolbar,show,wrap,copy})=>{toolbar.querySelectorAll=()=>[show,wrap,copy,element()];},
+    ({block,copy})=>{block.querySelectorAll=()=>[copy,element()];},
     ({copy})=>{copy.getAttribute=attributes({'aria-label':'Copy code link'});},
     ({wrap})=>{wrap.getClientRects=()=>[];},
     ({preview})=>{preview.querySelector=()=>null;},
@@ -330,6 +365,25 @@ test('an unsafe, hidden or unrecognized source toolbar blocks history without cl
     assert.equal(sample.clicks,0);
     assertNoUploadOrNavigation(app);
     assert.match(app.alerts.at(-1),/History sync stopped.*Show source/);
+  }
+});
+
+test('hidden or ambiguous code previews and editable controls wait for manual intervention',()=>{
+  for (const sample of [
+    ...['','true','plaintext-only'].map(editable=>mathSample('unread',{editable})),
+    ...['submit','reset'].map(type=>mathSample('unread',{type})),
+    ...['hidden','duplicate'].map(state=>{
+      const sample=mathSample('unread',{codePreview:true});
+      if (state==='hidden') sample.marker.getClientRects=()=>[];
+      else sample.preview.querySelectorAll=()=>[sample.marker,element()];
+      return sample;
+    }),
+  ]) {
+    const app=mathPage([sample]);
+    app.tick(4000);
+    assert.equal(sample.clicks,0);
+    assertNoUploadOrNavigation(app);
+    app.assertStatus(/Choose Show source/);
   }
 });
 
@@ -395,9 +449,9 @@ test('a clipped first render waits even before a Show more control exists',()=>{
   }
 });
 
-test('a prompt containing math waits for visible source even when the panel unmounts',()=>{
-  for (const history of [false,true]) {
-    const sample=mathSample('  x^2');
+test('a prompt containing a math or code preview waits for visible source even when the panel unmounts',()=>{
+  for (const history of [false,true]) for (const codePreview of [false,true]) {
+    const sample=mathSample('  x^2',{codePreview});
     const box=element({childNodes:[textNode('Before'),sample.block,textNode('After')]});
     const nested=element({tagName:'BUTTON',innerText:'Show more',click:()=>assert.fail('nested panel control'),
       closest:key=>key.includes('[data-code-block]')?sample.block:null});

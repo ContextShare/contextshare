@@ -550,7 +550,8 @@ test('hidden or unrelated copy attributes are ignored and incomplete visible edi
     const app=browser({panels:render(options)});app.tick();
     assert.equal(app.requests[0].data.messages[0].content,'Visible');
   }
-  for (const options of [{hiddenButton:true},{foreign:true},{action:'Copy link'},
+  for (const options of [{hiddenButton:true},{foreign:true},{action:'Copy link'},{action:'Copy code link'},
+    {extraCopy:true},{extraCopy:true,hydrated:false},
     {language:false,markdownCopy:true,hiddenButton:true},{language:false,markdownCopy:true,hydrated:false,foreign:true}]) {
     const app=browser({panels:render(options)});app.tick(5000);
     assert.deepEqual(app.requests,[]);
