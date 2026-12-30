@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { host, browserScenario, signedPage, hash, role, button, text } from './browser_fixture.mjs';
+import { host, browserScenario, signedPage, hash, role, button, text, waitForResponse } from './browser_fixture.mjs';
 
 const owner = process.env.PCP_UI_SESSION;
 const csrf = process.env.PCP_UI_CSRF;
@@ -141,6 +141,34 @@ async function verify(browser, sql) {
   assert.equal(cleared.superseded, false);
   const log = await sql`SELECT outcome FROM session_outcomes WHERE session_id=${sid} ORDER BY id`;
   assert.deepEqual(log.map(entry => entry.outcome), ['ready_for_review', 'terminated', 'clear']);
+
+  phase = 'session settings draft and title-only save';
+  const settings = role(page, 'dialog', 'Session settings');
+  const title = role(settings, 'textbox', 'Title');
+  const open = () => button(page, 'Session settings').click();
+  await open();
+  assert.equal(await title.inputValue(), 'Outcome check');
+  assert.ok(await button(settings, 'Save').isDisabled());
+  await title.fill('Discard this draft');
+  await role(settings, 'combobox', 'Category').focus();
+  assert.equal(await title.inputValue(), 'Discard this draft');
+  await button(settings, 'Cancel').click();
+  await settings.waitFor({ state: 'hidden' });
+  await open();
+  assert.equal(await title.inputValue(), 'Outcome check');
+  const renamed = 'Outcome check ' + suffix;
+  await title.fill('  ' + renamed + '  ');
+  const patch = waitForResponse(page, 'PATCH', host + '/api/v1/sessions/' + sid);
+  await button(settings, 'Save').click();
+  const saved = await patch;
+  assert.equal(saved.status(), 200);
+  assert.deepEqual(saved.request().postDataJSON(), { title: renamed });
+  await settings.waitFor({ state: 'hidden' });
+  await open();
+  assert.equal(await title.inputValue(), renamed);
+  await button(settings, 'Cancel').click();
+  const updates = await sql`SELECT id FROM events WHERE session_id=${sid} AND action='session.updated'`;
+  assert.equal(updates.length, 1);
   assert.deepEqual(errors, []);
 }
 
@@ -149,12 +177,13 @@ async function main() {
   await browserScenario({
     healthTimeout: 5000, notices: true, seed, verify,
     async cleanup(sql) {
+      await sql`DELETE FROM events WHERE session_id=${sid}`;
       await sql`DELETE FROM messages WHERE session_id=${sid}`;
       await sql`DELETE FROM sessions WHERE id=${sid}`;
       await sql`DELETE FROM tasks WHERE id=${tid}`;
     },
   });
-  console.log('Verified advisory session status, private owner outcomes, read-only comparison, conflicting edits and clear.');
+  console.log('Verified advisory session status, private outcomes, comparison, conflicts, clearing and in-dialog session edits.');
 }
 
 main().catch(error => {
