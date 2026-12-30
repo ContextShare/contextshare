@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { oidcIssuer } from './oidc-fixture';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectStatus, loginPair, type Login as Browser } from './route-request';
+import { expectJsonExcludes, expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { OidcConfig } from '../src/lib/oidc-config';
 
@@ -75,24 +75,22 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
     expect(stored.token_hash).toMatch(/^[a-f0-9]{64}$/);
     expect(await (await manage(alice)).json()).toEqual({ active, can_manage: true });
     expect(await (await manage(bob)).json()).toEqual({ active: null, can_manage: true });
-    expect((await manage(bob, { action: 'revoke', revision: active.revision })).status).toBe(409);
+    await expectStatus(manage(bob, { action: 'revoke', revision: active.revision }), 409);
     const audit = await client`SELECT * FROM events`;
-    for (const value of [token, generate.contribution, stored.token_hash]) {
-      expect(JSON.stringify(audit)).not.toContain(value);
-    }
+    expectJsonExcludes(audit, token, generate.contribution, stored.token_hash);
     expect(JSON.stringify(stored)).not.toContain(token);
-    expect((await redeem(token)).status).toBe(200);
+    await expectStatus(redeem(token), 200);
   });
   it('requires fresh OIDC, CSRF, allowed retention, a digest and same-origin JSON', async () => {
     const stale = await sessions.createWebSession('a', new Date(Date.now() - 601000), { rememberHours: 72 });
     expect(await (await manage(stale)).json()).toEqual({ active: null, can_manage: false });
     for (const browser of [stale, { ...alice, csrfValue: 'wrong' }, await sessions.createWebSession('a', new Date(), { method: 'recovery' })]) {
-      expect((await manage(browser, generate)).status).toBe(403);
+      await expectStatus(manage(browser, generate), 403);
     }
-    expect((await manage(alice, generate, { origin: 'https://another.test' })).status).toBe(403);
-    expect((await manage(alice, generate, { authorization: 'Bearer invalid' })).status).toBe(401);
+    await expectStatus(manage(alice, generate, { origin: 'https://another.test' }), 403);
+    await expectStatus(manage(alice, generate, { authorization: 'Bearer invalid' }), 401);
     for (const invalid of [{days:31}, {days:0}, { samples: [1,2,3] }, { contribution: 'short' }, { token: 'selected' }]) {
-      expect((await manage(alice, { ...generate, ...invalid })).status).toBe(400);
+      await expectStatus(manage(alice, { ...generate, ...invalid }), 400);
     }
     expect(await client`SELECT * FROM user_recovery_tokens`).toHaveLength(0);
   });
@@ -106,14 +104,13 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
       const result = await expectStatus(redeem(token, headers), 401);
       expect(await result.json()).toEqual(invalid);
     }
-    expect((await redeem(token, undefined, { remember_hours: 72 })).status).toBe(401);
-    expect((await redeem('x'.repeat(1000))).status).toBe(401);
-    expect((await redeem(token)).status).toBe(200);
+    await expectStatus(redeem(token, undefined, { remember_hours: 72 }), 401);
+    await expectStatus(redeem('x'.repeat(1000)), 401);
+    await expectStatus(redeem(token), 200);
   });
   it('allows only one concurrent login and issues a fixed one-hour browser session with host-only cookies', async () => {
     const { token } = await issue();
-    const results = await Promise.all([redeem(token), redeem(token), redeem(token)]);
-    expect(results.map(r => r.status).sort()).toEqual([200,401,401]);
+    const results = await expectConcurrentStatuses([redeem(token), redeem(token), redeem(token)], [200, 401, 401]);
     const res = results.find(r => r.ok)!;
     expect(await res.json()).toEqual({ signed_in: true });
     const cookie = res.cookies.get(sessions.SESSION_COOKIE)!;
@@ -124,8 +121,8 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
     expect(await sessions.lookupWebSession(cookie.value)).toMatchObject({
       found:true, method:'recovery', rememberHours:0, user:{userId:'a',isAdmin:false},
     });
-    expect((await manage(recovered, generate)).status).toBe(403);
-    expect((await manage(recovered)).status).toBe(403);
+    await expectStatus(manage(recovered, generate), 403);
+    await expectStatus(manage(recovered), 403);
     expect(await sessions.lookupWebSession(cookie.value, new Date(Date.now() + 3600001))).toEqual({found:false});
     expect(await client`SELECT id FROM events WHERE action='auth.login'`).toHaveLength(1);
     expect(await client`SELECT * FROM user_recovery_tokens`).toHaveLength(0);
@@ -133,41 +130,40 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
   it('serializes rotation, rejects stale revocations, enforces expiry and revokes the current credential', async () => {
     const first = await issue(alice, 30);
     const replace = { ...generate, revision: first.active.revision };
-    const saves = await Promise.all([manage(alice, replace), manage(alice, replace)]);
-    expect(saves.map(r=>r.status).sort()).toEqual([200,409]);
+    const saves = await expectConcurrentStatuses([manage(alice, replace), manage(alice, replace)], [200, 409]);
     const second = await saves.find(r=>r.ok)!.json();
     expect(second.token).not.toBe(first.token);
-    expect((await redeem(first.token)).status).toBe(401);
-    expect((await manage(alice, {action:'revoke', revision:first.active.revision})).status).toBe(409);
-    expect((await manage(alice, {action:'revoke', revision:second.active.revision})).status).toBe(200);
-    expect((await redeem(second.token)).status).toBe(401);
+    await expectStatus(redeem(first.token), 401);
+    await expectStatus(manage(alice, {action:'revoke', revision:first.active.revision}), 409);
+    await expectStatus(manage(alice, {action:'revoke', revision:second.active.revision}), 200);
+    await expectStatus(redeem(second.token), 401);
     const last = await issue(alice, 1);
     await client`UPDATE user_recovery_tokens SET created_at=now()-interval '2 days', expires_at=now()-interval '1 day'`;
-    expect((await redeem(last.token)).status).toBe(401);
+    await expectStatus(redeem(last.token), 401);
     expect(await (await manage(alice)).json()).toEqual({active:null,can_manage:true});
-    expect((await redeem((await issue(alice,14)).token)).status).toBe(200);
+    await expectStatus(redeem((await issue(alice,14)).token), 200);
   });
   it('limits repeated guesses per live selector without blocking other accounts', async () => {
     const { token } = await issue();
     const wrong = token.slice(0,-1) + (token.endsWith('a') ? 'b' : 'a');
-    for (let index=0; index<9; index++) expect((await redeem(wrong)).status).toBe(401);
-    expect((await redeem(token)).status).toBe(401);
-    expect((await redeem((await issue(bob)).token)).status).toBe(200);
+    for (let index=0; index<9; index++) await expectStatus(redeem(wrong), 401);
+    await expectStatus(redeem(token), 401);
+    await expectStatus(redeem((await issue(bob)).token), 200);
     await client`UPDATE user_recovery_tokens SET failed_since=now()-interval '16 minutes'`;
-    expect((await redeem(token)).status).toBe(200);
+    await expectStatus(redeem(token), 200);
   });
   it('cannot elevate access via a role change or cross providers, disabled configuration or group boundaries', async () => {
     const { token } = await issue();
     config.enabled = false;
-    expect((await redeem(token)).status).toBe(401);
+    await expectStatus(redeem(token), 401);
     config.enabled = true;
     config.config.issuer = 'https://another.test';
-    expect((await redeem(token)).status).toBe(401);
+    await expectStatus(redeem(token), 401);
     config.config.issuer = issuer;
     await client`UPDATE users SET groups_json='["other"]' WHERE id='a'`;
-    expect((await redeem(token)).status).toBe(401);
+    await expectStatus(redeem(token), 401);
     await client`UPDATE users SET groups_json='["member","admin"]', is_admin=true WHERE id='a'`;
-    expect((await redeem(token)).status).toBe(401);
+    await expectStatus(redeem(token), 401);
     expect(await client`SELECT * FROM user_recovery_tokens`).toHaveLength(0);
     const session = await expectStatus(redeem((await issue(bob)).token), 200);
     await client`UPDATE users SET is_admin=false WHERE id='b'`;
@@ -177,27 +173,25 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
     const { token } = await issue();
     await client`ALTER TABLE events ADD CONSTRAINT simulate_failure CHECK (action <> 'auth.login')`;
     try {
-      expect((await redeem(token)).status).toBe(503);
+      await expectStatus(redeem(token), 503);
       expect(await client`SELECT id_hash FROM web_sessions WHERE auth_method='recovery'`).toHaveLength(0);
     } finally {
       await client`ALTER TABLE events DROP CONSTRAINT simulate_failure`;
     }
-    expect((await redeem(token)).status).toBe(200);
+    await expectStatus(redeem(token), 200);
   });
   it('revokes only the denied verified subject and leaves saved credentials intact on an invalid callback', async () => {
     const { token } = await issue();
     const { completeLogin, startLogin } = await import('../src/lib/oidc-login');
-    const pair = await generateKeyPair('RS256');
-    const jwk = { ...await exportJWK(pair.publicKey), alg:'RS256', kid:'fixture' };
+    const idp = await oidcIssuer(issuer, 'fixture', { authorize: '/login' });
     let nonce = 'bad';
     const provider = async (url:string) => {
-      if (url.endsWith('/jwks')) return Response.json({keys:[jwk]});
+      if (url.endsWith('/jwks')) return Response.json(idp.jwks);
       if (url.endsWith('/token')) {
-        const jwt = await new SignJWT({nonce,groups:['other']}).setProtectedHeader({alg:'RS256',kid:'fixture'})
-          .setSubject('alice').setAudience(config.config.clientId).setIssuer(issuer).setIssuedAt().setExpirationTime('1m').sign(pair.privateKey);
+        const jwt = await idp.sign('alice', config.config.clientId, '1m', {nonce,groups:['other']});
         return Response.json({id_token:jwt});
       }
-      return Response.json({issuer, authorization_endpoint:issuer+'/login', token_endpoint:issuer+'/token', jwks_uri:issuer+'/jwks'});
+      return Response.json(idp.discovery);
     };
     async function callback(correct: boolean) {
       const login = await startLogin(config.config, '/profile', provider);
@@ -209,7 +203,7 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
     expect(await client`SELECT * FROM user_recovery_tokens`).toHaveLength(1);
     expect((await sessions.lookupWebSession(alice.sessionValue)).found).toBe(true);
     expect(await callback(true)).toMatchObject({ok:false,code:'GROUP_REQUIRED'});
-    expect((await redeem(token)).status).toBe(401);
+    await expectStatus(redeem(token), 401);
     expect((await sessions.lookupWebSession(alice.sessionValue)).found).toBe(false);
     expect((await sessions.lookupWebSession(bob.sessionValue)).found).toBe(true);
     expect(await client`SELECT * FROM user_recovery_tokens`).toHaveLength(0);

@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from 'vitest';
-import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
+import { expectStatus, expectJson, jsonRequest, loginFor, type Login } from './route-request';
 import { createHmac, randomUUID } from 'node:crypto';
 import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 
@@ -40,8 +40,8 @@ postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
   }, 30_000);
 
   it('stores encrypted user preferences behind login and CSRF', async () => {
-    expect((await settings.GET(request('GET'))).status).toBe(401);
-    expect((await settings.PUT(request('PUT', owner, { device_key: deviceKey, subscriptions }, false))).status).toBe(403);
+    await expectStatus(settings.GET(request('GET')), 401);
+    await expectStatus(settings.PUT(request('PUT', owner, { device_key: deviceKey, subscriptions }, false)), 403);
     expect(await expectJson(settings.PUT(request('PUT', owner, { device_key: deviceKey, subscriptions })))).toEqual({ configured: true, subscriptions });
     expect(await expectJson(settings.GET(request('GET', other)))).toEqual({ configured: false, subscriptions: [] });
     expect((await raw`SELECT bark_key FROM notification_settings WHERE user_id = 'owner'`)[0].bark_key).not.toContain(deviceKey);
@@ -85,7 +85,7 @@ postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
     const working = { run, start: false, state: 'synced', activity: 'working' };
     const report = (lease: { run: string; start: boolean; state: string; activity?: string }, completions: string[] = []) =>
       expectJson(plugin.POST(request('POST', token, { native_id: native, lease, completions, source_fingerprint: 'b'.repeat(64) })));
-    expect((await plugin.POST(request('POST', token, { native_id: randomUUID(), completions: ['turn'] }))).status).toBe(404);
+    await expectStatus(plugin.POST(request('POST', token, { native_id: randomUUID(), completions: ['turn'] })), 404);
     await report({...working, start: true});
     const snapshot = (login = owner) => expectJson(presence.GET(request('GET', login)));
     expect((await snapshot()).connection.session).toBe('working');
@@ -124,7 +124,7 @@ postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
     expect(await report({ run, start: true, state: 'unsynced' })).toEqual({ lease_accepted: false, cutoffSeconds: 30 });
     await delivery.expireSessionConnections();
     expect((await raw`SELECT id FROM notification_deliveries`).length).toBe(2);
-    expect((await settings.DELETE(request('DELETE', owner))).status).toBe(200);
+    await expectStatus(settings.DELETE(request('DELETE', owner)), 200);
     expect((await raw`SELECT id FROM notification_deliveries`).length).toBe(0);
   });
 
@@ -168,7 +168,7 @@ postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
     const next = await expectJson(read(owner, 1, snapshot.cursor));
     expect(next).toMatchObject({ append: true, messages: [{ id: 'second' }] });
     expect(await expectJson(read(owner, 2, next.cursor))).toMatchObject({ append: true, messages: [] });
-    expect((await read(other, 2, next.cursor)).status).toBe(403);
+    await expectStatus(read(other, 2, next.cursor), 403);
     await raw`INSERT INTO session_presence (session_id, reporter, run_id, state)
       VALUES ('recording', 'codex', ${randomUUID()}, 'synced')`;
     expect(await revisions(owner)).toEqual(appended);
@@ -184,7 +184,7 @@ postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
     expect(await expectJson(read(owner, 2, replacement.cursor))).toMatchObject({ append: false, messages: [{ id: 'second' }] });
     expect(await revisions(other)).toEqual(hidden);
     await raw`UPDATE sessions SET owner_user_id = 'other' WHERE id = 'recording'`;
-    expect((await read(owner, 2, next.cursor)).status).toBe(403);
+    await expectStatus(read(owner, 2, next.cursor), 403);
     expect((await revisions(owner)).sessions).toEqual(start.sessions);
   });
 
@@ -201,7 +201,7 @@ postgresSuite('notifications', 'Bark notifications (PostgreSQL)', fixture => {
     const availableVersion = checkinResult.release.version;
     expect(await raw`SELECT * FROM plugin_update_notifications`).toHaveLength(0);
     for (const [login, nickname] of [[owner, 'phone'], [owner, 'tablet'], [other, 'outsider']] as const) {
-      expect((await devices.POST(request('POST', login, { nickname, device_key: `fixture-${nickname}`, subscriptions: ['plugin.outdated'] }))).status).toBe(201);
+      await expectStatus(devices.POST(request('POST', login, { nickname, device_key: `fixture-${nickname}`, subscriptions: ['plugin.outdated'] })), 201);
     }
     await raw`INSERT INTO plugin_update_notifications VALUES ('pin_old','0.1.0')`;
     await Promise.all([poll(), poll()]);

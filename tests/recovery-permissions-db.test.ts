@@ -96,7 +96,7 @@ postgresSuite('permissions', 'recovery session authority', fixture => {
     const {id:taskId} = await expectJson(tasks.POST(request('POST','tasks',member,{title:'Draft'})), 201);
     const editTask = (body:unknown) => task.PATCH(request('PATCH','tasks/'+taskId,member,body),{params:{id:taskId}});
     await expectStatus(editTask({description:'Reviewed',completed:true}), 200);
-    for (const body of [{topic_id:null},{parent_id:null}]) expect((await editTask(body)).status).toBe(403);
+    for (const body of [{topic_id:null},{parent_id:null}]) await expectStatus(editTask(body), 403);
     const {id} = await expectJson(sessions.POST(request('POST','sessions',recovery,{title:'Test'})));
     const edit = (body:unknown) => session.PATCH(request('PATCH','sessions/'+id,recovery,body),{params:{id}});
     await expectStatus(edit({title:'Renamed'}), 200);

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { expectStatus, authRequest, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectStatus, authRequest, loginPair, type Login } from './route-request';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 
@@ -53,12 +53,12 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
       await sql`UPDATE users SET groups_json='["members"]' WHERE id='owner'`;
       for (const endpoint of endpoints) {
         const body = endpoint === 'brief' ? draft : override;
-        expect((await request(endpoint, 'access', null)).status).toBe(401);
-        expect((await request(endpoint, 'access', 'admin')).status).toBe(403);
-        expect((await request(endpoint, 'access', owner)).status).toBe(200);
-        expect((await request(endpoint, 'access', {...owner, csrfValue:'invalid'}, body)).status).toBe(403);
-        expect((await request(endpoint, 'access', other)).status).toBe(404);
-        expect((await request(endpoint, 'other-task', other)).status).toBe(200);
+        await expectStatus(request(endpoint, 'access', null), 401);
+        await expectStatus(request(endpoint, 'access', 'admin'), 403);
+        await expectStatus(request(endpoint, 'access', owner), 200);
+        await expectStatus(request(endpoint, 'access', {...owner, csrfValue:'invalid'}, body), 403);
+        await expectStatus(request(endpoint, 'access', other), 404);
+        await expectStatus(request(endpoint, 'other-task', other), 200);
       }
       await sql`UPDATE users SET groups_json='[]' WHERE id='owner'`;
       for (const endpoint of endpoints) {
@@ -110,14 +110,13 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
     await sql`UPDATE sessions SET archived=true WHERE id='source'`;
     expect((await request('brief','publish',owner)).data.body.sources).toEqual([]);
     await sql`UPDATE tasks SET owner_user_id='other' WHERE id='publish'`;
-    expect((await request('brief','publish',owner)).status).toBe(404);
-    expect((await history('publish',owner)).status).toBe(404);
+    await expectStatus(request('brief','publish',owner), 404);
+    await expectStatus(history('publish',owner), 404);
     expect((await history('publish',other)).data).toEqual({revision:0,items:[],next:null});
     expect(await request('brief','publish',other)).toEqual({status:200,data:{revision:0,body:null}});
     const next = {...draft,goal:'Other goal'};
-    expect((await request('brief','publish',other,{...next,revision:1})).status).toBe(409);
-    const competing = await Promise.all([request('brief','publish',other,next),request('brief','publish',other,next)]);
-    expect(competing.map(r=>r.status).sort()).toEqual([200,409]);
+    await expectStatus(request('brief','publish',other,{...next,revision:1}), 409);
+    await expectConcurrentStatuses([request('brief','publish',other,next),request('brief','publish',other,next)], [200, 409]);
     expect((await request('brief','publish',other)).data.revision).toBe(2);
     await sql`UPDATE tasks SET owner_user_id='owner' WHERE id='publish'`;
     const restored = await request('brief','publish',owner);
@@ -134,15 +133,15 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
   });
 
   it('restricts brief history to the exact owner and bounds its newest-first cursor',async()=>{
-    expect((await history('access',null)).status).toBe(401);
-    expect((await history('access','admin')).status).toBe(403);
-    expect((await history('access',other)).status).toBe(404);
+    await expectStatus(history('access',null), 401);
+    await expectStatus(history('access','admin'), 403);
+    await expectStatus(history('access',other), 404);
     expect((await history('access',owner)).data).toEqual({revision:0,items:[],next:null});
     for (const query of ['&history=1','&before=','&before=0','&before=-1','&before=01','&before=1&before=2',
       '&before=2147483648','&before=2.5','&before=123456789000000']) {
       expect(await history('access',owner,query)).toMatchObject({status:400,data:{code:'INVALID_BRIEF_CURSOR'}});
     }
-    expect((await request('brief','access',owner,undefined,'?history=no')).status).toBe(400);
+    await expectStatus(request('brief','access',owner,undefined,'?history=no'), 400);
   });
 
   it('pages published briefs, rejects stale copies and appends only the reviewed accessible fields',async()=>{

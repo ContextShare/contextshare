@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { authRequest, loginPair, type Login } from './route-request';
+import { expectStatus, expectConcurrentStatuses, authRequest, loginPair, type Login } from './route-request';
 import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 import type { SessionHealth } from '../src/lib/session-health/contract';
@@ -107,38 +107,38 @@ postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixtu
     await seed('access');
     await sql`UPDATE sessions SET principal='fixture:link' WHERE id='access'`;
     await sql`INSERT INTO identities(principal,user_id,link_method) VALUES ('fixture:link','other','admin')`;
-    expect((await call('access',null)).status).toBe(401);
-    expect((await call('access',token)).status).toBe(403);
-    expect((await call('access',other)).status).toBe(404);
-    expect((await call('access',other,{revision:fake,outcome:'done'})).status).toBe(404);
+    await expectStatus(call('access',null), 401);
+    await expectStatus(call('access',token), 403);
+    await expectStatus(call('access',other), 404);
+    await expectStatus(call('access',other,{revision:fake,outcome:'done'}), 404);
     expect((await call(null,other,undefined,'?id=access')).data).toEqual({items:[]});
     const query = '?id=access&id=missing';
     expect((await call(null,owner,undefined,query)).data).toEqual({items:[await read('access')]});
     for (const q of ['', '?id=access&id=access','?id=access&owner=reader','?id=',
-      '?' + Array.from({length:51},(_,i)=>'id='+i).join('&')]) expect((await call(null,owner,undefined,q)).status).toBe(400);
-    expect((await call('access',owner,undefined,'?id=access')).status).toBe(400);
+      '?' + Array.from({length:51},(_,i)=>'id='+i).join('&')]) await expectStatus(call(null,owner,undefined,q), 400);
+    await expectStatus(call('access',owner,undefined,'?id=access'), 400);
     const change = {revision:(await read('access')).revision,outcome:'done'};
-    expect((await call('access',{...owner,csrfValue:'bad'},change)).status).toBe(403);
+    await expectStatus(call('access',{...owner,csrfValue:'bad'},change), 403);
     for (const invalid of [{...change,outcome:'complete'},{...change,owner:'other'},{...change,revision:'x'},{}]) {
-      expect((await call('access',owner,invalid)).status).toBe(400);
+      await expectStatus(call('access',owner,invalid), 400);
     }
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','removed');
     try {
-      expect((await call('access',owner)).status).toBe(403);
-      expect((await call('access',owner,change)).status).toBe(403);
+      await expectStatus(call('access',owner), 403);
+      await expectStatus(call('access',owner,change), 403);
     } finally { vi.stubEnv('PCP_OIDC_REQUIRED_GROUP',''); }
     const revoked = await web.createWebSession('reader');
     await web.destroyWebSession(revoked.sessionValue);
-    expect((await call('access',revoked)).status).toBe(401);
+    await expectStatus(call('access',revoked), 401);
     await sql`UPDATE sessions SET archived=true WHERE id='access'`;
-    expect((await call('access',owner)).status).toBe(404);
+    await expectStatus(call('access',owner), 404);
     await sql`UPDATE sessions SET archived=false,mode='locked' WHERE id='access'`;
-    expect((await call('access',owner,change)).status).toBe(404);
+    await expectStatus(call('access',owner,change), 404);
     await sql`UPDATE sessions SET mode='wild',class='group' WHERE id='access'`;
-    expect((await call('access',owner)).status).toBe(404);
+    await expectStatus(call('access',owner), 404);
     await sql`UPDATE sessions SET class='trusted' WHERE id='access'`;
     await sql`UPDATE tasks SET owner_user_id='other' WHERE id='t-access'`;
-    expect((await call('access',owner)).status).toBe(404);
+    await expectStatus(call('access',owner), 404);
     expect((await call(null,owner,undefined,query)).data).toEqual({items:[]});
   });
 
@@ -146,11 +146,10 @@ postgresSuite('health', 'personal session health (disposable PostgreSQL)', fixtu
     const hash = await seed('race');
     const initial = await read('race');
     expect(initial).toMatchObject({verified:true,activity:completed,agent:suggested,owner:null,task_completed:false});
-    expect((await call('race',owner,undefined,'',hash)).status).toBe(200);
-    expect((await call('race',owner,undefined,'',fake)).status).toBe(409);
+    await expectStatus(call('race',owner,undefined,'',hash), 200);
+    await expectStatus(call('race',owner,undefined,'',fake), 409);
     const pending = (outcome:string) => call('race',owner,{revision:initial.revision,outcome});
-    const saves = await Promise.all([pending('ready_for_review'),pending('terminated')]);
-    expect(saves.map(s=>s.status).sort()).toEqual([200,409]);
+    const saves = await expectConcurrentStatuses([pending('ready_for_review'),pending('terminated')], [200, 409]);
     const current = await read('race');
     expect(current.revision).not.toBe(initial.revision);
     expect(current.owner).toBe(saves.find(s=>s.status===200)!.data.owner);

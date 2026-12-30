@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { NextRequest } from 'next/server';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectStatus, loginPair, type Login as Browser } from './route-request';
+import { expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const origin = 'https://pcp.test';
@@ -80,12 +80,12 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     expect(data.config_issues).toContainEqual(expect.objectContaining({key:'PCP_INSTANCE_SECRET'}));
     expect(JSON.stringify(data)).not.toContain('short-test-secret');
     await credentials.storeAdminToken(token);
-    expect((await signIn('wrong')).status).toBe(401);
+    await expectStatus(signIn('wrong'), 401);
     await web.createWebSession('member');
     await web.createWebSession('admin',new Date(),{method:'recovery'});
     expect(await debug.readServiceDiagnostics()).toEqual({ enabled:true, revision:0 });
-    expect((await report()).status).toBe(401);
-    expect((await signIn(token)).status).toBe(200);
+    await expectStatus(report(), 401);
+    await expectStatus(signIn(token), 200);
     expect(await debug.readServiceDiagnostics()).toEqual({ enabled:false, revision:1 });
     const after = await (await setup.GET()).json();
     expect(after.debug_enabled).toBe(false);
@@ -96,7 +96,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
 
   it('closes once on concurrent OIDC and token sign-ins and preserves a deliberate override', async () => {
     vi.stubEnv('PCP_ADMIN_TOKEN',token);
-    expect((await initialize.POST()).status).toBe(200);
+    await expectStatus(initialize.POST(), 200);
     expect(await debug.serviceDiagnosticsEnabled()).toBe(true);
     const [session, second, result] = await Promise.all([
       web.createWebSession('admin'),web.createWebSession('admin'),signIn(token),setup.GET(),
@@ -108,14 +108,14 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     expect(body.deployment.debug).toEqual({enabled:false,revision:1});
     const update = await expectStatus(save(second,{debugEnabled:true,revision:1}), 200);
     expect(await update.json()).toEqual({debug:{enabled:true,revision:2}});
-    expect((await signIn(token)).status).toBe(200);
+    await expectStatus(signIn(token), 200);
     await web.createWebSession('admin');
     await client.unsafe(await migration());
     expect(await debug.readServiceDiagnostics()).toEqual({enabled:true,revision:2});
-    expect((await initialize.POST()).status).toBe(400);
+    await expectStatus(initialize.POST(), 400);
     const next = await settings.GET(request('admin/settings',session));
     expect((await next.json()).settings).toEqual(body.settings);
-    expect((await save(token,{debugEnabled:false,revision:2})).status).toBe(200);
+    await expectStatus(save(token,{debugEnabled:false,revision:2}), 200);
     expect(await debug.readServiceDiagnostics()).toEqual({enabled:false,revision:3});
   });
 
@@ -131,7 +131,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
   it('never reopens first-login setup when an OIDC administrator precedes the legacy setup marker', async () => {
     const owner = await web.createWebSession('admin');
     for (const enabled of [false,true]) {
-      if (enabled) expect((await save(owner,{debugEnabled:true,revision:1})).status).toBe(200);
+      if (enabled) await expectStatus(save(owner,{debugEnabled:true,revision:1}), 200);
       expect(await (await setup.GET()).json()).toMatchObject({
         initialized:true, needs_migration:false, debug_enabled:enabled,
       });
@@ -150,7 +150,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
       return ok;
     });
     try {
-      expect((await signIn(token)).status).toBe(401);
+      await expectStatus(signIn(token), 401);
       expect(await debug.readServiceDiagnostics()).toEqual({enabled:true,revision:0});
     } finally { spy.mockRestore(); }
   });
@@ -159,15 +159,14 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     const [member, admin] = await loginPair(web.createWebSession, 'member', 'admin');
     const recovery = await web.createWebSession('admin',new Date(),{method:'recovery'});
     const patch={debugEnabled:true,revision:1};
-    expect((await save(undefined,patch)).status).toBe(401);
+    await expectStatus(save(undefined,patch), 401);
     for (const invalid of [member,recovery,{...admin,csrfValue:''},{...admin,csrfValue:'wrong'}]) {
-      expect((await save(invalid,patch)).status).toBe(403);
+      await expectStatus(save(invalid,patch), 403);
     }
     for (const invalid of [{...patch,extra:true},{...patch,revision:-1},{...patch,debugEnabled:'1'}]) {
-      expect((await save(admin,invalid)).status).toBe(400);
+      await expectStatus(save(admin,invalid), 400);
     }
-    const results = await Promise.all([save(admin,patch),save(admin,patch)]);
-    expect(results.map(r=>r.status).sort()).toEqual([200,409]);
+    await expectConcurrentStatuses([save(admin,patch),save(admin,patch)], [200, 409]);
     const rows = await client`SELECT details_json FROM events WHERE action='site.diagnostics.updated'`;
     expect(rows).toHaveLength(1);
     expect(rows[0].details_json).toEqual({by:'admin',enabled:true,revision:2});
@@ -179,7 +178,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     const minimal = {debug_enabled:false,build:{version:expect.any(String)}};
     expect(await (await report(admin)).json()).toEqual(minimal);
     expect(await (await report(member)).json()).toEqual(minimal);
-    expect((await health.GET()).status).toBe(200);
+    await expectStatus(health.GET(), 200);
     await save(admin,{debugEnabled:true,revision:1});
     vi.stubEnv('VERCEL_GIT_COMMIT_REF','https://private-user:invalid@host.test/');
     vi.stubEnv('VERCEL_ENV','secret-environment-test');
@@ -207,14 +206,14 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     }
     await client`DELETE FROM service_diagnostics`;
     expect(await debug.serviceDiagnosticsEnabled()).toBe(false);
-    expect((await health.GET()).status).toBe(200);
+    await expectStatus(health.GET(), 200);
   });
 
   it('validates the deployment schema after replay and detects disabled sign-in and delivery triggers', async () => {
     const {runtimeDatabaseReady} = createRequire(import.meta.url)('../deploy/jenkins/verify_runtime.js');
     const version = (await readFile('VERSION','utf8')).trim();
     vi.stubEnv('PCP_ADMIN_TOKEN',token);
-    expect((await initialize.POST()).status).toBe(200);
+    await expectStatus(initialize.POST(), 200);
     await client`INSERT INTO notification_runtime(id,version) VALUES ('instance_1',${version})
       ON CONFLICT (id) DO UPDATE SET version=excluded.version`;
     const browser = await web.createWebSession('admin');

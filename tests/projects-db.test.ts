@@ -6,7 +6,7 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { it, expect, beforeAll, vi } from 'vitest';
-import { browserFor, expectStatus, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
+import { expectConcurrentStatuses, browserFor, expectStatus, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 import { createRequire } from 'module';
 import { standalone } from '../src/lib/component-mode';
@@ -700,8 +700,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     expect(refreshed.body.workspace).toMatchObject({id:first.workspaces[0].id,device_label:'Desktop'});
     expect((await read()).revision).toBe(saved.revision);
     const clear = {...body,revision:saved.revision,git_remotes:[],workspaces:[]};
-    const race = await Promise.all([put(clear,adminBrowser),put(clear,browser)]);
-    expect(race.map(r=>r.status).sort()).toEqual([200,409]);
+    await expectConcurrentStatuses([put(clear,adminBrowser),put(clear,browser)], [200, 409]);
     expect(await read()).toMatchObject({project:{git_remotes:[]},workspaces:[],sessions:[{id:'ses_edit'}]});
     await expectStatus(call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id}), 409);
     expect(await resolve('remote=git.local/org/editor')).toEqual({found:false});

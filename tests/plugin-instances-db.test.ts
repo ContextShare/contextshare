@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import { expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
@@ -362,8 +362,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     expect((await (await exchange(pending.device_code,'other-client')).json()).error).toBe('invalid_client');
     expect((await (await exchange(pending.id+'.'+'0'.repeat(64))).json()).error).toBe('invalid_grant');
     await expectStatus(bindPoll.POST(req({bind_id:pending.id,poll_code:pending.device_code.split('.')[1]})), 410);
-    const results=await Promise.all([exchange(pending.device_code),exchange(pending.device_code)]);
-    expect(results.map(r=>r.status).sort()).toEqual([200,400]);
+    await expectConcurrentStatuses([exchange(pending.device_code),exchange(pending.device_code)], [200, 400]);
     expect((await raw`SELECT pending_credential FROM plugin_bind_requests WHERE id=${pending.id}`)[0].pending_credential).toBeNull();
     for (const condition of ['revoked','expired']) {
       const device=await approved();

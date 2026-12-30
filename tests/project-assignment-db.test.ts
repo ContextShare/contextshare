@@ -1,5 +1,5 @@
 import { beforeAll, it, expect } from 'vitest';
-import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { expectStatus, expectConcurrentStatuses, expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -113,7 +113,7 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     expect(child.project_id).toBe('p1');
     expect((await register({resume_from:parent.session_id})).project_id).toBe('p1');
     expect(await raw`SELECT FROM task_context_grants WHERE session_id=${child.session_id}`).toHaveLength(0);
-    expect((await lifecycle.POST(req(token,{...parent.body,workspace_keys:[nested,root]}))).status).toBe(200);
+    await expectStatus(lifecycle.POST(req(token,{...parent.body,workspace_keys:[nested,root]})), 200);
     expect((await raw`SELECT project_id FROM sessions WHERE id=${parent.session_id}`)[0].project_id).toBe('p1');
     const {taskDetail}=await import('../src/lib/task-views');
     const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
@@ -153,17 +153,16 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     });
     expect(board.tasks.find(t=>t.id===inferred.task_id)).toMatchObject({maintenance_device_id:'win-one',project_ids:['p1']});
     expect(board.projects.some(p=>p.maintenance_device_id==='win-one')).toBe(true);
-    expect((await assign('hidden','p1')).status).toBe(404);
-    expect((await assign('empty','p3')).status).toBe(403);
-    expect((await assign('empty','p1','true')).status).toBe(400);
-    expect((await assign(inferred.task_id,'p2')).status).toBe(409);
+    await expectStatus(assign('hidden','p1'), 404);
+    await expectStatus(assign('empty','p3'), 403);
+    await expectStatus(assign('empty','p1','true'), 400);
+    await expectStatus(assign(inferred.task_id,'p2'), 409);
     expect(await raw`SELECT FROM task_projects WHERE task_id=${inferred.task_id}`).toHaveLength(0);
-    const responses=await Promise.all([assign('empty','p1'),assign('empty','p2')]);
-    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    const responses = await expectConcurrentStatuses([assign('empty','p1'),assign('empty','p2')], [200, 409]);
     const winner=(await responses.find(r=>r.ok)!.json()).project_ids[0];
     expect(await raw`SELECT project_id,is_primary FROM task_projects WHERE task_id='empty'`)
       .toEqual([{project_id:winner,is_primary:true}]);
-    expect((await assign('empty',winner)).status).toBe(409);
+    await expectStatus(assign('empty',winner), 409);
   });
   it('uses only authorized task evidence, rejects mismatched choices and skips previously assigned rows',async()=>{
     await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
@@ -190,8 +189,8 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
       .toEqual({task_id:'t2',owner_user_id:'u1',device:'web'});
   });
   it('requires human auth and a current revision and protects locked, shared, archived and pending sessions',async()=>{
-    expect((await review.GET(req(token))).status).toBe(401);
-    expect((await review.POST(req({...browser,csrfValue:'invalid'},{assignments:[]}))).status).toBe(403);
+    await expectStatus(review.GET(req(token)), 401);
+    await expectStatus(review.POST(req({...browser,csrfValue:'invalid'},{assignments:[]})), 403);
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) SELECT 'x'||n,'Review '||n,'u1','t1' FROM generate_series(1,7)n`;
     const old=(await list()).sessions.filter(s=>s.id.startsWith('x'));
     await raw`UPDATE sessions SET mode='locked' WHERE id='x1'`;

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectStatus } from './route-request';
+import { expectJsonExcludes, expectStatus } from './route-request';
 import { beforeAll, expect, it } from 'vitest';
 import { ABSOLUTE_TTL_MS, HOUR_MS } from '../src/lib/browser-retention';
 
@@ -74,23 +74,21 @@ postgresSuite('devices', 'remembered sign-ins in isolated PostgreSQL', fixture =
     expect(data.devices).toContainEqual(expect.objectContaining({
       label: 'Chrome on Windows', remember_hours: 72, expires_at: a.expiresAt.toISOString(),
     }));
-    for (const hidden of [b.id, a.sessionValue, web.sha256Hex(a.sessionValue), a.csrfValue, 'ignored-private-suffix']) {
-      expect(JSON.stringify(data)).not.toContain(hidden);
-    }
+    expectJsonExcludes(data, b.id, a.sessionValue, web.sha256Hex(a.sessionValue), a.csrfValue, 'ignored-private-suffix');
     expect((await web.lookupWebSession(a.sessionValue))).toMatchObject({ expiresAt: a.expiresAt });
     expect(result.headers.has('set-cookie')).toBe(false);
-    expect((await call()).status).toBe(401);
-    expect((await call(a, undefined, undefined, token)).status).toBe(403);
+    await expectStatus(call(), 401);
+    await expectStatus(call(a, undefined, undefined, token), 403);
   });
 
   it('requires both the browser and CSRF, rejects stale tabs and never lets a request select a longer period', async () => {
     const a = await login(24);
     const b = await login(72);
-    expect((await call(a, renew, '')).status).toBe(403);
-    expect((await call(a, renew, b.csrfValue)).status).toBe(403);
-    expect((await call(a, { ...renew, current_device_id: b.id })).status).toBe(401);
-    expect((await call(a, { ...renew, remember_hours: 72 })).status).toBe(400);
-    expect((await call(a, { ...renew, unknown: 'x'.repeat(600) })).status).toBe(400);
+    await expectStatus(call(a, renew, ''), 403);
+    await expectStatus(call(a, renew, b.csrfValue), 403);
+    await expectStatus(call(a, { ...renew, current_device_id: b.id }), 401);
+    await expectStatus(call(a, { ...renew, remember_hours: 72 }), 400);
+    await expectStatus(call(a, { ...renew, unknown: 'x'.repeat(600) }), 400);
     expect((await web.lookupWebSession(a.sessionValue))).toMatchObject({ expiresAt: a.expiresAt });
   });
 
@@ -98,13 +96,13 @@ postgresSuite('devices', 'remembered sign-ins in isolated PostgreSQL', fixture =
     for (const hours of [0, 73, -1, 12.5]) {
       const a = await login(hours);
       expect(a.maxAge).toBe(43200);
-      expect((await call(a, renew)).status).toBe(409);
+      await expectStatus(call(a, renew), 409);
     }
     const recovery = await login(72, me, 'recovery');
     expect(recovery.maxAge).toBe(3600);
     expect(await web.lookupWebSession(recovery.sessionValue)).toMatchObject({ method: 'recovery', rememberHours: 0 });
-    expect((await call(recovery)).status).toBe(403);
-    expect((await call(recovery, renew)).status).toBe(403);
+    await expectStatus(call(recovery), 403);
+    await expectStatus(call(recovery, renew), 403);
     await expect(sql`UPDATE web_sessions SET remember_hours=12 WHERE device_id=${recovery.id}`).rejects.toMatchObject({ code: '23514' });
   });
 
@@ -138,20 +136,20 @@ postgresSuite('devices', 'remembered sign-ins in isolated PostgreSQL', fixture =
     await expect(sql`UPDATE web_sessions SET expires_at=expires_at+interval '1 second' WHERE device_id=${a.id}`)
       .rejects.toMatchObject({ code: '23514' });
     const expired = await login(72, me, 'oidc', new Date(Date.now() - 73 * HOUR_MS));
-    expect((await call(expired, renew)).status).toBe(401);
+    await expectStatus(call(expired, renew), 401);
     expect((await web.lookupWebSession(expired.sessionValue)).found).toBe(false);
   });
 
   it('only revokes another active session of the same user and persists an audit event', async () => {
     const a = await login(24), b = await login(48), other = await login(72, 'other');
     const revoke = (device_id: string) => call(a, { action: 'revoke', device_id });
-    expect((await revoke(a.id)).status).toBe(404);
-    expect((await revoke(other.id)).status).toBe(404);
-    expect((await revoke(b.id)).status).toBe(200);
-    expect((await revoke(b.id)).status).toBe(404);
-    expect((await call(b, renew)).status).toBe(401);
-    expect((await call(a)).status).toBe(200);
-    expect((await call(other)).status).toBe(200);
+    await expectStatus(revoke(a.id), 404);
+    await expectStatus(revoke(other.id), 404);
+    await expectStatus(revoke(b.id), 200);
+    await expectStatus(revoke(b.id), 404);
+    await expectStatus(call(b, renew), 401);
+    await expectStatus(call(a), 200);
+    await expectStatus(call(other), 200);
     expect(await sql`SELECT * FROM events WHERE action='auth.device_revoked' AND details_json->>'device_id'=${b.id}`).toHaveLength(1);
   });
 
@@ -160,7 +158,7 @@ postgresSuite('devices', 'remembered sign-ins in isolated PostgreSQL', fixture =
     const [revoked, attempt] = await Promise.all([call(a, { action: 'revoke', device_id: b.id }), call(b, renew)]);
     expect(revoked.status).toBe(200);
     expect([200, 401]).toContain(attempt.status);
-    expect((await call(b, renew)).status).toBe(401);
+    await expectStatus(call(b, renew), 401);
     expect((await web.lookupWebSession(b.sessionValue)).found).toBe(false);
   });
 });

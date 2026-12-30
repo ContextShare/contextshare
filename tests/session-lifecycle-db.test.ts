@@ -1,5 +1,5 @@
 import { beforeAll, it, expect } from 'vitest';
-import { expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -38,8 +38,7 @@ postgresSuite('session_lifecycle', 'session lifecycle and task context (PostgreS
   },30000);
   it('concurrent starts elect exactly one writer; retry resolves same session and task',async()=>{
     const challenger=randomUUID(), meta={title:'Verify concurrent writers'};
-    const responses=await Promise.all([start(run,meta),start(challenger,meta)]);
-    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    const responses = await expectConcurrentStatuses([start(run,meta),start(challenger,meta)], [200, 409]);
     if(responses[1].status===200)run=challenger;
     const first=await responses.find(r=>r.status===200)!.json();sessionId=first.session_id;taskId=first.task_id;
     expect(first.title).toBe(meta.title);

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { jsonRequest, loginFor, type Login } from './route-request';
+import { expectStatus, jsonRequest, loginFor, type Login } from './route-request';
 import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it } from 'vitest';
 
@@ -110,7 +110,7 @@ postgresSuite('device_maintenance', 'device maintenance projects (PostgreSQL)', 
       expect(response.status).toBe(409);
       expect((await response.json()).code).toBe('DEVICE_LOCAL_PROJECT');
     }
-    expect((await PUT(request(edit,'PUT'),opts)).status).toBe(200);
+    await expectStatus(PUT(request(edit,'PUT'),opts), 200);
     await expect(raw`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:office',${local})`).rejects.toMatchObject(violation);
     await expect(raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
       VALUES ('unsafe',${local},'workstation','windows','C:/project')`).rejects.toMatchObject(violation);

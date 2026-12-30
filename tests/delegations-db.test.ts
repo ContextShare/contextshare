@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from 'vitest';
-import { jsonRequest } from './route-request';
+import { expectStatus, jsonRequest } from './route-request';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
@@ -66,13 +66,13 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
     const nested=await start(identity(),a);
     await raw`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES('manual','Review',${a.task_id},'owner')`;
     const done=signal(parent,a);
-    expect((await send({...done,action:'cancelled'})).status).toBe(400);
-    expect((await send({...done,topic_id:'no'})).status).toBe(400);
-    expect((await send({...done,run_id:randomUUID()})).status).toBe(409);
-    expect((await send(signal(b,a))).status).toBe(403);
-    expect((await send(signal(parent,nested))).status).toBe(403);
-    expect((await send({...done,task_id:b.task_id})).status).toBe(403);
-    expect((await send({...done,task_id:'tsk_manual'})).status).toBe(403);
+    await expectStatus(send({...done,action:'cancelled'}), 400);
+    await expectStatus(send({...done,topic_id:'no'}), 400);
+    await expectStatus(send({...done,run_id:randomUUID()}), 409);
+    await expectStatus(send(signal(b,a)), 403);
+    await expectStatus(send(signal(parent,nested)), 403);
+    await expectStatus(send({...done,task_id:b.task_id}), 403);
+    await expectStatus(send({...done,task_id:'tsk_manual'}), 403);
     expect(await state(a)).toEqual(open);
     const results=await Promise.all([send(done),send(done)]);
     expect(await Promise.all(results.map(r=>r.json()))).toEqual(expect.arrayContaining([
@@ -84,7 +84,7 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
     expect(await raw`SELECT completed FROM tasks WHERE id='manual'`).toEqual([{completed:false}]);
     const audit=await raw`SELECT session_id,actor,details_json FROM events WHERE action='delegation.completed' AND session_id=${parent.session_id}`;
     expect(audit).toMatchObject([{session_id:parent.session_id,actor:'plugin:pin_worker',details_json:{completion_id:done.completion_id,task_id:a.task_id}}]);
-    expect((await send({...signal(parent,b),completion_id:done.completion_id})).status).toBe(409);
+    await expectStatus(send({...signal(parent,b),completion_id:done.completion_id}), 409);
     const {listBoard}=await import('../src/lib/task-views');
     const board=await listBoard({kind:'user',isAdmin:false,userId:'owner',displayName:'Owner'});
     expect(board.tasks.find(t=>t.id===a.task_id)).toMatchObject({completed:true,parent_id:parent.task_id});
@@ -95,25 +95,25 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
     const p=await start(),existing=await start();
     await raw`UPDATE tasks SET parent_id=${p.task_id} WHERE id=${existing.task_id}`;
     await start(existing,p);
-    expect((await send(signal(p,existing))).status).toBe(403);
+    await expectStatus(send(signal(p,existing)), 403);
     const pending=identity(),child=await start(identity(),pending);
     await raw`UPDATE tasks SET parent_id=${existing.task_id} WHERE id=${child.task_id}`;
     const late=await start(pending);
-    expect((await send(signal(late,child))).status).toBe(403);
+    await expectStatus(send(signal(late,child)), 403);
     expect(await raw`SELECT parent_id FROM tasks WHERE id=${child.task_id}`).toEqual([{parent_id:existing.task_id}]);
     const a=await start(identity(),p),b=await start(identity(),p),c=await start(identity(),p);
     await raw`UPDATE tasks SET parent_id=NULL WHERE id=${a.task_id}`;
     await raw`UPDATE tasks SET owner_user_id='other' WHERE id=${b.task_id}`;
     await raw`UPDATE sessions SET task_id=${existing.task_id} WHERE id=${c.session_id}`;
-    for(const target of [a,b,c]) expect((await send(signal(p,target))).status).toBe(409);
+    for(const target of [a,b,c]) await expectStatus(send(signal(p,target)), 409);
     expect(await raw`SELECT id FROM tasks WHERE completed AND id IN ${raw([a.task_id,b.task_id,c.task_id])}`).toHaveLength(0);
   });
 
   it('never treats end or expiry as completion and rejects stale signals and retired writers',async()=>{
     const p=await start(),a=await start(identity(),p),done=signal(p,a);
-    expect((await upload(a,new Date(Date.parse(done.completed_at)+1).toISOString())).status).toBe(200);
+    await expectStatus(upload(a,new Date(Date.parse(done.completed_at)+1).toISOString()), 200);
     expect(await (await send(done)).json()).toMatchObject({code:'STALE_DELEGATION_COMPLETION'});
-    expect((await lifecycle.POST(request({action:'end',native_id:a.native_id,run_id:a.run_id}))).status).toBe(200);
+    await expectStatus(lifecycle.POST(request({action:'end',native_id:a.native_id,run_id:a.run_id})), 200);
     await raw`UPDATE session_writer_locks SET expires_at=now()-interval '1 minute' WHERE session_id=${p.session_id}`;
     expect(await (await send(signal(p,a))).json()).toMatchObject({code:'SESSION_LOCK_REQUIRED'});
     expect(await state(a)).toEqual(open);
@@ -121,14 +121,14 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
 
   it('requires the original writer for reopening and preserves the completion receipt',async()=>{
     const p=await start(),worker=await start(identity(),p),done=signal(p,worker);
-    expect((await complete.POST(request(done,'pcpi_'+'c'.repeat(64)))).status).toBe(401);
-    expect((await send(done)).status).toBe(200);
+    await expectStatus(complete.POST(request(done,'pcpi_'+'c'.repeat(64))), 401);
+    await expectStatus(send(done), 200);
     const later=new Date().toISOString();
-    expect((await upload({...worker,run_id:randomUUID()},later)).status).toBe(409);
+    await expectStatus(upload({...worker,run_id:randomUUID()},later), 409);
     const {mergeSessionMessages}=await import('../src/lib/sync-store');
     expect(await mergeSessionMessages(worker.session_id,[],'desktop','plugin:pin_worker')).toMatchObject({code:'SESSION_ARCHIVED'});
     expect(await state(worker)).toEqual(closed);
-    expect((await upload(worker,later,'user')).status).toBe(200);
+    await expectStatus(upload(worker,later,'user'), 200);
     expect(await (await send(done)).json()).toEqual({replayed:true});
     expect(await state(worker)).toEqual(open);
     expect(await raw`SELECT completion_id,archived_at FROM task_delegations WHERE child_id=${worker.session_id}`)
@@ -138,15 +138,15 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
   it('keeps late and duplicate uploads archived; new execution restores just the worker and task path',async()=>{
     const p=await start(),a=await start(identity(),p),worker=await start(identity(),a),peer=await start(identity(),a);
     const done=signal(p,a);
-    expect((await send(done)).status).toBe(200);
+    await expectStatus(send(done), 200);
     expect(await start(worker,a)).toEqual(worker);
-    expect((await lifecycle.POST(request({action:'heartbeat',native_id:worker.native_id,run_id:worker.run_id}))).status).toBe(200);
+    await expectStatus(lifecycle.POST(request({action:'heartbeat',native_id:worker.native_id,run_id:worker.run_id})), 200);
     expect(await state(worker)).toEqual(closed);
     await raw`INSERT INTO task_context_grants(token_hash,instance_id,session_id,run_id,scope_hash,expires_at)
       VALUES('still-valid','pin_worker',${p.session_id},${p.run_id},'test',now()+interval '1 hour')`;
     const later=new Date().toISOString();
-    expect((await upload(worker,done.completed_at,'user','old')).status).toBe(200);
-    expect((await upload(worker,later,'system')).status).toBe(200);
+    await expectStatus(upload(worker,done.completed_at,'user','old'), 200);
+    await expectStatus(upload(worker,later,'system'), 200);
     expect(await (await upload(worker,later,'user','old')).json()).toMatchObject({appended:0});
     expect(await state(worker)).toEqual(closed);
     expect(await raw`SELECT 1 FROM task_context_grants WHERE token_hash='still-valid'`).toHaveLength(1);
@@ -155,7 +155,7 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
     expect(await state(a)).toEqual({completed:false,archived:true});
     expect(await state(peer)).toEqual(closed);
     expect(await (await send(done)).json()).toEqual({replayed:true});
-    expect((await send(signal(p,a))).status).toBe(409);
+    await expectStatus(send(signal(p,a)), 409);
     expect(await state(worker)).toEqual(open);
     expect(await raw`SELECT id FROM events WHERE action='delegation.reopened' AND session_id=${worker.session_id}`).toHaveLength(1);
   });

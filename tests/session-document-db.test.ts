@@ -78,20 +78,20 @@ postgresSuite('session_document', 'session JSON file transfer (disposable databa
   });
 
   it('requires browser ownership and CSRF, and never accepts agent credentials', async () => {
-    expect((await call('GET', 'source', undefined, { browser: null })).status).toBe(401);
-    expect((await call('GET', 'source', undefined, { browser: bob })).status).toBe(403);
-    expect((await call('POST', 'target', source, { browser: bob })).status).toBe(403);
-    expect((await call('POST', 'target', source, { csrf: false })).status).toBe(403);
-    expect((await call('GET', 'source', undefined, { browser: null, bearer: 'fake-agent-token' })).status).toBe(401);
-    expect((await call('GET', 'missing')).status).toBe(404);
+    await expectStatus(call('GET', 'source', undefined, { browser: null }), 401);
+    await expectStatus(call('GET', 'source', undefined, { browser: bob }), 403);
+    await expectStatus(call('POST', 'target', source, { browser: bob }), 403);
+    await expectStatus(call('POST', 'target', source, { csrf: false }), 403);
+    await expectStatus(call('GET', 'source', undefined, { browser: null, bearer: 'fake-agent-token' }), 401);
+    await expectStatus(call('GET', 'missing'), 404);
   });
 
   it('rejects invalid, oversized and read-only imports without partial writes', async () => {
-    expect((await call('POST', 'target', undefined, { rawBody: '{' })).status).toBe(400);
-    expect((await call('POST', 'target', { ...source, messages: [...source.messages, source.messages[0]] })).status).toBe(422);
-    expect((await call('POST', 'target', undefined, { rawBody: 'x'.repeat(20 * 1024 * 1024 + 1) })).status).toBe(413);
+    await expectStatus(call('POST', 'target', undefined, { rawBody: '{' }), 400);
+    await expectStatus(call('POST', 'target', { ...source, messages: [...source.messages, source.messages[0]] }), 422);
+    await expectStatus(call('POST', 'target', undefined, { rawBody: 'x'.repeat(20 * 1024 * 1024 + 1) }), 413);
     for (const id of ['locked', 'archived']) {
-      expect((await call('POST', id, source)).status).toBe(409);
+      await expectStatus(call('POST', id, source), 409);
       expect((await call('GET', id)).body.messages).toEqual([]);
     }
     expect((await call('GET', 'target')).body.messages).toHaveLength(604);

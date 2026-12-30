@@ -4,7 +4,7 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { browserFor, expectStatus, expectJson, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
+import { expectJsonExcludes, browserFor, expectStatus, expectJson, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
 import { postgresSuite } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
@@ -76,8 +76,7 @@ postgresSuite('service_sync', 'service credentials, turn grants, sync and recall
     expect(openclaw).toMatch(/^pcps_[0-9a-f]{64}$/);
     const list = await call('creds', 'GET', { browser: adminBrowser });
     expect(list.body.credentials).toContainEqual(expect.objectContaining({ name: 'openclaw-pcp', kind: 'channel' }));
-    expect(JSON.stringify(list.body)).not.toContain(openclaw);
-    expect(JSON.stringify(list.body)).not.toContain('token_hash');
+    expectJsonExcludes(list.body, openclaw, 'token_hash');
   });
 
   it('bounds identity unlink to the displayed owner and revision', async () => {

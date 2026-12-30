@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import type { KeyLike } from 'jose';
+import { oidcIssuer } from './oidc-fixture';
 import { NextRequest } from 'next/server';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { expectStatus, loginPair, type Login as Session } from './route-request';
@@ -34,28 +33,22 @@ describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreS
   let nonce = '';
   let sub = 'owner';
   let groups = ['users', 'ops'];
-  let key: KeyLike;
   let authTime: number | undefined;
   let rotate = false;
 
   beforeAll(async () => {
     await fixture.create(env);
-    const pair = await generateKeyPair('RS256');
-    key = pair.privateKey;
-    const jwk = { ...await exportJWK(pair.publicKey), kid:'test', alg:'RS256' };
+    const idp = await oidcIssuer(issuer, 'test', { keys: '/keys' });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (url===issuer+'/.well-known/openid-configuration') return Response.json({
-        issuer, authorization_endpoint:issuer+'/authorize', token_endpoint:issuer+'/token', jwks_uri:issuer+'/keys',
-      });
-      if (url===issuer+'/keys') return Response.json({keys:[jwk]});
+      if (url===issuer+'/.well-known/openid-configuration') return Response.json(idp.discovery);
+      if (url===issuer+'/keys') return Response.json(idp.jwks);
       if (url!==issuer+'/token') throw new Error('Unexpected request');
       const form = new URLSearchParams(String(init?.body));
       const audience = form.get('client_id')!;
       const secret = audience==='base' ? env.PCP_OIDC_CLIENT_SECRET : change.clientSecret;
       if (!form.get('code_verifier') || form.get('client_secret')!==secret) return Response.json({error:'invalid_client'});
       if (rotate) await sql`UPDATE oidc_provider_settings SET revision=revision+1`;
-      const token = await new SignJWT({nonce,groups,auth_time:authTime}).setProtectedHeader({alg:'RS256',kid:'test'})
-        .setSubject(sub).setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime('2m').sign(key);
+      const token = await idp.sign(sub, audience, '2m', {nonce,groups,auth_time:authTime});
       return Response.json({id_token:token});
     });
     sql = fixture.connect();
@@ -116,18 +109,18 @@ describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreS
     const data = await response.json();
     expect(data).toMatchObject({issuer,canManage:true,clientId:'base',revision:0});
     expect(data).not.toHaveProperty('clientSecret');
-    expect((await request(member,change)).status).toBe(403);
-    expect((await request(await web.createWebSession('owner',new Date(),{method:'recovery'}))).status).toBe(403);
-    expect((await request(admin,change,'https://unrelated.test')).status).toBe(403);
-    expect((await request({...admin,csrfValue:'wrong'},change)).status).toBe(403);
+    await expectStatus(request(member,change), 403);
+    await expectStatus(request(await web.createWebSession('owner',new Date(),{method:'recovery'})), 403);
+    await expectStatus(request(admin,change,'https://unrelated.test'), 403);
+    await expectStatus(request({...admin,csrfValue:'wrong'},change), 403);
     const old = await web.createWebSession('owner',new Date(Date.now()-660000));
     expect(await (await request(old)).json()).toMatchObject({canManage:false});
-    expect((await request(old,change)).status).toBe(403);
+    await expectStatus(request(old,change), 403);
   });
   it('rejects an unpinned issuer, client changes without credentials and stale revisions',async () => {
-    expect((await request(admin,{...change,issuer:'https://unrelated.test'})).status).toBe(400);
-    expect((await request(admin,{...change,clientSecret:undefined})).status).toBe(400);
-    expect((await request(admin,{...change,revision:1})).status).toBe(409);
+    await expectStatus(request(admin,{...change,issuer:'https://unrelated.test'}), 400);
+    await expectStatus(request(admin,{...change,clientSecret:undefined}), 400);
+    await expectStatus(request(admin,{...change,revision:1}), 409);
     expect(await sql`SELECT FROM oidc_provider_trials`).toHaveLength(0);
   });
   it('keeps the active client until a same-browser sign-in, handles reset, prevents replay and audits no secrets',async () => {
@@ -172,7 +165,7 @@ describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreS
     vi.stubEnv('PCP_OIDC_USE_ENV','1');
     expect(await provider.effectiveOidcConfig()).toMatchObject({config:{clientId:'base'}});
     expect(await (await request(admin)).json()).toMatchObject({managed:true,canManage:false});
-    expect((await request(admin,change)).status).toBe(403);
+    await expectStatus(request(admin,change), 403);
   });
   it('enforces the verified group on component access, including resets and operator overrides', async () => {
     const {artifactAccessCurrent} = await import('../src/lib/artifact-access');

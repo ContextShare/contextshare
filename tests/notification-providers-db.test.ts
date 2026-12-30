@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { expectJsonExcludes, expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import type postgres from 'postgres';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 import { encryptConnection, proof, type SmtpConnection } from '../src/lib/notifications/smtp-config';
@@ -189,9 +189,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     expect(view.web.subscriptions).toEqual(['task.created']);
     expect(view.smtp).toMatchObject({configured:true, subscribers:[{target:address, enabled:false, verified:false}]});
     expect(view.bark.devices.map(row => row.id)).toEqual(['legacy']);
-    for (const secret of [connection.host, connection.username, connection.password, connection.sender, 'legacy-device-key']) {
-      expect(JSON.stringify(view)).not.toContain(secret);
-    }
+    expectJsonExcludes(view, connection.host, connection.username, connection.password, connection.sender, 'legacy-device-key');
     expect(await response(devices.GET(request('GET', owner)))).toEqual({devices:view.bark.devices});
     for (const id of [smtpId!,'web']) {
       await response(device.DELETE(request('DELETE', owner), {params:{id}}), 404);
@@ -224,12 +222,8 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     expect((await read(other)).smtp.subscribers).toEqual([]);
     const [encrypted] = await db`SELECT encrypted_config FROM notification_smtp_server`;
     const audits = await db`SELECT details_json FROM events WHERE action='site.smtp.updated'`;
-    for (const secret of [connection.password,connection.username,encrypted.encrypted_config]) {
-      expect(JSON.stringify([saved,personal,audits])).not.toContain(secret);
-    }
-    for (const secret of [connection.sender,connection.host]) {
-      expect(JSON.stringify([personal,audits])).not.toContain(secret);
-    }
+    expectJsonExcludes([saved,personal,audits], connection.password, connection.username, encrypted.encrypted_config);
+    expectJsonExcludes([personal,audits], connection.sender, connection.host);
     expect(encrypted.encrypted_config).not.toContain(connection.password);
     await response(smtp.DELETE(request('DELETE',other)));
     expect((await read()).smtp).toMatchObject({configured:false, subscribers:[{target:address}]});
@@ -455,8 +449,7 @@ postgresSuite('providers', 'Personal notification providers (PostgreSQL)', fixtu
     const delivered = (await activity()).history[0].attempts[0];
     expect(delivered).toMatchObject({status:'sent', provider:'smtp', device_id:smtpId, kind:'notification.test'});
     expect(delivered.body).not.toContain(code);
-    expect(JSON.stringify(delivered)).not.toContain(connection.password);
-    expect(JSON.stringify(delivered)).not.toContain(address);
+    expectJsonExcludes(delivered, connection.password, address);
     await response(confirm(code));
     await response(confirm(code), 400);
     expect((await read()).smtp.subscribers[0]).toMatchObject({verified:true, enabled:false});

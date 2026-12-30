@@ -1,7 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { jsonRequest } from './route-request';
+import { expectStatus, expectConcurrentStatuses, jsonRequest } from './route-request';
 import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 
 const hash = (s:string) => createHash('sha256').update(s).digest('hex');
@@ -66,24 +66,23 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
   it('serializes competing sync registrations per owner and agent, including UUID case variants',async()=>{
     const native_id=randomUUID();
     const send=(id:string,native:string=native_id)=>upload(id,{native_id:native,title:'Verify simultaneous uploads'});
-    const results=await Promise.all([send('a'),send('b',native_id.toUpperCase())]);
-    expect(results.map(r=>r.status).sort()).toEqual([200,409]);
+    await expectConcurrentStatuses([send('a'),send('b',native_id.toUpperCase())], [200, 409]);
     expect(await raw`SELECT id FROM sessions WHERE lower(external_key) LIKE ${'%:'+native_id}`).toHaveLength(1);
     expect(await raw`SELECT id FROM tasks WHERE lower(external_key) LIKE ${'%:'+native_id}`).toHaveLength(1);
-    expect((await send('other')).status).toBe(200);
-    expect((await start('c',{...identity(),native_id,adapter:'claude'})).status).toBe(200);
+    await expectStatus(send('other'), 200);
+    await expectStatus(start('c',{...identity(),native_id,adapter:'claude'}), 200);
     await raw`UPDATE sessions SET archived=true WHERE owner_user_id='u' AND external_key LIKE ${'%:codex:'+native_id}`;
-    expect((await send('c')).status).toBe(409);
+    await expectStatus(send('c'), 409);
   });
   it('continues once on the source task with independent grants, history and writer',async()=>{
     const original=identity();
     const source=await (await start('a',original)).json();
     const messages=[{role:'user',content:'Source history',external_id:'source'}];
-    expect((await upload('a',{...original,messages})).status).toBe(200);
+    await expectStatus(upload('a',{...original,messages}), 200);
     const launch={...identity(),resume_from:source.session_id,expected_parent:source.task_id};
     const before=await raw`SELECT id,title,parent_id FROM tasks ORDER BY id`;
-    expect((await start('other',launch)).status).toBe(404);
-    expect((await start('b',{...launch,native_id:original.native_id})).status).toBe(409);
+    await expectStatus(start('other',launch), 404);
+    await expectStatus(start('b',{...launch,native_id:original.native_id}), 409);
     const [first,retry]=await Promise.all([start('b',launch),start('b',launch)]);
     expect([first.status,retry.status]).toEqual([200,200]);
     const next=await first.json();
@@ -106,12 +105,12 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     expect(scope?.sources.map(s=>s.id)).toEqual([source.session_id]);
     expect(scope?.ancestors.map(t=>t.id)).toEqual([source.task_id]);
     expect((await contextManifest(scope!)).continuation?.source_id).toBe(source.session_id);
-    expect((await start('b',{...launch,expected_parent:'tsk_changed'})).status).toBe(409);
-    expect((await start('b',{...launch,resume_from:'ses_wrong'})).status).toBe(409);
-    expect((await start('b',{native_id:launch.native_id,run_id:launch.run_id,parent_native_id:original.native_id})).status).toBe(409);
-    expect((await upload('b',{...original,messages})).status).toBe(409);
-    expect((await upload('b',{native_id:launch.native_id,run_id:original.run_id,messages})).status).toBe(409);
-    expect((await upload('a',{...original,messages})).status).toBe(200);
+    await expectStatus(start('b',{...launch,expected_parent:'tsk_changed'}), 409);
+    await expectStatus(start('b',{...launch,resume_from:'ses_wrong'}), 409);
+    await expectStatus(start('b',{native_id:launch.native_id,run_id:launch.run_id,parent_native_id:original.native_id}), 409);
+    await expectStatus(upload('b',{...original,messages}), 409);
+    await expectStatus(upload('b',{native_id:launch.native_id,run_id:original.run_id,messages}), 409);
+    await expectStatus(upload('a',{...original,messages}), 200);
     const alternate=await start('c',{...launch,...identity(),adapter:'claude'});
     expect((await alternate.json()).task_id).toBe(source.task_id);
   });
@@ -128,7 +127,7 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     const next={...original,run_id:randomUUID()};
     const recover=(userId='u')=>db.transaction(tx=>recoverSessionBinding(tx,
       {kind:'user',userId,displayName:'Test',isAdmin:false},source.session_id,'new'));
-    expect((await start('new',next)).status).toBe(403);
+    await expectStatus(start('new',next), 403);
     await raw`INSERT INTO plugin_bind_requests(id,device_id,label,plugin_version,platform,instance_id,owner_user_id,
       code_hash,poll_hash,credential_hash,approved_at,claimed_at,expires_at)
       VALUES('verify','workstation','New','test','linux','new','u','test','poll',${hash(token('new'))},now(),now(),now()+interval '5 min')`;
@@ -136,8 +135,8 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     await raw`UPDATE plugin_instances SET revoked=true WHERE id='old'`;
     await expect(db.transaction(tx=>resolveLifecycleSession(tx,stale!,original,true)))
       .rejects.toMatchObject({code:'INSTANCE_CREDENTIAL_REJECTED'});
-    expect((await start('old',original)).status).toBe(401);
-    expect((await start('new',next)).status).toBe(403);
+    await expectStatus(start('old',original), 401);
+    await expectStatus(start('new',next), 403);
     await expect(recover('v')).rejects.toMatchObject({code:'DEVICE_RECOVERY_NOT_VERIFIED'});
     await raw`UPDATE plugin_bind_requests SET claimed_at=NULL WHERE id='verify'`;
     await expect(recover()).rejects.toMatchObject({code:'DEVICE_RECOVERY_NOT_VERIFIED'});
@@ -145,10 +144,10 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     await recover();
     expect(await raw`SELECT actor FROM events WHERE action='session.binding_recovered'`).toEqual([{actor:'human:u'}]);
     expect((await (await start('new',next)).json()).code).toBe('SESSION_LOCKED');
-    expect((await upload('new',original)).status).toBe(409);
+    await expectStatus(upload('new',original), 409);
     await raw`UPDATE session_writer_locks SET expires_at=now()-interval '1 second' WHERE session_id=${source.session_id}`;
     expect(await (await start('new',next)).json()).toMatchObject({session_id:source.session_id,task_id:source.task_id});
-    expect((await upload('new',next)).status).toBe(200);
+    await expectStatus(upload('new',next), 200);
     expect(await raw`SELECT ended_at IS NOT NULL AS retired FROM session_writer_runs WHERE session_id=${source.session_id}
       AND owner_key='plugin:old'`).toEqual([{retired:true}]);
   });

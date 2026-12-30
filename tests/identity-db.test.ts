@@ -6,8 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { SignJWT, exportJWK, generateKeyPair } from 'jose';
-import type { KeyLike } from 'jose';
+import { oidcIssuer } from './oidc-fixture';
 import { ORIGIN, expectStatus, request, type Browser, type RequestOptions, type Routes } from './route-request';
 import { isolatedPostgres } from './isolated-postgres';
 
@@ -25,8 +24,6 @@ const OIDC_ENV = {
 };
 
 describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', () => {
-  let privateKey: KeyLike;
-  let jwks: unknown;
   // What the fake IdP puts in the next ID token.
   let nextIdentity: { sub: string; name: string; groups: string[]; nonce?: string; auth_time?: number } = { sub: '', name: '', groups: [] };
   let routes: Routes = {};
@@ -86,25 +83,17 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
   beforeAll(async () => {
     await fixture.create({...OIDC_ENV, PCP_BREAK_GLASS_ADMIN_LOGIN: undefined, PCP_ADMIN_TOKEN: undefined});
 
-    const pair = await generateKeyPair('RS256');
-    privateKey = pair.privateKey;
-    jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'k1', alg: 'RS256' }] };
-
+    const idp = await oidcIssuer(ISSUER, 'k1');
     vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
-      if (url === `${ISSUER}/.well-known/openid-configuration`) {
-        return json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`, jwks_uri: `${ISSUER}/jwks` });
-      }
-      if (url === `${ISSUER}/jwks`) return json(jwks);
+      if (url === `${ISSUER}/.well-known/openid-configuration`) return json(idp.discovery);
+      if (url === `${ISSUER}/jwks`) return json(idp.jwks);
       if (url === `${ISSUER}/token`) {
         const form = new URLSearchParams(String(init?.body));
         if (!form.get('code_verifier')) return json({ error: 'invalid_request' });
-        const idToken = await new SignJWT({ nonce: nextIdentity.nonce, name: nextIdentity.name, groups: nextIdentity.groups,
-          auth_time: nextIdentity.auth_time })
-          .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
-          .setSubject(nextIdentity.sub).setIssuer(ISSUER).setAudience('pcp-client').setIssuedAt().setExpirationTime('5m')
-          .sign(privateKey);
+        const { sub, nonce, name, groups, auth_time } = nextIdentity;
+        const idToken = await idp.sign(sub, 'pcp-client', '5m', { nonce, name, groups, auth_time });
         return json({ access_token: 'unused', id_token: idToken });
       }
       throw new Error(`unexpected fetch ${url}`);

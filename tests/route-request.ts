@@ -78,6 +78,18 @@ export async function expectStatus<T extends {status: number}>(pending: Promise<
   return response;
 }
 
+// Compare outcomes in any order, but keep each response paired with its original request.
+export async function expectConcurrentStatuses<T extends {status: number}>(pending: Promise<T>[], expected: number[]) {
+  const responses = await Promise.all(pending);
+  expect(responses.map(response => response.status).sort()).toEqual([...expected].sort());
+  return responses;
+}
+
+export function expectJsonExcludes(value: unknown, ...forbidden: [string, ...string[]]) {
+  const json = JSON.stringify(value);
+  for (const part of forbidden) expect(json).not.toContain(part);
+}
+
 export async function expectJson(pending: Promise<Response> | Response, status = 200, cacheControl?: string) {
   const response = await pending;
   if (cacheControl) expect(response.headers.get('cache-control')).toBe(cacheControl);

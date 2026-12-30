@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
-import { expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
+import { expectJsonExcludes, expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
 import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
@@ -34,15 +34,20 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     const {POST}=await import('../src/app/api/v1/chatgpt-import/history/route');
     return expectJson(POST(jsonRequest('/api/v1/chatgpt-import/history', 'POST', login, body)), status, 'private, no-store');
   }
-  async function send(token: string, body: object | string, status=200, headers:Record<string,string>={}) {
-    const response = await upload.POST(new NextRequest('https://pcp.test/api/v1/agent/chatgpt',{
-      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token,...headers},
-      body:typeof body==='string' ? body : JSON.stringify(body),
+  function uploadBody(token: string, body: BodyInit, headers: Record<string,string> = {}) {
+    return upload.POST(new NextRequest('https://pcp.test/api/v1/agent/chatgpt', {
+      method: 'POST', headers: {'content-type':'application/json', authorization:'Bearer '+token, ...headers}, body,
     }));
+  }
+  async function send(token: string, body: object | string, status=200, headers?: Record<string,string>) {
+    const response = await uploadBody(token, typeof body === 'string' ? body : JSON.stringify(body), headers);
     const data = await expectJson(response, status, 'private, no-store');
     expect(response.headers.get('X-ContextShare-ChatGPT-Order')).toBe(status===200?'following_message_ids':null);
     if (status!==200) expect(Object.keys(data).sort()).toEqual(['code','error']);
     return data;
+  }
+  async function expectNotImported({conversation_id}: {conversation_id: string}) {
+    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${conversation_id}`).toHaveLength(0);
   }
   const rows = (id: string) => raw`SELECT content,role,ordinal,topic_id,provider FROM messages
     WHERE session_id=${id} ORDER BY ordinal`;
@@ -117,7 +122,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     await raw`UPDATE chatgpt_import_tokens SET created_at=now()-interval '2 days',
       expires_at=now()-interval '1 day' WHERE id=${id}`;
     await send(token,batch,401);
-    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${batch.conversation_id}`).toHaveLength(0);
+    await expectNotImported(batch);
   });
 
   it('rejects malformed or oversized requests and arbitrary target IDs without creating work',async()=>{
@@ -140,14 +145,11 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     const mark = bytes.indexOf('Question');
     expect(mark).toBeGreaterThan(0);
     bytes[mark] = 0xff;
-    const malformed = await upload.POST(new NextRequest('https://pcp.test/api/v1/agent/chatgpt',{
-      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:bytes,
-    }));
-    expect(malformed.status).toBe(400);
+    await expectStatus(uploadBody(token, bytes), 400);
     await send(token,batch,400,{'content-type':'text/plain'});
     await send(token,batch,413,{'content-length':String(500*1024+1)});
     await send(token,{...batch,messages:[prompt('界'.repeat(100000)),prompt('界'.repeat(100000))]},413);
-    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${batch.conversation_id}`).toHaveLength(0);
+    await expectNotImported(batch);
     expect((await raw`SELECT last_used_at FROM chatgpt_import_tokens WHERE id=${id}`)[0].last_used_at).toBeNull();
   });
 
@@ -205,7 +207,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
       ].map(fields=>({messages:[{...message,...fields}]})),
     ];
     for (const fields of invalid) await send(token,{...batch,...fields},400);
-    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${batch.conversation_id}`).toHaveLength(0);
+    await expectNotImported(batch);
   });
 
   it('imports dated history, branching, tool results and only reported metrics with stable owner-scoped anchors',async()=>{
@@ -241,8 +243,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
       external_message_id:hash('chatgpt:'+assistant.id)+':0',metadata_json:{parent_id:user.id}});
     expect(saved[2]).toMatchObject({ordinal:3,provider_timestamp:null,metadata_json:{
       parent_id:assistant.id,tool_name:'web.search',tool_call_id:'web:1'}});
-    expect(JSON.stringify(saved)).not.toContain(batch.conversation_id);
-    expect(JSON.stringify(saved)).not.toContain(history.project_id);
+    expectJsonExcludes(saved, batch.conversation_id, history.project_id);
     const stats=await raw`SELECT s.kind,s.state,s.tool,s.detail,s.input_tokens,s.output_tokens,
       s.reasoning_tokens,s.cached_tokens,s.total_tokens,s.duration_ms::int AS elapsed
       FROM session_stats s JOIN messages m ON s.message_id=m.id AND s.session_id=m.session_id
@@ -456,7 +457,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     const {token}=await issue(), batch=conversation(), [m,n]=batch.messages;
     const next=prompt('Question');
     await send(token,{...batch,messages:[m,{...m,content:'Changed'}]},409);
-    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${batch.conversation_id}`).toHaveLength(0);
+    await expectNotImported(batch);
     const {session_id:id}=await send(token,{...batch,messages:[m,m,n]});
     expect(await rows(id)).toHaveLength(2);
     for (const conflict of [{...m,content:'Question'},{...n,role:'user'}]) {

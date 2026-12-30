@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { expectStatus, authRequest, expectJson, jsonRequest } from './route-request';
+import { expectJsonExcludes, expectStatus, authRequest, expectJson, jsonRequest } from './route-request';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 
@@ -74,8 +74,7 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
     expect(before.feedback).toBeNull();
     expect(before.d).toMatchObject({v:3,bytes:Buffer.byteLength(JSON.stringify(payload)),
       definition_bytes:Buffer.byteLength('My briefUse 東京'),history_bytes:Buffer.byteLength('A previous step'),rule_bytes:0});
-    for (const part of [id,run,'My brief','東京','Hidden title','A previous','device',cred])
-      expect(JSON.stringify(before.d)).not.toContain(part);
+    expectJsonExcludes(before.d, id, run, 'My brief', '東京', 'Hidden title', 'A previous', 'device', cred);
     await post(id,{feedback:'useful'},409);
     await post(id,{...ack,history:false});
     await post(id,{...ack,history:false});

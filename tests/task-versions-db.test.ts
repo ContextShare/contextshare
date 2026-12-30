@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from 'vitest';
-import { authRequest, expectJson, expectStatus, loginFor, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, authRequest, expectJson, expectStatus, loginFor, loginPair, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 
@@ -97,9 +97,8 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('draft','Original','owner')`;
     const page = await (await revisions('draft')).json();
     const save = {confirm:true,version_id:page.items[0].id,expected_revision:page.revision};
-    const responses = await Promise.all(['One','Two'].map(title=>
-      saveRevision('draft',{...save,draft:{...page.current,title,description:'Edited',completed:true}})));
-    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    await expectConcurrentStatuses(['One','Two'].map(title=>
+      saveRevision('draft',{...save,draft:{...page.current,title,description:'Edited',completed:true}})), [200, 409]);
     const current = await (await revisions('draft')).json();
     expect(current.items).toHaveLength(2);
     expect(current.items[0]).toMatchObject({action:'task.updated',saved:{completed:true,description:'Edited'}});
@@ -141,11 +140,10 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
 
   it('serializes concurrent description edits and records only the winning change', async () => {
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('race','Checklist','owner')`;
-    const results = await Promise.all([
+    const results = await expectConcurrentStatuses([
       patch('race',{description:'[x] First',expected_description:null}),
       patch('race',{description:'[x] Second',expected_description:''}),
-    ]);
-    expect(results.map(result => result.status).sort()).toEqual([200,409]);
+    ], [200, 409]);
     const winner = results[0].ok ? '[x] First' : '[x] Second';
     const conflict = results.find(result => result.status===409)!;
     expect(await conflict.json()).toMatchObject({code:'TASK_DESCRIPTION_CONFLICT',current_description:winner});
