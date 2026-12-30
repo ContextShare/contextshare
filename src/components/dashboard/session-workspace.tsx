@@ -1,6 +1,7 @@
 'use client';
 
 import { lazyComponent } from '@cdk/lazy';
+import { Pager } from '@cdk/pager';
 import { sessionActivityLight } from '@/lib/presence';
 import { LiveTime, useCountdown } from '@/components/live-time';
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
@@ -371,7 +372,7 @@ export function SessionWorkspace({
             <div>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Operations</p>
               <div className="max-h-64 space-y-2 overflow-y-auto">
-                {historyError ? <p role="alert">Operations unavailable. <button type="button" className="underline" onClick={()=>void openHistory(historySessionId!,historyPage)}>Retry</button></p>
+                {historyError ? <p role="alert">Could not load operations for page {historyPage}. <button type="button" className="underline" onClick={()=>void openHistory(historySessionId!,historyPage)}>Retry</button></p>
                   : historyEvents === null ? <p role="status">Loading operations…</p>
                   : historyEvents.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No operations recorded.</p>
                     : historyEvents.map((e) => (
@@ -381,11 +382,10 @@ export function SessionWorkspace({
                       </div>
                     ))}
               </div>
-              {historySessionId && (historyPage>1 || historyMore) && <nav aria-label="Operation pages" className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
-                <button type="button" className="p-2 disabled:opacity-40" disabled={historyPage===1} onClick={()=>void openHistory(historySessionId,historyPage-1)}>Previous</button>
-                <span>Page {historyPage}</span>
-                <button type="button" className="p-2 disabled:opacity-40" disabled={!historyMore} onClick={()=>void openHistory(historySessionId,historyPage+1)}>Next</button>
-              </nav>}
+              {historySessionId && <div className="mt-2 text-sm">
+                <Pager label="Operation" page={historyPage} hasMore={historyMore} compact={false}
+                  busy={historyEvents===null && !historyError} change={page=>void openHistory(historySessionId,page)} />
+              </div>}
             </div>
           </div>
         </Modal>

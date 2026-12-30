@@ -140,6 +140,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
           </select>
         </label>}
         <BulkTable key={JSON.stringify([term,filter])} label="Unassigned sessions" rows={matches}
+          storageKey="pcp_unassigned_sessions_columns"
           rowId={row=>row.id} rowLabel={row=>row.title || row.id} selectable={available} busy={busy} pageSize={20}
           className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
           operations={[
@@ -151,9 +152,9 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
               review:rows=>review(rows,false),run:(rows,signal)=>assign(rows,false,signal)},
           ]}
           columns={[
-            {key:'session',header:'Session',className:'p-2'},
-            {key:'device',header:'Instance',className:'hidden w-1/5 p-2 md:table-cell'},
-            {key:'suggestion',header:'Project match',className:'p-2'},
+            {key:'session',header:'Session',min:160,className:'p-2'},
+            {key:'device',header:'Instance',min:104,className:'hidden w-1/5 p-2 md:table-cell'},
+            {key:'suggestion',header:'Project match',min:144,className:'p-2'},
           ]}
           renderCells={row=>{
             const project = suggestion(row);

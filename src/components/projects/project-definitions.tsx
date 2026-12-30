@@ -1,15 +1,27 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { RotateCw } from 'lucide-react';
 import { BulkTable } from '@cdk/bulk-table';
-import { button, control, link, panel, quiet } from '@cdk/styles';
+import { link, panel, quiet } from '@cdk/styles';
 import { approvalFolderLink } from '@/lib/artifact-preview';
-import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
+import type { SignedInUser } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { KIND_LABEL, projectRulesHref, type ProjectSummary } from './types';
 import { projectScope } from './assignment-options';
+import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
+
+type Snapshot = { projects: ProjectSummary[] };
+const failed = 'Unable to load project definitions. Check your sign-in and refresh this list.';
+const source = {
+  endpoint: '/api/v1/projects',
+  changed: 'Your sign-in changed. Refresh to review projects for the current account.',
+  failed,
+  async read(response: Response): Promise<Snapshot | string> {
+    if (!response.ok) return failed;
+    const { projects } = await response.json();
+    return Array.isArray(projects) ? { projects } : failed;
+  },
+};
 
 export function ProjectApprovalLink({project, user}: {project:ProjectSummary; user:SignedInUser}) {
   const approval = useComponentEnabled('contextapproval');
@@ -24,54 +36,26 @@ export function ProjectApprovalLink({project, user}: {project:ProjectSummary; us
 
 export function ProjectDefinitions({user}: {user: SignedInUser}) {
   const rules = useComponentEnabled('contextrules');
-  const [refresh, reload] = useState(0);
-  const [rows, setRows] = useState<ProjectSummary[]>();
-  const [query, change] = useState('');
-  const [failed, fail] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    fail(false);
-    setRows(undefined);
-    const headers = uiAuthHeaders();
-    fetch('/api/v1/projects', {headers, signal:controller.signal, cache:'no-store', redirect:'error'})
-      .then(async response => {
-        if (!response.ok) throw new Error();
-        const {projects} = await response.json();
-        const current = uiAuthHeaders();
-        if (!Array.isArray(projects) || current.Authorization!==headers.Authorization ||
-            current['X-PCP-CSRF']!==headers['X-PCP-CSRF']) throw new Error();
-        if (!controller.signal.aborted) setRows(projects);
-      })
-      .catch(() => { if (!controller.signal.aborted) fail(true); });
-    return () => controller.abort();
-  }, [refresh]);
-
-  const term = query.toLowerCase().trim();
-  const matches = rows?.filter(p => [p.display_name,p.canonical_key,p.id,projectScope(p),...p.git_remotes]
+  const { snapshot, term, toolbar } = useAssignmentReview<Snapshot>(source);
+  const matches = snapshot?.projects.filter(p => [p.display_name,p.canonical_key,p.id,projectScope(p),...p.git_remotes]
     .some(value => value?.toLowerCase().includes(term)));
 
   return <section aria-label="Project definitions" className={panel+' space-y-3 p-3 text-sm'}>
-    <div className="flex flex-wrap items-center gap-2">
-      <input type="search" aria-label="Filter project definitions" placeholder="Find by project name, ID or remote"
-        value={query} onChange={event => change(event.target.value)} className={control+' flex-1 basis-44'} />
-      <button type="button" className={button} onClick={() => reload(n=>n+1)}>
-        <RotateCw size={15} aria-hidden /> Refresh
-      </button>
-    </div>
-    {failed ? <p role="alert">Unable to load project definitions. Check your sign-in and refresh this list.</p>
-      : !matches ? <p role="status">Loading projects…</p>
-      : <BulkTable key={term} label="Project definitions" rows={matches} rowId={row=>row.id}
-        rowLabel={row=>row.display_name} pageSize={12}
+    <AssignmentToolbar toolbar={toolbar} kind="projects" total={snapshot?.projects.length}
+      placeholder="Find by project name, ID or remote" />
+    {matches && <BulkTable key={term} label="Project definitions" rows={matches} rowId={row=>row.id}
+        storageKey="pcp_project_definitions_columns" rowLabel={row=>row.display_name} pageSize={12}
         operations={[{id:'copy',label:'Copy project IDs',run:async selected => {
+          if (!snapshot?.current()) return;
           await navigator.clipboard.writeText(selected.map(row=>row.id).join('\n'));
           return {keepSelection:true,message:'Copied '+selected.length+' project IDs.'};
         }}]}
         className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
         columns={[
-          {key:'name',header:'Project',className:'p-2'},
-          {key:'checkouts',header:'Scope',className:'hidden p-2 sm:table-cell sm:w-1/4'},
-          {key:'sessions',header:'Sessions',className:'hidden w-20 text-right md:table-cell'},
-          {key:'actions',header:'Actions',className:'w-20 p-2 text-right sm:w-28'},
+          {key:'name',header:'Project',min:160,className:'p-2'},
+          {key:'checkouts',header:'Scope',min:104,className:'hidden p-2 sm:table-cell sm:w-1/4'},
+          {key:'sessions',header:'Sessions',min:80,className:'hidden w-20 text-right md:table-cell lg:pr-4'},
+          {key:'actions',header:'Actions',min:112,className:'w-20 p-2 text-right sm:w-28 lg:pr-4'},
         ]}
         renderCells={row=>{
           const href = '/projects/'+encodeURIComponent(row.id);

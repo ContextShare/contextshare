@@ -75,7 +75,7 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
             {destinations.map(p => <option key={p.id} value={p.id}>{label(p)}</option>)}
           </select>
         </label>}
-        <BulkTable key={term} label="Unassigned tasks" rows={matches} rowId={row=>row.id}
+        <BulkTable key={term} storageKey="pcp_unassigned_tasks_columns" label="Unassigned tasks" rows={matches} rowId={row=>row.id}
           rowLabel={row=>row.title} busy={busy} selectable={()=>!readOnly}
           operations={readOnly ? [] : [{
             id:'assign:'+target, label:'Assign project', eligible:row=>!!project && taskAcceptsProject(row,project),
@@ -88,9 +88,9 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
           }]}
           className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
           columns={[
-            {key:'task',header:'Task',className:'p-2'},
-            {key:'category',header:'Category',className:'hidden w-1/4 p-2 md:table-cell'},
-            {key:'sessions',header:'Sessions',className:'w-24 p-2 text-right sm:w-36'},
+            {key:'task',header:'Task',min:160,className:'p-2'},
+            {key:'category',header:'Category',min:108,className:'hidden w-1/4 p-2 md:table-cell'},
+            {key:'sessions',header:'Sessions',min:96,className:'w-24 p-2 text-right sm:w-36 lg:pr-4'},
           ]}
           renderCells={row => <>
             <th scope="row" className="p-2 font-normal">

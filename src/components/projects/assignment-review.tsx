@@ -60,23 +60,26 @@ export function useAssignmentReview<T extends object>(source: Source<T>) {
 
 export function AssignmentToolbar({ toolbar, kind, placeholder, total, children }: {
   toolbar: ReturnType<typeof useAssignmentReview>['toolbar'];
-  kind: 'tasks' | 'sessions';
+  kind: 'tasks' | 'sessions' | 'projects';
   placeholder: string;
   total?: number;
   children?: ReactNode;
 }) {
   const { notice, error, busy, query, search, choose, reload } = toolbar;
+  const definitions = kind === 'projects';
+  const label = definitions ? 'Filter project definitions' : 'Search unassigned ' + kind;
   return <>
     {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
     <div className="flex flex-wrap items-center gap-2">
-      <input type="search" className={control + ' min-w-0 flex-1 basis-52'} aria-label={'Search unassigned ' + kind}
+      <input type="search" className={control + ' min-w-0 flex-1 basis-52'} aria-label={label}
         placeholder={placeholder} value={query} disabled={busy} onChange={e => { search(e.target.value); choose(''); }} />
       {children}
       <button type="button" className={button} disabled={busy} onClick={() => reload()}>
         <RotateCw aria-hidden size={15}/> Refresh
       </button>
     </div>
-    {error ? <p role="alert">{error}</p> : total === undefined ? <p role="status">Loading unassigned {kind}…</p>
-      : total === 0 && <p role="status">No unassigned {kind}.</p>}
+    {error ? <p role="alert">{error}</p>
+      : total === undefined ? <p role="status">Loading {definitions ? kind : 'unassigned ' + kind}…</p>
+      : !definitions && total === 0 && <p role="status">No unassigned {kind}.</p>}
   </>;
 }

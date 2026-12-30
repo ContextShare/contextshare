@@ -129,7 +129,7 @@ export function SessionsTable({ sessions, onUnlink, onGenerateLink, busy }: {
   if (sessions.length === 0) return <p className="text-sm text-slate-500 dark:text-slate-400">No sessions linked yet.</p>;
   return (
     <div className="overflow-x-auto rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <Table label="Task sessions" storageKey="pcp_task_sessions_columns" scrollContainer="parent"
+      <Table label="Task sessions" storageKey="pcp_task_sessions_columns" scrollContainer="parent" busy={busy}
         className="w-full min-w-[52rem] text-left text-sm lg:min-w-0"
         rowClassName="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400"
         columns={columns.map(([header, min]) => ({

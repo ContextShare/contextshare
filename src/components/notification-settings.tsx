@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Inbox, Mail, Plus, Smartphone } from 'lucide-react';
+import { panel as card } from '@cdk/styles';
 import type { NotificationEvent, NotificationSubscription, NotificationsProviders } from '@/lib/notification-types';
 import { NotificationHistory } from './notification-history';
 import { inboxChange, NotificationProblem, useNotificationApi, type NotificationApi } from './notifications/client';
@@ -11,7 +12,7 @@ import { ProviderDialog, type Editor } from './notifications/provider-dialog';
 import { button, primary, muted, note, warning } from './notifications/styles';
 import { useNotificationRead } from './notifications/use-notification-read';
 
-const panel = 'min-w-0 rounded-xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-slate-700 dark:bg-slate-900';
+const panel = card + ' p-3 sm:p-4';
 const row = 'flex min-w-0 flex-wrap items-center justify-between gap-2';
 const heading = 'flex items-center gap-2 font-medium';
 const editButton = button + ' aria-disabled:cursor-wait aria-disabled:opacity-50';
@@ -153,7 +154,7 @@ function Settings({ api }: { api: NotificationApi }) {
                 </button>
               </div>
               {!bark && !providers.smtp.configured && <p className={muted + ' mt-2'}>Email delivery is waiting for an administrator to configure the sender.</p>}
-              {subscribers.length > 0 && <ul className="mt-1 divide-y divide-slate-100 dark:divide-slate-800">
+              {subscribers.length > 0 && <ul aria-busy={refreshing} className="mt-1 divide-y divide-slate-100 dark:divide-slate-800">
                 {subscribers.map(item => <li key={item.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 last:pb-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(6rem,auto)_auto]">
                   <span className="font-medium">{item.nickname}</span>
                   <span id={'target-' + item.id} className={muted + ' col-start-1 lg:col-auto'}>{item.target}</span>
