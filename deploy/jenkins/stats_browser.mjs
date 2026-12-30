@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
-  role, button, primaryNav, fitsScreen, waitForResponse, help,
+  role, button, primaryNav, fitsScreen, expectResponse, help,
   waitForTexts, assertAbsent, assertFields, assertTextMatches,
 } from './browser_fixture.mjs';
 
@@ -779,9 +779,7 @@ async function preferences(page) {
   assert.equal(await settings.getByRole('checkbox').count(), 5);
   assert.equal(await settings.getByRole('checkbox', { checked: true }).count(), 5);
   async function toggle(enabled) {
-    const saved = waitForResponse(page, 'PATCH', api('components'));
-    await checkbox.click();
-    assert.equal((await saved).status(), 200);
+    await expectResponse(page, 'PATCH', api('components'), 200, () => checkbox.click());
     await settings.getByRole('checkbox', { name: 'Stats', exact: true, checked: enabled }).waitFor();
   }
   await toggle(false);

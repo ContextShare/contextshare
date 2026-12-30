@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
-  selectedSettings as panel, settingsNav as sidebar, fitsScreen, waitForResponse, waitForTexts, assertFields,
+  selectedSettings as panel, settingsNav as sidebar, fitsScreen, expectResponse, waitForTexts, assertFields,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -42,10 +42,7 @@ const cutoff = p => role(panel(p),'spinbutton','Inactivity cutoff');
 const interval = p => role(panel(p),'spinbutton','Live session refresh');
 const palette = p => p.evaluate(()=>['primary','secondary'].map(k=>getComputedStyle(document.documentElement).getPropertyValue('--pcp-'+k).trim()));
 async function saveSite(p,button) {
-  const put = waitForResponse(p, 'PUT', siteEndpoint);
-  await btn(panel(p),button).click();
-  const result = await put;
-  assert.equal(result.status(),200);
+  const result = await expectResponse(p, 'PUT', siteEndpoint, 200, () => btn(panel(p),button).click());
   await panel(p).getByText(button==='Save colors'?'Site colors saved.':'Refresh settings saved.',{exact:true}).waitFor();
   return (await result.json()).settings;
 }
@@ -277,9 +274,7 @@ try {
   phase = 'disable Artifacts and re-enable';
   const checkbox = role(panel(admin),'checkbox','Artifacts');
   for (const enabled of [false,true]) {
-    const result = waitForResponse(admin, 'PATCH', api + 'components');
-    await checkbox.click();
-    assert.equal((await result).status(),200);
+    await expectResponse(admin, 'PATCH', api + 'components', 200, () => checkbox.click());
     await panel(admin).getByRole('checkbox',{name:'Artifacts',exact:true,checked:enabled}).waitFor();
     if (enabled) await verifyStorage(admin,false);
     else assert.equal(await role(panel(admin),'heading','Storage map').count(),0);

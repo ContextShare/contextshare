@@ -6,7 +6,7 @@ import postgres from 'postgres';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, signedPage, addWebSession, role, primaryNav as nav, selectedSettings, settingsNav,
-  waitForResponse, randomSecret,
+  expectResponse, randomSecret,
 } from './browser_fixture.mjs';
 
 const target = process.env.PCP_TEST_SEARCH_URL;
@@ -280,9 +280,7 @@ try {
   await page.goto(host + '/settings#components');
   const components = role(page, 'region', 'Components');
   const checkbox = role(components, 'checkbox', 'Search');
-  const save = waitForResponse(page, 'PATCH', api('components'));
-  await checkbox.click();
-  assert.equal((await save).status(), 200);
+  await expectResponse(page, 'PATCH', api('components'), 200, () => checkbox.click());
   disabled = true;
   await components.getByRole('checkbox', {name: 'Search', exact: true, checked: false}).waitFor();
   const blocked = await apiRead('search/status', 503);

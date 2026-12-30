@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { assembleUserscript } from './chatgpt-userscript/assemble.mjs';
 import { chromium } from 'playwright-core';
 import {
-  host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, waitForResponse,
+  host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, expectResponse,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/';
@@ -56,10 +56,7 @@ try {
     const personalName = name+' '+width;
     await page.getByRole('textbox',{name:'Browser name'}).fill(personalName);
     await page.getByRole('combobox',{name:'Expires in'}).selectOption('1h');
-    const created = waitForResponse(page, 'POST', endpoint);
-    await button(page,'Create token').click();
-    const response = await created;
-    assert.equal(response.status(),201);
+    const response = await expectResponse(page, 'POST', endpoint, 201, () => button(page,'Create token').click());
     assert.match(response.headers()['cache-control'],/no-store/);
     const issued = await response.json();
     tokenIds.add(issued.id);
@@ -98,9 +95,7 @@ try {
     await button(row,'Revoke '+personalName).click();
     await button(row,'Cancel').click();
     await button(row,'Revoke '+personalName).click();
-    const revoked = waitForResponse(page, 'PATCH', endpoint);
-    await button(row,'Confirm revoke').click();
-    assert.equal((await revoked).status(),200);
+    await expectResponse(page, 'PATCH', endpoint, 200, () => button(row,'Confirm revoke').click());
     await row.getByText(/· revoked/).waitFor();
     assert.equal((await mutate(incoming,'POST',auth(issued.token),batch)).status,401);
     phase = 'review and repeat a signed-in history import on '+width+'px';
@@ -113,9 +108,7 @@ try {
     }
     await button(panel,'Review import').click();
     await panel.getByText('1 conversation · 2 messages · 1 batch',{exact:true}).waitFor();
-    const receipt = waitForResponse(page, 'POST', endpoint + '/history');
-    await button(panel,'Confirm import').click();
-    assert.equal((await receipt).status(),200);
+    await expectResponse(page, 'POST', endpoint + '/history', 200, () => button(panel,'Confirm import').click());
     await panel.getByText('Imported 0 new messages. Checked 2 in 1 conversation.',{exact:true}).waitFor();
     assert.equal(await panel.getByRole('textbox',{name:'Conversation JSON'}).inputValue(),'');
     await fitsScreen(page);

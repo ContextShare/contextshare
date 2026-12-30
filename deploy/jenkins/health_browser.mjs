@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { host, browserScenario, signedPage, hash, role, button, text, waitForResponse } from './browser_fixture.mjs';
+import { host, browserScenario, signedPage, hash, role, button, text, expectResponse } from './browser_fixture.mjs';
 
 const owner = process.env.PCP_UI_SESSION;
 const csrf = process.env.PCP_UI_CSRF;
@@ -158,10 +158,8 @@ async function verify(browser, sql) {
   assert.equal(await title.inputValue(), 'Outcome check');
   const renamed = 'Outcome check ' + suffix;
   await title.fill('  ' + renamed + '  ');
-  const patch = waitForResponse(page, 'PATCH', host + '/api/v1/sessions/' + sid);
-  await button(settings, 'Save').click();
-  const saved = await patch;
-  assert.equal(saved.status(), 200);
+  const saved = await expectResponse(page, 'PATCH', host + '/api/v1/sessions/' + sid, 200,
+    () => button(settings, 'Save').click());
   assert.deepEqual(saved.request().postDataJSON(), { title: renamed });
   await settings.waitFor({ state: 'hidden' });
   await open();

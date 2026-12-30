@@ -112,6 +112,13 @@ export async function fitsScreen(page, tolerance = 1, message = 'Horizontal over
 export const waitForResponse = (page, method, url) =>
   page.waitForResponse(response => response.request().method() === method && response.url() === url);
 
+export async function expectResponse(page, method, url, status, action) {
+  const [response] = await Promise.all([waitForResponse(page, method, url), action()]);
+  assert.equal(response.status(), status,
+    `${method} ${new URL(url).pathname} returned ${response.status()}, expected ${status}`);
+  return response;
+}
+
 export const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
 export const button = (scope, name) => role(scope, 'button', name);
 export const region = (scope, name) => role(scope, 'region', name);

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, signedPage, fixturePage, waitForResponse, role, button, region, help, waitForTexts, assertAbsent,
+  host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse,
+  role, button, region, help, waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -199,10 +200,7 @@ async function verifyChecklist(browser,sql) {
   await field(page).fill(updated);
   await counts(page,2,3);
   assert.equal(writes,0);
-  const response = waitForResponse(page, 'PATCH', host + '/api/v1/tasks/' + id);
-  await field(page).press('Tab');
-  const patch = await response;
-  assert.equal(patch.status(),200);
+  const patch = await expectResponse(page, 'PATCH', host + '/api/v1/tasks/' + id, 200, () => field(page).press('Tab'));
   assert.deepEqual(patch.request().postDataJSON(),{description:updated,expected_description:description});
   await page.getByText('Description updated.',{exact:true}).waitFor();
   await panel(page).locator('textarea[aria-busy="false"]').waitFor();
@@ -421,9 +419,7 @@ async function verifyChecklist(browser,sql) {
   assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   const submit = button(dialog,'Save new task version');
   async function postVersion(trigger, status) {
-    const response = waitForResponse(historyPage, 'POST', detail + '/versions');
-    await trigger.tap();
-    assert.equal((await response).status(), status);
+    await expectResponse(historyPage, 'POST', detail + '/versions', status, () => trigger.tap());
   }
   phase = 'concurrent changes force a fresh review without losing the task draft';
   await sql`UPDATE tasks SET title='Another tab' WHERE id=${id}`;
@@ -546,9 +542,7 @@ async function checkBriefHistory(browser,sql) {
   await button(dialog,'Keep reviewing').tap();
   const apply = async status=>{
     await button(dialog,'Apply this brief').tap();
-    const write = waitForResponse(page, 'PUT', endpoint);
-    await button(dialog,'Confirm apply').tap();
-    assert.equal((await write).status(),status);
+    await expectResponse(page, 'PUT', endpoint, status, () => button(dialog,'Confirm apply').tap());
   };
   await insert(8);
   await apply(409);
