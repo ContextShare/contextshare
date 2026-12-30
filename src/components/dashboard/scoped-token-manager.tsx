@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Folder, Globe, Inbox, KeyRound, Loader2, MessageSquare, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { IconButton } from '@/components/icon-button';
 import { Modal } from '@/components/modal';
 import { watchAccount } from '@/components/account-snapshot';
 import { readJsonResponse } from '@/lib/http';
@@ -292,7 +293,9 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {t.status === 'active' && <button type="button" className="rounded-md border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40" onClick={() => void change({ type: 'revoke', id: t.id })} disabled={busy}>Revoke</button>}
-                      <button type="button" className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => void change({ type: 'delete', id: t.id })} disabled={busy} title="Delete permanently" aria-label="Delete permanently"><Trash2 size={14} /></button>
+                      <IconButton label="Delete permanently" icon={Trash2} size={14} disabled={busy}
+                        className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        onClick={() => void change({ type: 'delete', id: t.id })} />
                     </div>
                   </div>
                 ))}
