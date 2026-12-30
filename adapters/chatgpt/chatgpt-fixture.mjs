@@ -87,6 +87,34 @@ function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign
   return hydrated?wrapper:block;
 }
 
+function mathSample(text) {
+  let visible=false, clicks=0;
+  const source=element({matches:key=>key==='[inert]' && !visible});
+  const preview=element({querySelector:key=>key==='math'?element():null,getClientRects:()=>visible?[]:[{}]});
+  const toolbar=element({querySelectorAll:key=>key==='button'?[show,wrap,copy]:[]});
+  const block=element({
+    children:[toolbar,source,preview],childNodes:[toolbar,source,preview],
+    matches:key=>['[data-code-block]','[data-code-block]:is([data-language],[data-markdown-copy])',
+      '[data-code-block][data-language][data-markdown-copy]'].includes(key),
+    closest:key=>key==='[data-response-body]'?block.parentElement:block.parentElement.closest(key),
+    querySelectorAll:key=>key==='button[aria-label^="Copy code"]'?[copy]:key==='code'?[code]:[],
+  });
+  const button=label=>element({tagName:'BUTTON',parentElement:toolbar,
+    getAttribute:attributes({'aria-label':label}),closest:key=>key==='[data-code-block]'?block:null,
+    click:()=>assert.fail('unrelated toolbar action'),
+  });
+  const show=button(), wrap=button('Enable word wrap'), copy=button('Copy code');
+  show.innerText='Show source';
+  show.click=()=>{clicks++;};
+  const code=element({tagName:'CODE',getClientRects:()=>visible?[{}]:[],
+    closest:key=>key==='[data-code-block]'?block:null,
+    childNodes:[{nodeType:3,get nodeValue(){assert.ok(visible,'read inactive source');return text;}}],
+  });
+  source.childNodes=[code];
+  return {block,show,wrap,copy,preview,get clicks(){return clicks;},
+    reveal(){visible=true;show.innerText='Show preview';}};
+}
+
 const historyLink = (href,date,hidden=false)=>element({
   getAttribute:attributes({href,'data-updated-at':date}),getClientRects:()=>hidden?[]:[{}],
 });
@@ -276,5 +304,5 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
 
 export {
   attributes, batchCommand, bodiesSelector, browser, codeSample, element, historyLink,
-  id, mainPath, message, metadata, origin, panel, setup, textNode, token, tool,
+  id, mainPath, mathSample, message, metadata, origin, panel, setup, textNode, token, tool,
 };

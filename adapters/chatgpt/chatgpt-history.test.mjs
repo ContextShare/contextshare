@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  batchCommand, browser, element, historyLink, id, mainPath, message, origin, panel,
-  setup, textNode, token,
+  attributes, batchCommand, bodiesSelector, browser, codeSample, element, historyLink, id, mainPath,
+  mathSample, message, origin, panel, setup, textNode, token,
 } from './chatgpt-fixture.mjs';
 
 test('a final transcript remounting during acknowledgement prevents premature history navigation',()=>{
@@ -192,6 +192,86 @@ test('ordinary sync never moves a chat or sends a collapsed prompt as its perman
   app.change();app.tick();
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
   assert.equal(main.scrollTop,300);
+});
+
+function mathPage(samples,confirm=true,options={}) {
+  const nodes=[textNode('Before'),...samples.map(sample=>sample.block),textNode('After')];
+  const main=panel(id(91),[{...message(2,'','assistant'),nodes,localFinal:true}],{atEnd:false});
+  main.scrollHeight=main.clientHeight;
+  for (const {block} of samples) block.parentElement=main.querySelectorAll(bodiesSelector)[0];
+  const app=browser({panels:[main],...options});
+  if (confirm) {
+    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+    app.answers.push(true);app.action(batchCommand);
+  }
+  return app;
+}
+
+test('only confirmed history reveals each math source once and waits for the visible code',()=>{
+  const a=mathSample('  x^2'), b=mathSample('y + z');
+  const wrapped=codeSample('Wrapped',{hydrated:true,markdownCopy:true});
+  const app=mathPage([a,b,{block:wrapped}]);
+  assert.match(app.state.confirmations.at(-1),/Show source/);
+  app.tick(4000);
+  assert.deepEqual([a.clicks,b.clicks],[1,0]);
+  assert.deepEqual(app.requests,[]);
+  const [main]=app.state.panels;
+  const body=main.querySelectorAll(bodiesSelector)[0];
+  body.childNodes.splice(1,1);app.change();app.tick(2000);
+  app.action('Status');assert.match(app.alerts.at(-1),/math block to return/);
+  body.childNodes.splice(1,2);app.change();app.tick(3000);
+  assert.deepEqual(app.requests,[]);
+  assert.deepEqual([a.clicks,b.clicks],[1,0]);
+  body.childNodes.splice(1,0,a.block,b.block,wrapped);app.change();app.tick(2000);
+  assert.equal(a.clicks,1);
+  a.reveal();app.tick(3000);
+  assert.deepEqual([a.clicks,b.clicks],[1,1]);
+  assert.deepEqual(app.requests,[]);
+  assert.deepEqual(app.state.navigations,[]);
+  b.reveal();app.tick(4000);
+  assert.equal(app.requests[0].data.messages[0].content,'Before\n  x^2\ny + z\nWrapped\nAfter');
+  app.respond();app.tick(4000);
+  assert.deepEqual([a.clicks,b.clicks],[1,1]);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('ordinary sync and old queues require manual Show source',()=>{
+  for (const options of [{},{config:{...setup,revision:'old'},tab:{contextShareHistory:{
+    revision:'old',paths:[mainPath],total:1,until:60000,scroll:true,
+  }}}]) {
+    const sample=mathSample('x^3');
+    const app=mathPage([sample],false,options);
+    app.tick(3000);app.action('Status');
+    assert.match(app.alerts.at(-1),/Choose Show source/);
+    assert.equal(sample.clicks,0);
+    assert.deepEqual(app.requests,[]);
+    sample.reveal();app.change();app.tick(5000);
+    assert.equal(app.requests[0].data.messages[0].content,'Before\nx^3\nAfter');
+  }
+});
+
+test('an unsafe, hidden or unrecognized source toolbar blocks history without clicking',()=>{
+  for (const change of [
+    ({show})=>{show.innerText='Show source link';},
+    ({show})=>{show.disabled=true;},
+    ({show})=>{show.getClientRects=()=>[];},
+    ({show})=>{show.querySelector=key=>key.includes('[role="link"]')?element():null;},
+    ...['a,','form','[contenteditable]'].map(selector=>({show,block})=>{
+      show.closest=key=>key==='[data-code-block]'?block:key.includes(selector)?element():null;
+    }),
+    ({copy})=>{copy.getAttribute=attributes({'aria-label':'Copy code link'});},
+    ({wrap})=>{wrap.getClientRects=()=>[];},
+    ({preview})=>{preview.querySelector=()=>null;},
+  ]) {
+    const sample=mathSample('hidden');
+    change(sample);
+    const app=mathPage([sample]);
+    app.tick(35000);
+    assert.equal(sample.clicks,0);
+    assert.deepEqual(app.requests,[]);
+    assert.deepEqual(app.state.navigations,[]);
+    assert.match(app.alerts.at(-1),/History sync stopped.*Show source/);
+  }
 });
 
 function promptPage(node,buttons,history) {
