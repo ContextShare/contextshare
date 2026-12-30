@@ -49,7 +49,7 @@ describe('Task descriptions', () => {
     for (const trigger of [history,task]) {
       expect(trigger).toContain('<button');
       expect(trigger).toContain('aria-haspopup="dialog"');
-      expect(trigger).not.toMatch(/sensitive-id|private time|<textarea|<dialog|<details|Restore this|Edit task/);
+      expect(trigger).not.toMatch(/sensitive-id|private time|<textarea|<dialog|<details|Restore this|Apply this description|Apply task version|Edit task/);
     }
   });
 

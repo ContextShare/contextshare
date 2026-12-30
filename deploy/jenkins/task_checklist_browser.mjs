@@ -307,7 +307,7 @@ async function verify(browser,sql) {
   await openDescription('Revision 7');
   assert.equal(requests,1);
   assert.equal(await button(history,'Newer version').isDisabled(),true);
-  assert.equal(await button(history,'Restore this description').count(),0);
+  assert.equal(await button(history,'Apply this description').count(),0);
   const backgrounds = [];
   for (const colorScheme of ['light','dark']) {
     await historyPage.emulateMedia({colorScheme});
@@ -344,7 +344,7 @@ async function verify(browser,sql) {
   await openDescription('Revision 7');
   await button(history,'Older version').tap();
   await checkPreview('Revision 6');
-  await button(history,'Restore this description').tap();
+  await button(history,'Apply this description').tap();
   await button(history,'Keep reviewing').tap();
   assert.equal(await field(historyPage).inputValue(),'Revision 7');
   await button(history,'Edit this description').tap();
@@ -369,7 +369,7 @@ async function verify(browser,sql) {
   await button(history,'Older version').tap();
   await checkPreview('Revision 7');
   const restored = historyPage.waitForResponse(r=>r.url()===detail && r.request().method()==='PATCH');
-  await button(history,'Restore this description').tap();
+  await button(history,'Apply this description').tap();
   await button(history,'Confirm apply').tap();
   assert.equal((await restored).status(),200);
   await history.waitFor({state:'hidden'});
@@ -381,7 +381,7 @@ async function verify(browser,sql) {
   await versions.waitFor();
   await role(versions,'region','Version preview').waitFor();
   await versions.getByText('Current',{exact:true}).waitFor();
-  assert.equal(await button(versions,'Restore task version').count(),0);
+  assert.equal(await button(versions,'Apply task version').count(),0);
   await button(versions,'Older version').tap();
   await button(versions,'Edit task version').tap();
   const dialog = role(historyPage,'dialog','Edit task version');
@@ -412,10 +412,10 @@ async function verify(browser,sql) {
   await taskTrigger.tap();
   await button(versions,'Older version').tap();
   await versions.getByText('Saved · Another tab',{exact:true}).waitFor();
-  await button(versions,'Restore task version').tap();
+  await button(versions,'Apply task version').tap();
   await button(versions,'Keep reviewing').tap();
   assert.equal((await sql`SELECT title FROM tasks WHERE id=${id}`)[0].title,'New title');
-  await button(versions,'Restore task version').tap();
+  await button(versions,'Apply task version').tap();
   const restoredVersion = post();
   await button(versions,'Confirm apply').tap();
   assert.equal((await restoredVersion).status(),200);
