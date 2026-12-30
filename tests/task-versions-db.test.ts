@@ -25,7 +25,7 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
   afterAll(fixture.close);
   const patch = (id: string, body: Record<string, unknown>, user = owner) =>
     task.PATCH(authRequest('/api/v1/tasks/' + id, 'PATCH', user, body), {params:{id}});
-  const versions = (id: string, user: Login, query = '') =>
+  const versions = (id: string, user: Login | null, query = '') =>
     history.GET(authRequest('/api/v1/tasks/' + id + '/versions' + query, 'GET', user), {params:{id}});
   const revisions = (id:string, user=owner, query='') =>
     versions(id, user, '?field=task' + query);
@@ -50,7 +50,10 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(second.items.map((item:{saved:{title:string}})=>item.saved.title)).toEqual(['Field 1','First']);
     expect(second.items[1].action).toBe('task.created');
     expect(second.next).toBeNull();
-    await expectStatus(revisions('fields',owner,'&before=bad'), 400);
+    expect((await expectJson(versions('fields',null,'?field=task&before=bad'), 401)).code).toBe('UNAUTHORIZED');
+    expect(await expectJson(revisions('fields',owner,'&before=bad'), 400, 'private, no-store')).toEqual({
+      error:'Unable to list task versions: task history / list versions - invalid history cursor',
+    });
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('fields-linked','Work','member','fields')`;
     const linked = await expectStatus(task.GET(authRequest('/api/v1/tasks/fields', 'GET', member), {params:{id:'fields'}}), 200);
     expect(linked.headers.get('cache-control')).toContain('no-store');
@@ -188,22 +191,30 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
       .toEqual([{priority:1,description:null}]);
   });
   const list = async (user = owner) => {
-    return (await expectJson(versions('a', user))).versions as {id:string; action:string; reverted_version_id:string|null}[];
+    const page = await expectJson(versions('a', user), 200, 'private, no-store');
+    return page.versions as {id:string; action:string; reverted_version_id:string|null}[];
   };
-  const undo = async (versionId: string, confirm=true, user=owner) => {
+  const undo = (versionId: string, confirm=true, user=owner) => {
     const req = authRequest('/api/v1/tasks/a/versions/'+versionId+'/revert', 'POST', user, {confirm});
-    const r = await revert.POST(req, {params:{id:'a',versionId}});
-    return r.status;
+    return revert.POST(req, {params:{id:'a',versionId}});
   };
   it('replays setup without duplicating history and appends a confirmed inverse', async () => {
     expect(await list()).toHaveLength(1);
     await raw`UPDATE tasks SET title='Edited' WHERE id='a'`;
     const version = (await list()).find(v=>v.action==='task.updated')!;
-    expect(await undo(version.id,false)).toBe(400);
-    expect(await undo(version.id)).toBe(200);
+    const {createWebSession} = await import('../src/lib/web-session');
+    const recovery = await createWebSession('owner', new Date(), {method:'recovery'});
+    expect((await expectJson(undo(version.id,false,{...member,csrfValue:'wrong'}), 403)).code).toBe('CSRF_REJECTED');
+    expect((await expectJson(undo(version.id,false,recovery), 403)).code).toBe('OIDC_SIGN_IN_REQUIRED');
+    expect((await expectJson(undo(version.id,false,member), 404)).code).toBe('NOT_FOUND');
+    expect((await expectJson(undo(version.id,false), 400)).code).toBe('CONFIRMATION_REQUIRED');
+    expect(await expectJson(undo(version.id))).toEqual({success:true,id:'a',reverted_version_id:version.id});
     expect(await raw`SELECT title FROM tasks WHERE id='a'`).toEqual([{title:'First'}]);
     expect((await list()).filter(v=>v.reverted_version_id===version.id)).toHaveLength(1);
-    expect(await undo(version.id)).toBe(409);
+    expect((await expectJson(undo(version.id), 409)).code).toBe('INVALID_TASK_VERSION');
+    expect(await raw`SELECT actor,details_json FROM events
+      WHERE action='task.reverted' AND details_json->>'version_id'=${version.id}`)
+      .toEqual([{actor:'human:owner',details_json:{task_id:'a',version_id:version.id}}]);
   });
   it('restores project and resource links without changing identities', async () => {
     await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','key:p','Project','owner')`;
@@ -212,7 +223,7 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     await raw`DELETE FROM task_projects WHERE task_id='a'`;
     await raw`DELETE FROM task_resources WHERE id='r'`;
     for (const action of ['task.project_unlinked','task.resource_removed']) {
-      expect(await undo((await list()).find(v=>v.action===action)!.id)).toBe(200);
+      await expectStatus(undo((await list()).find(v=>v.action===action)!.id), 200);
     }
     expect(await raw`SELECT project_id,is_primary FROM task_projects WHERE task_id='a'`).toEqual([{project_id:'p',is_primary:true}]);
     expect(await raw`SELECT id FROM task_resources WHERE task_id='a'`).toEqual([{id:'r'}]);
@@ -222,24 +233,24 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     await raw`UPDATE tasks SET parent_id=NULL WHERE id='a'`;
     await raw`UPDATE tasks SET parent_id='a' WHERE id='b'`;
     const [v] = await raw`SELECT id FROM task_versions WHERE task_id='a' AND changed_fields_json #>> '{parent_id,before}'='b'`;
-    expect(await undo(v.id)).toBe(400);
+    await expectStatus(undo(v.id), 400);
   });
   it('checks placement and access when reverting session moves', async () => {
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('s','Work','owner','a')`;
     await raw`UPDATE sessions SET task_id='b' WHERE id='s'`;
     const v = (await list()).find(v=>v.action==='task.session_linked')!;
     await raw`UPDATE sessions SET task_id='c' WHERE id='s'`;
-    expect(await undo(v.id)).toBe(409);
+    await expectStatus(undo(v.id), 409);
     await raw`UPDATE sessions SET task_id='b' WHERE id='s'`;
-    expect(await undo(v.id)).toBe(200);
+    await expectStatus(undo(v.id), 200);
     expect(await raw`SELECT task_id FROM sessions WHERE id='s'`).toEqual([{task_id:'a'}]);
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('other','Other','member','a')`;
     expect(await list(member)).toEqual([]);
-    expect(await undo(v.id,true,member)).toBe(404);
+    await expectStatus(undo(v.id,true,member), 404);
   });
 
   it('sorts tasks by the earliest visible activity, including imported messages in descendants', async () => {
-    const {listBoard} = await import('../src/lib/task-views');
+    const {listBoard, taskDetail} = await import('../src/lib/task-views');
     const actor = {kind: 'user' as const, userId: 'member', displayName: 'Member', isAdmin: false};
     const started = async () => (await listBoard(actor, 'started', 'asc')).tasks
       .filter(row => row.id.startsWith('start-'));
@@ -248,9 +259,9 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
       ('start-child','Child','start-root','member','2025-01-07T00:00Z'),
       ('start-leaf','Leaf','start-child','member','2025-01-06T00:00Z'),
       ('start-peer','Peer',NULL,'member','2025-01-03T00:00Z')`;
-    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,created_at) VALUES
-      ('start-private','Hidden','owner','start-leaf','2024-01-01T00:00Z'),
-      ('start-visible','Visible','member','start-leaf','2025-01-05T00:00Z')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id,created_at,last_message_at) VALUES
+      ('start-private','Hidden','owner','start-leaf','2024-01-01T00:00Z','2025-01-10T00:00Z'),
+      ('start-visible','Visible','member','start-leaf','2025-01-05T00:00Z','2025-01-09T00:00Z')`;
     await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
       ('start-hidden-message','start-private',1,'user','Private','2023-01-01T00:00Z')`;
     const before = await started();
@@ -273,5 +284,30 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(after.map(row => row.first_activity_at)).toEqual([
       ...Array(3).fill('2025-01-01T00:00:00.000Z'), '2025-01-03T00:00:00.000Z',
     ]);
+    const root = { subtask_count: 1, session_count: 0, current_turns: 3, last_activity_at: '2025-01-09T00:00:00.000Z' };
+    expect(after.find(row => row.id === 'start-root')).toMatchObject(root);
+    expect(after.find(row => row.id === 'start-leaf')).toMatchObject({ subtask_count: 0, session_count: 1, current_turns: 3 });
+    const detail = await taskDetail(actor, 'start-root');
+    expect(detail?.task).toMatchObject(root);
+    expect(detail?.task).not.toHaveProperty('first_activity_at');
+  });
+
+  it('keeps visible children without traversing hidden parents or malformed cycles', async () => {
+    const {listBoard} = await import('../src/lib/task-views');
+    const actor = {kind: 'user' as const, userId: 'member', displayName: 'Member', isAdmin: false};
+    await raw`INSERT INTO tasks(id,title,parent_id,owner_user_id) VALUES
+      ('loop-a','A','loop-b','member'), ('loop-b','B','loop-a','member'),
+      ('loop-child','Child','loop-a','member'), ('loop-sibling','Sibling','loop-a','member'),
+      ('loop-hidden','Hidden','loop-b','owner'), ('loop-orphan','Orphan','loop-hidden','member')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES
+      ('loop-s','First','member','loop-child'), ('loop-s2','Second','member','loop-sibling')`;
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES
+      ('loop-m','loop-s',1,'user','Hello',now()), ('loop-m2','loop-s2',1,'user','Hello',now())`;
+    const rows = new Map((await listBoard(actor)).tasks.map(task => [task.id, task]));
+    expect(rows.has('loop-hidden')).toBe(false);
+    expect(rows.get('loop-orphan')).toMatchObject({ parent_id: null, last_activity_at: null });
+    expect(rows.get('loop-child')).toMatchObject({ parent_id: 'loop-a', session_count: 1 });
+    expect(rows.get('loop-a')).toMatchObject({ parent_id: null, subtask_count: 2, current_turns: 2 });
+    expect(rows.get('loop-b')).toMatchObject({ parent_id: null, subtask_count: 0, current_turns: 0, last_activity_at: null });
   });
 });
