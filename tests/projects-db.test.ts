@@ -20,6 +20,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   const tokens: Record<string, string> = {};
   let adminBrowser: Browser, aliceBrowser: Browser;
   const before: Record<string, number> = {};
+  const rowCount = async (table: string) => Number((await raw`SELECT count(*)::int AS n FROM ${raw(table)}`)[0].n);
 
   async function mintScoped(id: string, scope: string, permissions: Record<string, boolean>, folderId: string | null = null) {
     const { generateToken, generateSalt, hashToken } = await import('../src/lib/auth');
@@ -47,7 +48,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       ('msg_1', 'ses_win_codex', 1, 'user', 'deploy via actions', now()),
       ('msg_2', 'ses_win_codex', 2, 'assistant', 'done', now()),
       ('msg_3', 'ses_alice', 1, 'user', 'alice task', now())`;
-    for (const table of ['sessions', 'messages', 'topics', 'users']) before[table] = Number((await raw.unsafe(`SELECT count(*)::int AS n FROM ${table}`))[0].n);
+    for (const table of ['sessions', 'messages', 'topics', 'users']) before[table] = await rowCount(table);
     tokens.legacy = await mintScoped('stk_legacy', 'global', { read_all: true, mint_tokens: true, create_sessions: true, create_folders: false, delete_folders: false, delete_sessions: false, rename_sessions: false });
 
     // Upgrade with the deploy-time initializer, twice (idempotent), then the runtime path.
@@ -92,7 +93,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
 
   it('upgrades a 0.2.1 database without losing or changing data, and records 013 once', async () => {
     for (const [table, n] of Object.entries(before)) {
-      expect(Number((await raw.unsafe(`SELECT count(*)::int AS n FROM ${table}`))[0].n)).toBe(n);
+      expect(await rowCount(table), table).toBe(n);
     }
     const [s] = await raw`SELECT project_id, context_title, sync_clock_json, title FROM sessions WHERE id = 'ses_win_codex'`;
     expect(s).toMatchObject({ project_id: null, context_title: null, sync_clock_json: {}, title: 'opencode:win-384de1b4:circtime [codex] deploy page' });
@@ -217,6 +218,9 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   });
 
   let projectId = '';
+  const createProject = (body: object) => call('mProjects', 'POST', {bearer: tokens.manager, body});
+  const registerWorkspace = (body: object, id = projectId) => call('mWorkspaces', 'POST', {bearer: tokens.manager, body}, {id});
+  const resolveProject = (query = '') => call('mResolve', 'GET', {bearer: tokens.reader, query});
 
   it('retains the UI project permission when creating, verifying and revoking a scoped token', async () => {
     const created = await expectStatus(call('scopedTokens', 'POST', { browser: adminBrowser, body: {
@@ -240,8 +244,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   });
 
   it('creates one project per canonical identity, idempotently, and merges remotes and aliases', async () => {
-    const create = (body: object) => call('mProjects', 'POST', {bearer: tokens.manager, body});
-    const created = await expectStatus(create({
+    const created = await expectStatus(createProject({
       git_remotes: ['git@github.com:Trance-0/circtime.git'], display_name: 'circtime', aliases: ['name:circtime'],
       workspace: { device_id: 'win-384de1b4', device_kind: 'windows', directory: 'D:\\Documents\\Github\\circtime\\', default_branch: 'main', seen_at: '2026-10-01T10:00:00Z' },
     }), 201);
@@ -250,53 +253,51 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     expect(created.body.workspace).toMatchObject({ directory: 'D:/Documents/Github/circtime', created: true });
 
     // Same repo seen from Linux through the https form: same project, no duplicate.
-    const again = await expectStatus(create({ git_remotes: ['https://github.com/Trance-0/circtime'], display_name: 'circtime' }), 200);
+    const again = await expectStatus(createProject({ git_remotes: ['https://github.com/Trance-0/circtime'], display_name: 'circtime' }), 200);
     expect(again.body).toMatchObject({ created: false, remotes_added: [], aliases_added: [] });
     expect(again.body.project.id).toBe(projectId);
 
     // A name-only identity resolves through the explicit alias.
-    const byAlias = await create({ canonical_key: 'name:circtime' });
+    const byAlias = await createProject({ canonical_key: 'name:circtime' });
     expect(byAlias.body.project.id).toBe(projectId);
 
     // A second remote (a mirror) is added, never replacing the first.
-    const mirror = await create({ canonical_key: 'git:github.com/trance-0/circtime', git_remotes: ['git@git.trance-0.com:Trance-0/circtime.git'] });
+    const mirror = await createProject({ canonical_key: 'git:github.com/trance-0/circtime', git_remotes: ['git@git.trance-0.com:Trance-0/circtime.git'] });
     expect(mirror.body.remotes_added).toEqual(['git.trance-0.com/Trance-0/circtime']);
     expect(mirror.body.project.git_remotes).toEqual(['github.com/Trance-0/circtime', 'git.trance-0.com/Trance-0/circtime']);
 
     // An alias already owned by another project is reported, not stolen.
-    const other = await create({ display_name: 'cashflow', aliases: ['name:circtime'] });
+    const other = await createProject({ display_name: 'cashflow', aliases: ['name:circtime'] });
     expect(other.body.project.canonical_key).toBe('name:cashflow');
     expect(other.body.alias_conflicts).toEqual([{ alias: 'name:circtime', project_id: projectId }]);
 
-    await expectStatus(create({ git_remotes: ['not a url'] }), 400);
-    await expectStatus(create({ display_name: 'x', workspace: { device_id: 'w', device_kind: 'windows', directory: 'relative/dir' } }), 400);
+    await expectStatus(createProject({ git_remotes: ['not a url'] }), 400);
+    await expectStatus(createProject({ display_name: 'x', workspace: { device_id: 'w', device_kind: 'windows', directory: 'relative/dir' } }), 400);
   });
 
   it('resolves a project by remote, by workspace directory on a device, and by alias', async () => {
-    const resolve = (query = '') => call('mResolve', 'GET', {bearer: tokens.reader, query});
-    const byRemote = await resolve('?remote=' + encodeURIComponent('https://github.com/trance-0/circtime.git'));
+    const byRemote = await resolveProject('?remote=' + encodeURIComponent('https://github.com/trance-0/circtime.git'));
     expect(byRemote.body).toMatchObject({ found: true, matched_by: 'remote', project: { id: projectId } });
-    const byDir = await resolve('?device_id=win-384de1b4&directory=' + encodeURIComponent('d:\\Documents\\Github\\circtime'));
+    const byDir = await resolveProject('?device_id=win-384de1b4&directory=' + encodeURIComponent('d:\\Documents\\Github\\circtime'));
     expect(byDir.body).toMatchObject({ found: true, matched_by: 'workspace' });
     expect(byDir.body.workspaces[0]).toMatchObject({ device_kind: 'windows', default_branch: 'main' });
-    const byName = await resolve('?name=CircTime');
+    const byName = await resolveProject('?name=CircTime');
     expect(byName.body).toMatchObject({ found: true, matched_by: 'name', project: { id: projectId } });
-    expect((await resolve('?name=nothing-here')).body).toEqual({ found: false });
-    await expectStatus(resolve(), 400);
+    expect((await resolveProject('?name=nothing-here')).body).toEqual({ found: false });
+    await expectStatus(resolveProject(), 400);
   });
 
   it('registers workspaces per machine; last_seen only moves forward; branch is last-writer-wins', async () => {
-    const register = (body: object, id = projectId) => call('mWorkspaces', 'POST', {bearer: tokens.manager, body}, {id});
     const machine = {device_id: 'linux-1048b0a6', device_kind: 'linux', directory: '/home/me/workspace/circtime'};
-    await expectStatus(register({...machine, default_branch:'main', seen_at:'2026-10-02T10:00:00Z'}), 201);
-    const newer = await register({...machine, directory: machine.directory + '/', default_branch:'dev', seen_at:'2026-10-03T10:00:00Z'});
+    await expectStatus(registerWorkspace({...machine, default_branch:'main', seen_at:'2026-10-02T10:00:00Z'}), 201);
+    const newer = await registerWorkspace({...machine, directory: machine.directory + '/', default_branch:'dev', seen_at:'2026-10-03T10:00:00Z'});
     expect(newer.body).toMatchObject({ created: false, changed: ['default_branch'], workspace: { default_branch: 'dev' } });
-    const older = await register({...machine, default_branch:'old', seen_at:'2026-09-01T10:00:00Z'});
+    const older = await registerWorkspace({...machine, default_branch:'old', seen_at:'2026-09-01T10:00:00Z'});
     expect(older.body.workspace).toMatchObject({ default_branch: 'dev', last_seen_at: '2026-10-03T10:00:00.000Z' });
     const count = await raw`SELECT count(*)::int AS n FROM project_workspaces WHERE project_id = ${projectId}`;
     expect(count[0].n).toBe(2);
-    await expectStatus(register({device_id:'x', device_kind:'toaster', directory:'/x'}), 400);
-    await expectStatus(register({device_id:'x', device_kind:'linux', directory:'/x'}, 'prj_missing'), 404);
+    await expectStatus(registerWorkspace({device_id:'x', device_kind:'toaster', directory:'/x'}), 400);
+    await expectStatus(registerWorkspace({device_id:'x', device_kind:'linux', directory:'/x'}, 'prj_missing'), 404);
   });
 
   let conflictId = '';
@@ -415,8 +416,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   });
 
   it('never deleted anything: every pre-upgrade row is still there', async () => {
-    for (const table of ['topics', 'users']) expect(Number((await raw.unsafe(`SELECT count(*)::int AS n FROM ${table}`))[0].n)).toBe(before[table]);
-    expect(Number((await raw`SELECT count(*)::int AS n FROM sessions`)[0].n)).toBe(before.sessions);
+    for (const table of ['topics', 'users', 'sessions']) expect(await rowCount(table), table).toBe(before[table]);
     expect(Number((await raw`SELECT count(*)::int AS n FROM messages WHERE id IN ('msg_1', 'msg_2', 'msg_3')`)[0].n)).toBe(3);
   });
   it('adopts legacy message identities once, preserving IDs, ordinals and repeated identical turns', async () => {
@@ -457,6 +457,14 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     expect((await raw`select id from messages where session_id=${sessionId}`).length).toBe(1);
   });
 
+  const search = (q: string, scope = 'all', browser = aliceBrowser) =>
+    call('search', 'POST', { browser, body: { scope, q, mode: 'keyword' } });
+  const suggest = async (q: string, scope = 'all', browser = aliceBrowser) =>
+    (await call('suggest', 'POST', { browser, body: { q, scope } })).body.suggestions;
+  // An index may count all hits while returning a partial or stale page of IDs.
+  const indexHits = (ids: string[], total = ids.length) =>
+    Response.json({ hits: { total: { value: total, relation: 'eq' }, hits: ids.map(_id => ({ _id })) } });
+
   it('searches only authorized scopes and reads excerpts from current visible rows', async () => {
     await raw`insert into projects (id, canonical_key, display_name, owner_user_id) values
       ('prj_search','name:sample','Example','usr_alice'),('prj_search_private','name:hidden','Cipher',null)`;
@@ -470,12 +478,10 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       const allowed = req.query.bool.filter[0].terms.sid as string[];
       const matches = ['ses_win_codex', 'ses_search', 'ses_deleted'].filter(id => allowed.includes(id));
       // Deliberately include an extra inaccessible ranked hit; hydration must recheck it.
-      return Response.json({ hits: { total: {value: matches.length, relation: 'eq'}, hits: req.size ?
-        [...new Set(['ses_win_codex', ...matches])].map(_id => ({_id})) : [] } });
+      return indexHits(req.size ? [...new Set(['ses_win_codex', ...matches])] : [], matches.length);
     });
-    const search = (scope: string, browser = aliceBrowser, q = 'cipher') => call('search', 'POST', { browser, body: { scope, q, mode: 'keyword' } });
     try {
-      const { body } = await expectStatus(search('all'), 200);
+      const { body } = await expectStatus(search('cipher'), 200);
       expect(body.projects).toEqual([{ id: 'prj_search', title: 'Example', snippet: 'name:cipher-tag' }]);
       expect(body.tasks).toEqual([]);
       expect(body.counts).toEqual({...categoryCounts,projects:1,tasks:0,sessions:1,all:2});
@@ -484,25 +490,25 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       expect(body.results[0].snippet.length).toBeLessThanOrEqual(240);
       expect(upstream).toHaveBeenCalledTimes(standalone ? 0 : 1); // keyword mode doesn't call the embedder
       upstream.mockClear();
-      expect((await search('tasks')).body.tasks).toEqual([]);
-      const admin = (await search('tasks', adminBrowser)).body;
+      expect((await search('cipher', 'tasks')).body.tasks).toEqual([]);
+      const admin = (await search('cipher', 'tasks', adminBrowser)).body;
       expect(admin.tasks).toEqual([{ id: 'tsk_search', title: 'Cipher launch' }]);
       expect(admin.counts).toEqual({...categoryCounts,projects:2,tasks:1,sessions:standalone ? 1 : 2,all:standalone ? 4 : 5});
       expect(admin.results).toBeUndefined();
-      expect((await search('projects', adminBrowser, '%')).body.projects).toEqual([]);
+      expect((await search('%', 'projects', adminBrowser)).body.projects).toEqual([]);
       upstream.mockClear();
-      await expectStatus(search('invalid'), 400);
+      await expectStatus(search('cipher', 'invalid'), 400);
       expect(upstream).not.toHaveBeenCalled();
       await raw`update messages set content='redacted' where id='msg_search'`;
-      const afterEdit = (await search('sessions')).body.results;
+      const afterEdit = (await search('cipher', 'sessions')).body.results;
       if (standalone) expect(afterEdit).toEqual([]);
       else expect(afterEdit[0].snippet).toBeNull();
       await raw`insert into compactions(id,session_id,summary) values ('cmp_search','ses_search','Cipher summary')`;
-      expect((await search('sessions')).body.results[0].snippet).toBe('Cipher summary');
+      expect((await search('cipher', 'sessions')).body.results[0].snippet).toBe('Cipher summary');
       upstream.mockRejectedValue(new Error('offline'));
-      expect((await search('all')).body).toMatchObject({ projects: [{ id: 'prj_search' }], results: [{id: 'ses_search', snippet: 'Cipher summary'}] });
+      expect((await search('cipher')).body).toMatchObject({ projects: [{ id: 'prj_search' }], results: [{id: 'ses_search', snippet: 'Cipher summary'}] });
       for (const scope of ['all', 'projects', 'sessions']) {
-        const offline = await expectStatus(search(scope), 200);
+        const offline = await expectStatus(search('cipher', scope), 200);
         expect(offline.body.counts).toEqual({...categoryCounts,projects:1,tasks:0,sessions:1,all:2});
         if (scope === 'projects') expect(offline.body.results).toBeUndefined();
         else expect(offline.body.results[0].snippet).toBe('Cipher summary');
@@ -521,11 +527,12 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       if (String(url).endsWith('/api/embed')) return new Response('', {status:503});
       const req = JSON.parse(String(init?.body));
       const matches = req.query.bool.filter[0].terms.sid.filter((id: string) => id.startsWith('ses_many_'));
-      return Response.json({hits:{total:{value:matches.length,relation:'eq'},hits:matches.slice(0,req.size).map((_id: string) => ({_id}))}});
+      return indexHits(matches.slice(0, req.size), matches.length);
     });
     try {
       for (const scope of ['all', 'projects', 'tasks', 'sessions', undefined]) {
-        const { body } = await expectStatus(call('search', 'POST', {browser:adminBrowser, body:scope ? {q,scope,mode:'keyword'} : {q}}), 200);
+        const result = scope ? search(q, scope, adminBrowser) : call('search', 'POST', {browser:adminBrowser, body:{q}});
+        const { body } = await expectStatus(result, 200);
         expect(body.counts).toEqual({...categoryCounts,projects:23,tasks:27,sessions:38,all:88});
         for (const [category, key] of [['projects','projects'],['tasks','tasks'],['sessions','results']]) {
           if (scope === 'all' || !scope || scope === category) expect(body[key]).toHaveLength(20);
@@ -538,11 +545,10 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   it('keeps healthy counts when a catalog category fails, and distinguishes zero from unavailable', async () => {
     const catalog = await import('../src/lib/search-catalog');
     const failure = vi.spyOn(catalog, 'searchProjectTags').mockRejectedValue(new Error('offline'));
-    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({hits:{hits:[],total:{value:0,relation:'eq'}}}));
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => indexHits([]));
     try {
       for (const scope of ['tasks', 'projects']) {
-        const query = { q:'no-such-record', scope, mode:'keyword' };
-        const { body } = await expectStatus(call('search', 'POST', {browser:adminBrowser, body:query}), scope === 'projects' ? 503 : 200);
+        const { body } = await expectStatus(search('no-such-record', scope, adminBrowser), scope === 'projects' ? 503 : 200);
         expect(body.counts).toEqual({...categoryCounts,projects:null,tasks:0,sessions:0,all:null});
         expect(body.categoryErrors).toEqual({projects:expect.any(String)});
       }
@@ -578,13 +584,11 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       ('s_desk','Visible desktop','usr_alice','p_filter','t_filter','desktop'),
       ('s_hidden','Private shared task',null,'p_filter','t_filter','lap_2'),
       ('s_secret','Private',null,'p_secret','t_secret','lap_3')`;
-    const search = (q: string, scope = 'all') => call('search', 'POST', { browser: aliceBrowser, body: { scope, q, mode: 'keyword' } });
-    const suggest = async (q: string, scope = 'all') => (await call('suggest', 'POST', { browser: aliceBrowser, body: { q, scope } })).body.suggestions;
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       const req = JSON.parse(String(init?.body));
       expect(req.query.bool.filter[0].terms.sid).toEqual(['s_lap']);
       expect(req.query.bool.must[0].multi_match.query).toBe('visible');
-      return Response.json({ hits: { total: { value: 1, relation: 'eq' }, hits: [{ _id: 's_desk' }, { _id: 's_lap' }] } });
+      return indexHits(['s_desk', 's_lap'], 1);
     });
     try {
       const q = 'project:quartz-alias task:"Quartz rollout" device:lap';
@@ -615,7 +619,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     expect(list.body.tasks.map((t: {id:string}) => t.id)).toContain(id);
     expect(list.body.tasks.map((t: {id:string}) => t.id)).not.toContain('tsk_search');
     expect((await call('task','GET',opts,{id})).body.task.title).toBe('Member checklist');
-    if (!standalone) expect((await call('suggest','POST',{...opts,body:{q:'checkl',scope:'tasks'}})).body.suggestions).toEqual([{text:'checklist',count:1}]);
+    if (!standalone) expect(await suggest('checkl', 'tasks')).toEqual([{text:'checklist',count:1}]);
     await expectStatus(call('task','PATCH',{...opts,body:{parent_id:id}},{id}), 400);
     await expectStatus(call('task','PATCH',{...opts, body:{completed:true}},{id}), 200);
     await expectStatus(call('task','GET',opts,{id:'tsk_search'}), 404);
@@ -647,18 +651,17 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       // Even a stale/misbehaving index returning another owner's ID must not supply words.
       return Response.json({ hits: { hits: [{_id:'ses_sug'},{_id:'ses_sug_private'}] } });
     });
-    const suggest = (scope: string, browser = aliceBrowser, q = 'neb') => call('suggest','POST',{ browser, body:{q,scope} });
     try {
-      expect((await suggest('all')).body.suggestions).toEqual([{text:'nebula',count:2},{text:'nebulous',count:2}]);
-      expect((await suggest('tasks')).body.suggestions).toEqual([]);
+      expect(await suggest('neb')).toEqual([{text:'nebula',count:2},{text:'nebulous',count:2}]);
+      expect(await suggest('neb', 'tasks')).toEqual([]);
       upstream.mockClear();
-      expect((await suggest('tasks',adminBrowser)).body.suggestions).toEqual([{text:'nebclassified',count:1},{text:'nebulous',count:1}]);
-      expect((await suggest('projects',aliceBrowser,'nothing neb')).body.suggestions).toEqual([]);
-      expect((await suggest('all',aliceBrowser,'hello.*')).body.suggestions).toEqual([]);
+      expect(await suggest('neb', 'tasks', adminBrowser)).toEqual([{text:'nebclassified',count:1},{text:'nebulous',count:1}]);
+      expect(await suggest('nothing neb', 'projects')).toEqual([]);
+      expect(await suggest('hello.*')).toEqual([]);
       await expectStatus(call('suggest','POST',{ body:{q:'neb'} }), 401);
       expect(upstream).not.toHaveBeenCalled();
       await raw`update messages set content='redacted' where id='msg_sug'`;
-      expect((await suggest('sessions')).body.suggestions).toEqual([]);
+      expect(await suggest('neb', 'sessions')).toEqual([]);
     } finally { upstream.mockRestore(); }
   });
 
@@ -687,21 +690,20 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     expect(saved.workspaces).toHaveLength(3);
     expect(saved.workspaces).toContainEqual(expect.objectContaining({id:first.workspaces[0].id,device_label:'Desktop'}));
     await expectStatus(put({...body,display_name:'stale'},adminBrowser), 409);
-    const resolve = async (query:string)=>(await call('mResolve','GET',{bearer:tokens.reader,query:'?'+query})).body;
+    const resolve = async (query: string) => (await resolveProject('?' + query)).body;
     expect(await resolve('remote='+old)).toEqual({found:false});
     expect(await resolve('remote=git.local/org/editor&device_id=win-app&directory=D:/wrong')).toEqual({found:false});
     expect(await resolve('remote=git.local/org/editor&device_id=win-app&directory=D:/work/editor/sub')).toMatchObject({found:true,project:{id}});
-    const manager = (data:unknown)=>call('mProjects','POST',{bearer:tokens.manager,body:data});
-    await expectStatus(manager({canonical_key:'git:'+old,git_remotes:[old]}), 409);
-    await expectStatus(manager({git_remotes:[old]}), 409);
-    await expectStatus(manager({canonical_key:'git:'+old,aliases:['name:should-rollback'],workspace:{...local,directory:'D:/other'}}), 409);
-    const refreshed = await call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id});
+    await expectStatus(createProject({canonical_key:'git:'+old,git_remotes:[old]}), 409);
+    await expectStatus(createProject({git_remotes:[old]}), 409);
+    await expectStatus(createProject({canonical_key:'git:'+old,aliases:['name:should-rollback'],workspace:{...local,directory:'D:/other'}}), 409);
+    const refreshed = await registerWorkspace(local, id);
     expect(refreshed.body.workspace).toMatchObject({id:first.workspaces[0].id,device_label:'Desktop'});
     expect((await read()).revision).toBe(saved.revision);
     const clear = {...body,revision:saved.revision,git_remotes:[],workspaces:[]};
     await expectConcurrentStatuses([put(clear,adminBrowser),put(clear,browser)], [200, 409]);
     expect(await read()).toMatchObject({project:{git_remotes:[]},workspaces:[],sessions:[{id:'ses_edit'}]});
-    await expectStatus(call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id}), 409);
+    await expectStatus(registerWorkspace(local, id), 409);
     expect(await resolve('remote=git.local/org/editor')).toEqual({found:false});
   });
 
@@ -722,9 +724,9 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       await expectStatus(call('project','PUT',{browser,body},{id}), 200);
     };
     await save('/srv/work/nested');
-    const resolve=async (query:string)=>(await call('mResolve','GET',{bearer:tokens.reader,query:'?remote='+remote+query})).body;
+    const resolve = async (query: string) => (await resolveProject('?remote=' + remote + query)).body;
     expect(await resolve('')).toEqual({found:false});
-    await expectStatus(call('mProjects','POST',{bearer:tokens.manager,body:{canonical_key:'git:'+remote,git_remotes:[remote]}}), 409);
+    await expectStatus(createProject({canonical_key:'git:'+remote,git_remotes:[remote]}), 409);
     expect(await resolve('&device_id=linux-dev&directory=/srv/work/nested/app')).toMatchObject({project:{id}});
     expect(await resolve('&device_id=linux-dev&directory=/srv/work/app')).toMatchObject({project:{id:one.body.project.id}});
     await save('/srv/work');

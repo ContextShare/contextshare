@@ -106,11 +106,11 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   const read = (reply: Promise<Response>) => expectJson(reply, 200, 'no-store');
   const readManifest = (bearer: string, query = '') => read(index.GET(request(bearer, query)));
   const page = (bearer: string, id: string, query = '') => history.GET(request(bearer, query), { params: { id } });
-  async function expectPages(bearer: string, id: string, status: number, ...queries: string[]) {
-    for (const query of queries) await expectStatus(page(bearer, id, query), status, id + query);
+  async function expectPages(bearer: string, id: string, status: number, query = '', ...more: string[]) {
+    for (const suffix of [query, ...more]) await expectStatus(page(bearer, id, suffix), status, id + suffix);
   }
   async function expectHidden(bearer: string, ...ids: string[]) {
-    for (const id of ids) await expectStatus(page(bearer, id), 404, id);
+    for (const id of ids) await expectPages(bearer, id, 404);
   }
   const list = (bearer: string, level: string, offset = 0) => listing.GET(request(bearer,'/tasks?level='+level+'&offset='+offset));
   const taskPage = (bearer: string, id: string, query: string) =>
@@ -189,7 +189,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     ]);
     expect(result.tasks).toContainEqual({id:'deep',title:'Deep',relation:'tree',session_count:1});
     expect(JSON.stringify(result)).not.toMatch(/Excluded brief|Hidden summary|Other assignment|Needle|remote-child|foreign|private/);
-    await expectStatus(page(access,'s-remote'), 404);
+    await expectHidden(access, 's-remote');
     await sql`DELETE FROM task_projects WHERE task_id='home'`;
     const refreshed = await read(list(access,'L3'));
     expect(refreshed.tasks.map(byId)).not.toContain('outside');
@@ -222,9 +222,12 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await expectHidden(access, 'only-unrelated','only-arch','only-foreign','only-none','inactive','shared','locked','other-session','legacy');
   });
 
+  const seedProject = () => sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
+  const tagHome = () => sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+
   it('shares one L3 cursor across tasks followed by project sessions', async () => {
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
-    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+    await seedProject();
+    await tagHome();
     const baseline = await read(list(await token(),'L3'));
     await sql`INSERT INTO sessions(id,title,owner_user_id,project_id)
       SELECT 'a-'||n,'Standalone','owner','p' FROM generate_series(1,55) n`;
@@ -251,7 +254,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   });
 
   it('continues from an L3 task into project sessions when an earlier task loses its tag', async () => {
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
+    await seedProject();
     await sql`INSERT INTO tasks(id,title,owner_user_id)
       SELECT 'a-peer-'||n,'Shared','owner' FROM generate_series(1,53) n`;
     await sql`INSERT INTO task_projects(task_id,project_id)
@@ -266,8 +269,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   });
 
   it('limits project-only transcripts to conversation and rechecks membership even for saved cursors', async () => {
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
-    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+    await seedProject();
+    await tagHome();
     await sql`INSERT INTO sessions(id,title,owner_user_id,project_id) VALUES ('solo','Standalone','owner','p')`;
     await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       SELECT 'solo-'||ordinal,'solo',ordinal,role,content,now() FROM messages WHERE session_id='s-remote'`;
@@ -284,12 +287,12 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await expectPages(access, 'solo', 404, cursor, selected);
     await sql`UPDATE projects SET archived=false WHERE id='p'`;
     await sql`DELETE FROM task_projects WHERE task_id='home' AND project_id='p'`;
-    await expectStatus(page(access,'solo',cursor), 404);
-    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
+    await expectPages(access, 'solo', 404, cursor);
+    await tagHome();
     await sql`UPDATE sessions SET task_id='third' WHERE id='solo'`;
-    await expectStatus(page(access,'solo',cursor), 401);
+    await expectPages(access, 'solo', 401, cursor);
     const fresh = await token();
-    await expectStatus(page(fresh,'solo'), 404);
+    await expectHidden(fresh, 'solo');
     expect((await read(list(fresh,'L3'))).project_sessions ?? []).toEqual([]);
   });
 
@@ -341,7 +344,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const older = await read(page(access,'s-remote','?task_id=remote&snapshot='+direct.snapshot+'&after='+direct.next_after));
     expect(older.messages.map(byRole)).toEqual(['assistant','correction']);
     await expectPages(access, 's-remote', 404, '', '?task_id=outside');
-    await expectStatus(page(access, 's-remote', '?task_id=remote&task_id=outside'), 400);
+    await expectPages(access, 's-remote', 400, '?task_id=remote&task_id=outside');
     await expectPages(access, 's-remote', 404, '?task_id=', '?task_id=remote%00');
     await expectStatus(find(access,'a\0b'), 400);
     const measurements = await sql`SELECT details_json FROM events WHERE session_id='s-home' AND action='context.usage'`;
@@ -353,7 +356,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('outside','owner',true,'["different"]')`;
     await expectStatus(task(access,'remote'), 404);
-    await expectStatus(page(access,'s-remote','?task_id=remote&snapshot='+direct.snapshot), 404);
+    await expectPages(access, 's-remote', 404, '?task_id=remote&snapshot='+direct.snapshot);
   });
 
   it('checks both policies and source ownership even for known IDs', async () => {
@@ -366,18 +369,18 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       await expectStatus(task(access,id), 404);
     }
     await expectStatus(task(access,'pinned'), 200);
-    await expectStatus(page(access,'s-remote','?task_id=remote'), 404);
+    await expectPages(access, 's-remote', 404, '?task_id=remote');
     await sql`UPDATE task_context_policies SET instance_ids='["reader","manual"]',revision=revision+1 WHERE task_id='remote'`;
     expect((await read(task(access,'remote'))).sessions.map(byId)).toEqual(['s-remote']);
     for (const [id,taskId] of [['remote-group','remote'],['remote-archive','remote'],['locked','remote'],
         ['other-user','deep'],['import','deep'],['s-foreign','foreign'],['s-gap','gap'],['s-hidden','hidden']]) {
-      await expectStatus(page(access,id,'?task_id='+taskId), 404);
+      await expectPages(access, id, 404, '?task_id='+taskId);
     }
     const scoped = await token('scoped');
     await expectStatus(list(scoped,'L2'), 403);
     await expectStatus(list(scoped,'L3'), 403);
     await expectStatus(task(scoped,'remote'), 403);
-    await expectStatus(page(scoped,'s-remote','?task_id=remote'), 403);
+    await expectPages(scoped, 's-remote', 403, '?task_id=remote');
     await sql`UPDATE task_context_policies SET enabled=false,revision=revision+1 WHERE task_id='left'`;
     await expectStatus(task(access,'remote'), 403);
     expect(await issue()).toEqual({enabled:false});
@@ -567,11 +570,11 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect(end).toMatchObject({offset:65536,next_offset:null,message:{ordinal:1,content:'tail',truncated:false}});
     expect(start.message.content+mid.message.content+end.message.content).toBe(long);
     await expectPages(access, 's-left', 404, cursor+'&ordinal=2', cursor+'&ordinal=4');
-    await expectStatus(page(access,'s-deep','?snapshot='+first.snapshot+'&ordinal=2'), 400);
+    await expectPages(access, 's-deep', 400, '?snapshot='+first.snapshot+'&ordinal=2');
     await expectPages(access, 's-left', 400, '?ordinal=1','?offset=1',cursor+'&offset=0',cursor+'&ordinal=0',cursor+'&ordinal=1.5',
       text+'&after=0',text+'&limit=1',text+'&ordinal=2',text+'&offset=-1',text+'&offset=2147483647',
       text+'&offset=4&offset=5',text+'&snapshot='+first.snapshot);
-    await expectStatus(page(await token(),'s-left',text), 400);
+    await expectPages(await token(), 's-left', 400, text);
   });
 
   it('requires a fresh grant for missing tails of old prefix-only snapshots', async () => {
@@ -613,9 +616,9 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await expectPages(bearer, 's-left', 404, select+'2', select+'20002');
     await sql`UPDATE messages SET content='Edited' WHERE id='large-20001'`;
     expect((await expectJson(page(bearer,'s-left',cursor), 409)).code).toBe('CONTEXT_SNAPSHOT_CHANGED');
-    await expectStatus(page(bearer,'s-left',select+'20001'), 409);
+    await expectPages(bearer, 's-left', 409, select+'20001');
     await sql`DELETE FROM messages WHERE id='large-1'`;
-    await expectStatus(page(bearer,'s-left',select+'1'), 409);
+    await expectPages(bearer, 's-left', 409, select+'1');
   }, 30_000);
 
   it('keeps task session pages stable when the oldest unseen session becomes active', async () => {
@@ -716,8 +719,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     else expect(rank.mock.calls[0][1].sort()).toEqual(['s-home','s-left','s-root','s-sibling','scoped'].sort());
     for (const q of ['Private','Hidden summary','Other assignment','%']) expect((await read(find(access,q))).matches).toEqual([]);
     await expectHidden(access, 'archived','group','other-user','import','s-gap','s-private','s-hidden','s-pinned','s-remote','s-foreign');
-    await expectStatus(page(await token('s-root'),'s-deep'), 200);
-    await expectStatus(page(await token('s-cousin'),'s-home'), 200);
+    await expectPages(await token('s-root'), 's-deep', 200);
+    await expectPages(await token('s-cousin'), 's-home', 200);
   });
 
   it('drops locked sources from active grants, fresh manifests, publication links and search', async () => {
@@ -732,8 +735,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect(initial.briefs[0].publication.sources).toHaveLength(1);
     const {snapshot} = await read(page(access,'previous'));
     await sql`UPDATE sessions SET mode='locked' WHERE id IN ('previous','s-deep')`;
-    await expectStatus(page(access,'previous','?snapshot='+snapshot), 403);
-    await expectStatus(page(access,'previous'), 401);
+    await expectPages(access, 'previous', 403, '?snapshot='+snapshot);
+    await expectPages(access, 'previous', 401);
     const fresh = await token();
     const l1 = await readManifest(fresh,'?level=L1');
     expect(l1.briefs[0].publication.sources).toEqual([]);
@@ -756,14 +759,14 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await sql`DELETE FROM task_context_policies WHERE task_id='home'`;
     const fresh = await token();
     expect((await readManifest(fresh,query)).continuation).toBeUndefined();
-    await expectStatus(page(fresh,'s-left'), 404);
+    await expectHidden(fresh, 's-left');
   }
 
   it('withdraws a selected continuation when its only source is locked', async () => {
     const access = await continuationOnly();
     expect((await readManifest(access,'?level=L1')).continuation.source_id).toBe('s-left');
     await sql`UPDATE sessions SET mode='locked' WHERE id='s-left'`;
-    await expectStatus(page(access,'s-left'), 403);
+    await expectPages(access, 's-left', 403);
     await expectWithdrawn('?level=L1');
   });
 
@@ -781,8 +784,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const grants = await Promise.all([token(),token()]);
     const status = await Promise.all(grants.map(t=>index.GET(request(t)).then(r=>r.status)));
     expect(status.slice().sort()).toEqual([200,401]);
-    await expectStatus(page(access,'s-deep'), 401);
-    await expectStatus(page(grants[status.indexOf(200)],'s-deep','?snapshot='+snapshot), 400);
+    await expectPages(access, 's-deep', 401);
+    await expectPages(grants[status.indexOf(200)], 's-deep', 400, '?snapshot='+snapshot);
     expect(await sql`SELECT 1 FROM context_history_snapshots WHERE grant_hash=${hash(access)}`).toHaveLength(0);
   });
 
@@ -791,18 +794,18 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await read(page(before,'s-deep'));
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('right','owner',true,'["reader"]')`;
-    await expectStatus(page(before,'s-deep'), 403);
+    await expectPages(before, 's-deep', 403);
     const restricted = await token();
-    await expectStatus(page(restricted,'s-deep'), 404);
+    await expectHidden(restricted, 's-deep');
     const inner = await token('s-cousin');
-    await expectStatus(page(inner,'s-deep'), 200);
-    await expectStatus(page(inner,'s-home'), 404);
+    await expectPages(inner, 's-deep', 200);
+    await expectHidden(inner, 's-home');
     const manifest = await readManifest(inner);
     expect(manifest.briefs.map(byTask)).toEqual(['right','cousin']);
     await sql`DELETE FROM task_context_policies WHERE task_id='right'`;
-    await expectStatus(page(before,'s-deep'), 401);
-    await expectStatus(page(restricted,'s-deep'), 403);
-    await expectStatus(page(await token(),'s-deep'), 200);
+    await expectPages(before, 's-deep', 401);
+    await expectPages(restricted, 's-deep', 403);
+    await expectPages(await token(), 's-deep', 200);
   });
 
   it('preserves scoped permissions and cuts off transferred policies, cycles and excessively deep branches', async () => {
@@ -810,7 +813,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('root','owner',true,'["manual","reader"]')`;
     const local = await token('scoped');
-    await expectStatus(page(local,'s-sibling'), 200);
+    await expectPages(local, 's-sibling', 200);
     await expectHidden(local, 's-child','s-cousin','s-deep','s-remote');
     await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id)
       SELECT 'd-'||n,'Depth '||n,CASE WHEN n=1 THEN 'root' ELSE 'd-'||(n-1) END,'owner'
@@ -818,8 +821,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await sql`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES
       ('at-limit','Allowed','d-31','owner'),('too-far','Too deep','d-32','owner')`;
     const account = await token();
-    await expectStatus(page(account,'at-limit'), 200);
-    await expectStatus(page(account,'too-far'), 404);
+    await expectPages(account, 'at-limit', 200);
+    await expectHidden(account, 'too-far');
     await sql`UPDATE task_context_policies SET owner_user_id='other' WHERE task_id='root'`;
     expect(await issue()).toEqual({enabled:false});
     await sql`DELETE FROM task_context_policies WHERE task_id='root'`;
@@ -834,9 +837,9 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect(selected.sources.map(byId)).toEqual(['s-left']);
     await expectStatus(list(access,'L2'), 403);
     await expectStatus(task(access,'remote'), 403);
-    await expectStatus(page(access,'s-left','?task_id=left'), 403);
+    await expectPages(access, 's-left', 403, '?task_id=left');
     await sql`UPDATE sessions SET task_id='outside' WHERE id='s-left'`;
-    await expectStatus(page(access,'s-left'), 401);
+    await expectPages(access, 's-left', 401);
     await expectWithdrawn();
   });
 
@@ -850,7 +853,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       RETURNING id`;
     expect(links).toHaveLength(1);
     const access = await token();
-    await expectStatus(page(access,'s-remote'), 404);
+    await expectHidden(access, 's-remote');
     expect((await read(list(access,'L2'))).tasks.some((task:{id:string}) => task.id === 'remote')).toBe(false);
     const { GET } = await import('../src/app/api/v1/plugin/capabilities/route');
     const response = await GET(request(credential('reader')));
@@ -868,10 +871,10 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const id = randomUUID();
     const pending = await bridge({ action:'request', id, reader_task_id:'home', source_task_id:'remote' });
     expect(pending.state).toBe('pending');
-    await expectStatus(page(access,'s-remote'), 404);
+    await expectHidden(access, 's-remote');
     expect((await read(find(access,'needle'))).matches.map((s:{session_id:string})=>s.session_id)).toEqual(['s-deep']);
     await bridge({ action:'approve', id, revision:1 });
-    await expectStatus(page(access,'s-remote'), 403);
+    await expectPages(access, 's-remote', 403);
     await pair('remote','third');
     const approved = await token();
     const active = await readManifest(approved);
@@ -881,8 +884,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const remote = await read(page(approved,'s-remote'));
     expect(remote.messages.map(byRole)).toEqual(['user','assistant','correction']);
     await expectHidden(approved, 's-outside','s-remote-child','remote-group','remote-archive','s-third');
-    await expectStatus(page(await token('s-child'),'s-remote'), 404);
-    await expectStatus(page(await token('s-remote'),'s-home'), 404);
+    await expectHidden(await token('s-child'), 's-remote');
+    await expectHidden(await token('s-remote'), 's-home');
     const matches = await read(find(approved,'needle'));
     expect(matches.matches.map((s:{session_id:string})=>s.session_id).sort()).toEqual(['s-deep','s-remote']);
     expect((await read(find(approved,'Private system prompt'))).matches).toHaveLength(0);
@@ -891,19 +894,19 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       return { ids:['s-remote'], semantic:false };
     });
     await expectStatus(find(approved,'needle'), 401);
-    await expectStatus(page(approved,'s-remote','?snapshot='+remote.snapshot), 401);
-    await expectStatus(page(await token(),'s-remote'), 404);
+    await expectPages(approved, 's-remote', 401, '?snapshot='+remote.snapshot);
+    await expectHidden(await token(), 's-remote');
   });
 
   if (approvalInstalled) it('never uses an approved link to override source device policy or a scoped connection', async () => {
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('remote','owner',true,'["different"]'), ('home','owner',true,'["reader","manual"]')`;
     await pair('home','remote');
-    await expectStatus(page(await token(),'s-remote'), 404);
+    await expectHidden(await token(), 's-remote');
     await sql`UPDATE task_context_policies SET instance_ids='["reader","manual"]',revision=revision+1 WHERE task_id='remote'`;
-    await expectStatus(page(await token(),'s-remote'), 404);
+    await expectHidden(await token(), 's-remote');
     await pair('home','remote');
-    await expectStatus(page(await token(),'s-remote'), 200);
-    await expectStatus(page(await token('scoped'),'s-remote'), 404);
+    await expectPages(await token(), 's-remote', 200);
+    await expectHidden(await token('scoped'), 's-remote');
   });
 });
