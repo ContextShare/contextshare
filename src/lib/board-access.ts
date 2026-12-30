@@ -1,7 +1,7 @@
 import { and, eq, inArray, notExists, notInArray, or } from 'drizzle-orm';
 import { db } from './db';
 import { sessions, tasks, topics } from './schema';
-import { visibleSessionsFilter } from './session-access';
+import { visibleSessionIds, visibleSessionsFilter } from './session-access';
 import { authorizeProject } from './project-access';
 import type { UiActor, UiAuthError } from './ui-auth';
 
@@ -30,17 +30,15 @@ export async function authorizeTask(actor: UiActor, id: string, consequence: str
 export async function authorizeTaskWrite(actor: UiActor, id: string, consequence: string) {
   const denied = await authorizeTask(actor, id, consequence);
   if (denied || actor.isAdmin) return denied;
-  const accessible = db.select({ id: sessions.id }).from(sessions).where(visibleSessionsFilter(actor));
   const [other] = await db.select({ id: sessions.id }).from(sessions)
-    .where(and(eq(sessions.taskId, id), notInArray(sessions.id, accessible))).limit(1);
+    .where(and(eq(sessions.taskId, id), notInArray(sessions.id, visibleSessionIds(actor)))).limit(1);
   return other ? unavailable(consequence, 'editable task') : null;
 }
 // Removing a category re-files all its sessions, including through task triggers.
 export function editableTopicsFilter(actor: UiActor) {
   if (actor.isAdmin) return undefined;
-  const accessible = db.select({ id: sessions.id }).from(sessions).where(visibleSessionsFilter(actor));
   return and(eq(topics.ownerUserId, actor.userId), notExists(db.select({ id: sessions.id }).from(sessions)
-    .where(and(eq(sessions.topicId, topics.id), notInArray(sessions.id, accessible)))));
+    .where(and(eq(sessions.topicId, topics.id), notInArray(sessions.id, visibleSessionIds(actor))))));
 }
 export async function authorizeTopic(actor: UiActor, id: string, consequence: string, ownerOnly = false) {
   if (actor.isAdmin) return null;

@@ -1,15 +1,14 @@
 import { and, eq, inArray, or } from 'drizzle-orm';
 import { db } from './db';
-import { projects, sessions, syncConflicts } from './schema';
-import { visibleSessionsFilter } from './session-access';
+import { projects, syncConflicts } from './schema';
+import { visibleSessionIds } from './session-access';
 import type { UiActor, UiAuthError } from './ui-auth';
 
 export function visibleConflictsFilter(actor: UiActor) {
   if (actor.isAdmin) return undefined;
   return or(and(eq(syncConflicts.entityType, 'project'), inArray(syncConflicts.entityId,
     db.select({ id: projects.id }).from(projects).where(eq(projects.ownerUserId, actor.userId)))),
-  and(eq(syncConflicts.entityType, 'session'), inArray(syncConflicts.entityId,
-    db.select({ id: sessions.id }).from(sessions).where(visibleSessionsFilter(actor)))));
+  and(eq(syncConflicts.entityType, 'session'), inArray(syncConflicts.entityId, visibleSessionIds(actor))));
 }
 export async function authorizeConflict(actor: UiActor, id: string, consequence: string): Promise<UiAuthError | null> {
   if (actor.isAdmin) return null;

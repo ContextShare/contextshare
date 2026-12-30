@@ -1,11 +1,11 @@
 import crypto from 'crypto';
-import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { db } from './db';
-import { events, identities, sessions, turnGrants, users } from './schema';
+import { events, sessions, turnGrants, users } from './schema';
 import { createId } from './auth';
 import { createClaim, ownerForPrincipal } from './claims';
 import { credentialAllowsPrincipal, INGRESS_PREFIX, ResolvedServiceCredential } from './service-auth';
-import { isValidPrincipal } from './session-access';
+import { isValidPrincipal, memberSessionsFilter } from './session-access';
 
 /**
  * Server-side turn grants. A channel plugin asks for a grant at the start of
@@ -169,13 +169,9 @@ export async function createTurnGrant(credential: ResolvedServiceCredential, inp
   let readable = [home.id];
   if (sessionClass === 'trusted' && ownerUserId) {
     const [owner] = await db.select({ isAdmin: users.isAdmin }).from(users).where(eq(users.id, ownerUserId)).limit(1);
-    const linked = db.select({ principal: identities.principal }).from(identities).where(eq(identities.userId, ownerUserId));
     // Admin authority comes from the linked PCP user, never from the caller.
     // Group turns never enter this branch, even when their sender is an admin.
-    const scope = owner?.isAdmin ? undefined : and(
-      ne(sessions.sessionClass, 'group'),
-      or(eq(sessions.ownerUserId, ownerUserId), inArray(sessions.principal, linked)),
-    );
+    const scope = owner?.isAdmin ? undefined : memberSessionsFilter(ownerUserId);
     const query = db
       .select({ id: sessions.id })
       .from(sessions)

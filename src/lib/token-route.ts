@@ -3,16 +3,15 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createId } from './auth';
 import { db } from './db';
 import { validationError } from './route-error';
-import { events, scopedTokens, sessions, sessionTokens } from './schema';
-import { visibleSessionsFilter } from './session-access';
+import { events, scopedTokens, sessionTokens } from './schema';
+import { visibleSessionIds } from './session-access';
 import { uniqueTokenName } from './session-store';
 import type { UiActor } from './ui-auth';
 import { manageTokenSchema } from './validations';
 
 export function tokenVisibility(actor: UiActor) {
   if (actor.isAdmin) return undefined;
-  const visible = db.select({ id: sessions.id }).from(sessions).where(visibleSessionsFilter(actor));
-  return and(eq(scopedTokens.scope, 'session'), inArray(scopedTokens.sessionId, visible));
+  return and(eq(scopedTokens.scope, 'session'), inArray(scopedTokens.sessionId, visibleSessionIds(actor)));
 }
 
 type Target = { sessionId: string } | { actor: UiActor };

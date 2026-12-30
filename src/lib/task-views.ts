@@ -1,5 +1,5 @@
 import { visibleTasksFilter, visibleTopicsFilter } from '@/lib/board-access';
-import { visibleSessionsFilter } from '@/lib/session-access';
+import { visibleSessionIds, visibleSessionsFilter } from '@/lib/session-access';
 import { sessionMessageCount } from './session-store';
 import { chatGPTResumeUrl } from './chatgpt-session';
 import { visibleProjectsFilter } from '@/lib/project-access';
@@ -348,7 +348,7 @@ export async function taskVersionList(actor: UiActor, id: string): Promise<TaskV
   const allowed = actor.isAdmin ? undefined : and(eq(tasks.ownerUserId, actor.userId), sql`(
       ${taskVersions.changedFieldsJson}->'session_id' IS NULL OR
       ${taskVersions.changedFieldsJson} #>> '{session_id,after}' IN (
-        ${db.select({id:sessions.id}).from(sessions).where(visibleSessionsFilter(actor))}
+        ${visibleSessionIds(actor)}
       )
     )`);
   const rows = await db.select({ version: taskVersions }).from(tasks)

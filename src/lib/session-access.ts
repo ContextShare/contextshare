@@ -34,22 +34,29 @@ export function canAccessSession(
   return false;
 }
 
+function linkedPrincipalRows(userId: string) {
+  return db.select({ principal: identities.principal }).from(identities).where(eq(identities.userId, userId));
+}
+
 export async function linkedPrincipalsFor(userId: string): Promise<Set<string>> {
-  const rows = await db.select({ principal: identities.principal }).from(identities).where(eq(identities.userId, userId));
+  const rows = await linkedPrincipalRows(userId);
   return new Set(rows.map((row) => row.principal));
 }
 
-/**
- * SQL filter for session list queries. Returns undefined for admins (no
- * filter). Mirrors canAccessSession.
- */
-export function visibleSessionsFilter(actor: UiActor): SQL | undefined {
-  if (actor.isAdmin) return undefined;
-  const linked = db.select({ principal: identities.principal }).from(identities).where(eq(identities.userId, actor.userId));
+/** Both UI lists and linked direct chats use the member rule from canAccessSession. */
+export function memberSessionsFilter(userId: string) {
   return and(
     ne(sessions.sessionClass, 'group'),
-    or(eq(sessions.ownerUserId, actor.userId), inArray(sessions.principal, linked)),
+    or(eq(sessions.ownerUserId, userId), inArray(sessions.principal, linkedPrincipalRows(userId))),
   );
+}
+
+export function visibleSessionsFilter(actor: UiActor): SQL | undefined {
+  return actor.isAdmin ? undefined : memberSessionsFilter(actor.userId);
+}
+
+export function visibleSessionIds(actor: UiActor) {
+  return db.select({ id: sessions.id }).from(sessions).where(visibleSessionsFilter(actor));
 }
 
 /**

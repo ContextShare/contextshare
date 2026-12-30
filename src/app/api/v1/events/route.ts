@@ -1,4 +1,4 @@
-import { visibleSessionsFilter } from '@/lib/session-access';
+import { visibleSessionIds } from '@/lib/session-access';
 import { NextResponse, NextRequest } from 'next/server';
 import { desc, eq, and, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { authenticateUi } from '@/lib/ui-auth';
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
     const offset = (page - 1) * limit;
 
     const filters: SQL[] = [];
-    if (!auth.actor.isAdmin) filters.push(inArray(events.sessionId, db.select({id: sessions.id}).from(sessions).where(visibleSessionsFilter(auth.actor))));
+    if (!auth.actor.isAdmin) filters.push(inArray(events.sessionId, visibleSessionIds(auth.actor)));
     const action = params.get('action');
     if (action) filters.push(eq(events.action, action));
     const actor = params.get('actor');
