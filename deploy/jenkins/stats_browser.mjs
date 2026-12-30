@@ -354,7 +354,7 @@ async function timeline(page, phone) {
   await button(panel,'Back to selection').click();
   await list.waitFor();
   if (!phone) {
-    await lane('turns').locator('button').first().click();
+    await lane('turns').locator('button[data-stats-kind]').first().click();
     await role(detail, 'heading', 'Turns').waitFor();
     await button(panel,'Back to selection').click();
     await list.waitFor();
@@ -392,7 +392,7 @@ async function timeline(page, phone) {
   assert.equal(await length(),1000);
   const query = role(panel, 'searchbox', 'Filter session stats');
   await query.fill('exec_command');
-  const tool = lane('command').locator('button');
+  const tool = lane('command').locator('button[data-stats-kind]');
   await tool.waitFor();
   const ordinal = await tool.getAttribute('data-message-ordinal');
   if (phone) await tool.tap(); else await tool.press('Enter');
@@ -408,10 +408,10 @@ async function timeline(page, phone) {
   assert.match(await context.innerText(), /750 ms/);
   await button(panel, 'Reset stats filters').click();
   await role(panel, 'combobox', 'Turn').selectOption('2');
-  await lane('agent_wait').locator('button').click();
+  await lane('agent_wait').locator('button[data-stats-kind]').click();
   assert.match(await detail.innerText(),/Subagent wait/);
   await onChart();
-  await lane('edit').locator('button').click();
+  await lane('edit').locator('button[data-stats-kind]').click();
   assert.match((await detail.innerText()).toLowerCase(), /failed/);
   const received = page.waitForResponse(res => res.url() === statsApi && res.status() === 200);
   await button(panel, 'Refresh session stats').click();

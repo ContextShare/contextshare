@@ -29,7 +29,14 @@ async function runtimeDatabaseReady(sql, version) {
         ('067_task_grouping','task_grouping_v1'),('068_chatgpt_import','chatgpt_import_v1'),
         ('069_approval_branch_numbers','approval_branch_numbers_v1'),
         ('070_approval_html_previews','approval_html_previews_v1'),
-        ('071_approval_preview_projects','approval_preview_projects_v1'))) = 21
+        ('071_approval_preview_projects','approval_preview_projects_v1'),
+        ('072_chatgpt_web_history','chatgpt_web_history_v1'),
+        ('073_chatgpt_web_groups','chatgpt_web_groups_v1'),
+        ('074_approval_auto_policy','approval_auto_policy_v1'))) = 24
+      AND to_regclass('public.chatgpt_web_groups') IS NOT NULL
+      AND to_regclass('public.approval_auto_policies') IS NOT NULL
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.chatgpt_conversations')
+        AND attname='active_leaf_id' AND NOT attisdropped AND atttypid='uuid'::regtype)
       AND to_regclass('public.approval_preview_projects') IS NOT NULL
       AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
         JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
@@ -143,11 +150,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 071.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 074.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 071.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 074.');
   process.exitCode = 1;
 });

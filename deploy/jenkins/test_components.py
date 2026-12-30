@@ -7,8 +7,8 @@ import unittest
 import components
 
 
-def package(extra=(), integration=components.integration, host=">=0.4.68 <0.5.0"):
-    meta = dict(id="contextapproval", version="0.2.6", scopes=[], core=">=0.4.34 <0.5.0",
+def package(extra=(), integration=components.integration, host=">=0.4.69 <0.5.0"):
+    meta = dict(id="contextapproval", version="0.2.7", scopes=[], core=">=0.4.34 <0.5.0",
                 contract="decision.preview.v1", integration=dict(contract=integration, core=host))
     npm = dict(name="@contextshare/contextapproval", version=meta["version"])
     files = [("component.json", json.dumps(meta)), ("package.json", json.dumps(npm)),
@@ -47,6 +47,8 @@ class Publication(unittest.TestCase):
             self.inspect(package(host=">=0.4.52 <0.5.0"))
         with self.assertRaisesRegex(ValueError, "contract"):
             self.inspect(package(host=">=0.4.66 <0.5.0"))
+        with self.assertRaisesRegex(ValueError, "contract"):
+            self.inspect(package(host=">=0.4.68 <0.5.0"))
 
     def test_duplicates_links_traversal_and_limits(self):
         for member in [("src/index.mjs", "duplicate"), ("src/other.mjs", None),

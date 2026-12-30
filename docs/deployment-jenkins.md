@@ -23,12 +23,13 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
-Core 0.4.68 uses ContextShare CDK 0.4.2, Conditional Rules 0.4.8,
-Approval 0.2.6 and Artifacts 0.3.4. Publish the pinned library and
+Core 0.4.69 uses ContextShare CDK 0.4.3, Conditional Rules 0.4.9,
+Approval 0.2.7, Stats 0.6.4 and Artifacts 0.3.5. Publish the pinned library and
 compatible component packages before the core rollout. The restored
-database must include migrations 066 through 071 for Markdown rules,
+database must include migrations 066 through 074 for Markdown rules,
 owner-defined task parents, browser imports, branch labels, private
-HTML previews and project links. Verify the migration records, SMTP settings and notification
+HTML previews, project links, source history, folder grouping and approval policies.
+Verify the migration records, SMTP settings and notification
 triggers before switching traffic. Check that old rule snapshots survive
 replay and that preview files remain visible only to their owner.
 
@@ -37,7 +38,8 @@ the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner
 installs the userscript and configures a scoped token.
 
-A clean checkout builds standalone by default. Initialize the pinned `lib`
+The standalone Jenkins stage runs the pinned library tests in a disposable
+container, with the source mounted read-only. A clean checkout builds standalone by default. Initialize the pinned `lib`
 submodule first. Jenkins checks the plain image for missing feature routes,
 workers and compiled UI code. It also exercises the standalone permission
 checks, restored data and keyword search on disposable PostgreSQL.

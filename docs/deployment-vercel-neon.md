@@ -157,8 +157,9 @@ email sender in **Admin Settings → Outgoing email**. Each recipient
 verifies its own address under **Settings → Notifications**. Review
 [notification setup](notifications.md) before enabling mail.
 
-For core 0.4.68, verify [migrations 066–070](migrations.md#core-0466),
-[project links for approval previews](migrations.md#core-0468) and
+For core 0.4.69, verify [migrations 066–070](migrations.md#core-0466),
+[project links for approval previews](migrations.md#core-0468),
+[history, folder and policy records](migrations.md#core-0469) and
 the matching component versions. Build with the pinned shared UI library.
 The static userscript route reads `adapters/chatgpt/contextshare-chatgpt.user.js`
 during the build. Keep the source in the build context. Check that the

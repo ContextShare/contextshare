@@ -110,6 +110,22 @@ try {
     assert.equal((await revoked).status(),200);
     await row.getByText(/· revoked/).waitFor();
     assert.equal((await mutate(incoming,'POST',auth(issued.token),batch)).status,401);
+    phase = 'review and repeat a signed-in history import on '+width+'px';
+    await panel.getByText('Import history',{exact:true}).click();
+    const file = panel.getByLabel('conversations.json',{exact:true});
+    if (width===1280) {
+      await file.setInputFiles({name:'conversations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify([batch]))});
+    } else {
+      await panel.getByRole('textbox',{name:'Conversation JSON'}).fill(JSON.stringify(batch));
+    }
+    await button(panel,'Review import').click();
+    await panel.getByText('1 conversation · 2 messages · 1 batch',{exact:true}).waitFor();
+    const receipt = page.waitForResponse(r=>r.url()===endpoint+'/history' && r.request().method()==='POST');
+    await button(panel,'Confirm import').click();
+    assert.equal((await receipt).status(),200);
+    await panel.getByText('Imported 0 new messages. Checked 2 in 1 conversation.',{exact:true}).waitFor();
+    assert.equal(await panel.getByRole('textbox',{name:'Conversation JSON'}).inputValue(),'');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     await page.reload();
     await row.getByText(/· revoked/).waitFor();
     assert.equal(await secret(page).count(),0);

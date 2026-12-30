@@ -182,7 +182,10 @@ DO \$\$ BEGIN
       OR to_regclass('public.task_asset_versions') IS NULL
       OR (SELECT count(*) FROM schema_migrations WHERE version IN ('066_markdown_conditional_rules',
         '067_task_grouping','068_chatgpt_import','069_approval_branch_numbers','070_approval_html_previews',
-        '071_approval_preview_projects')) <> 6
+        '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups',
+        '074_approval_auto_policy')) <> 9
+      OR to_regclass('public.chatgpt_web_groups') IS NULL
+      OR to_regclass('public.approval_auto_policies') IS NULL
       OR to_regclass('public.rule_task_grouping') IS NULL
       OR to_regclass('public.approval_branch_numbers') IS NULL
       OR to_regclass('public.approval_html_previews') IS NULL

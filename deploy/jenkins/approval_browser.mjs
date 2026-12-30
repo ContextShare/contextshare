@@ -213,15 +213,16 @@ try {
     assert.equal(response.status(),status,name + ' returned HTTP ' + response.status());
     return response;
   }
-  async function list() {
+  async function readBoard() {
     const result = await page.context().request.get(api('approvals'), {
       headers:{cookie:'__Host-pcp_session=' + process.env.PCP_UI_SESSION}, maxRedirects:0, timeout:5000,
     });
     assert.equal(result.status(),200);
     const body = await result.text();
     noTranscript(body);
-    return JSON.parse(body).items;
+    return JSON.parse(body);
   }
+  const list = async () => (await readBoard()).items;
   const find = async (id, state, revision) =>
     (await list()).find(row => row.id === id && row.state === state && row.revision === revision);
   await writePreview(1);
@@ -647,6 +648,60 @@ try {
   await plugin('approvals',{...branchWait,revision:3,action:'cancel'});
   console.log('Verified revision-specific cards, original demos, questions and replies, and a fresh branch.');
   console.log('Bulk preview, later arrivals, security exclusion, mobile fallback and unsupported-client checks passed.');
+
+  // Use a unique winner at the exact boundary, then revise with a stronger
+  // winner that differs from the recommendation. History keeps the policy used.
+  await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
+  const previous = (await readBoard()).auto_approval;
+  assert.deepEqual(previous,{enabled:false,threshold:0.5,version:0});
+  const settings = client => client.locator('summary').filter({hasText:'Auto-approval'});
+  const toggle = client => client.getByRole('switch',{name:'Auto-approve across all sessions'});
+  const threshold = client => client.getByRole('spinbutton',{name:'Uncertainty below'});
+  let policyId;
+  try {
+    await page.goto(baseUrl+'/approvals');
+    await settings(page).click();
+    await toggle(page).check();
+    await threshold(page).fill('0.5');
+    const saved = await submit('Save');
+    assert.deepEqual(saved.request().postDataJSON(),{action:'set_auto_approval',...previous,enabled:true});
+    assert.deepEqual((await saved.json()).auto_approval,{enabled:true,threshold:0.5,version:1});
+    policyId = await create('Policy boundary','normal',['decision.wait.v1','decision.clarify.v1'],'sql',
+      [...scored(0.5,0.3),{...question.options[0],id:'cache',label:'Cached results',confidence:0.2}]);
+    assert.ok(await find(policyId,'open',1));
+    await phone.goto(baseUrl+'/approvals?id='+policyId);
+    await settings(phone).tap();
+    assert.ok(await toggle(phone).isChecked());
+    assert.equal(await threshold(phone).inputValue(),'0.5');
+    await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
+    await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill('Recheck the ranking.');
+    await submit('Send clarification request',phone);
+    const bound = {native_id,run_id,session_id,task_id,id:policyId};
+    const {item} = await plugin('approvals',{...bound,action:'revise',revision:1,
+      question:{...question,title:'Automatic choice',options:scored(0.25,0.75)},response:'Rechecked the ranking.'});
+    assert.equal(item.decision.choice_id,'index');
+    assert.equal(item.decision.source,'auto_approval');
+    for (const action of ['consume','ack']) await plugin('approvals',{...bound,action,revision:2,decision_id:item.decision.id});
+  } finally {
+    const {version} = (await readBoard()).auto_approval;
+    if (version !== previous.version) {
+      const restored = await fetch(api('approvals'),{method:'POST',headers:ownerHeaders,redirect:'error',
+        signal:AbortSignal.timeout(5000),body:JSON.stringify({action:'set_auto_approval',...previous,version})});
+      assert.equal(restored.status,200);
+      assert.deepEqual((await readBoard()).auto_approval,{...previous,version:version+1});
+    }
+  }
+  await page.goto(baseUrl+'/approvals?id='+policyId);
+  await queue.filter({hasText:'Automatic choice'}).getByText('Auto-approved',{exact:true}).waitFor();
+  const automatic = page.getByText('Auto-approved · Option uncertainty 0.25 below 0.5 · Confidence 0.75 · Policy v1',{exact:true});
+  await automatic.waitFor();
+  await page.getByText('Decision · Full text',{exact:true}).waitFor();
+  await revisions(page).selectOption('1');
+  await page.getByRole('heading',{name:'Policy boundary',exact:true}).waitFor();
+  assert.equal(await automatic.count(),0);
+  await revisions(page).selectOption('2');
+  await automatic.waitFor();
+  console.log('Verified account auto-approval, strict boundary, highest confidence and revision-specific history.');
 
   // At the exact confirmation boundary withdraw the session from the
   // second signed-in client. Do not mock the archive or decision response.

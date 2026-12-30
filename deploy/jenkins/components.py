@@ -59,8 +59,9 @@ def inspect_archive(name, data, commit, files, contract, repository):
             contents[entry.name] = package.extractfile(entry).read()
     meta = json.loads(contents['package/component.json'])
     npm = json.loads(contents['package/package.json'])
-    # The four account-bound components share the active OIDC group check.
-    minimum = {'contextsearch': 52, 'contextrules': 66, 'contextapproval': 68, 'contextartifacts': 68}.get(name, 58)
+    # These four hosts use the shared 0.4.3 tables or versioned account policies.
+    minimum = {'contextsearch': 52, 'contextrules': 69, 'contextapproval': 69,
+               'contextartifacts': 69, 'contextstats': 69}[name]
     require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'

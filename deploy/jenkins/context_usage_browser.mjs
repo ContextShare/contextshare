@@ -238,16 +238,16 @@ async function verify(browser,touch,sql) {
   const ranges = role(page,'group','Session activity window');
   await activate(button(ranges,'90 days'));
   const rankPager = role(ranking,'navigation','Sessions by response size pages');
-  await activate(button(rankPager,'Next'));
+  await activate(button(rankPager,'Next Sessions by response size'));
   await exact(ranking,'6–9 of 9').waitFor();
   assert.equal(await ranking.getByRole('link').count(),4);
-  await activate(button(rankPager,'Previous'));
+  await activate(button(rankPager,'Previous Sessions by response size'));
   await exact(ranking,'1–5 of 9').waitFor();
   await showBreakdown(overview,touch);
   await exact(flagged,'Flagged sessions · 1–5 of 6').waitFor();
   assert.equal(await flagged.getByRole('link').count(),5);
   const pager = role(flagged,'navigation','Flagged session pages');
-  const turn = async name => touch ? button(pager,name).tap() : button(pager,name).press('Enter');
+  const turn = async name => touch ? button(pager,name+' Flagged session').tap() : button(pager,name+' Flagged session').press('Enter');
   await turn('Next');
   await exact(flagged,'Flagged sessions · 6–6 of 6').waitFor();
   if (!touch) await flagged.locator('h4:focus').waitFor();
@@ -255,10 +255,10 @@ async function verify(browser,touch,sql) {
   assert.equal(await flagged.getByRole('link').getAttribute('href'),'/dashboard?session='+earlier[4]+'&stats=1&stats_days=90');
   assert.match(await flagged.innerText(),/Triggered by session count · external volume · external share/);
   await exact(flagged,'0 other tasks · 5 other sessions').waitFor();
-  assert.ok(await button(pager,'Next').isDisabled());
+  assert.ok(await button(pager,'Next Flagged session').isDisabled());
   await turn('Previous');
   await exact(flagged,'Flagged sessions · 1–5 of 6').waitFor();
-  assert.ok(await button(pager,'Previous').isDisabled());
+  assert.ok(await button(pager,'Previous Flagged session').isDisabled());
   assert.ok(await flagged.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
 
   phase = device+' reporting window and measured session';
@@ -313,10 +313,27 @@ async function verify(browser,touch,sql) {
   await table.locator('tbody').getByRole('heading',{name:'No evidence',exact:true}).waitFor();
   await activate(measured);
   await table.locator('tbody').getByRole('heading',{name:'No evidence',exact:true}).waitFor({state:'hidden'});
-  const help = exact(compare,'How to read metrics');
-  if (touch) await help.tap(); else await help.press('Enter');
-  await compare.getByText(/Input tokens include cached input/).waitFor();
-  await activate(help);
+  assert.equal(await exact(compare,'How to read metrics').count(),0);
+  const help = button(compare,'About Only measured');
+  const hint = compare.getByRole('tooltip').filter({hasText:'keeps recorded zeros'});
+  if (touch) await help.tap(); else await help.focus();
+  await hint.waitFor();
+  const box = await hint.boundingBox();
+  assert.ok(box && box.x >= 0 && box.x+box.width <= page.viewportSize().width);
+  if (touch) await exact(compare,'Compare sessions').tap(); else await help.press('Escape');
+  await hint.waitFor({state:'hidden'});
+  const separator = role(table,'separator','Resize Session column');
+  if (touch) {
+    assert.equal(await separator.isVisible(),false);
+  } else {
+    const width = async () => Number(await separator.getAttribute('aria-valuenow'));
+    const initial = await width();
+    assert.ok(initial>0);
+    await separator.press('ArrowRight');
+    assert.equal(await width(),initial+8);
+    await separator.press('Home');
+    assert.equal(await width(),initial);
+  }
   await activate(button(row('Context reader'),'Details'));
   const selected = region(compare,'Session context usage');
   await exact(selected,'6 requests · 400,000 bytes').waitFor();
@@ -332,10 +349,10 @@ async function verify(browser,touch,sql) {
   await exact(history,'300 bytes sent · Omitted').waitFor();
   assert.doesNotMatch(await history.innerText(),/omit-/);
   const historyPager = role(history,'navigation','Retrieval history pages');
-  await activate(button(historyPager,'Next'));
+  await activate(button(historyPager,'Next Retrieval history'));
   await exact(history,'6–6 of 6').waitFor();
   assert.equal(await history.getByRole('listitem').count(),1);
-  await activate(button(historyPager,'Previous'));
+  await activate(button(historyPager,'Previous Retrieval history'));
   await exact(history,'1–5 of 6').waitFor();
   await showBreakdown(selected,touch);
   await exact(selected,'Includes requests across all task assignments.').waitFor();
