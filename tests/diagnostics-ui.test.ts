@@ -23,6 +23,8 @@ describe('Health and diagnostics', () => {
       const html = panel(method);
       expect(html).toContain('Health &amp; diagnostics');
       expect(html).toContain('Event log');
+      expect(html).toContain('aria-label="About Event log"');
+      expect(html).not.toContain('Every recorded write');
       expect(html).toContain('Installed version');
       expect(html).not.toMatch(/Features in this build|Database|Environment/);
       expect(html.includes('Session health')).toBe(method === 'oidc');

@@ -1,14 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-const base=process.env.PCP_TEST_DATABASE_URL;
-const target=base ? new URL(base) : null;
-const safe=target && /test/i.test(target.pathname) && (
-  ['localhost','127.0.0.1','[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('receipts');
 const secret=()=>'pcpi_'+randomBytes(32).toString('hex');
 const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 const cred=secret(), foreign=secret();
@@ -17,9 +12,8 @@ const ack={method:'hook',definition:true,history:true,rules:true};
 const root='https://pcp.test/api/v1/';
 const headers=(token:string)=>({authorization:'Bearer '+token,'content-type':'application/json'});
 
-describe.skipIf(!safe)('writer-confirmed context retrievals (disposable PostgreSQL)',()=>{
-  const name='pcp_test_receipts_'+randomUUID().replaceAll('-','');
-  let sql:ReturnType<typeof postgres>, created=false;
+describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposable PostgreSQL)',()=>{
+  let sql:TestSql;
   let plugin:typeof import('../src/lib/plugin-auth');
   let context:typeof import('../src/lib/task-context');
   let index:typeof import('../src/app/api/v1/agent/context/route');
@@ -50,17 +44,7 @@ describe.skipIf(!safe)('writer-confirmed context retrievals (disposable PostgreS
   }
 
   beforeAll(async()=>{
-    if (!safe || !target || !base) throw Error('Isolated database required');
-    const admin=postgres(base,{max:1});
-    try {await admin`CREATE DATABASE ${admin(name)}`;created=true;}
-    finally {await admin.end();}
-    target.pathname='/'+name;
-    vi.stubEnv('DATABASE_URL',target.href);
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','');
-    vi.stubEnv('PCP_ADMIN_TOKEN',randomBytes(32).toString('hex'));
-    vi.stubEnv('PCP_INSTANCE_SECRET',randomBytes(32).toString('hex'));
-    execFileSync(process.execPath,['scripts/deploy-init.js'],{env:process.env,stdio:'pipe',timeout:20_000});
-    sql=postgres(target.href,{onnotice(){}});
+    sql = await fixture.migrate();
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('self','test','me','Home')`;
     plugin=await import('../src/lib/plugin-auth');
     context=await import('../src/lib/task-context');
@@ -68,16 +52,9 @@ describe.skipIf(!safe)('writer-confirmed context retrievals (disposable PostgreS
     feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
     messages=await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   },30000);
-  afterAll(async()=>{
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if(!created || !base)return;
-    const admin=postgres(base,{max:1});
-    try {await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`;}
-    finally {await admin.end();}
-  });
+  afterAll(fixture.close);
   beforeEach(async()=>{
-    if(!created || target?.pathname!=='/'+name) throw Error('Missing isolated fixture');
+    fixture.assertIsolated();
     await sql`TRUNCATE tasks,sessions,plugin_instances,events CASCADE`;
     await sql`INSERT INTO tasks(id,title,owner_user_id,description) VALUES
       ('work','My brief','self','Use 東京'),('moved','Changed','self',NULL)`;

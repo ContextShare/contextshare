@@ -1,26 +1,19 @@
-import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('root');
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const credential = (id: string) => 'pcpi_' + hash(id);
 const rank = vi.hoisted(() => vi.fn());
 vi.mock('@features/search/engine', () => ({ searchSessions: rank }));
 
-describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
-  const name = 'pcp_test_root_' + randomUUID().replaceAll('-', '');
+describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL)', () => {
   const run = randomUUID();
-  let created = false;
-  let sql: ReturnType<typeof postgres>;
+  let sql: TestSql;
   let browser: { sessionValue: string; csrfValue: string };
   let context: typeof import('../src/lib/task-context');
   let plugin: typeof import('../src/lib/plugin-auth');
@@ -31,22 +24,9 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
   let search: typeof import('../src/app/api/v1/agent/context/search/route');
 
   beforeAll(async () => {
-    if (!safe || !target || !base) throw Error('A disposable PostgreSQL test server is required');
-    const admin = postgres(base, { max: 1 });
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
-    vi.stubEnv('PCP_SEARCH_URL', 'http://index.test');
-    vi.stubEnv('PCP_SEARCH_ENABLED', 'true');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
-    vi.stubEnv('PCP_ADMIN_TOKEN', randomBytes(32).toString('hex'));
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: process.env, stdio: 'pipe', timeout: 20_000 });
-    sql = postgres(target.href, { onnotice: () => {} });
+    sql = await fixture.migrate({
+      PCP_APPROVAL_ENABLED: 'true', PCP_SEARCH_URL: 'http://index.test', PCP_SEARCH_ENABLED: 'true',
+    });
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','test','1','First'),('other','test','2','Second')`;
     browser = await (await import('../src/lib/web-session')).createWebSession('owner');
@@ -59,17 +39,10 @@ describe.skipIf(!safe)('on-demand task history (disposable PostgreSQL)', () => {
     search = await import('../src/app/api/v1/agent/context/search/route');
   }, 30_000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   beforeEach(async () => {
-    if (!created || target?.pathname !== '/' + name) throw Error('Missing isolated test database');
+    fixture.assertIsolated();
     await sql`TRUNCATE TABLE tasks, task_versions, sessions, projects, plugin_instances, task_bridges CASCADE`;
     // The index may return obsolete or out-of-scope IDs. Never trust them.
     rank.mockReset().mockResolvedValue({ ids: ['s-remote','s-deep','s-hidden','s-foreign'], semantic: false });

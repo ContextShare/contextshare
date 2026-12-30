@@ -29,6 +29,7 @@ it('renders one table row per instance with a descending sync header and device 
     ...table, instances: [row, { ...row, id: 'pin_old', revoked: true, outdated: false }],
   }));
   expect(markup).toContain('<table aria-label="Connections"');
+  expect(markup).toContain('aria-label="Resize Last sync column"');
   expect(markup).toContain('aria-sort="descending"');
   expect(markup.match(/<th scope="row"/g)).toHaveLength(2);
   expect(markup).toContain('id="plugin-pin_test"');
@@ -57,7 +58,7 @@ it('opens detailed sync settings with tooltips, fixed IDs and scoped reporting',
   const markup = renderToStaticMarkup(React.createElement(ConnectionDialog, dialog));
   expect(markup).toContain('<dialog');
   expect(markup).toContain('aria-label="About Sync settings"');
-  expect(markup).toContain('role="tooltip"');
+  expect(markup).not.toContain('role="tooltip"');
   expect(markup).toContain('pin_test');
   expect(markup).toContain('device-123');
   expect(markup).not.toMatch(/value="(device-123|pin_test)"/);

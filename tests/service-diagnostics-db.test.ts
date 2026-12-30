@@ -1,22 +1,18 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const localTest = target && /test/i.test(target.pathname) && (
-  ['localhost','127.0.0.1','[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('diagnostics');
 const origin = 'https://pcp.test';
 const token = randomBytes(32).toString('hex');
 const migration = () => readFile('drizzle/060_service_diagnostics.sql', 'utf8');
 type Browser = { sessionValue: string; csrfValue: string };
 
-describe.skipIf(!localTest)('service diagnostics and first administrator sign-in', () => {
-  let client: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('service diagnostics and first administrator sign-in', () => {
+  let client: TestSql;
   let setup: typeof import('../src/app/api/v1/setup/status/route');
   let initialize: typeof import('../src/app/api/v1/setup/init/route');
   let login: typeof import('../src/app/api/v1/auth/check/route');
@@ -27,23 +23,12 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
   let web: typeof import('../src/lib/web-session');
   let debug: typeof import('../src/lib/service-diagnostics');
   let credentials: typeof import('../src/lib/admin-token');
-  const name = 'pcp_test_diagnostics_' + randomUUID().replaceAll('-','');
-  let created = false;
 
   beforeAll(async () => {
-    if (!localTest || !base || !target) throw Error('These tests need a disposable local PostgreSQL database.');
-    const admin = postgres(base, { max: 1 });
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
-    vi.stubEnv('PCP_INSTANCE_SECRET', 'short-test-secret');
-    vi.stubEnv('PCP_OIDC_ISSUER', '');
-    vi.stubEnv('PCP_ADMIN_TOKEN', '');
-    client = postgres(target.href, { onnotice() {} });
+    await fixture.create({
+      PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_INSTANCE_SECRET: 'short-test-secret', PCP_OIDC_ISSUER: '', PCP_ADMIN_TOKEN: '',
+    });
+    client = fixture.connect();
     setup = await import('../src/app/api/v1/setup/status/route');
     initialize = await import('../src/app/api/v1/setup/init/route');
     login = await import('../src/app/api/v1/auth/check/route');
@@ -72,14 +57,7 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
       ('admin','https://id.test','admin','Administrator',true),('member','https://id.test','member','Member',false)`;
   });
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await client?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   function request(route:string, actor?:Browser|string, patch?:unknown) {
     const headers = new Headers();
@@ -247,7 +225,7 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
       ON CONFLICT (id) DO UPDATE SET version=excluded.version`;
     const browser = await web.createWebSession('admin');
     for (const script of ['057_remembered_devices','058_recovery_login','059_oidc_provider','060_service_diagnostics',
-      '071_approval_preview_projects']) {
+      '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups','074_approval_auto_policy']) {
       await client.unsafe(await readFile('drizzle/'+script+'.sql','utf8'));
     }
     expect((await web.lookupWebSession(browser.sessionValue)).found).toBe(true);

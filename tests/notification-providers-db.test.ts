@@ -1,18 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import type postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { encryptConnection, proof, type SmtpConnection } from '../src/lib/notifications/smtp-config';
 import type { NotificationHistoryGroup, NotificationInbox, NotificationsProviders } from '../src/lib/notification-types';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base ? new URL(base) : undefined;
-const enabled = url && /test/i.test(url.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
-);
+const fixture = isolatedPostgres('providers');
 type Login = {sessionValue: string; csrfValue: string};
 type History = {history: NotificationHistoryGroup[]; next_cursor: string | null};
 const send = vi.hoisted(() => ({
@@ -53,8 +50,8 @@ async function response<T>(pending: Promise<Response>, status = 200): Promise<T>
   return value;
 }
 
-describe.skipIf(!enabled)('Personal notification providers (PostgreSQL)', () => {
-  let db: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)', () => {
+  let db: TestSql;
   let owner: Login, other: Login;
   let smtpId:string|undefined;
   let smtp: typeof import('../src/app/api/v1/notifications/smtp/route');
@@ -68,20 +65,9 @@ describe.skipIf(!enabled)('Personal notification providers (PostgreSQL)', () => 
   let barkTest: typeof import('../src/app/api/v1/notifications/devices/[id]/test/route');
   let legacy: typeof import('../src/app/api/v1/notifications/route');
   let dispatch: typeof import('../src/lib/notification-dispatch').dispatchNotifications;
-  const database = 'pcp_test_providers_' + randomUUID().replaceAll('-', '');
-  let created = false;
   beforeAll(async () => {
-    if (!url || !enabled) throw new Error('Notification tests require a disposable PostgreSQL test database.');
-    const admin = postgres(url.toString(), {max: 1});
-    try {
-      await admin.unsafe('CREATE DATABASE "' + database + '"');
-      created = true;
-    } finally { await admin.end(); }
-    url.pathname = '/' + database;
-    vi.stubEnv('DATABASE_URL', url.toString());
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
-    db = postgres(url.toString(), {onnotice() {}});
+    await fixture.create({PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), PCP_BREAK_GLASS_ADMIN_LOGIN: '0'});
+    db = fixture.connect();
     const {ensureDatabaseSchema} = await import('../src/lib/setup-schema');
     await ensureDatabaseSchema();
     await db`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,email,is_admin) VALUES
@@ -117,14 +103,7 @@ describe.skipIf(!enabled)('Personal notification providers (PostgreSQL)', () => 
     await db`UPDATE users SET email=${address}, groups_json='[]', is_admin=false WHERE id='owner'`;
   });
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await db?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, {max: 1});
-    try { await admin.unsafe('DROP DATABASE "' + database + '" WITH (FORCE)'); }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
   const read = (login = owner) => response<NotificationsProviders>(providers.GET(request('GET', login)));
   const events = (query = '', login = owner) => response<NotificationInbox>(inbox.GET(request('GET', login, undefined, query)));
   const activity = (query = '', login = owner) => response<History>(history.GET(

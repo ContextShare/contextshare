@@ -1,5 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { managerClient, parseArgs } from './cli.mjs';
 import {
   redactSecrets, sessionFromRevision, dedupe, externalKey, sessionTitle, fitContent,
   prepareMessages, batches, planUpload, MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST, originDevice,
@@ -137,4 +143,63 @@ test('writes a private presence receipt only for verified live DB revisions', as
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
     await rm(home,{recursive:true,force:true});
   }
+});
+
+test('write flags and command-specific arguments stay separate, with dry runs by default', () => {
+  for (const [action, other] of [['upload', 'apply'], ['apply', 'upload']]) {
+    const flag = `--${action}`;
+    assert.equal(parseArgs([], action)[action], false);
+    assert.equal(parseArgs([flag, '--dry-run'], action)[action], false);
+    assert.throws(() => parseArgs(['--dry-run', flag], action), /needs --base-url and --token-file/);
+    assert.throws(() => parseArgs([`--${other}`], action), /unknown argument/);
+    assert.throws(() => parseArgs(['--shared'], action), /--shared needs a value/);
+    const opts = parseArgs(['--shared', 'a', '--shared', 'b', '--base-url', 'https://example.org///', '--token-file', 'key', flag], action);
+    assert.deepEqual(opts.shared, ['a', 'b']);
+    assert.equal(opts.baseUrl, 'https://example.org');
+    assert.equal(opts[action], true);
+  }
+  assert.throws(() => parseArgs(['--limit', '1'], 'apply'), /unknown argument/);
+  assert.throws(() => parseArgs(['--all-projects'], 'upload'), /unknown argument/);
+});
+
+test('both local dry runs count bad files and deduplicate, only import skips empty sessions', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pcp-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, 'projects', 'example', 'imported', 'session');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(root, 'opencode'));
+  writeFileSync(join(root, 'opencode', 'device.json'), '{"id":"fallback"}');
+  writeFileSync(join(dir, 'bad.json'), '{');
+  for (const [file, sid, n] of [['a', 'one', 1], ['b', 'one', 3], ['c', 'two', 0]]) {
+    writeFileSync(join(dir, file + '.json'), JSON.stringify(revision('linux-1', { sid, n })));
+  }
+  const run = (script) => JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL(script, import.meta.url)), '--shared', root, '--device-file', join(dir, 'bad.json'),
+  ], { env: { ...process.env, XDG_CONFIG_HOME: root }, encoding: 'utf8' }));
+  const uploaded = run('./import-sessions.mjs');
+  const { summary } = run('./organize-projects.mjs');
+  for (const result of [uploaded, summary]) assert.deepEqual([result.revisions_read, result.unreadable_files], [3, 1]);
+  assert.deepEqual([uploaded.sessions, uploaded.messages, uploaded.remote], [1, 3, {}]);
+  assert.deepEqual([summary.host_device, summary.sessions_found_locally, summary.apply], ['fallback', 2, undefined]);
+});
+
+test('manager lookup encodes keys, sends scoped credentials and omits queries from errors', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pcp-manager-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tokenFile = join(root, 'test-token');
+  writeFileSync(tokenFile, 'fixture\n');
+  const client = managerClient({ baseUrl: 'https://example.org', tokenFile });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.headers.authorization, 'Bearer fixture');
+    if (options.method === 'GET') {
+      assert.equal(url, 'https://example.org/api/v1/manager/sessions/by-key/dev%3Aa%2Fb');
+      assert.equal(options.body, undefined);
+      return Response.json({ found: true });
+    }
+    assert.equal(options.body, '{"project_id":"p"}');
+    return new Response('denied', { status: 403 });
+  });
+  assert.deepEqual(await client.lookup('dev:a/b'), { found: true });
+  await assert.rejects(client.call('PATCH', '/manager/projects?name=private', { project_id: 'p' }),
+    { message: 'PCP PATCH /manager/projects failed (403): denied' });
 });

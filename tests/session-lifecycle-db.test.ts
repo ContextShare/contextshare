@@ -360,4 +360,52 @@ describe.skipIf(!enabled)('session lifecycle and task context (PostgreSQL)',()=>
     await fresh();
     expect(await read(otherGrant)).toBe(200);
   });
+  it('returns the mapped ChatGPT conversation only to its owner and never offers a local fallback',async()=>{
+    const list=await import('../src/app/api/v1/sessions/route');
+    const session=await import('../src/app/api/v1/sessions/[id]/route');
+    const task=await import('../src/app/api/v1/tasks/[id]/route');
+    const {createWebSession}=await import('../src/lib/web-session');
+    const conversation=randomUUID(),url='https://chatgpt.com/c/'+conversation;
+    await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
+      VALUES ('chat_admin','https://id.test','chat_admin','Admin',true)`;
+    const admin=await createWebSession('chat_admin');
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('chat_task','Chat transcript','u1')`;
+    await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,agent_name,class,public)
+      VALUES ('chat_record','Recorded','chat_task','u1','chatgpt-web','trusted',false)`;
+    const get=(account:typeof browser,query='')=>req(undefined,account,'GET',query);
+    const info=(account:typeof browser,query='?resume=1')=>session.GET(get(account,query),{params:{id:'chat_record'}});
+    async function check(account:typeof browser,eligible:boolean) {
+      const responses=await Promise.all([list.GET(get(account)),task.GET(get(account),{params:{id:'chat_task'}}),info(account)]);
+      for (const response of responses) {
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('private, no-store');
+      }
+      const [catalog,board,recording]=await Promise.all(responses.map(response=>response.json()));
+      for (const result of [catalog,board]) {
+        const entry=result.sessions.find((row:{id:string})=>row.id==='chat_record');
+        expect(entry).toMatchObject({agent_name:'chatgpt-web'});
+        if (eligible) expect(entry.resume_url).toBe(url);
+        else expect(entry).not.toHaveProperty('resume_url');
+      }
+      expect(board.sessions[0].session_url).toBe('/dashboard?session=chat_record');
+      if (eligible) expect(recording.resume).toEqual({type:'chatgpt-web',url});
+      else {
+        expect(recording).not.toHaveProperty('resume');
+        expect(JSON.stringify([catalog,board,recording])).not.toContain(conversation);
+      }
+    }
+    await check(browser,false);
+    await raw`INSERT INTO chatgpt_conversations(owner_id,conversation_id,session_id)
+      VALUES ('u1',${conversation},'chat_record')`;
+    await check(browser,true);
+    expect(await (await info(browser,'')).text()).not.toContain(conversation);
+    expect((await info(other)).status).toBe(403);
+    await check(admin,false);
+    await raw`UPDATE sessions SET mode='locked' WHERE id='chat_record'`;
+    await check(browser,false);
+    await raw`UPDATE sessions SET mode='wild',public=true WHERE id='chat_record'`;
+    await check(browser,false);
+    await raw`UPDATE sessions SET public=false,owner_user_id='chat_admin' WHERE id='chat_record'`;
+    await check(admin,false);
+  });
 });

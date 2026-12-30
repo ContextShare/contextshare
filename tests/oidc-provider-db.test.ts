@@ -1,15 +1,11 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { KeyLike } from 'jose';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('provider');
 const issuer = 'https://id.example.test';
 const origin = 'https://app.example.test';
 const env = {
@@ -25,10 +21,8 @@ const sessionCookie = '__Host-pcp_session';
 const trialCookie = '__Host-pcp_oidc';
 type Session = {sessionValue:string; csrfValue:string};
 
-describe.skipIf(!safe)('OIDC deployment settings in isolated PostgreSQL', () => {
-  const database = 'pcp_test_provider_'+randomUUID().replaceAll('-','');
-  let created = false;
-  let sql: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreSQL', () => {
+  let sql: TestSql;
   let web: typeof import('../src/lib/web-session');
   let api: typeof import('../src/app/api/v1/profile/provider/route');
   let provider: typeof import('../src/lib/oidc-provider');
@@ -45,12 +39,7 @@ describe.skipIf(!safe)('OIDC deployment settings in isolated PostgreSQL', () => 
   let rotate = false;
 
   beforeAll(async () => {
-    if (!safe || !base || !target) throw new Error('Use a disposable test database');
-    const root = postgres(base,{max:1});
-    try { await root`CREATE DATABASE ${root(database)}`; created = true; } finally { await root.end(); }
-    target.pathname = '/'+database;
-    vi.stubEnv('DATABASE_URL',target.href);
-    for (const [field,value] of Object.entries(env)) vi.stubEnv(field,value);
+    await fixture.create(env);
     const pair = await generateKeyPair('RS256');
     key = pair.privateKey;
     const jwk = { ...await exportJWK(pair.publicKey), kid:'test', alg:'RS256' };
@@ -69,7 +58,7 @@ describe.skipIf(!safe)('OIDC deployment settings in isolated PostgreSQL', () => 
         .setSubject(sub).setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime('2m').sign(key);
       return Response.json({id_token:token});
     });
-    sql = postgres(target.href,{onnotice() {}});
+    sql = fixture.connect();
     config = await import('../src/app/api/v1/auth/config/route');
     // First request on a pristine deployment must not depend on the setup page.
     expect(await (await config.GET()).json()).toMatchObject({oidc_enabled:true});
@@ -83,11 +72,7 @@ describe.skipIf(!safe)('OIDC deployment settings in isolated PostgreSQL', () => 
   },30000);
   afterAll(async () => {
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!base || !created) return;
-    const root = postgres(base,{max:1});
-    try { await root`DROP DATABASE ${root(database)} WITH (FORCE)`; } finally { await root.end(); }
+    await fixture.close();
   });
   beforeEach(async () => {
     for (const [field,value] of Object.entries(env)) vi.stubEnv(field,value);

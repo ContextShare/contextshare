@@ -1,53 +1,30 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ABSOLUTE_TTL_MS, HOUR_MS } from '../src/lib/browser-retention';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('devices');
 
-describe.skipIf(!safe)('remembered sign-ins in isolated PostgreSQL', () => {
+describe.skipIf(!fixture.enabled)('remembered sign-ins in isolated PostgreSQL', () => {
   let web: typeof import('../src/lib/web-session');
   let api: typeof import('../src/app/api/v1/profile/devices/route');
-  let sql: ReturnType<typeof postgres>;
-  let created = false;
-  const name = 'pcp_test_devices_' + randomUUID().replaceAll('-', '');
+  let sql: TestSql;
   const me = 'user-one';
   const token = randomBytes(32).toString('hex');
   beforeAll(async () => {
-    if (!target || !base || !safe) throw new Error('Device tests require a disposable test database');
-    const admin = postgres(base, { max: 1 });
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
-    vi.stubEnv('PCP_ADMIN_TOKEN', token);
+    await fixture.create({PCP_OIDC_REQUIRED_GROUP: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token});
     const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
     await ensureDatabaseSchema();
     await (await import('../src/lib/admin-token')).storeAdminToken(token, 'env');
-    sql = postgres(target.href, { onnotice() {} });
+    sql = fixture.connect();
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       (${me},'https://id.test','one','One',true),('other','https://id.test','two','Two',false)`;
     web = await import('../src/lib/web-session');
     api = await import('../src/app/api/v1/profile/devices/route');
   }, 30_000);
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   type Session = { sessionValue: string; csrfValue: string; id: string };
   async function login(hours = 0, owner = me, method: 'oidc' | 'recovery' = 'oidc', now = new Date()) {

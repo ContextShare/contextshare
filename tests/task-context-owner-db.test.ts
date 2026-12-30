@@ -1,46 +1,27 @@
-import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('context_owner');
 type Browser = { sessionValue: string; csrfValue: string };
 const endpoints = ['brief', 'context-policy'] as const;
 type Endpoint = typeof endpoints[number];
 const draft = { revision: 0, goal: 'Owner goal', constraints: 'One', acceptance: 'Two', sources: [] };
 const override = { enabled: true, instance_ids: ['owner-device'], revision: 0 };
 
-describe.skipIf(!safe)('owner task context configuration (disposable PostgreSQL)', () => {
-  const name = 'pcp_test_context_owner_' + randomUUID().replaceAll('-', '');
+describe.skipIf(!fixture.enabled)('owner task context configuration (disposable PostgreSQL)', () => {
   const token = randomBytes(32).toString('hex');
-  let created = false;
-  let sql: ReturnType<typeof postgres>;
+  let sql: TestSql;
   let brief: typeof import('../src/app/api/v1/tasks/[id]/brief/route');
   let policy: typeof import('../src/app/api/v1/tasks/[id]/context-policy/route');
   let web: typeof import('../src/lib/web-session');
   let owner: Browser, other: Browser;
 
   beforeAll(async () => {
-    if (!safe || !target || !base) throw new Error('Task context tests require an isolated test database');
-    const admin = postgres(base, {max: 1});
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_RULES_ENABLED', 'false');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
-    vi.stubEnv('PCP_ADMIN_TOKEN', token);
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env: process.env, stdio: 'pipe', timeout: 20_000});
-    sql = postgres(target.href, {onnotice: () => {}});
+    sql = await fixture.migrate({
+      PCP_RULES_ENABLED: 'false', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
+    });
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin,component_preferences) VALUES
       ('owner','https://id.test','one','One',false,'{"contextrules":false}'),
       ('other','https://id.test','two','Two',true,'{}')`;
@@ -58,14 +39,7 @@ describe.skipIf(!safe)('owner task context configuration (disposable PostgreSQL)
       FROM (VALUES ('owner-device','owner'),('other-device','other')) AS devices(id,account)`;
   }, 30000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, {max: 1});
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   async function request(endpoint: Endpoint, id: string, auth: Browser | 'admin' | null, body?: object, query='') {
     const headers: Record<string, string> = {};

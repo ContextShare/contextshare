@@ -1,16 +1,11 @@
-import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OidcConfig } from '../src/lib/oidc-config';
 
-const dbUrl = process.env.PCP_TEST_DATABASE_URL;
-const target = dbUrl ? new URL(dbUrl) : undefined;
-const localTest = target && /test/i.test(target.pathname) && (
-  ['localhost','127.0.0.1','[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('recovery');
 const origin = 'https://pcp.test', issuer = 'https://identity.test';
 const config = vi.hoisted(() => ({ enabled: true, config: {} as OidcConfig }));
 vi.mock('../src/lib/oidc-provider', () => ({ effectiveOidcConfig: async () => config }));
@@ -18,26 +13,16 @@ const generate = { action: 'generate', days: 7, contribution: 'd'.repeat(64), re
 const migration = (name: string) => readFile(`drizzle/${name}.sql`, 'utf8');
 type Browser = { sessionValue: string; csrfValue: string };
 
-describe.skipIf(!localTest)('personal recovery login', () => {
-  const name = 'pcp_test_recovery_' + randomUUID().replaceAll('-', '');
-  let created = false;
-  let client: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('personal recovery login', () => {
+  let client: TestSql;
   let profile: typeof import('../src/app/api/v1/profile/recovery/route');
   let login: typeof import('../src/app/auth/recovery/route');
   let sessions: typeof import('../src/lib/web-session');
   let alice: Browser, bob: Browser;
 
   beforeAll(async () => {
-    if (!localTest || !dbUrl || !target) throw Error('Recovery tests need a disposable local PostgreSQL database.');
-    const admin = postgres(dbUrl, { max: 1 });
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
-    client = postgres(target.href, { onnotice() {} });
+    await fixture.create({PCP_BREAK_GLASS_ADMIN_LOGIN: '0'});
+    client = fixture.connect();
     await client`CREATE TABLE sessions(id text PRIMARY KEY)`;
     await client`CREATE TABLE schema_migrations (version text PRIMARY KEY, checksum text)`;
     await client`CREATE TABLE events (id text PRIMARY KEY, session_id text, topic_id text,
@@ -62,14 +47,7 @@ describe.skipIf(!localTest)('personal recovery login', () => {
     alice = await sessions.createWebSession('a');
     bob = await sessions.createWebSession('b');
   });
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await client?.end();
-    if (!created || !dbUrl) return;
-    const admin = postgres(dbUrl, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   function manage(browser: Browser, body?: unknown, headers?: Record<string,string>) {
     const method = body ? 'POST' : 'GET';

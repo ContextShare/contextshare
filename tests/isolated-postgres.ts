@@ -1,0 +1,78 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { vi } from 'vitest';
+
+export type TestSql = ReturnType<typeof postgres>;
+
+function testServer() {
+  const value = process.env.PCP_TEST_DATABASE_URL;
+  if (!value) return;
+  const url = new URL(value);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !/test/i.test(url.pathname)) return;
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
+      !/^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)) return;
+  // Connection options must not redirect the client away from the checked host or database.
+  if ([...url.searchParams.keys()].some(key => /^(host|hostaddr|database|dbname|path)$/i.test(key))) return;
+  return url.href;
+}
+
+/** One fixture per suite. The base connection only creates and removes its
+ * own random database. Application modules load after DATABASE_URL is set. */
+export function isolatedPostgres(suite: string) {
+  if (!/^[a-z_]{1,20}$/.test(suite)) throw Error('Invalid database fixture name');
+  const base = testServer();
+  const name = 'pcp_test_' + suite + '_' + randomUUID().replaceAll('-', '');
+  const target = base ? new URL(base) : undefined;
+  if (target) target.pathname = '/' + name;
+  let created = false;
+  let client: TestSql | undefined;
+
+  function assertIsolated() {
+    if (!created || !target || target.pathname !== '/' + name || process.env.DATABASE_URL !== target.href)
+      throw Error('Missing isolated PostgreSQL test database');
+    return target.href;
+  }
+
+  async function create(env: Record<string, string> = {}) {
+    if (!base || !target || created) throw Error('A fresh disposable PostgreSQL test database is required');
+    const admin = postgres(base, {max: 1});
+    try {
+      await admin`CREATE DATABASE ${admin(name)}`;
+      created = true;
+    } finally { await admin.end(); }
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    vi.stubEnv('DATABASE_URL', target.href);
+  }
+
+  function connect() {
+    const url = assertIsolated();
+    return client ??= postgres(url, {onnotice() {}});
+  }
+
+  async function migrate(env: Record<string, string> = {}) {
+    await create({
+      PCP_OIDC_REQUIRED_GROUP: '', PCP_ADMIN_TOKEN: randomBytes(32).toString('hex'),
+      PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), ...env,
+    });
+    assertIsolated();
+    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env:process.env, stdio:'pipe', timeout:20_000});
+    return connect();
+  }
+
+  async function close() {
+    vi.unstubAllEnvs();
+    try { await client?.end(); }
+    finally {
+      if (created && base) {
+        const admin = postgres(base, {max: 1});
+        try {
+          await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`;
+          created = false;
+        } finally { await admin.end(); }
+      }
+    }
+  }
+
+  return {enabled: !!base, create, connect, migrate, assertIsolated, close};
+}

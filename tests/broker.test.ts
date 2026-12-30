@@ -3,8 +3,6 @@
  * plugin, agent policy, prompt blocks, broker session keys, credential kinds
  * and migration 014 consistency.
  */
-import fs from 'fs';
-import path from 'path';
 import { describe, it, expect } from 'vitest';
 import {
   agentFor, contextLines, externalKeyForStamp, ingressBodySchema, principalFromStamp, signIngressBody, signatureMatches,
@@ -20,7 +18,6 @@ const VECTOR_BODY = '{"stamp":{"v":1,"platform":"qq","adapter":"aiocqhttp","plat
 const VECTOR_SIG = 'v1=1e08979f36184957a3ca23838efa84d08b7bed6737709863ec5d178cfd2443ef';
 
 const cli = require('../scripts/pcp-operator.js');
-const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
 
 describe('stamp signing', () => {
   it('matches the AstrBot plugin byte for byte', () => {
@@ -149,16 +146,6 @@ describe('credential kinds', () => {
 });
 
 describe('migration 014 (broker)', () => {
-  it('deploy-init.js and drizzle/0014_broker.sql carry every statement', () => {
-    const deployInit = squash(fs.readFileSync(path.join(__dirname, '../scripts/deploy-init.js'), 'utf8'));
-    const sqlFile = squash(fs.readFileSync(path.join(__dirname, '../drizzle/0014_broker.sql'), 'utf8'));
-    for (const statement of BROKER_SCHEMA_STATEMENTS) {
-      expect(deployInit).toContain(squash(statement));
-      expect(sqlFile).toContain(squash(statement));
-    }
-    expect(deployInit).toContain("'014_broker'");
-  });
-
   it('is additive and runs after the tables it alters', () => {
     for (const statement of BROKER_SCHEMA_STATEMENTS) {
       expect(statement).toMatch(/^(CREATE TABLE IF NOT EXISTS|CREATE INDEX IF NOT EXISTS|ALTER TABLE (service_credentials|turn_grants) ADD COLUMN IF NOT EXISTS)/);

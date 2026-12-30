@@ -1,38 +1,22 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const localTest = target && /test/i.test(target.pathname) && (
-  ['localhost','127.0.0.1','[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('permissions');
 const origin = 'https://pcp.test';
 type Browser = { sessionValue: string; csrfValue: string };
 
-describe.skipIf(!localTest)('recovery session authority', () => {
-  const name = 'pcp_test_permissions_' + randomUUID().replaceAll('-','');
-  let created = false;
-  let client: ReturnType<typeof postgres>;
+describe.skipIf(!fixture.enabled)('recovery session authority', () => {
+  let client: TestSql;
   let web: typeof import('../src/lib/web-session');
   let ui: typeof import('../src/lib/ui-auth');
   let recovery: Browser, member: Browser, oidc: Browser;
   const expected = {code:'OIDC_SIGN_IN_REQUIRED'};
 
   beforeAll(async () => {
-    if (!localTest || !base || !target) throw Error('Recovery tests require a disposable local database.');
-    const admin = postgres(base,{max:1});
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL',target.href);
-    vi.stubEnv('PCP_ADMIN_TOKEN','');
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN','1');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','');
-    client = postgres(target.href, {onnotice() {}});
+    await fixture.create({PCP_ADMIN_TOKEN: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_OIDC_REQUIRED_GROUP: ''});
+    client = fixture.connect();
     await (await import('../src/lib/setup-schema')).ensureDatabaseSchema();
     await client`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('owner','https://id.test','one','Owner',true),('member','https://id.test','two','Member',false)`;
@@ -43,14 +27,7 @@ describe.skipIf(!localTest)('recovery session authority', () => {
     member = await web.createWebSession('member',new Date(),{method:'recovery'});
   },30_000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await client?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   function request(method:string, path:string, session:Browser|string = recovery, body:unknown = {}) {
     const headers = new Headers({'content-type':'application/json'});

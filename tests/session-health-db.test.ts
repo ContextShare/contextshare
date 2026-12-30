@@ -1,17 +1,12 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SessionHealth } from '../src/lib/session-health/contract';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const fixture = isolatedPostgres('health');
 type Browser = {sessionValue:string;csrfValue:string};
 const answer = 'Private \u2603, "quoted", / and \\ \u2028\n[PCP-OUTCOME v1 done]';
 const external = (n: number) => 'b'.repeat(64) + ':' + n;
@@ -21,11 +16,9 @@ const fake = 'f'.repeat(64);
 const completed = standalone ? 'unknown' : 'turn_complete';
 const suggested = standalone ? null : 'done';
 
-describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => {
-  const name = 'pcp_test_health_' + randomUUID().replaceAll('-', '');
+describe.skipIf(!fixture.enabled)('personal session health (disposable PostgreSQL)', () => {
   const token = randomBytes(32).toString('hex');
-  let created = false;
-  let sql: ReturnType<typeof postgres>;
+  let sql: TestSql;
   let route: typeof import('../src/app/api/v1/sessions/[id]/health/route');
   let batch: typeof import('../src/app/api/v1/sessions/health/route');
   let web: typeof import('../src/lib/web-session');
@@ -33,22 +26,9 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
   let owner: Browser, other: Browser;
 
   beforeAll(async () => {
-    if (!safe || !target || !base) throw new Error('Health fixtures require an isolated test database');
-    const admin = postgres(base, {max:1});
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL',target.href);
-    vi.stubEnv('PCP_STATS_ENABLED','true');
-    vi.stubEnv('PCP_APPROVAL_ENABLED','true');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','');
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN','1');
-    vi.stubEnv('PCP_ADMIN_TOKEN',token);
-    vi.stubEnv('PCP_INSTANCE_SECRET',randomBytes(32).toString('hex'));
-    execFileSync(process.execPath,['scripts/deploy-init.js'],{env:process.env,stdio:'pipe',timeout:20000});
-    sql = postgres(target.href,{onnotice:()=>{}});
+    sql = await fixture.migrate({
+      PCP_STATS_ENABLED: 'true', PCP_APPROVAL_ENABLED: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
+    });
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('reader','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
     web = await import('../src/lib/web-session');
@@ -59,14 +39,7 @@ describe.skipIf(!safe)('personal session health (disposable PostgreSQL)', () => 
     batch = await import('../src/app/api/v1/sessions/health/route');
   },30000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base,{max:1});
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(fixture.close);
 
   async function call(id: string | null, auth: Browser | string | null, body?: object, query = '', displayed?: string) {
     const headers: Record<string,string> = {};

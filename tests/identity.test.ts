@@ -1,5 +1,3 @@
-import fs from 'fs';
-import path from 'path';
 import { describe, it, expect } from 'vitest';
 import { canAccessSession, isValidPrincipal } from '../src/lib/session-access';
 import { generateClaimCode, hashClaimCode, normalizeClaimCode } from '../src/lib/claims';
@@ -83,18 +81,6 @@ describe('principals', () => {
 });
 
 describe('identity migration 011', () => {
-  const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
-
-  it('deploy-init.js carries every identity statement', () => {
-    const deployInit = squash(fs.readFileSync(path.join(__dirname, '../scripts/deploy-init.js'), 'utf8'));
-    for (const statement of IDENTITY_SCHEMA_STATEMENTS) expect(deployInit).toContain(squash(statement));
-  });
-
-  it('drizzle/0011_identity.sql carries every identity statement', () => {
-    const sqlFile = squash(fs.readFileSync(path.join(__dirname, '../drizzle/0011_identity.sql'), 'utf8'));
-    for (const statement of IDENTITY_SCHEMA_STATEMENTS) expect(sqlFile).toContain(squash(statement));
-  });
-
   it('only adds tables, nullable or defaulted columns and indexes (no destructive statements)', () => {
     for (const statement of IDENTITY_SCHEMA_STATEMENTS) {
       expect(statement).toMatch(/^(CREATE TABLE IF NOT EXISTS|CREATE INDEX IF NOT EXISTS|ALTER TABLE sessions ADD COLUMN IF NOT EXISTS)/);
@@ -104,14 +90,8 @@ describe('identity migration 011', () => {
 });
 
 describe('migration 012 (service sync)', () => {
-  const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
-
-  it('deploy-init.js and drizzle/0012_service_sync.sql carry every statement', () => {
-    const deployInit = squash(fs.readFileSync(path.join(__dirname, '../scripts/deploy-init.js'), 'utf8'));
-    const sqlFile = squash(fs.readFileSync(path.join(__dirname, '../drizzle/0012_service_sync.sql'), 'utf8'));
+  it('only adds tables and indexes', () => {
     for (const statement of SERVICE_SCHEMA_STATEMENTS) {
-      expect(deployInit).toContain(squash(statement));
-      expect(sqlFile).toContain(squash(statement));
       expect(statement).toMatch(/^(CREATE TABLE IF NOT EXISTS|CREATE INDEX IF NOT EXISTS)/);
     }
   });

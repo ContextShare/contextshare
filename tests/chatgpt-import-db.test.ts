@@ -59,20 +59,25 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
   const rows = (id: string) => raw`SELECT content,role,ordinal,topic_id,provider FROM messages
     WHERE session_id=${id} ORDER BY ordinal`;
   const assignment = async (id: string) => (await raw`SELECT s.title,s.owner_user_id,s.public,s.agent_name,
-    s.task_id,s.project_id,s.topic_id,t.parent_id,t.title AS task_title,t.topic_id AS task_topic FROM sessions s
-    LEFT JOIN tasks t ON t.id=s.task_id WHERE s.id=${id}`)[0];
+    s.task_id,s.project_id,s.topic_id,t.parent_id,t.title AS task_title,t.topic_id AS task_topic,
+    p.title AS parent_title,p.owner_user_id AS parent_owner,p.parent_id AS grandparent FROM sessions s
+    LEFT JOIN tasks t ON t.id=s.task_id LEFT JOIN tasks p ON p.id=t.parent_id WHERE s.id=${id}`)[0];
 
   beforeAll(async()=>{
     if (!safe || !base || !target) throw Error('Requires a disposable test database');
     const pg=postgres(base,{max:1});
     try { await pg`CREATE DATABASE ${pg(name)}`; created=true; } finally { await pg.end(); }
     target.pathname='/'+name;
-    for (const [k,v] of Object.entries({DATABASE_URL:target.href,PCP_RULES_ENABLED:'true',PCP_RULES_DELIVERY:'true',
+    for (const [k,v] of Object.entries({DATABASE_URL:target.href,PCP_RULES_ENABLED:'true',PCP_RULES_DELIVERY:'true',PCP_STATS_ENABLED:'true',
       PCP_OIDC_REQUIRED_GROUP:'',PCP_OIDC_USE_ENV:'1',PCP_BREAK_GLASS_ADMIN_LOGIN:'1',PCP_ADMIN_TOKEN:admin,
       PCP_INSTANCE_SECRET:randomBytes(32).toString('hex')})) vi.stubEnv(k,v);
     execFileSync(process.execPath,['scripts/deploy-init.js'],{env:process.env,stdio:'pipe',timeout:20000});
     raw=postgres(target.href,{onnotice(){}});
     expect(await raw`SELECT 1 FROM schema_migrations WHERE version='068_chatgpt_import'`).toHaveLength(1);
+    expect(await raw`SELECT 1 FROM schema_migrations WHERE version='072_chatgpt_web_history'
+      AND checksum='chatgpt_web_history_v1'`).toHaveLength(1);
+    expect(await raw`SELECT 1 FROM schema_migrations WHERE version='073_chatgpt_web_groups'
+      AND checksum='chatgpt_web_groups_v1'`).toHaveLength(1);
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
       VALUES('owner','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
     const {createWebSession}=await import('../src/lib/web-session');
@@ -182,8 +187,8 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
       ['user','  Question\r\n',1,'chatgpt'],['assistant','**Answer**\n',2,'chatgpt'],
     ]);
     const pair = await assignment(a.session_id);
-    expect(pair).toMatchObject({owner_user_id:'owner',public:false,agent_name:'chatgpt',title:'Conversation',
-      task_title:'Conversation',parent_id:null,project_id:null});
+    expect(pair).toMatchObject({owner_user_id:'owner',public:false,agent_name:'chatgpt-web',title:'Conversation',
+      task_title:'Conversation',parent_title:'chat-gpt-web',parent_owner:'owner',grandparent:null,project_id:null});
     expect((await raw`SELECT last_used_at FROM chatgpt_import_tokens WHERE id=${first.id}`)[0].last_used_at).toBeTruthy();
     await raw.unsafe(readFileSync('drizzle/068_chatgpt_import.sql','utf8'));
     const retry = {...batch,conversation_id:batch.conversation_id.toUpperCase(),
@@ -191,10 +196,162 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
     expect(await send(second.token,retry)).toEqual({ok:true,session_id:a.session_id,accepted:0});
     const owner2=await send(another.token,batch), fresh=await send(first.token,{...batch,conversation_id:randomUUID()});
     expect(new Set([a.session_id,owner2.session_id,fresh.session_id]).size).toBe(3);
-    expect((await assignment(owner2.session_id)).owner_user_id).toBe('other');
+    const separate=await assignment(owner2.session_id);
+    expect(separate).toMatchObject({owner_user_id:'other',parent_owner:'other',parent_title:'chat-gpt-web'});
+    expect(separate.parent_id).not.toBe(pair.parent_id);
+    expect((await assignment(fresh.session_id)).parent_id).toBe(pair.parent_id);
     expect([owner2.accepted,fresh.accepted]).toEqual([2,2]);
     const eventData = await raw`SELECT details_json FROM events WHERE session_id=${a.session_id}`;
     expect(JSON.stringify(eventData)).not.toMatch(/pcp_cgpt_|Question|Answer/);
+  });
+
+  it('rejects foreign links, targets, private payloads and inconsistent or unbounded measurements',async()=>{
+    const {token}=await issue(), batch=conversation(), message=batch.messages[1];
+    const link='https://chatgpt.com/c/'+batch.conversation_id;
+    const now=Date.parse('2025-02-01T00:00:00Z');
+    const invalid=[
+      ...[link+'?token=secret',link+'#fragment',link.replace('.com/','.com.invalid/'),
+        link.replace('//','//user@'),'https://chatgpt.com/c/'+randomUUID()].map(source_url=>({source_url})),
+      {project_id:'pcp_project'}, {project_id:'g-p-'+randomUUID()+'-slug'}, {active_leaf_id:'invalid'},
+      {created_at:'yesterday'}, {updated_at:'1999-12-12T20:00:00Z'},
+      {created_at:'2026-01-01T00:00:00Z',updated_at:'2025-01-01T00:00:00Z'},
+      ...[{model:'x'.repeat(129)},{model:'new\nline'},{provider_timestamp:'2025-05-01'},
+        {parent_id:message.id},{duration_ms:-1},{duration_ms:2678400001},{usage:{}},
+        {usage:{input_tokens:2147483648}},{usage:{cached_tokens:6,input_tokens:5}},
+        {usage:{reasoning_tokens:2,output_tokens:1}},{usage:{total_tokens:3,cached_tokens:4}},
+        {usage:{input_tokens:1,output_tokens:2,total_tokens:4}},{tool_name:'web.search'},
+        {tool_calls:Array.from({length:65},()=>({name:'web'}))},
+        {tool_calls:[{id:'a',name:'web'},{id:'a',name:'web'}]},
+        ...[{name:'web',arguments:'secret'},{name:'web',state:'ok'},{name:'web',id:'bad id'},
+          {name:'web',start_ms:now,end_ms:now-1},{name:'web',start_ms:now,end_ms:now+3,duration_ms:5},
+          {name:'web',start_ms:0},{name:'<unsafe>'}].map(call=>({tool_calls:[call]})),
+      ].map(fields=>({messages:[{...message,...fields}]})),
+    ];
+    for (const fields of invalid) await send(token,{...batch,...fields},400);
+    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${batch.conversation_id}`).toHaveLength(0);
+  });
+
+  it('imports dated history, branching, tool results and only reported metrics with stable owner-scoped anchors',async()=>{
+    const {token}=await issue(), batch=conversation();
+    const created_at='2025-01-03T01:02:03.000Z', updated_at='2025-01-03T01:03:00.000Z';
+    const user={...batch.messages[0],provider_timestamp:created_at};
+    const start=Date.parse('2025-01-03T01:02:18.000Z');
+    const call={name:'web.search',id:'web:1',state:'complete',start_ms:start,end_ms:start+300,duration_ms:300};
+    const assistant={...batch.messages[1],provider_timestamp:'2025-01-03T02:02:17.000+01:00',
+      model:'recorded-model',parent_id:user.id,duration_ms:2200,
+      usage:{input_tokens:31,output_tokens:12,reasoning_tokens:5,cached_tokens:0,total_tokens:43},
+      tool_calls:[call,{name:'unrecognized.tool',state:'unknown'}]};
+    const result={...prompt('Tool output'),role:'tool',parent_id:assistant.id,tool_call_id:'web:1',tool_name:'web.search'};
+    const history={...batch,project_id:'g-p-'+randomUUID().replaceAll('-',''),project_label:'Workspace example',
+      source_url:'https://chatgpt.com/c/'+batch.conversation_id,created_at,updated_at,active_leaf_id:result.id,
+      messages:[user,assistant,result]};
+    const {accepted,session_id:id}=await send(token,history);
+    expect(accepted).toBe(3);
+    const source=async()=>(await raw`SELECT c.*,s.created_at,s.last_message_at,s.updated_at
+      FROM chatgpt_conversations c JOIN sessions s ON s.id=c.session_id WHERE c.session_id=${id}`)[0];
+    const original=await source();
+    expect(original).toMatchObject({source_project_id:history.project_id,active_leaf_id:result.id,
+      owner_id:'owner',source_created_at:new Date(created_at),source_updated_at:new Date(updated_at),
+      created_at:new Date(created_at),last_message_at:new Date(updated_at)});
+    expect((await send(token,history)).accepted).toBe(0);
+    expect(await source()).toEqual(original);
+    const saved=await raw`SELECT id,role,ordinal,provider_timestamp,observed_at,base_model,metadata_json,
+      source_json,external_message_id FROM messages WHERE session_id=${id} ORDER BY ordinal`;
+    expect(saved.map(m=>m.role)).toEqual(['user','assistant','tool']);
+    const at=new Date(assistant.provider_timestamp);
+    expect(saved[0]).toMatchObject({ordinal:1,base_model:null,provider_timestamp:new Date(created_at)});
+    expect(saved[1]).toMatchObject({ordinal:2,base_model:assistant.model,provider_timestamp:at,observed_at:at,
+      external_message_id:hash('chatgpt:'+assistant.id)+':0',metadata_json:{parent_id:user.id}});
+    expect(saved[2]).toMatchObject({ordinal:3,provider_timestamp:null,metadata_json:{
+      parent_id:assistant.id,tool_name:'web.search',tool_call_id:'web:1'}});
+    expect(JSON.stringify(saved)).not.toContain(batch.conversation_id);
+    expect(JSON.stringify(saved)).not.toContain(history.project_id);
+    const stats=await raw`SELECT s.kind,s.state,s.tool,s.detail,s.input_tokens,s.output_tokens,
+      s.reasoning_tokens,s.cached_tokens,s.total_tokens,s.duration_ms::int AS elapsed
+      FROM session_stats s JOIN messages m ON s.message_id=m.id AND s.session_id=m.session_id
+        AND s.message_key=m.external_message_id WHERE s.session_id=${id} ORDER BY s.sequence`;
+    if (standalone) {
+      expect(stats).toHaveLength(0);
+      expect(saved[1].metadata_json.usage).toBeUndefined();
+    } else {
+      expect(saved[1].metadata_json).toMatchObject({usage:assistant.usage,duration_ms:2200,tool_calls:assistant.tool_calls});
+      expect(stats.map(row=>row.kind)).toEqual(['message','message','tool','tool','message']);
+      expect(stats[1]).toMatchObject({...assistant.usage,elapsed:2200});
+      expect(stats[2]).toMatchObject({tool:'web',state:'complete',elapsed:300,detail:{name:'web.search'}});
+      expect(stats[3]).toMatchObject({tool:'other',detail:null,elapsed:null});
+      expect(stats[4]).toMatchObject({input_tokens:null,output_tokens:null,total_tokens:null});
+    }
+    const latest={...history,active_leaf_id:assistant.id,updated_at:'2025-01-03T01:04:00.000Z',messages:[assistant]};
+    expect((await send(token,latest)).accepted).toBe(0);
+    await send(token,history);
+    await send(token,{...history,updated_at:undefined});
+    expect(await source()).toMatchObject({active_leaf_id:assistant.id,source_updated_at:new Date(latest.updated_at),
+      last_message_at:new Date(latest.updated_at)});
+    const alternative={...assistant,id:randomUUID(),content:'Different branch'};
+    await send(token,{...latest,active_leaf_id:alternative.id,messages:[user,alternative]});
+    expect((await rows(id)).map(m=>m.ordinal)).toEqual([1,2,3,4]);
+    expect((await source()).active_leaf_id).toBe(alternative.id);
+    const live={...assistant,id:randomUUID(),content:'A live reply without a conversation date'};
+    await send(token,{...batch,active_leaf_id:live.id,messages:[live]});
+    expect((await source()).active_leaf_id).toBe(live.id);
+  });
+
+  it('shares tool categories across browser and channel imports without retaining arbitrary tool labels in Stats',async()=>{
+    if (standalone) return;
+    const {token}=await issue(), batch=conversation();
+    const tool_calls=['bash','edit','web_search','file_search','image_gen','private.custom'].map(name=>({name}));
+    const {session_id:id}=await send(token,{...batch,messages:[{...batch.messages[1],tool_calls}]});
+    const rows=await raw`SELECT tool,detail FROM session_stats WHERE session_id=${id} AND kind='tool' ORDER BY sequence`;
+    expect(rows.map(r=>r.tool)).toEqual(['exec_command','apply_patch','web','search','image','other']);
+    expect(rows.at(-1)?.detail).toBeNull();
+  });
+
+  it('enriches legacy receipts in place and never regresses completed calls or duplicates usage',async()=>{
+    const {token}=await issue(), batch=conversation(), [question,answer]=batch.messages;
+    const {session_id:id}=await send(token,batch);
+    await raw`UPDATE sessions SET agent_name='chatgpt' WHERE id=${id}`;
+    await raw`DELETE FROM session_stats WHERE session_id=${id}`;
+    await raw`UPDATE messages SET external_message_id=${'chatgpt:'+answer.id} WHERE session_id=${id} AND ordinal=2`;
+    const [original]=await raw`SELECT id,ordinal FROM messages WHERE session_id=${id} AND ordinal=2`;
+    await raw.unsafe(readFileSync('drizzle/072_chatgpt_web_history.sql','utf8'));
+    await raw.unsafe(readFileSync('drizzle/072_chatgpt_web_history.sql','utf8'));
+    expect((await assignment(id)).agent_name).toBe('chatgpt-web');
+    const timestamp='2024-10-12T08:17:11.000Z';
+    const initial={...answer,parent_id:question.id,model:'real-model',provider_timestamp:timestamp,
+      usage:{input_tokens:12},tool_calls:[{name:'web.search',state:'running'}]};
+    const complete={...answer,usage:{output_tokens:4},tool_calls:[{name:'web.search',id:'call:s',state:'complete'}]};
+    for (const m of [initial,complete,initial,{...initial,model:'changed'},answer]) {
+      expect((await send(token,{...batch,messages:[m]})).accepted).toBe(0);
+    }
+    const [saved]=await raw`SELECT id,ordinal,metadata_json,base_model,provider_timestamp FROM messages
+      WHERE session_id=${id} AND ordinal=2`;
+    expect(saved).toMatchObject({...original,provider_timestamp:new Date(timestamp),base_model:'real-model',
+      metadata_json:{parent_id:question.id,tool_calls:complete.tool_calls}});
+    const [session]=await raw`SELECT last_message_at FROM sessions WHERE id=${id}`;
+    expect(session.last_message_at).toEqual(new Date(timestamp));
+    if (!standalone) {
+      const stats=await raw`SELECT kind,state,input_tokens,output_tokens,total_tokens FROM session_stats
+        WHERE session_id=${id} ORDER BY sequence`;
+      expect(stats).toHaveLength(2);
+      expect(stats[0]).toMatchObject({kind:'message',input_tokens:12,output_tokens:4,total_tokens:null});
+      expect(stats[1]).toMatchObject({kind:'tool',state:'complete'});
+    }
+  });
+
+  it('keeps tool identity while excluding measurements for an owner with Stats turned off',async()=>{
+    const {token}=await issue(other), batch=conversation();
+    const call={name:'web.search',state:'complete',duration_ms:3,start_ms:1700000000000};
+    const message={...batch.messages[1],model:'original',duration_ms:15,usage:{total_tokens:14},tool_calls:[call]};
+    await raw`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id='other'`;
+    try {
+      const {session_id:id}=await send(token,{...batch,messages:[message]});
+      const [saved]=await raw`SELECT metadata_json,base_model FROM messages WHERE session_id=${id}`;
+      expect(saved.base_model).toBe('original');
+      expect(saved.metadata_json).toEqual({tool_calls:[{name:'web.search',state:'complete'}]});
+      expect(await raw`SELECT 1 FROM session_stats WHERE session_id=${id}`).toHaveLength(0);
+    } finally {
+      await raw`UPDATE users SET component_preferences='{}' WHERE id='other'`;
+    }
   });
 
   it('rejects divergence atomically and preserves independently edited and deleted messages',async()=>{
@@ -211,8 +368,9 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
     }
     await raw`UPDATE messages SET content='My edits' WHERE session_id=${id} AND ordinal=1`;
     await raw`DELETE FROM messages WHERE session_id=${id} AND ordinal=2`;
-    const retry=await send(token,{...batch,messages:[m,n,next]});
+    const retry=await send(token,{...batch,messages:[{...m,model:'new'},{...n,model:'new'},next]});
     expect(retry.accepted).toBe(1);
+    expect((await raw`SELECT base_model FROM messages WHERE session_id=${id} AND ordinal=1`)[0].base_model).toBeNull();
     expect((await rows(id)).map(r=>[r.ordinal,r.content])).toEqual([[1,'My edits'],[3,'Question']]);
     await raw`DELETE FROM messages WHERE session_id=${id}`;
     const last=await send(token,{...batch,messages:[next,prompt('After deletion')]});
@@ -247,7 +405,32 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
     expect(await rows(id)).toHaveLength(3);
   });
 
-  it('applies an opted-in owner parent exactly once and never guesses an unknown project',async()=>{
+  it('serializes competing folder imports, ignores unrelated titles and preserves retired parent tasks',async()=>{
+    const first=await issue(), second=await issue(), another=await issue(other);
+    const label='Café notes';
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('unrelated',${label},'owner')`;
+    const create=(token:string,project_label:string)=>send(token,{...conversation(),title:label,project_label});
+    const [a,b]=await Promise.all([create(first.token,label),create(second.token,' CAFE\u0301   NOTES ')]);
+    const parent=await assignment(a.session_id);
+    expect(parent.parent_id).not.toBe('unrelated');
+    expect(parent.parent_owner).toBe('owner');
+    expect(parent.title).not.toBe(parent.parent_title);
+    expect((await assignment(b.session_id)).parent_id).toBe(parent.parent_id);
+    const foreign=await create(another.token,label);
+    expect((await assignment(foreign.session_id)).parent_id).not.toBe(parent.parent_id);
+    await raw`UPDATE tasks SET completed=true,completed_at=now() WHERE id=${parent.parent_id}`;
+    await raw.unsafe(readFileSync('drizzle/073_chatgpt_web_groups.sql','utf8'));
+    const fresh=await create(first.token,label);
+    const replacement=await assignment(fresh.session_id);
+    expect(replacement).toMatchObject({parent_title:label,parent_owner:'owner',grandparent:null});
+    expect(replacement.parent_id).not.toBe(parent.parent_id);
+    expect((await assignment(a.session_id)).parent_id).toBe(parent.parent_id);
+    expect(await raw`SELECT 1 FROM tasks WHERE id=${parent.parent_id} AND completed`).toHaveLength(1);
+    const same=await create(second.token,label);
+    expect((await assignment(same.session_id)).parent_id).toBe(replacement.parent_id);
+  });
+
+  it('keeps an explicit owner mapping and creates private roots for unmapped folders',async()=>{
     const {token}=await issue(), rule=randomUUID(), text='Group by the selected label.';
     await raw`INSERT INTO topics(id,title,owner_user_id) VALUES('study','Study','owner')`;
     await raw`INSERT INTO tasks(id,title,owner_user_id,topic_id) VALUES
@@ -265,19 +448,43 @@ describe.skipIf(!safe)('Owner-only ChatGPT import (isolated PostgreSQL)', () => 
     const {session_id:id}=await send(token,batch);
     await send(token,{...batch,project_label:'General life',messages:[prompt()]});
     const topic=standalone ? null : 'study';
-    expect(await assignment(id)).toMatchObject({parent_id:standalone ? null : 'study-parent',topic_id:topic,task_topic:topic});
+    expect(await assignment(id)).toMatchObject({parent_owner:'owner',topic_id:topic,task_topic:topic,
+      ...(standalone ? {parent_title:'STUDY'} : {parent_id:'study-parent'})});
     expect((await rows(id)).map(r=>r.topic_id)).toEqual([topic,topic,topic]);
     const unknown=await send(token,{...conversation(),project_label:'Study notes'});
-    expect((await assignment(unknown.session_id)).parent_id).toBeNull();
+    expect(await assignment(unknown.session_id)).toMatchObject({parent_title:'Study notes',
+      parent_owner:'owner',grandparent:null,topic_id:null});
     const hidden={...conversation(),project_label_unavailable:true};
     await send(token,{...hidden,project_label:'Study'},400);
     await send(token,{...hidden,project_label_unavailable:false},400);
     const imported=await send(token,hidden);
     expect(imported.accepted).toBe(2);
-    expect((await assignment(imported.session_id)).parent_id).toBeNull();
+    const original=await assignment(imported.session_id);
+    expect(original).toMatchObject({parent_title:'chat-gpt-web',parent_owner:'owner'});
     await send(token,{...hidden,project_label_unavailable:undefined,project_label:'Study',messages:[prompt()]});
-    expect((await assignment(imported.session_id)).parent_id).toBeNull();
+    expect((await assignment(imported.session_id)).parent_id).toBe(original.parent_id);
     const fallback=await send(token,conversation());
-    expect((await assignment(fallback.session_id)).parent_id).toBe(standalone ? null : 'fallback');
+    expect(await assignment(fallback.session_id)).toMatchObject({parent_title:'chat-gpt-web',parent_owner:'owner'});
+  });
+
+  it('imports for the exact signed-in owner and shares receipts with scoped browser sync', async()=>{
+    const {POST} = await import('../src/app/api/v1/chatgpt-import/history/route');
+    const data = conversation();
+    const submit = (login: Login | string, body:object=data) => POST(web('POST',body,login));
+    expect((await submit(admin)).status).toBe(403);
+    expect((await submit(recovery)).status).toBe(403);
+    expect((await submit({...owner,csrfValue:'wrong'})).status).toBe(403);
+    expect((await submit(owner,{...data,owner_id:'other'})).status).toBe(400);
+    const result = await submit(owner);
+    expect(result.status).toBe(200);
+    expect(result.headers.get('cache-control')).toBe('private, no-store');
+    const {session_id,accepted} = await result.json();
+    expect(accepted).toBe(2);
+    expect(await assignment(session_id)).toMatchObject({owner_user_id:'owner',parent_title:'chat-gpt-web'});
+    const {token,id}=await issue();
+    expect((await submit(token)).status).toBe(401);
+    expect(await send(token,data)).toMatchObject({session_id,accepted:0});
+    expect((await (await submit(other)).json()).session_id).not.toBe(session_id);
+    await settings('PATCH',{token_id:id,revoke:true});
   });
 });
