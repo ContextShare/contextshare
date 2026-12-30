@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { markMatches, pageMatches, revealMatch } from '@/lib/page-find';
+import { IconButton } from '@/components/icon-button';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { scopeLabels, type SearchHit } from '@/lib/search-options';
 import { SearchAll, engineLabel, limitedHint } from '@features/search/input';
@@ -180,12 +181,9 @@ export function PageFind({localOnly}: {localOnly: boolean}) {
           </p>
         </div>
         <div className="flex">
-          <button type="button" aria-label="Previous match" title="Previous match" className={control}
-            disabled={!size} onClick={() => step(-1)}><ArrowUp size={16} aria-hidden /></button>
-          <button type="button" aria-label="Next match" title="Next match" className={control}
-            disabled={!size} onClick={() => step(1)}><ArrowDown size={16} aria-hidden /></button>
-          <button type="button" aria-label="Close find" title="Close find" className={control}
-            onClick={dismiss}><X size={16} aria-hidden /></button>
+          <IconButton label="Previous match" icon={ArrowUp} className={control} disabled={!size} onClick={() => step(-1)} />
+          <IconButton label="Next match" icon={ArrowDown} className={control} disabled={!size} onClick={() => step(1)} />
+          <IconButton label="Close find" icon={X} className={control} onClick={dismiss} />
         </div>
       </div>
       {!localOnly && <CatalogMatches key={query} query={query} close={close} />}

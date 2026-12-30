@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { ExternalLink, Plus, Trash2 } from 'lucide-react';
+import { IconButton } from '@/components/icon-button';
 import { taskControl, taskSubmit } from '../styles';
 import type { TaskResource } from '@/lib/task-types';
 
@@ -56,16 +57,8 @@ export function ResourcesPanel({ resources, onAdd, onRemove, busy }: {
                   <span className={badge}>{r.source}</span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onRemove(r.id)}
-                disabled={busy}
-                className="rounded-md border border-slate-200 p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-rose-300"
-                title="Remove resource"
-                aria-label="Remove resource"
-              >
-                <Trash2 size={14} />
-              </button>
+              <IconButton label="Remove resource" icon={Trash2} size={14} disabled={busy} onClick={() => onRemove(r.id)}
+                className="rounded-md border border-slate-200 p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-rose-300" />
             </li>
           ))}
         </ul>

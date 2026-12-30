@@ -13,6 +13,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { Archive, Check, ClipboardPaste, KeyRound, Lock, RotateCcw, Settings2, Shield, ShieldAlert } from 'lucide-react';
 import { Modal } from '@/components/modal';
+import { FormField, TextField, compactControl, textControl } from '@/components/form-field';
+import { IconButton } from '@/components/icon-button';
 import { ImportPanel } from './import-panel';
 import { FallbackTools } from './fallback-tools';
 import { SessionTranscript } from './session-transcript';
@@ -95,9 +97,8 @@ function SessionConnection({ session, createLink }: {
   }
 
   return <>
-    <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Session connection" aria-label="Session connection">
-      <KeyRound size={16} />
-    </button>
+    <IconButton label="Session connection" icon={KeyRound} onClick={() => setConnectOpen(true)}
+      className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} />
     {accessLink && linkSecondsLeft > 0 && (
       <span className="text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400" title="Temporary link time remaining">{formatCountdown(linkSecondsLeft)}</span>
     )}
@@ -286,12 +287,9 @@ export function SessionWorkspace({
                   {!selectedSession.archived && mode !== 'locked' && !busy && !reviewError &&
                     <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
                   <SessionConnection key={selectedSession.id} session={selectedSession} createLink={onCreateAccessLink} />
-                  <button className={ICON_BTN} onClick={() => setPasteOpen(true)} aria-label="Paste fallback to record" type="button" title="Paste from fallback block">
-                    <ClipboardPaste size={16} />
-                  </button>
-                  <button className={ICON_BTN} onClick={() => setSettingsOpen(true)} type="button" title="Session settings">
-                    <Settings2 size={16} />
-                  </button>
+                  <IconButton label="Paste fallback to record" title="Paste from fallback block"
+                    icon={ClipboardPaste} className={ICON_BTN} onClick={() => setPasteOpen(true)} />
+                  <IconButton label="Session settings" icon={Settings2} className={ICON_BTN} onClick={() => setSettingsOpen(true)} />
                 </div>
               </div>
             </>
@@ -303,17 +301,13 @@ export function SessionWorkspace({
         {editingSession && selectedSession && (
           <div className="border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-800 dark:bg-slate-900/70">
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto] md:items-end">
-              <label className="block">
-                <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Session title</span>
-                <input className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950" value={editTitle} onChange={(e) => onEditTitleChange(e.target.value)} />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Topic</span>
-                <select className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950" value={editTopicId} onChange={(e) => onEditTopicIdChange(e.target.value)}>
+              <TextField label="Session title" value={editTitle} onValueChange={onEditTitleChange} />
+              <FormField label="Topic">
+                <select className={textControl} value={editTopicId} onChange={e => onEditTopicIdChange(e.target.value)}>
                   <option value="">Uncategorized (no topic)</option>
-                  {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
+                  {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
                 </select>
-              </label>
+              </FormField>
               <div className="flex gap-2">
                 <button className="rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300" onClick={onSaveSessionEdits} type="button">Save</button>
                 <button className="rounded-md border border-slate-200 px-3 py-2 text-sm hover:bg-white dark:border-slate-700 dark:hover:bg-slate-800" onClick={onCancelSessionEdits} type="button">Cancel</button>
@@ -402,26 +396,24 @@ export function SessionWorkspace({
             <div className="rounded-md border border-slate-200 dark:border-slate-700">
               <p className="border-b border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700 dark:text-slate-400">Session</p>
               <div className="space-y-3 p-3">
-                <label className="block">
-                  <span className="mb-1 block text-sm text-slate-600 dark:text-slate-300">Title</span>
-                  <input className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950" value={editTitle} onChange={(e) => onEditTitleChange(e.target.value)} onFocus={onStartEditSession} />
-                </label>
+                <TextField label="Title" variant="compact" value={editTitle}
+                  onValueChange={onEditTitleChange} onFocus={onStartEditSession} />
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="mb-1 block text-sm text-slate-600 dark:text-slate-300">Category</span>
-                    <select className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950" value={editTopicId} onChange={(e) => onEditTopicIdChange(e.target.value)} onFocus={onStartEditSession}>
+                  <FormField label="Category" variant="compact">
+                    <select className={compactControl} value={editTopicId} onChange={e => onEditTopicIdChange(e.target.value)}
+                      onFocus={onStartEditSession}>
                       <option value="">Uncategorized</option>
-                      {topics.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+                      {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
                     </select>
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-sm text-slate-600 dark:text-slate-300">Context mode</span>
-                    <select className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950" value={mode} onChange={(e) => onSetMode(selectedSession, e.target.value as 'wild' | 'exact' | 'locked')}>
+                  </FormField>
+                  <FormField label="Context mode" variant="compact">
+                    <select className={compactControl} value={mode}
+                      onChange={e => onSetMode(selectedSession, e.target.value as 'wild' | 'exact' | 'locked')}>
                       <option value="wild">Wild — ignore credentials</option>
                       <option value="exact">Exact — record everything</option>
                       <option value="locked">Locked — read-only</option>
                     </select>
-                  </label>
+                  </FormField>
                 </div>
               </div>
             </div>

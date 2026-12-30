@@ -8,6 +8,7 @@ import { ExternalLink, Link2, Unlink } from 'lucide-react';
 import type { TaskSession } from '@/lib/task-types';
 import { LiveTime } from '@/components/live-time';
 import { ChatGPTResume } from '@/components/chatgpt-resume';
+import { IconButton } from '@/components/icon-button';
 
 const HEALTH_STYLE: Record<TaskSession['health'], string> = {
   healthy: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
@@ -93,26 +94,12 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
           >
             <ExternalLink size={14} />
           </a>
-          <button
-            type="button"
+          <IconButton label="Temporary access link" icon={Link2} size={14} disabled={busy}
             onClick={() => onGenerateLink(session.id)}
-            disabled={busy}
-            className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:text-sky-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-sky-300"
-            title="Temporary access link"
-            aria-label="Temporary access link"
-          >
-            <Link2 size={14} />
-          </button>
-          <button
-            type="button"
+            className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:text-sky-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-sky-300" />
+          <IconButton label="Unlink session" icon={Unlink} size={14} disabled={busy}
             onClick={() => onUnlink(session.id)}
-            disabled={busy}
-            className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:text-rose-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-rose-300"
-            title="Unlink session"
-            aria-label="Unlink session"
-          >
-            <Unlink size={14} />
-          </button>
+            className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:text-rose-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-rose-300" />
         </div>
       </td>
     </tr>

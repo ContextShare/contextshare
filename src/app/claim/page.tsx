@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useEffect, useState } from 'react';
 import { ArrowRight, Link2 } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
+import { TextField } from '@/components/form-field';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -103,16 +104,8 @@ function ClaimForm() {
           <Link className="font-medium underline" href={`/dashboard?session=${encodeURIComponent(result.session_id)}`}>Open the session</Link>
         </div>
       )}
-      <label className="block">
-        <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Claim code</span>
-        <input
-          autoComplete="off"
-          className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-          onChange={(event) => setCode(event.target.value)}
-          placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
-          value={code}
-        />
-      </label>
+      <TextField label="Claim code" value={code} onValueChange={setCode}
+        autoComplete="off" className="font-mono" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" />
       <button
         className="mt-5 inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
         disabled={loading || !code.trim()}

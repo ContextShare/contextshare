@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowRight, Database, KeyRound, LogIn } from 'lucide-react';
 import { RecoveryLogin } from '@/components/profile/recovery-login';
 import { RememberDevice } from '@/components/profile/remember-device';
 import { SiteNav } from '@/components/site-nav';
+import { TextField } from '@/components/form-field';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { loginErrorMessage } from '@/lib/oidc-config';
@@ -207,16 +208,8 @@ function LoginForm() {
         </div>
       )}
 
-      <label className="block">
-        <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Admin token</span>
-        <input
-          className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          placeholder="Paste admin token"
-          type="password"
-        />
-      </label>
+      <TextField label="Admin token" type="password" placeholder="Paste admin token"
+        value={token} onValueChange={setToken} />
 
       <div className="mt-5 flex flex-wrap gap-2">
         <button

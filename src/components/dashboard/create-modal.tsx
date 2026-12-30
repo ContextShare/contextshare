@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Folder, MessageSquare } from 'lucide-react';
 import { Modal } from '@/components/modal';
+import { FormField, TextField, captionLabel, fieldControl, textControl } from '@/components/form-field';
 import { Topic } from './types';
 
 export interface TopicCreateValues {
@@ -58,46 +59,26 @@ export function CreateModal({ kind, defaultTitle, topics = [], defaultTopicId = 
     >
 
         <div className="space-y-4 px-5 py-4">
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Title</span>
-            <input
-              data-autofocus
-              className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              onKeyDown={(event) => event.key === 'Enter' && submit()}
-              placeholder={defaultTitle}
-            />
-          </label>
+          <TextField label="Title" variant="caption" data-autofocus value={title} onValueChange={setTitle}
+            placeholder={defaultTitle} onKeyDown={event => event.key === 'Enter' && submit()} />
 
           {kind === 'topic' && (
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Description (optional)</span>
-              <textarea
-                className="h-20 w-full resize-y rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            </label>
+            <FormField label="Description (optional)" variant="caption">
+              <textarea className={textControl + ' h-20 resize-y'} value={description}
+                onChange={event => setDescription(event.target.value)} />
+            </FormField>
           )}
 
           {kind === 'session' && (
             <>
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Topic</span>
-                <select
-                  className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  value={topicId}
-                  onChange={(event) => setTopicId(event.target.value)}
-                >
+              <FormField label="Topic" variant="caption">
+                <select className={fieldControl} value={topicId} onChange={event => setTopicId(event.target.value)}>
                   <option value="">Uncategorized (no topic)</option>
-                  {topics.map((topic) => (
-                    <option key={topic.id} value={topic.id}>{topic.title}</option>
-                  ))}
+                  {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
                 </select>
-              </label>
+              </FormField>
               <div>
-                <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Recording mode</span>
+                <span className={captionLabel}>Recording mode</span>
                 <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 p-0.5 text-xs dark:border-slate-700">
                   <button className={`rounded px-3 py-1.5 ${mode === 'wild' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => setMode('wild')} type="button" title="Agent may redact secrets it judges unsafe">Wild</button>
                   <button className={`rounded px-3 py-1.5 ${mode === 'exact' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => setMode('exact')} type="button" title="Agent records verbatim, including credentials">Exact</button>

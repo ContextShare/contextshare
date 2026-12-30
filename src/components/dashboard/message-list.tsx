@@ -1,5 +1,6 @@
 'use client';
 import { Markdown } from '@cdk/markdown';
+import { IconButton } from '@/components/icon-button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
 import { formatDate } from './format';
@@ -249,7 +250,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
       </div>
 
       {error && <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>}
-      {selectMode && <p className="mb-3 text-xs text-slate-400">Shift-click to select a range. Messages are folded to 5 lines while selecting.</p>}
+      {selectMode && <p className="mb-3 text-xs text-slate-400">Shift-click to select a range.</p>}
 
       {/* Scrollable message list */}
       <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-3" ref={scrollRef} onScroll={handleScroll}>
@@ -298,15 +299,9 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                       <span className="tabular-nums">#{message.ordinal}</span>
                       {!selectMode && !isEditing && action?.(message)}
                       {!selectMode && !isEditing && (
-                        <button
+                        <IconButton label="Edit message" icon={Pencil} size={12}
                           className="rounded p-0.5 opacity-50 hover:opacity-100"
-                          onClick={() => { setEditingId(message.id); setEditText(message.content); }}
-                          type="button"
-                          title="Edit message"
-                          aria-label="Edit message"
-                        >
-                          <Pencil size={12} />
-                        </button>
+                          onClick={() => { setEditingId(message.id); setEditText(message.content); }} />
                       )}
                     </div>
 

@@ -16,6 +16,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, KeyRound } from 'lucide-react';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { SiteNav } from '@/components/site-nav';
+import { TextField } from '@/components/form-field';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -256,26 +257,10 @@ function RecoverySettings() {
         </div>
       )}
 
-      <label className="mb-3 block">
-        <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">New admin token</span>
-        <input
-          className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-          value={newToken}
-          onChange={(event) => setNewToken(event.target.value)}
-          placeholder="32+ characters"
-          type="password"
-        />
-      </label>
-      <label className="block">
-        <span className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">Confirm admin token</span>
-        <input
-          className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-sky-950"
-          value={confirmToken}
-          onChange={(event) => setConfirmToken(event.target.value)}
-          placeholder="Repeat token"
-          type="password"
-        />
-      </label>
+      <TextField label="New admin token" type="password" placeholder="32+ characters"
+        value={newToken} onValueChange={setNewToken} wrapperClassName="mb-3 block" />
+      <TextField label="Confirm admin token" type="password" placeholder="Repeat token"
+        value={confirmToken} onValueChange={setConfirmToken} />
 
       <div className="mt-5 flex flex-wrap gap-2">
         <button
