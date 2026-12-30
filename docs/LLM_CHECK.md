@@ -1,6 +1,9 @@
 # End-of-round checklist
 
-Run this checklist before declaring any modification round complete.
+Review this checklist before declaring a round complete. Use the
+[Jenkins push workflow](deployment-jenkins.md#main-job) for every test,
+type check, migration replay, browser check and build. Review source
+and prepare checks in the workspace. Never execute a local suite or build.
 
 ## Common mistakes seen in this project
 
@@ -21,8 +24,8 @@ Run this checklist before declaring any modification round complete.
 - [ ] Type check passes: `npm run typecheck`
 - [ ] Build succeeds: `npm run build`
 - [ ] Patch version bumped for this change round across release metadata
-- [ ] If DB changes: migrations generated and tested locally
-- [ ] If API changes: tested with curl/POSTMAN
+- [ ] Database changes have passed fresh installation and migration replay on Jenkins
+- [ ] Changed endpoints have passed the relevant Jenkins API checks
 - [ ] If token flows changed: verified token hashing + validation
 - [ ] No `.env` files staged: `git status --short`
 - [ ] No files over 1000 lines: check new/modified files
@@ -51,9 +54,15 @@ Run this checklist before declaring any modification round complete.
 - [ ] `git diff --cached --stat` shows only intended changes
 - [ ] Commit message follows convention: `area: concise description`
 - [ ] Force-push not needed (if force-push is required, request explicit approval)
-- [ ] Branch is correct (work on feature branch if repo has non-main branches)
+- [ ] The push targets main, or a pull request if main is protected
 
 ## Current round log
+
+- 2026-12-30 UTC · Core 0.4.73 at `55db46c` passed Jenkins 236 on push.
+  The worker verified 81 standalone, 806 application and 563 database tests
+  plus the adapter suites and 790 shared browser checks. Approval 15
+  published `97b2463`. Core 237 verified that revision and the deployed
+  services. The app and broker reported the expected core commit.
 
 - 2026-12-30 UTC · Core 0.4.68 with Approval 0.2.6 and Artifacts 0.3.4
   passed 765 application and 544 database tests in 115 files. Verified
