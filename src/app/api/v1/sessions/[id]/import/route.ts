@@ -6,7 +6,7 @@ import { messages } from '@/lib/schema';
 import { appendMessagesToSession, recordCompaction } from '@/lib/recording-store';
 import { parseIngestPayload } from '@/lib/ingest';
 import { dedupeNewMessages } from '@/lib/import-merge';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -33,9 +33,7 @@ export async function POST(
 ) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
     const denied = await authorizeSession(authResult.actor, params.id, 'Unable to import into session');
     if (denied) return authErrorResponse(denied);
 
@@ -125,15 +123,7 @@ export async function POST(
       notice,
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to import session content',
-      moduleProcess: 'session import / paste import transaction',
-      cause: 'auth, payload parsing, dedup, or persistence failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to import session content: session import / paste import transaction - auth, payload parsing, dedup, or persistence failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to import session content', 'session import / paste import transaction',
+      'auth, payload parsing, dedup, or persistence failed');
   }
 }

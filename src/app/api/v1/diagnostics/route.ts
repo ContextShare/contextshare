@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { APP_VERSION } from '@/lib/version';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { validateRuntimeConfig } from '@/lib/config';
 import { featureReport } from '@/lib/feature-report';
 import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
@@ -61,16 +61,9 @@ export async function GET(request: NextRequest) {
       features: featureReport(migrations.map((row) => row.version)),
     }, { headers });
   } catch (error) {
-    logError({
-      consequence: 'Unable to read diagnostics',
-      moduleProcess: 'admin diagnostics / report assembly',
-      cause: 'token verification or a diagnostic probe failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to read diagnostics: admin diagnostics / report assembly - internal error occurred', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to read diagnostics', 'admin diagnostics / report assembly',
+      'internal error occurred',
+      'token verification or a diagnostic probe failed');
   }
 }
 

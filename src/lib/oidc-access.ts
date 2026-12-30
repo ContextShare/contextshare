@@ -15,3 +15,31 @@ export function oidcMember(options: { strict?: boolean; admin?: SQL; groups?: SQ
         OR (jsonb_typeof(${groups})='array' AND ${groups} @> jsonb_build_array(${group})))
   )`;
 }
+
+type AccountLock = 'read' | 'share' | 'preferences' | 'notifications';
+const locks: Record<AccountLock,SQL> = {
+  read: sql``,
+  share: sql`FOR SHARE OF u,w`,
+  preferences: sql`FOR UPDATE OF u FOR SHARE OF w`,
+  notifications: sql`FOR NO KEY UPDATE OF u FOR SHARE OF w`,
+};
+
+/** Recheck the exact account and session after waiting for locks. The caller
+ * checks membership, its required sign-in method, and the CSRF header on writes. */
+export async function activeAccount(tx: import('./session-writer-lock').LifecycleTx,
+  owner: string, cookieHash: string, lock: AccountLock) {
+  const [current] = await tx.execute<{
+    csrf_hash:string; allowed:boolean; admin:boolean; oidc:boolean;
+    component_preferences:unknown; stats:boolean; approval:boolean;
+  }>(sql`
+    WITH held AS MATERIALIZED (
+      SELECT w.expires_at, w.csrf_hash, w.auth_method='oidc' AS oidc,
+        (u.is_admin AND w.auth_method='oidc') AS admin, ${oidcMember()} AS allowed,
+        u.component_preferences,
+        u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS stats,
+        u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb AS approval
+      FROM users u JOIN web_sessions w ON w.user_id=u.id
+      WHERE u.id=${owner} AND w.id_hash=${cookieHash} ${locks[lock]}
+    ) SELECT * FROM held WHERE expires_at>clock_timestamp()`);
+  return current;
+}

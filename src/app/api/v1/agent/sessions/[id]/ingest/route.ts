@@ -1,13 +1,11 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { verifySessionToken } from '@/lib/middleware';
+import { recordSession, recordingFailure } from '@/lib/agent-recording-route';
 import { db } from '@/lib/db';
 import { messages } from '@/lib/schema';
 import { appendMessagesToSession, recordCompaction } from '@/lib/recording-store';
 import { appendMessagesSchema, createCompactSchema } from '@/lib/validations';
 import { parseIngestPayload } from '@/lib/ingest';
 import { dedupeNewMessages } from '@/lib/import-merge';
-import { agentErrorBody, mapAuthFailure } from '@/lib/agent-errors';
-import { logError } from '@/lib/logging';
 import { eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -23,19 +21,15 @@ export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  try {
-    const authResult = await verifySessionToken(request, params.id);
-    if ('error' in authResult) {
-      const { status, body } = mapAuthFailure(authResult);
-      return NextResponse.json(body, { status });
-    }
-
+  return recordSession(request, params.id, {
+    consequence: 'Unable to ingest content', operation: 'forgiving ingest request',
+    cause: 'token verification, payload parsing, or persistence failed',
+  }, async authResult => {
     const rawBody = await request.text().catch(() => '');
     const parsed = parseIngestPayload(rawBody);
 
     if (parsed.kind === 'error') {
-      const { status, body } = agentErrorBody('UNPARSEABLE_PAYLOAD', { message: undefined });
-      return NextResponse.json({ ...body, reason: parsed.reason }, { status });
+      return recordingFailure('UNPARSEABLE_PAYLOAD', { reason: parsed.reason });
     }
 
     const actor = `ai:${authResult.tokenId}`;
@@ -45,14 +39,10 @@ export async function POST(
     if (parsed.kind === 'compact' || parsed.kind === 'mixed') {
       const validation = createCompactSchema.safeParse(parsed.compact);
       if (!validation.success) {
-        const { status, body } = agentErrorBody('VALIDATION_ERROR');
-        return NextResponse.json({ ...body, details: validation.error.errors }, { status });
+        return recordingFailure('VALIDATION_ERROR', { details: validation.error.errors });
       }
       const stored = await recordCompaction({ sessionId: params.id, compact: parsed.compact, actor });
-      if (!stored.ok) {
-        const { status, body } = agentErrorBody(stored.code);
-        return NextResponse.json(body, { status });
-      }
+      if (!stored.ok) return recordingFailure(stored.code);
       compactionsImported = 1;
     }
 
@@ -72,10 +62,9 @@ export async function POST(
       if (deduped.fresh.length > 0) {
         const validation = appendMessagesSchema.safeParse({ messages: deduped.fresh });
         if (!validation.success) {
-          const { status, body } = agentErrorBody('VALIDATION_ERROR', {
-            next_steps: ['Keep each message under max_content_chars and send at most max_messages_per_request per call.'],
-          });
-          return NextResponse.json({ ...body, details: validation.error.errors }, { status });
+          return recordingFailure('VALIDATION_ERROR', { details: validation.error.errors }, [
+            'Keep each message under max_content_chars and send at most max_messages_per_request per call.',
+          ]);
         }
         const result = await appendMessagesToSession({
           sessionId: params.id,
@@ -86,10 +75,7 @@ export async function POST(
           canRenameSession: authResult.canRenameSession,
           actor,
         });
-        if (!result.ok) {
-          const { status, body } = agentErrorBody(result.code);
-          return NextResponse.json(body, { status });
-        }
+        if (!result.ok) return recordingFailure(result.code);
         messagesImported = result.messages.length - result.duplicates;
       }
     }
@@ -107,14 +93,5 @@ export async function POST(
       imported: { messages: messagesImported, compactions: compactionsImported, events, duplicates_skipped: duplicatesSkipped },
       notice,
     });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to ingest content',
-      moduleProcess: 'agent session recording / forgiving ingest request',
-      cause: 'token verification, payload parsing, or persistence failed',
-      error,
-    });
-    const { status, body } = agentErrorBody('INTERNAL_ERROR');
-    return NextResponse.json(body, { status });
-  }
+  });
 }

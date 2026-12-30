@@ -4,7 +4,7 @@ import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { messages, events } from '@/lib/schema';
 import { createId } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { editMessageSchema } from '@/lib/validations';
 import { and, eq } from 'drizzle-orm';
 
@@ -21,9 +21,7 @@ export async function PATCH(
 ) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
     const denied = await authorizeSession(authResult.actor, params.id, 'Unable to edit message');
     if (denied) return authErrorResponse(denied);
 
@@ -65,15 +63,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, id: existing.id, content: validation.data.content });
   } catch (error) {
-    logError({
-      consequence: 'Unable to edit message',
-      moduleProcess: 'session message correction / edit message update',
-      cause: 'message lookup, content update, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to edit message: session message correction / edit message update - message lookup, content update, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to edit message', 'session message correction / edit message update',
+      'message lookup, content update, or audit event insert failed');
   }
 }

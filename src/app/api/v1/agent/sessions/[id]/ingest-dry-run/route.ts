@@ -1,8 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { verifySessionToken } from '@/lib/middleware';
+import { recordSession } from '@/lib/agent-recording-route';
 import { dryRunIngest } from '@/lib/ingest';
-import { mapAuthFailure } from '@/lib/agent-errors';
-import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,13 +13,10 @@ export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  try {
-    const authResult = await verifySessionToken(request, params.id);
-    if ('error' in authResult) {
-      const { status, body } = mapAuthFailure(authResult);
-      return NextResponse.json(body, { status });
-    }
-
+  return recordSession(request, params.id, {
+    consequence: 'Unable to validate fallback payload', operation: 'ingest dry-run',
+    cause: 'token verification or payload validation failed', dryRun: true,
+  }, async () => {
     const rawBody = await request.text().catch(() => '');
     const result = dryRunIngest(rawBody);
 
@@ -45,13 +40,5 @@ export async function POST(
       would_import: result.would_import,
       warnings: result.warnings ?? [],
     });
-  } catch (error) {
-    logError({
-      consequence: 'Unable to validate fallback payload',
-      moduleProcess: 'agent session recording / ingest dry-run',
-      cause: 'token verification or payload validation failed',
-      error,
-    });
-    return NextResponse.json({ ok: false, valid: false, code: 'INTERNAL_ERROR', retryable: true, message: 'Internal error during dry-run validation.' }, { status: 500 });
-  }
+  });
 }

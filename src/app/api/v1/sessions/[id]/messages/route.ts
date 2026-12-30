@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { verifySessionToken } from '@/lib/middleware';
 import { appendMessagesToSession } from '@/lib/recording-store';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { appendMessagesSchema } from '@/lib/validations';
 
 export const dynamic = 'force-dynamic';
@@ -78,18 +78,7 @@ export async function POST(
       },
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to append messages',
-      moduleProcess: 'AI session recording / append message transaction',
-      cause: 'session lookup, ordinal calculation, message insert, session update, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      {
-        error: 'Unable to append messages: AI session recording / append message transaction - session lookup, ordinal calculation, message insert, session update, or audit event insert failed',
-        code: 'INTERNAL_ERROR',
-      },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to append messages', 'AI session recording / append message transaction',
+      'session lookup, ordinal calculation, message insert, session update, or audit event insert failed');
   }
 }

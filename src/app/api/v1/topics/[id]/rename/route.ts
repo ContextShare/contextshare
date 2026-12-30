@@ -5,7 +5,7 @@ import { db } from '@/lib/db';
 import { topics, events } from '@/lib/schema';
 import { renameTopicSchema } from '@/lib/validations';
 import { createId } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -19,9 +19,7 @@ export async function POST(
 ) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
     const denied = await authorizeTopic(authResult.actor, params.id, 'Unable to rename topic', true);
     if (denied) return authErrorResponse(denied);
 
@@ -76,15 +74,7 @@ export async function POST(
       title
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to rename topic',
-      moduleProcess: 'topic administration / rename topic update',
-      cause: 'topic lookup, topic update, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to rename topic: topic administration / rename topic update - topic lookup, topic update, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 }
-    );
+    return routeFailure(error, 'Unable to rename topic', 'topic administration / rename topic update',
+      'topic lookup, topic update, or audit event insert failed');
   }
 }

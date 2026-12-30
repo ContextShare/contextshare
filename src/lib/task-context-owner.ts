@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { LifecycleError, type LifecycleTx } from './session-writer-lock';
@@ -15,15 +15,7 @@ export async function lockContextOwner(tx: LifecycleTx, request: NextRequest, ac
   const write = request.method === 'PUT';
   const [task] = await tx.execute(sql`SELECT id FROM tasks WHERE id=${taskId} AND owner_user_id=${actor.userId}
     ${write ? sql`FOR UPDATE` : sql`FOR SHARE`}`);
-  const [account] = await tx.execute<{allowed: boolean; csrf_hash: string}>(sql`
-    WITH held AS MATERIALIZED (
-      SELECT w.expires_at, w.csrf_hash,
-        ${oidcMember()} AS allowed
-      FROM users u JOIN web_sessions w ON w.user_id=u.id
-      WHERE u.id=${actor.userId} AND w.id_hash=${sha256Hex(cookie)}
-      FOR SHARE OF u,w
-    )
-    SELECT csrf_hash,allowed FROM held WHERE expires_at>clock_timestamp()`);
+  const account = await activeAccount(tx,actor.userId,sha256Hex(cookie),'share');
   if (!account) throw new LifecycleError('SESSION_EXPIRED', 401);
   if (!account.allowed) throw new LifecycleError('GROUP_REQUIRED', 403);
   if (write && !csrfMatches(request.headers.get(CSRF_HEADER), account.csrf_hash)) {

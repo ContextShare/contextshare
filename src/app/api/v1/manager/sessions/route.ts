@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { verifyScopedToken } from '@/lib/middleware';
 import { db } from '@/lib/db';
 import { sessions, topics, tasks } from '@/lib/schema';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { createSessionRecord, findSessionByExternalKey, mintSessionTokenRecord, stampSessionIdentity } from '@/lib/manager-store';
 import { buildRecordingUrl, resolveAppBaseUrl } from '@/lib/recording-url';
 import { normalizeExternalKey } from '@/lib/external-key';
@@ -145,15 +145,8 @@ export async function POST(request: NextRequest) {
       recording_url: buildRecordingUrl(baseUrl, sessionId),
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to create session',
-      moduleProcess: 'scoped token manager / create session transaction',
-      cause: 'permission check, folder lookup, session insert, token mint, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to create session: scoped token manager / create session transaction - internal error occurred', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to create session', 'scoped token manager / create session transaction',
+      'internal error occurred',
+      'permission check, folder lookup, session insert, token mint, or audit event insert failed');
   }
 }

@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { NextResponse, type NextRequest } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -38,15 +38,7 @@ async function handle(request: NextRequest, write: boolean) {
     return await db.transaction(async tx => {
       // A session may be revoked while receiving a body or waiting for an
       // earlier edit. Check the clock after acquiring both locks on writes.
-      const [owner] = await tx.execute<{ csrf_hash: string; allowed: boolean; component_preferences: unknown }>(sql`
-        WITH held AS MATERIALIZED (
-          SELECT w.csrf_hash, w.expires_at, u.component_preferences,
-            ${oidcMember()} AS allowed
-          FROM users u JOIN web_sessions w ON w.user_id = u.id
-          WHERE u.id = ${auth.userId} AND w.id_hash = ${sha256Hex(cookie)}
-          ${patch ? sql`FOR UPDATE OF u FOR SHARE OF w` : sql``}
-        )
-        SELECT csrf_hash, allowed, component_preferences FROM held WHERE expires_at > clock_timestamp()`);
+      const owner = await activeAccount(tx,auth.userId,sha256Hex(cookie),patch ? 'preferences' : 'read');
       if (!owner) return failure('SESSION_EXPIRED', 401);
       if (!owner.allowed) return failure('GROUP_REQUIRED', 403);
       if (!patch) return reply(componentSettings(owner.component_preferences, true));

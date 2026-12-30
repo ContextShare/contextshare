@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { verifyScopedToken } from '@/lib/middleware';
 import { db } from '@/lib/db';
 import { topics, sessions } from '@/lib/schema';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -74,15 +74,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ folders, uncategorized });
   } catch (error) {
-    logError({
-      consequence: 'Unable to read tree',
-      moduleProcess: 'scoped token manager / tree query',
-      cause: 'folder or session query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to read tree: scoped token manager / tree query - folder or session query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to read tree', 'scoped token manager / tree query',
+      'folder or session query failed');
   }
 }

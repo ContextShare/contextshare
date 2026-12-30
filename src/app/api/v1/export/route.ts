@@ -4,7 +4,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { sessions, topics, messages, sessionTokens, events, uiAuth, appInstance } from '@/lib/schema';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { inArray } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -15,9 +15,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     const actor = authResult.actor;
     const visible = visibleSessionsFilter(actor);
@@ -49,15 +47,7 @@ export async function GET(request: NextRequest) {
       events: allEvents
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to export data',
-      moduleProcess: 'data export / full database export query',
-      cause: 'one or more export table queries failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to export data: data export / full database export query - one or more export table queries failed', code: 'INTERNAL_ERROR' },
-      { status: 500 }
-    );
+    return routeFailure(error, 'Unable to export data', 'data export / full database export query',
+      'one or more export table queries failed');
   }
 }

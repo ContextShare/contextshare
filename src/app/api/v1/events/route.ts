@@ -4,7 +4,7 @@ import { desc, eq, and, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { authenticateUi } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { events, sessions } from '@/lib/schema';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -96,15 +96,8 @@ export async function GET(request: NextRequest) {
       has_more: hasMore && page < MAX_PAGE,
     }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
-    logError({
-      consequence: 'Unable to read the activity log',
-      moduleProcess: 'admin diagnostics / event query',
-      cause: 'token verification or the event query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to read the activity log: admin diagnostics / event query - internal error occurred', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to read the activity log', 'admin diagnostics / event query',
+      'internal error occurred',
+      'token verification or the event query failed');
   }
 }

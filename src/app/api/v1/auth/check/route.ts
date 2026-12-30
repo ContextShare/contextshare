@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyUiToken } from '@/lib/middleware';
 import { ensureDatabaseSchema } from '@/lib/setup-schema';
 import { AdminTokenConfigurationError, adminTokenSource, reconcileConfiguredAdminToken } from '@/lib/admin-token';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { breakGlassEnabled, BREAK_GLASS_ENV } from '@/lib/oidc-config';
 import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 
@@ -58,18 +58,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    logError({
-      consequence: 'Unable to verify admin token',
-      moduleProcess: 'user authentication / login token check',
-      cause: 'schema bootstrap or UI token verification failed',
-      error,
-    });
-    return NextResponse.json(
-      {
-        error: 'Unable to verify admin token: user authentication / login token check - schema bootstrap or UI token verification failed',
-        code: 'INTERNAL_ERROR',
-      },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to verify admin token', 'user authentication / login token check',
+      'schema bootstrap or UI token verification failed');
   }
 }

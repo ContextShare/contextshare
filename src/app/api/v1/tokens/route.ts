@@ -5,7 +5,7 @@ import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { scopedTokens, topics, sessions, events } from '@/lib/schema';
 import { createId, generateToken, generateSalt, hashToken } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { createScopedTokenSchema, manageScopedTokenSchema } from '@/lib/validations';
 import { DEFAULT_EXPIRATION, resolveExpiresAt, tokenStatus } from '@/lib/token-expiration';
 import { normalizePermissions } from '@/lib/scoped-token';
@@ -22,9 +22,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     const rows = await db.select().from(scopedTokens).where(tokenVisibility(authResult.actor)).orderBy(scopedTokens.createdAt);
     const now = new Date();
@@ -43,16 +41,8 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ tokens });
   } catch (error) {
-    logError({
-      consequence: 'Unable to list scoped tokens',
-      moduleProcess: 'scoped token administration / token list query',
-      cause: 'scoped token query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to list scoped tokens: scoped token administration / token list query - scoped token query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to list scoped tokens', 'scoped token administration / token list query',
+      'scoped token query failed');
   }
 }
 
@@ -60,9 +50,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     const body = await request.json().catch(() => ({}));
     const validation = createScopedTokenSchema.safeParse(body);
@@ -143,16 +131,9 @@ export async function POST(request: NextRequest) {
       created_at: now.toISOString(),
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to create scoped token',
-      moduleProcess: 'scoped token administration / create scoped token transaction',
-      cause: 'folder/session lookup, token hash, token insert, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to create scoped token: scoped token administration / create scoped token transaction - lookup, hash, insert, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to create scoped token', 'scoped token administration / create scoped token transaction',
+      'lookup, hash, insert, or audit event insert failed',
+      'folder/session lookup, token hash, token insert, or audit event insert failed');
   }
 }
 
@@ -160,9 +141,7 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     const body = await request.json().catch(() => ({}));
     const validation = manageScopedTokenSchema.safeParse(body);
@@ -197,16 +176,9 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ success: true, id: token.id, revoked: validation.data.revoke === true || token.revoked });
   } catch (error) {
-    logError({
-      consequence: 'Unable to update scoped token',
-      moduleProcess: 'scoped token administration / manage scoped token update',
-      cause: 'token lookup, rename/revoke update, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to update scoped token: scoped token administration / manage scoped token update - lookup, update, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to update scoped token', 'scoped token administration / manage scoped token update',
+      'lookup, update, or audit event insert failed',
+      'token lookup, rename/revoke update, or audit event insert failed');
   }
 }
 
@@ -214,9 +186,7 @@ export async function PATCH(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     const body = await request.json().catch(() => ({}));
     const tokenId = typeof body.token_id === 'string' ? body.token_id.trim() : '';
@@ -243,15 +213,7 @@ export async function DELETE(request: NextRequest) {
 
     return NextResponse.json({ success: true, id: token.id, deleted: true });
   } catch (error) {
-    logError({
-      consequence: 'Unable to delete scoped token',
-      moduleProcess: 'scoped token administration / permanent token deletion',
-      cause: 'token lookup or delete failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to delete scoped token: scoped token administration / permanent token deletion - token lookup or delete failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to delete scoped token', 'scoped token administration / permanent token deletion',
+      'token lookup or delete failed');
   }
 }

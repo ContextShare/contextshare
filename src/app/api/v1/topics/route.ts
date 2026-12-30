@@ -4,7 +4,7 @@ import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { topics, sessions, events } from '@/lib/schema';
 import { createId } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { createTopicSchema } from '@/lib/validations';
 import { DEFAULT_TOPIC_TITLE, generateUniqueTitle } from '@/lib/naming';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -18,9 +18,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     // Non-admins only see topics that contain a session visible to them, and
     // counts only include those sessions.
@@ -41,25 +39,15 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ topics: topicsWithCount });
   } catch (error) {
-    logError({
-      consequence: 'Unable to list topics',
-      moduleProcess: 'topic administration / topic list query',
-      cause: 'topic or session count query failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to list topics: topic administration / topic list query - topic or session count query failed', code: 'INTERNAL_ERROR' },
-      { status: 500 }
-    );
+    return routeFailure(error, 'Unable to list topics', 'topic administration / topic list query',
+      'topic or session count query failed');
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
 
     const body = await request.json();
     const validation = createTopicSchema.safeParse(body);
@@ -116,15 +104,7 @@ export async function POST(request: NextRequest) {
       created_at: new Date().toISOString()
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to create topic',
-      moduleProcess: 'topic administration / create topic transaction',
-      cause: 'duplicate lookup, topic insert, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to create topic: topic administration / create topic transaction - duplicate lookup, topic insert, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 }
-    );
+    return routeFailure(error, 'Unable to create topic', 'topic administration / create topic transaction',
+      'duplicate lookup, topic insert, or audit event insert failed');
   }
 }

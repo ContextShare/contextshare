@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -54,16 +54,9 @@ async function authorized(request: NextRequest, handle: Action, admin: boolean) 
       if (admin && auth.actor.kind === 'break_glass') return handle({id,body,tx});
       // Serialize a user's default and subscriber changes, including the first
       // save when there is no notification_defaults row to lock yet.
-      const [account] = await tx.execute<{csrf_hash:string;member:boolean;admin:boolean}>(sql`
-        WITH held AS MATERIALIZED (
-          SELECT w.csrf_hash,w.expires_at,(u.is_admin AND w.auth_method='oidc') AS admin,
-            ${oidcMember()} AS member
-          FROM users u JOIN web_sessions w ON w.user_id=u.id
-          WHERE u.id=${id} AND w.id_hash=${sha256Hex(cookie ?? '')}
-          ${write ? sql`FOR NO KEY UPDATE OF u FOR SHARE OF w` : sql`FOR SHARE OF u,w`}
-        ) SELECT * FROM held WHERE expires_at>clock_timestamp()`);
+      const account = await activeAccount(tx,id,sha256Hex(cookie ?? ''),write ? 'notifications' : 'share');
       if (!account) return failure('SESSION_EXPIRED','Sign in again to manage notifications.',401);
-      if (!account.member) return failure('GROUP_REQUIRED','This account no longer has access.',403);
+      if (!account.allowed) return failure('GROUP_REQUIRED','This account no longer has access.',403);
       if (admin && !account.admin) return failure('FORBIDDEN','Administrator access changed.',403);
       if (write && !csrfMatches(request.headers.get(CSRF_HEADER),account.csrf_hash)) {
         return failure('CSRF_REJECTED','The request no longer matches your browser session. Reload the page and try again.',403);

@@ -1,5 +1,5 @@
 ﻿import { NextResponse } from 'next/server';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { APP_VERSION } from '@/lib/version';
 
 export const dynamic = 'force-dynamic';
@@ -17,18 +17,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    logError({
-      consequence: 'Unable to report health status',
-      moduleProcess: 'system health / health endpoint response',
-      cause: 'health response construction failed',
-      error,
-    });
-    return NextResponse.json(
-      {
-        error: 'Unable to report health status: system health / health endpoint response - health response construction failed',
-        code: 'INTERNAL_ERROR',
-      },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to report health status', 'system health / health endpoint response',
+      'health response construction failed');
   }
 }

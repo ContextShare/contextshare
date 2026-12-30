@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { actionable } from '@features/approval/server';
 import { componentAvailable } from '../component-settings';
@@ -12,17 +12,7 @@ import { projectHealth, type Verdict } from './model';
 type Browser = {actor: Owner; cookieHash: string; csrf: string | null};
 
 async function account(tx: LifecycleTx, browser: Browser, write: boolean) {
-  const [current] = await tx.execute<{allowed:boolean; csrf_hash:string; stats:boolean; approval:boolean}>(sql`
-    WITH held AS MATERIALIZED (
-      SELECT w.expires_at,w.csrf_hash,
-        ${oidcMember()} AS allowed,
-        u.component_preferences->'contextstats' IS DISTINCT FROM 'false'::jsonb AS stats,
-        u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb AS approval
-      FROM users u JOIN web_sessions w ON w.user_id=u.id
-      WHERE u.id=${browser.actor.userId} AND w.id_hash=${browser.cookieHash}
-      ${write ? sql`FOR SHARE OF u,w` : sql``}
-    )
-    SELECT * FROM held WHERE expires_at>clock_timestamp()`);
+  const current = await activeAccount(tx,browser.actor.userId,browser.cookieHash,write ? 'share' : 'read');
   if (!current) throw new LifecycleError('SESSION_EXPIRED', 401);
   if (!current.allowed) throw new LifecycleError('GROUP_REQUIRED', 403);
   if (write && !csrfMatches(browser.csrf, current.csrf_hash)) throw new LifecycleError('CSRF_REJECTED', 403);

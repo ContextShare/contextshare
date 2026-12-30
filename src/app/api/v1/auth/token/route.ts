@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateUi, requireAdmin, authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
 import { configuredAdminToken, storeAdminToken, validateAdminToken } from '@/lib/admin-token';
 import { ensureDatabaseSchema } from '@/lib/setup-schema';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,18 +43,7 @@ export async function PATCH(request: NextRequest) {
     await storeAdminToken(newToken, 'user');
     return NextResponse.json({ success: true, message: 'Admin token updated. Use the new token on the next login.' });
   } catch (error) {
-    logError({
-      consequence: 'Unable to update admin token',
-      moduleProcess: 'admin settings / custom token update',
-      cause: 'token verification, request parsing, or token hash storage failed',
-      error,
-    });
-    return NextResponse.json(
-      {
-        error: 'Unable to update admin token: admin settings / custom token update - token verification, request parsing, or token hash storage failed',
-        code: 'INTERNAL_ERROR',
-      },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to update admin token', 'admin settings / custom token update',
+      'token verification, request parsing, or token hash storage failed');
   }
 }

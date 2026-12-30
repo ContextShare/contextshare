@@ -4,7 +4,7 @@ import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
 import { db } from '@/lib/db';
 import { messages, events } from '@/lib/schema';
 import { createId } from '@/lib/auth';
-import { logError } from '@/lib/logging';
+import { routeFailure } from '@/lib/route-error';
 import { deleteMessagesSchema } from '@/lib/validations';
 import { and, eq, inArray } from 'drizzle-orm';
 
@@ -22,9 +22,7 @@ export async function POST(
 ) {
   try {
     const authResult = await authenticateUi(request);
-    if ('error' in authResult) {
-      return NextResponse.json({ error: authResult.error, code: authResult.code }, { status: authResult.status });
-    }
+    if ('error' in authResult) return authErrorResponse(authResult);
     const denied = await authorizeSession(authResult.actor, params.id, 'Unable to delete messages');
     if (denied) return authErrorResponse(denied);
 
@@ -65,15 +63,7 @@ export async function POST(
 
     return NextResponse.json({ success: true, deleted: ids.length });
   } catch (error) {
-    logError({
-      consequence: 'Unable to delete messages',
-      moduleProcess: 'session message correction / bulk delete transaction',
-      cause: 'ownership lookup, delete, or audit event insert failed',
-      error,
-    });
-    return NextResponse.json(
-      { error: 'Unable to delete messages: session message correction / bulk delete transaction - ownership lookup, delete, or audit event insert failed', code: 'INTERNAL_ERROR' },
-      { status: 500 },
-    );
+    return routeFailure(error, 'Unable to delete messages', 'session message correction / bulk delete transaction',
+      'ownership lookup, delete, or audit event insert failed');
   }
 }
