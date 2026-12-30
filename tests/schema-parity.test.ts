@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -5,30 +6,43 @@ import { applyMigrations, migrations, schemaHistory, schemaStatements } from '..
 import {
   SCHEMA_STATEMENTS, IDENTITY_SCHEMA_STATEMENTS, SERVICE_SCHEMA_STATEMENTS, PROJECT_SCHEMA_STATEMENTS,
   BROKER_SCHEMA_STATEMENTS, TASK_SCHEMA_STATEMENTS, TASK_ATTR_SCHEMA_STATEMENTS,
-  ACCESS_CODE_SCHEMA_STATEMENTS, SYNC_RECEIPT_SCHEMA_STATEMENTS,
+  ACCESS_CODE_SCHEMA_STATEMENTS, SYNC_RECEIPT_SCHEMA_STATEMENTS, PLUGIN_BIND_SCHEMA_STATEMENTS,
 } from '../src/lib/setup-schema';
 
 const folder = join(__dirname, '../drizzle');
 const squash = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 const deploy = schemaStatements('test', 'deploy');
-
-for (const [name, statements] of Object.entries({
+const common = {
   '0011_identity': IDENTITY_SCHEMA_STATEMENTS, '0012_service_sync': SERVICE_SCHEMA_STATEMENTS,
   '0013_projects': PROJECT_SCHEMA_STATEMENTS, '0014_broker': BROKER_SCHEMA_STATEMENTS,
   '0017_tasks': TASK_SCHEMA_STATEMENTS, '0018_task_attributes': TASK_ATTR_SCHEMA_STATEMENTS,
-  '019_access_codes': ACCESS_CODE_SCHEMA_STATEMENTS, '026_sync_receipts': SYNC_RECEIPT_SCHEMA_STATEMENTS,
-})) {
-  it(name + ' matches the SQL file, startup and runtime setup', () => {
-    const file = squash(readFileSync(join(folder, name + '.sql'), 'utf8'));
-    for (const statement of statements) {
-      expect(file).toContain(squash(statement));
-      expect(deploy).toContain(statement);
-      expect(SCHEMA_STATEMENTS).toContain(statement);
-    }
+  '019_access_codes': ACCESS_CODE_SCHEMA_STATEMENTS,
+};
+const legacy = {
+  ...common, '026_sync_receipts': SYNC_RECEIPT_SCHEMA_STATEMENTS, '028_plugin_bind_requests': PLUGIN_BIND_SCHEMA_STATEMENTS,
+};
+
+for (const [name, statements] of Object.entries(legacy)) {
+  it(name + ' uses the complete DDL file and records its receipt separately', () => {
+    const file = readFileSync(join(folder, name + '.sql'), 'utf8').replace(/^--.*$/gm, '');
+    expect(squash(statements.join(';\n') + ';')).toBe(squash(file));
     for (const mode of ['deploy', 'setup'] as const)
       expect(schemaHistory(mode).join('\n')).toContain("'" + name.replace(/^00/, '0') + "'");
   });
 }
+
+it('retains all 73 historical DDL statements in the original setup and deployment orders', () => {
+  // Digest the pre-consolidation arrays, including statement boundaries.
+  const expected = Object.values(legacy).flat();
+  expect(expected).toHaveLength(73);
+  expect(createHash('sha256').update(JSON.stringify(expected.map(squash))).digest('hex'))
+    .toBe('ed477afc9350fb0951d3445ac796b6f75fd3dcae8b03baf64ae74e57a2e5491a');
+  const ddl = new Set(expected);
+  expect(SCHEMA_STATEMENTS.filter(s => ddl.has(s))).toEqual(expected);
+  expect(deploy.filter(s => ddl.has(s))).toEqual([
+    ...Object.values(common).flat(), ...PLUGIN_BIND_SCHEMA_STATEMENTS, ...SYNC_RECEIPT_SCHEMA_STATEMENTS,
+  ]);
+});
 
 it('preserves historical statement grouping, checksums, constraints and the one-time credential correction', () => {
   const setup = schemaHistory('setup'), startup = schemaHistory('deploy');

@@ -1,315 +1,48 @@
 'use strict';
 
-// The pre-build CLI and the Next server load this file directly. Keep the SQL
-// independent of either database driver and of deployment credentials.
-/**
- * Migration 011 (identity): Casdoor users, linked platform identities, claim
- * codes, browser login sessions and per-session ownership. The SQL file and
- * both bootstrap paths use the same statements.
- */
-const IDENTITY_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS users (
-    id text PRIMARY KEY,
-    oidc_issuer text NOT NULL,
-    oidc_sub text NOT NULL,
-    display_name text NOT NULL,
-    email text,
-    groups_json jsonb NOT NULL DEFAULT '[]',
-    is_admin boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    last_login_at timestamptz,
-    UNIQUE (oidc_issuer, oidc_sub)
-  )`,
-  `CREATE TABLE IF NOT EXISTS identities (
-    principal text PRIMARY KEY,
-    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    link_method text NOT NULL CHECK (link_method IN ('claim', 'admin')),
-    linked_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS identities_user_id_idx ON identities(user_id)',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner_user_id text REFERENCES users(id) ON DELETE SET NULL',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS principal text',
-  "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS class text NOT NULL DEFAULT 'unattributed' CHECK (class IN ('trusted', 'unattributed', 'group'))",
-  'CREATE INDEX IF NOT EXISTS sessions_owner_user_id_idx ON sessions(owner_user_id)',
-  'CREATE INDEX IF NOT EXISTS sessions_principal_idx ON sessions(principal)',
-  `CREATE TABLE IF NOT EXISTS claims (
-    id text PRIMARY KEY,
-    code_hash text NOT NULL UNIQUE,
-    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    principal text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz NOT NULL,
-    redeemed_by text REFERENCES users(id) ON DELETE SET NULL,
-    redeemed_at timestamptz
-  )`,
-  'CREATE INDEX IF NOT EXISTS claims_session_id_idx ON claims(session_id)',
-  `CREATE TABLE IF NOT EXISTS claim_attempts (
-    id text PRIMARY KEY,
-    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    succeeded boolean NOT NULL,
-    attempted_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS claim_attempts_user_time_idx ON claim_attempts(user_id, attempted_at)',
-  `CREATE TABLE IF NOT EXISTS web_sessions (
-    id_hash text PRIMARY KEY,
-    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    csrf_hash text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz NOT NULL,
-    last_seen_at timestamptz
-  )`,
-  'CREATE INDEX IF NOT EXISTS web_sessions_user_id_idx ON web_sessions(user_id)',
-  'CREATE INDEX IF NOT EXISTS web_sessions_expires_at_idx ON web_sessions(expires_at)',
-  `CREATE TABLE IF NOT EXISTS oidc_login_states (
-    id_hash text PRIMARY KEY,
-    state text NOT NULL,
-    nonce text NOT NULL,
-    code_verifier text NOT NULL,
-    return_to text NOT NULL DEFAULT '/dashboard',
-    created_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz NOT NULL
-  )`,
-  'CREATE INDEX IF NOT EXISTS oidc_login_states_expires_at_idx ON oidc_login_states(expires_at)',
-];
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 
-/**
- * Migration 012 (service sync): hashed service credentials for channel
- * plugins, server-side turn grants looked up by OpenClaw session key, and an
- * idempotency ledger for synced turns.
- */
-const SERVICE_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS service_credentials (
-    id text PRIMARY KEY,
-    name text NOT NULL,
-    token_hash text NOT NULL,
-    salt text NOT NULL,
-    token_prefix text NOT NULL,
-    principal_prefixes_json jsonb NOT NULL DEFAULT '[]',
-    revoked boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz,
-    last_used_at timestamptz
-  )`,
-  'CREATE INDEX IF NOT EXISTS service_credentials_prefix_idx ON service_credentials(token_prefix)',
-  `CREATE TABLE IF NOT EXISTS turn_grants (
-    id text PRIMARY KEY,
-    credential_id text NOT NULL REFERENCES service_credentials(id) ON DELETE CASCADE,
-    session_key text NOT NULL,
-    principal text NOT NULL,
-    home_session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    readable_session_ids_json jsonb NOT NULL DEFAULT '[]',
-    created_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz NOT NULL,
-    revoked_at timestamptz
-  )`,
-  'CREATE INDEX IF NOT EXISTS turn_grants_lookup_idx ON turn_grants(credential_id, session_key, expires_at)',
-  'CREATE INDEX IF NOT EXISTS turn_grants_home_session_idx ON turn_grants(home_session_id)',
-  `CREATE TABLE IF NOT EXISTS synced_turns (
-    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    external_key text NOT NULL,
-    first_ordinal integer NOT NULL,
-    message_count integer NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (session_id, external_key)
-  )`,
-];
+// Next moves this module into server chunks. The CLI can run independently
+// of the working directory, while the traced server files live at app root.
+const directory = process.env.NEXT_RUNTIME === 'nodejs'
+  ? join(process.cwd(), 'drizzle')
+  : join(__dirname, '../drizzle');
 
+// Only these historical files are simple, repeatable DDL. Keep triggers,
+// one-time updates and grouped migration receipts outside this reader.
 /**
- * Migration 013 (projects): cross-machine projects mapped one-to-one to the
- * OpenCode session-manager's canonical project identity, their per-machine
- * workspaces, explicit name aliases, the per-session project link and task
- * context, per-field sync clocks, the conflict log and pending AI merge
- * tasks. Additive only: new tables, nullable or defaulted columns, indexes.
+ * @param {string} name
+ * @param {number} count
+ * @returns {string[]}
  */
-const PROJECT_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS projects (
-    id text PRIMARY KEY,
-    canonical_key text NOT NULL UNIQUE,
-    display_name text NOT NULL,
-    description text,
-    git_remotes_json jsonb NOT NULL DEFAULT '[]',
-    owner_user_id text REFERENCES users(id) ON DELETE SET NULL,
-    sync_clock_json jsonb NOT NULL DEFAULT '{}',
-    archived boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS projects_owner_user_id_idx ON projects(owner_user_id)',
-  `CREATE TABLE IF NOT EXISTS project_aliases (
-    alias_key text PRIMARY KEY,
-    project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    source text NOT NULL DEFAULT 'manual',
-    created_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS project_aliases_project_id_idx ON project_aliases(project_id)',
-  `CREATE TABLE IF NOT EXISTS project_workspaces (
-    id text PRIMARY KEY,
-    project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    device_id text NOT NULL,
-    device_label text,
-    device_kind text NOT NULL CHECK (device_kind IN ('openclaw-container', 'linux', 'linux-remote', 'windows', 'macos')),
-    directory text NOT NULL,
-    default_branch text,
-    last_seen_at timestamptz,
-    sync_clock_json jsonb NOT NULL DEFAULT '{}',
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (project_id, device_id, directory)
-  )`,
-  'CREATE INDEX IF NOT EXISTS project_workspaces_device_directory_idx ON project_workspaces(device_id, directory)',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_id text REFERENCES projects(id) ON DELETE SET NULL',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_title text',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_summary text',
-  "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS sync_clock_json jsonb NOT NULL DEFAULT '{}'",
-  'CREATE INDEX IF NOT EXISTS sessions_project_id_idx ON sessions(project_id)',
-  'ALTER TABLE messages ADD COLUMN IF NOT EXISTS external_message_id text',
-  'CREATE UNIQUE INDEX IF NOT EXISTS messages_session_external_message_idx ON messages(session_id, external_message_id) WHERE external_message_id IS NOT NULL',
-  `CREATE TABLE IF NOT EXISTS sync_conflicts (
-    id text PRIMARY KEY,
-    entity_type text NOT NULL CHECK (entity_type IN ('session', 'project')),
-    entity_id text NOT NULL,
-    field text NOT NULL,
-    reason text NOT NULL,
-    kept_value_json jsonb,
-    kept_at timestamptz,
-    kept_device text,
-    lost_value_json jsonb,
-    lost_at timestamptz,
-    lost_device text,
-    status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'dismissed')),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    resolved_at timestamptz,
-    resolved_by text
-  )`,
-  'CREATE INDEX IF NOT EXISTS sync_conflicts_entity_idx ON sync_conflicts(entity_type, entity_id)',
-  'CREATE INDEX IF NOT EXISTS sync_conflicts_status_idx ON sync_conflicts(status)',
-  `CREATE TABLE IF NOT EXISTS merge_tasks (
-    id text PRIMARY KEY,
-    conflict_id text REFERENCES sync_conflicts(id) ON DELETE SET NULL,
-    entity_type text NOT NULL CHECK (entity_type IN ('session', 'project')),
-    entity_id text NOT NULL,
-    field text NOT NULL,
-    versions_json jsonb NOT NULL,
-    instructions text,
-    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'cancelled')),
-    requested_by text NOT NULL,
-    result_value_json jsonb,
-    completed_by text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    completed_at timestamptz
-  )`,
-  'CREATE INDEX IF NOT EXISTS merge_tasks_status_idx ON merge_tasks(status, created_at)',
-];
+function additiveSchema(name, count) {
+  let sql;
+  try {
+    sql = readFileSync(join(directory, name + '.sql'), 'utf8');
+  } catch (cause) {
+    throw new Error('Cannot bootstrap database schema. Failed to read ' + name + '.sql. ' + cause, { cause });
+  }
+  // Header comments can contain semicolons. Each DDL statement ends its
+  // line with one, including adjacent indexes without a blank line.
+  const statements = sql.replace(/^(?:--[^\n]*\n)+/, '').trim().split(/;(?=\r?\n|$)/).map(s => s.trim());
+  const additive = /^(?:CREATE (?:TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS \w+ |ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS \w+ )/;
+  if (statements.pop() !== '' || statements.length !== count ||
+      statements.some(s => !additive.test(s) || /;|--|\/\*|\$/.test(s))) {
+    throw new Error('Cannot bootstrap database schema. Expected ' + count + ' additive statements in ' + name + '.sql.');
+  }
+  return statements;
+}
 
-/**
- * Migration 014 (broker): credential kinds (channel plugins, the AstrBot
- * ingress credential, the loopback broker) and the broker's delegate (the
- * OpenClaw plugin credential allowed to read broker turn grants); broker turn
- * grants (origin, agent, delegate, turn external key); the stamp replay
- * ledger. Additive only.
- */
-const BROKER_SCHEMA_STATEMENTS = [
-  "ALTER TABLE service_credentials ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'channel' CHECK (kind IN ('channel', 'ingress', 'broker'))",
-  'ALTER TABLE service_credentials ADD COLUMN IF NOT EXISTS delegate_credential_id text REFERENCES service_credentials(id) ON DELETE SET NULL',
-  "ALTER TABLE turn_grants ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'service' CHECK (origin IN ('service', 'broker'))",
-  'ALTER TABLE turn_grants ADD COLUMN IF NOT EXISTS agent text',
-  'ALTER TABLE turn_grants ADD COLUMN IF NOT EXISTS delegate_credential_id text REFERENCES service_credentials(id) ON DELETE SET NULL',
-  'ALTER TABLE turn_grants ADD COLUMN IF NOT EXISTS external_key text',
-  'ALTER TABLE turn_grants ADD COLUMN IF NOT EXISTS broker_credential_id text REFERENCES service_credentials(id) ON DELETE SET NULL',
-  `CREATE TABLE IF NOT EXISTS broker_replay (
-      credential_id text NOT NULL REFERENCES service_credentials(id) ON DELETE CASCADE,
-      nonce text NOT NULL,
-      seen_at timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (credential_id, nonce)
-    )`,
-  'CREATE INDEX IF NOT EXISTS broker_replay_seen_at_idx ON broker_replay(seen_at)',
-];
-
-/**
- * Migration 017 (tasks): the Asana-like sprint board. Tasks are units of work
- * inside a category (folder/topic); projects stay pure repo tags and link
- * many-to-many with one primary. Sessions attach to a single task. Additive and
- * idempotent. Parity tests check that both bootstrap paths and `drizzle/0017_tasks.sql` carry the same statements.
- */
-const TASK_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS task_boards (
-    id text PRIMARY KEY,
-    name text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  `CREATE TABLE IF NOT EXISTS tasks (
-    id text PRIMARY KEY,
-    parent_id text REFERENCES tasks(id) ON DELETE CASCADE,
-    topic_id text REFERENCES topics(id) ON DELETE SET NULL,
-    title text NOT NULL,
-    description text,
-    completed boolean NOT NULL DEFAULT false,
-    completed_at timestamptz,
-    priority integer NOT NULL DEFAULT 0,
-    expected_turns integer,
-    due_at timestamptz,
-    position double precision NOT NULL DEFAULT 0,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS tasks_topic_id_idx ON tasks(topic_id)',
-  'CREATE INDEX IF NOT EXISTS tasks_parent_id_idx ON tasks(parent_id)',
-  `CREATE TABLE IF NOT EXISTS task_projects (
-    task_id text NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    is_primary boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (task_id, project_id)
-  )`,
-  'CREATE INDEX IF NOT EXISTS task_projects_project_id_idx ON task_projects(project_id)',
-  `CREATE TABLE IF NOT EXISTS task_resources (
-    id text PRIMARY KEY,
-    task_id text NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    title text NOT NULL,
-    url text NOT NULL,
-    kind text NOT NULL DEFAULT 'doc' CHECK (kind IN ('doc', 'remote', 'local')),
-    source text NOT NULL DEFAULT 'human' CHECK (source IN ('agent', 'human')),
-    created_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS task_resources_task_id_idx ON task_resources(task_id)',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS task_id text REFERENCES tasks(id) ON DELETE SET NULL',
-  'CREATE INDEX IF NOT EXISTS sessions_task_id_idx ON sessions(task_id)',
-];
-
-/**
- * Migration 018 (task attributes): let sync plugins set which agent ran on
- * which machine, and give tasks a stable external key. Additive and idempotent.
- */
-const TASK_ATTR_SCHEMA_STATEMENTS = [
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_name text',
-  'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device_id text',
-  'CREATE INDEX IF NOT EXISTS sessions_device_id_idx ON sessions(device_id)',
-  'ALTER TABLE tasks ADD COLUMN IF NOT EXISTS external_key text',
-  'CREATE UNIQUE INDEX IF NOT EXISTS tasks_external_key_idx ON tasks(external_key)',
-];
-
-/**
- * Migration 019 (access codes): temporary bind/sync links. Additive and
- * idempotent. Parity tests check that both bootstrap paths and `drizzle/019_access_codes.sql` carry the same statements.
- */
-const ACCESS_CODE_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS access_codes (
-    id text PRIMARY KEY,
-    code_hash text NOT NULL,
-    salt text NOT NULL,
-    code_prefix text NOT NULL,
-    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    created_by text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    last_used_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz NOT NULL,
-    revoked boolean NOT NULL DEFAULT false
-  )`,
-  'CREATE UNIQUE INDEX IF NOT EXISTS access_codes_code_hash_idx ON access_codes(code_hash)',
-  'CREATE INDEX IF NOT EXISTS access_codes_prefix_idx ON access_codes(code_prefix)',
-  'CREATE INDEX IF NOT EXISTS access_codes_session_id_idx ON access_codes(session_id)',
-];
+const IDENTITY_SCHEMA_STATEMENTS = additiveSchema('0011_identity', 17);
+const SERVICE_SCHEMA_STATEMENTS = additiveSchema('0012_service_sync', 6);
+const PROJECT_SCHEMA_STATEMENTS = additiveSchema('0013_projects', 18);
+const BROKER_SCHEMA_STATEMENTS = additiveSchema('0014_broker', 9);
+const TASK_SCHEMA_STATEMENTS = additiveSchema('0017_tasks', 10);
+const TASK_ATTR_SCHEMA_STATEMENTS = additiveSchema('0018_task_attributes', 5);
+const ACCESS_CODE_SCHEMA_STATEMENTS = additiveSchema('019_access_codes', 4);
+const SYNC_RECEIPT_SCHEMA_STATEMENTS = additiveSchema('026_sync_receipts', 2);
+const PLUGIN_BIND_SCHEMA_STATEMENTS = additiveSchema('028_plugin_bind_requests', 2);
 
 /**
  * Migration 020 (invariant): a session's category always follows its parent
@@ -371,48 +104,6 @@ const PLUGIN_INSTANCE_SCHEMA_STATEMENTS = [
   updated_at timestamptz NOT NULL DEFAULT now()
 )`,
   `CREATE INDEX IF NOT EXISTS plugin_instances_owner_idx ON plugin_instances(owner_user_id)`,
-];
-
-const PLUGIN_BIND_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS plugin_bind_requests (
-  id text PRIMARY KEY,
-  code_hash text NOT NULL UNIQUE,
-  device_id text NOT NULL,
-  label text NOT NULL,
-  plugin_version text NOT NULL,
-  platform text NOT NULL,
-  capabilities jsonb NOT NULL DEFAULT '[]',
-  owner_user_id text REFERENCES users(id) ON DELETE SET NULL,
-  instance_id text REFERENCES plugin_instances(id) ON DELETE SET NULL,
-  desired_config jsonb,
-  poll_hash text NOT NULL,
-  credential_hash text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  expires_at timestamptz NOT NULL,
-  approved_at timestamptz,
-  claimed_at timestamptz
-)`,
-  `CREATE INDEX IF NOT EXISTS plugin_bind_requests_expires_idx ON plugin_bind_requests(expires_at)`,
-];
-
-/** Migration 026: durable, server-confirmed sync receipts. */
-const SYNC_RECEIPT_SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS sync_receipts (
-    session_id text PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-    source_key text NOT NULL UNIQUE,
-    provider text NOT NULL,
-    device_id text,
-    source_fingerprint text,
-    source_updated_at timestamptz,
-    cursor integer NOT NULL DEFAULT 0,
-    state text NOT NULL DEFAULT 'synced' CHECK (state IN ('synced', 'queued', 'failed', 'conflict', 'never')),
-    last_error text,
-    attempted_at timestamptz NOT NULL DEFAULT now(),
-    confirmed_at timestamptz,
-    deployment_version text,
-    updated_at timestamptz NOT NULL DEFAULT now()
-  )`,
-  'CREATE INDEX IF NOT EXISTS sync_receipts_state_idx ON sync_receipts(state)',
 ];
 
 const media = [
