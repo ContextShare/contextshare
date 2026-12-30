@@ -144,6 +144,7 @@ class Publication(unittest.TestCase):
             ("contextsearch", "0.2.4", 80, "0.2.5", 84),
             ("contextartifacts", "0.3.11", 80, "0.3.12", 84),
             ("contextrules", "0.4.18", 83, "0.4.19", 84),
+            ("contextapproval", "0.2.15", 82, "0.2.16", 86),
         ):
             with self.subTest(name=name, version=current):
                 old = f">=0.4.{core} <0.5.0"
