@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdtemp, rm, utimes } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json } from './lib/instance.mjs';
 import { runLifecycle, lifecycleFile } from './lib/lifecycle.mjs';
 import { refreshLiveSync } from './lib/live-sync.mjs';
@@ -11,8 +11,7 @@ import { track } from './lib/transcript.mjs';
 import { refreshAllActivity } from './lib/bound-presence.mjs';
 
 async function fixture(t) {
-  const root=await mkdtemp(join(tmpdir(),'contextshare-live-'));
-  t.after(()=>rm(root,{recursive:true,force:true}));
+  const root = await temporaryDirectory(t, 'contextshare-live-');
   const cfg={stateDir:join(root,'state'),codexHome:root,instanceId:'instance',deviceId:'device',baseUrl:'https://example.test'};
   const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,purpose:'upload',config:{sync_enabled:true}};
   const saveSettings=()=>atomic(join(cfg.stateDir,'settings.json'),JSON.stringify(settings));

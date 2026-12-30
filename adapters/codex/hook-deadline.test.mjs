@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { failedHook, hookNetwork } from './hooks/instance-hook.mjs';
 import { hookContext, refreshContext } from './lib/context.mjs';
 import { json } from './lib/instance.mjs';
@@ -41,8 +41,7 @@ function message(n) {
 }
 
 async function fixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'pcp-hook-deadline-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await temporaryDirectory(t, 'pcp-hook-deadline-');
   const cfg = { baseUrl: 'https://fixture.invalid', token: 'pcpi_' + 'a'.repeat(64), instanceId: 'pin_test',
     deviceId: 'device', stateDir: join(dir, 'state'), codexHome: join(dir, 'codex') };
   const id = randomUUID(), sessions = join(cfg.codexHome, 'sessions');

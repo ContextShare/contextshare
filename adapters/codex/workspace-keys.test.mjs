@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createHash,randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtemp,rm,utimes } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { loopback, runCli, temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic,json } from './lib/instance.mjs';
 import { applyConfig } from './lib/config.mjs';
 import { localDrive,taskGroupingGuidance,workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
@@ -20,8 +15,7 @@ const root=key('/srv/repo');
 const git=async()=>({stdout:'https://private@example.test/Owner/Repo.git\n'});
 
 async function fixture(t,keys=[root]) {
-  const dir=await mkdtemp(join(tmpdir(),'contextshare-keys-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const dir = await temporaryDirectory(t, 'contextshare-keys-');
   const cfg={stateDir:join(dir,'state'),codexHome:join(dir,'codex'),baseUrl:'https://example.test',
     instanceId:'pin_workspace',deviceId:'win-desktop',token:'pcpi_'+'a'.repeat(64)};
   const file=join(cfg.stateDir,'settings.json');
@@ -60,21 +54,15 @@ async function titled(t,baseUrl) {
 }
 
 test('an existing native title gets a numbered label before registration without exposing the title or prompt',async t=>{
-  const server=createServer();
-  server.listen(0,'127.0.0.1');
-  await once(server,'listening');
-  t.after(()=>{server.close();server.closeAllConnections();});
-  const f=await titled(t,'http://127.0.0.1:'+server.address().port);
+  const url = await loopback(t, async (route, body) => {
+    const response = route.endsWith('/lifecycle') ? await f.request(route, { body }) : Response.json({ enabled: false });
+    return response.text();
+  });
+  const f = await titled(t, url);
   const {cfg,id,settings,prompt,file,calls}=f;
   const configFile=join(cfg.stateDir,'instance.json');
   await atomic(configFile,JSON.stringify(cfg));
   cfg.configFile=configFile;
-  server.on('request',async(req,res)=>{
-    let body='';
-    for await (const part of req) body+=part;
-    const response=req.url.endsWith('/lifecycle') ? await f.request(req.url,{body}) : Response.json({enabled:false});
-    res.end(await response.text());
-  });
   const result=await promptContext(cfg,settings,prompt,async(url,options)=>{
     assert.ok(url.endsWith('/capabilities'));
     assert.equal(options.body,undefined);
@@ -88,8 +76,7 @@ test('an existing native title gets a numbered label before registration without
   assert.doesNotMatch(JSON.stringify(waiting),/Prove a theorem|Private question|general life|general mathematics|pcpi_/);
   assert.equal((await runLifecycle(cfg,{session_id:id},f.request,{poll:true})).labelOffer.at,waiting.labelOffer.at);
   assert.equal(calls.length,0);
-  const cli=fileURLToPath(new URL('./bin/pcp-title.mjs',import.meta.url));
-  const {stdout,stderr}=await promisify(execFile)(process.execPath,[cli,id,'--label','2'],{
+  const { stdout, stderr } = await runCli('pcp-title', [id, '--label', '2'], {
     env:{...process.env,PCP_INSTANCE_CONFIG:configFile,CODEX_THREAD_ID:id},timeout:15_000,
   });
   assert.match(stdout,/Registered PCP task tsk_workspace/);

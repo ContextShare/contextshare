@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json, load, VERSION } from './lib/instance.mjs';
 import { lifecycleFile } from './lib/lifecycle.mjs';
 import { visibleText } from './lib/transcript.mjs';
@@ -18,8 +18,7 @@ const release = version => ({ protocol: 1, version, tag: 'pcp-codex-v' + version
 const approval = { id: 'contextapproval', contract: 'decision.wait.v1', enabled: true };
 
 async function fixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'contextshare-decision-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await temporaryDirectory(t, 'contextshare-decision-');
   const configFile = join(dir, 'instance.json');
   const native = randomUUID();
   await atomic(configFile, JSON.stringify({ codexHome: dir, stateDir: dir,

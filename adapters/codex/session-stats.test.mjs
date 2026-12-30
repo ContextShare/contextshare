@@ -1,19 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { main } from './bin/pcp-instance.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
 import { maxStatsEvents, sessionEventCollector, sessionEvents, timedEvents } from './lib/session-stats.mjs';
 import { parseRollout, parseTranscript, syncTranscript } from './lib/transcript.mjs';
 import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 import { atomic, observations } from './lib/instance.mjs';
+import { assertRoutes, assertStatsRecheck, epoch, id, meta, run, uploadServer } from './transcript-fixture.mjs';
 
-const id = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
-const run = '38252411-3900-45b1-a4b1-98cfb79a3aef';
-const epoch = Date.parse('2026-12-10T12:00:00Z');
-const meta = { type: 'session_meta', payload: { id } };
 const record = (type, offset, payload) => ({
   type, payload, ...(offset != null && { timestamp: new Date(epoch + offset).toISOString() }),
 });
@@ -260,8 +257,7 @@ test('missing, foreign, inconsistent and synthetic signals never impute wait or 
 });
 
 async function fixture(t, rows = base) {
-  const root = await mkdtemp(join(tmpdir(), 'pcp-stats-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, 'pcp-stats-');
   const cfg = { baseUrl: 'http://localhost:3000', instanceId: 'pin_fixture', deviceId: 'fixture',
     stateDir: join(root, 'state'), codexHome: join(root, 'codex'), token: 'pcpi_' + 'c'.repeat(64),
     configFile: join(root, 'config.json') };
@@ -273,27 +269,14 @@ async function fixture(t, rows = base) {
   const hook = { session_id: id, transcript_path: join(cfg.codexHome, 'sessions', 'rollout-' + id + '.jsonl') };
   await mkdir(join(cfg.codexHome, 'sessions'), { recursive: true });
   await writeFile(hook.transcript_path, text(rows));
-  const lease = { runId: run, instanceId: cfg.instanceId, baseUrl: cfg.baseUrl, status: 'active',
-    remoteId: 'ses_fixture', externalKey: cfg.deviceId + ':codex:' + id, expiresAt: new Date(Date.now() + 65000).toISOString() };
-  const calls = [], batches = [];
-  const server = { version: 1, verified: true };
-  const request = async (url, options) => {
-    const body = JSON.parse(options.body);
-    const route = url.split('/').at(-1);
-    calls.push({ route, body });
-    if (route === 'session-stats') {
-      batches.push(body);
-      if (server.respond) return server.respond(body);
-      return Response.json({ accepted: body.events.length });
-    }
-    if (route === 'lifecycle') return Response.json({});
-    return Response.json({ session_id: lease.remoteId, external_key: lease.externalKey,
-      verified: server.verified && !!body.expected_ids, stats_version: server.version, stats_timing_version: server.timing,
-      stats_detail_version: server.detail,
-      sync: { state: 'synced', source_fingerprint: body.fingerprint } });
-  };
-  const sync = () => syncTranscript(cfg, hook, request, lease);
-  return { cfg, hook, lease, settings, settingsFile, calls, batches, server, request, sync };
+  const expiresAt = new Date(Date.now() + 65_000).toISOString();
+  return { ...uploadServer(cfg, hook, { expiresAt }), settings, settingsFile };
+}
+
+async function optedIn(t, rows) {
+  const f = await fixture(t, rows);
+  await configureStats(f.cfg, 'on');
+  return f;
 }
 
 test('local CLI consent defaults off, stays private and does not follow replacement enrollments', async t => {
@@ -385,8 +368,7 @@ test('timing needs both numeric v1 capabilities and explicit enrollment opt-in',
   lease.runId = '7b3ac99d-b4f3-45ae-abc2-ef1234567890';
   const upgrade = await sync();
   assert.equal(upgrade.stats_timing_version, 1);
-  assert.deepEqual(calls.map(x => x.route), ['sync', 'session-stats']);
-  assert.deepEqual(calls[0].body.messages, []);
+  assertStatsRecheck(calls);
   assert.deepEqual(batches[1].events.map(e => e.action), ['agent_wait', 'turn_ttft']);
   assert.equal(batches[1].events[0].key, batches[0].events.at(-1).key);
   assert.equal(batches[1].events[0].tool, 'agent');
@@ -396,8 +378,7 @@ test('timing needs both numeric v1 capabilities and explicit enrollment opt-in',
 });
 
 test('a downgraded server receives only the original v1 projection, then upgrades the same keys on replay', async t => {
-  const {cfg, server, hook, lease, batches, sync} = await fixture(t, timedRows);
-  await configureStats(cfg, 'on');
+  const { server, hook, lease, batches, sync } = await optedIn(t, timedRows);
   server.timing = 1;
   await sync();
   assert.deepEqual(batches[0].events, rollout(timedRows).timedEvents);
@@ -416,8 +397,7 @@ test('a downgraded server receives only the original v1 projection, then upgrade
 });
 
 test('a rejected cached timing capability is dropped without resending messages or losing consent', async t => {
-  const {cfg, calls, server, batches, sync} = await fixture(t, timedRows);
-  await configureStats(cfg, 'on');
+  const {cfg, calls, server, batches, sync} = await optedIn(t, timedRows);
   server.timing = 1;
   server.respond = () => Response.json({code: 'INVALID_SESSION_STATS'}, {status: 400});
   const first = await sync();
@@ -429,7 +409,7 @@ test('a rejected cached timing capability is dropped without resending messages 
   calls.length = 0;
   await sync();
   await sync();
-  assert.deepEqual(calls.map(x => x.route), ['session-stats']);
+  assertRoutes(calls, 'session-stats');
   assert.deepEqual(batches[1].events, rollout(timedRows).events);
   assert.equal(await configureStats(cfg, 'status'), true);
   assert.equal((await observations(cfg)).sync_pending, 0);
@@ -437,8 +417,7 @@ test('a rejected cached timing capability is dropped without resending messages 
 
 test('failed and partial uploads retry without replaying transcript or accepted events', async t => {
   const rows = [...base, ...Array.from({ length: 204 }, (_, i) => message('assistant', i + 2))];
-  const { cfg, hook, lease, batches, calls, request, server, sync } = await fixture(t, rows);
-  await configureStats(cfg, 'on');
+  const { cfg, hook, lease, batches, calls, request, server, sync } = await optedIn(t, rows);
   server.respond = body => batches.length === 1 ? Response.json({ accepted: body.events.length })
     : Response.json({ code: 'TEMPORARY' }, { status: 503 });
   const receipt = await sync();
@@ -466,8 +445,7 @@ test('failed and partial uploads retry without replaying transcript or accepted 
 
 test('an opt-out during upload stops later batches and preserves sync', async t => {
   const rows = [...base, ...Array.from({ length: 201 }, (_, i) => message('assistant', i + 2))];
-  const { cfg, batches, sync, server } = await fixture(t, rows);
-  await configureStats(cfg, 'on');
+  const { cfg, batches, sync, server } = await optedIn(t, rows);
   server.respond = async body => {
     await configureStats(cfg, 'off');
     return Response.json({ accepted: body.events.length });
@@ -479,8 +457,7 @@ test('an opt-out during upload stops later batches and preserves sync', async t 
 });
 
 test('a fresh writer verifies its own run before retrying an unchanged rollout', async t => {
-  const { cfg, calls, server, lease, sync } = await fixture(t);
-  await configureStats(cfg, 'on');
+  const { cfg, calls, server, lease, sync } = await optedIn(t);
   server.respond = () => Response.json({ code: 'STATS_UNVERIFIED' }, { status: 409 });
   const first = await sync();
   assert.equal(first.run_id, run);
@@ -490,9 +467,8 @@ test('a fresh writer verifies its own run before retrying an unchanged rollout',
   const second = await sync();
   assert.equal(second.fingerprint, first.fingerprint);
   assert.equal(second.run_id, lease.runId);
-  assert.deepEqual(calls.map(row => row.route), ['sync', 'session-stats']);
+  assertStatsRecheck(calls);
   assert.equal(calls[0].body.expected_ids.length, 1);
-  assert.deepEqual(calls[0].body.messages, []);
   assert.ok(calls.every(row => row.body.run_id === lease.runId));
   assert.equal(JSON.parse(await readFile(join(cfg.stateDir, 'receipts', id + '.json'))).run_id, lease.runId);
   await sync();
@@ -507,7 +483,7 @@ test('consent and settings changes recheck capabilities without resending the tr
   await configureStats(cfg, 'on');
   await sync();
   await sync();
-  assert.deepEqual(calls.map(row => row.route), ['sync']);
+  assertRoutes(calls, 'sync');
   assert.deepEqual(calls[0].body.messages, []);
   await configureStats(cfg, 'off');
   await sync();
@@ -515,7 +491,7 @@ test('consent and settings changes recheck capabilities without resending the tr
   server.version = 1;
   await configureStats(cfg, 'on');
   await sync();
-  assert.deepEqual(calls.map(row => row.route), ['sync', 'sync', 'session-stats']);
+  assertRoutes(calls, 'sync', 'sync', 'session-stats');
   await atomic(settingsFile, JSON.stringify({ ...settings, revision: 2 }));
   await sync();
   assert.equal(calls.length, 4);
@@ -536,8 +512,7 @@ test('idle polling never reacquires a lease for changed consent or an old capabi
   assert.deepEqual(calls, []);
   await atomic(lifecycleFile(cfg, id), JSON.stringify(state));
   await runLifecycle(cfg, hook, request, { poll: true });
-  assert.deepEqual(calls.map(row => row.route), ['sync', 'session-stats']);
-  assert.deepEqual(calls[0].body.messages, []);
+  assertStatsRecheck(calls);
 });
 
 test('a failed optional recheck leaves the verified transcript available', async t => {
@@ -548,12 +523,11 @@ test('a failed optional recheck leaves the verified transcript available', async
   assert.equal((await observations(cfg)).sync_pending, 0);
   calls.length = 0;
   await sync();
-  assert.deepEqual(calls.map(row => row.route), ['sync', 'session-stats']);
+  assertRoutes(calls, 'sync', 'session-stats');
 });
 
 test('a server-side opt-out drops just the capability and checks again after a delay', async t => {
-  const { cfg, sync, calls, server } = await fixture(t);
-  await configureStats(cfg, 'on');
+  const { cfg, sync, calls, server } = await optedIn(t);
   server.respond = () => Response.json({ code: 'STATS_DISABLED' }, { status: 409 });
   const receipt = await sync();
   assert.equal(receipt.stats_version, undefined);
@@ -564,14 +538,12 @@ test('a server-side opt-out drops just the capability and checks again after a d
   server.respond = null;
   await atomic(join(cfg.stateDir, 'receipts', id + '.json'), JSON.stringify({ ...receipt, verified_at: Date.now() - 61000 }));
   await sync();
-  assert.deepEqual(calls.map(row => row.route), ['sync', 'session-stats']);
-  assert.deepEqual(calls[0].body.messages, []);
+  assertStatsRecheck(calls);
   assert.equal((await observations(cfg)).sync_pending, 0);
 });
 
 test('a verified upload parses a record once, and a complete cached retry does not parse it again', async t => {
-  const { cfg, sync } = await fixture(t);
-  await configureStats(cfg, 'on');
+  const { sync } = await optedIn(t);
   const parse = JSON.parse, header = JSON.stringify(meta);
   let count = 0;
   t.mock.method(JSON, 'parse', (value, ...args) => {
@@ -586,8 +558,7 @@ test('a verified upload parses a record once, and a complete cached retry does n
 
 test('slow stats batches resume at the first unaccepted event on the next hook', async t => {
   const rows = [...base, ...Array.from({ length: 604 }, (_, i) => message('assistant', i + 2))];
-  const { cfg, batches, sync, server, calls } = await fixture(t, rows);
-  await configureStats(cfg, 'on');
+  const { batches, sync, server, calls } = await optedIn(t, rows);
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   server.respond = body => {
@@ -598,7 +569,7 @@ test('slow stats batches resume at the first unaccepted event on the next hook',
   assert.deepEqual(batches.map(batch => batch.events.length), [200, 200, 200]);
   calls.length = 0;
   await sync();
-  assert.deepEqual(calls.map(row => row.route), ['session-stats']);
+  assertRoutes(calls, 'session-stats');
   assert.equal(batches.at(-1).events.length, 6);
   assert.equal(new Set(batches.flatMap(batch => batch.events.map(event => event.key))).size, 606);
 });
@@ -606,8 +577,7 @@ test('slow stats batches resume at the first unaccepted event on the next hook',
 test('requires a verified detail capability, reuses the same IDs and downgrades without replaying messages', async t => {
   const rows = [...base, item('function_call',3,{name:'exec_command',call_id:'a',arguments:{cmd:'ls private-file'}}),
     item('function_call_output',5,{call_id:'a'}),marker('task_complete',10,{time_to_first_token_ms:1})];
-  const {cfg,batches,calls,sync,server,lease} = await fixture(t,rows);
-  await configureStats(cfg,'on');
+  const { batches, calls, sync, server, lease } = await optedIn(t, rows);
   server.timing=1;
   server.detail='1';
   assert.equal((await sync()).stats_detail_version,undefined);
@@ -617,15 +587,13 @@ test('requires a verified detail capability, reuses the same IDs and downgrades 
   calls.length=0;
   const updated=await sync();
   assert.equal(updated.stats_detail_version,1);
-  assert.deepEqual(calls.map(c=>c.route),['sync','session-stats']);
-  assert.deepEqual(calls[0].body.messages,[]);
+  assertStatsRecheck(calls);
   assert.equal(batches[1].events.length,1);
   assert.deepEqual(batches[1].events[0].detail,{name:'exec_command',commands:['ls']});
   assert.equal(batches[1].events[0].key,batches[0].events[2].key);
   await sync();
   assert.equal(batches.length,2);
-  const second=await fixture(t,rows);
-  await configureStats(second.cfg,'on');
+  const second = await optedIn(t, rows);
   second.server.timing=second.server.detail=1;
   second.server.respond=()=>Response.json({code:'INVALID_SESSION_STATS'},{status:400});
   const fallback=await second.sync();
@@ -634,7 +602,7 @@ test('requires a verified detail capability, reuses the same IDs and downgrades 
   second.server.respond=null;
   second.calls.length=0;
   await second.sync();
-  assert.deepEqual(second.calls.map(c=>c.route),['session-stats']);
+  assertRoutes(second.calls, 'session-stats');
   assert.deepEqual(second.batches[1].events,rollout(rows).timedEvents);
   assert.equal(await configureStats(second.cfg,'status'),true);
 });
@@ -645,8 +613,7 @@ test('web-heavy uploads stay within both limits and resume from the last accepte
   const rows=[...base,...Array.from({length:203},(_,i)=>item('web_search_call',i+5,{
     id:'web'+i,action:{type:'search',sources},
   }))];
-  const {cfg,server,batches,sync,calls}=await fixture(t,rows);
-  await configureStats(cfg,'on');
+  const { server, batches, sync, calls } = await optedIn(t, rows);
   server.detail=server.timing=1;
   server.respond=body=>batches.length===2?Response.json({code:'RETRY'},{status:503})
     :Response.json({accepted:body.events.length});
@@ -656,7 +623,7 @@ test('web-heavy uploads stay within both limits and resume from the last accepte
   assert.equal(batches[0].events.at(-1).detail.sources.length,4);
   calls.length=0;
   await sync();
-  assert.deepEqual(calls.map(c=>c.route),['session-stats']);
+  assertRoutes(calls, 'session-stats');
   assert.deepEqual(batches[2],batches[1]);
   assert.deepEqual([...batches[0].events,...batches[2].events],rollout(rows).detailedEvents);
   for(const body of batches) {

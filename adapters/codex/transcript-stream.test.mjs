@@ -1,21 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, mkdir, open, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, observations } from './lib/instance.mjs';
 import { metadata } from './lib/lifecycle.mjs';
 import { RolloutGrew, scan } from './lib/rollout-reader.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
 import { parseRollout, readRollout, receiptMatches, syncTranscript, track } from './lib/transcript.mjs';
+import { assertRoutes, assertStatsRecheck, epoch, id, meta, uploadServer } from './transcript-fixture.mjs';
 
 const MiB = 1024 * 1024;
-const id = '01a23d4e-3900-75b1-a4b1-98cfb79a3aef';
 const parent = '9ad664c3-c5e4-4ece-958a-72403473ae4f';
-const meta = { type: 'session_meta', payload: { id } };
-const epoch = Date.parse('2026-12-10T12:00:00Z');
 const record = (type, ms, payload) => ({ type, timestamp: new Date(epoch + ms).toISOString(), payload });
 const message = (role, content, ms = 1) =>
   record('response_item', ms, { type: 'message', role, content });
@@ -24,13 +22,10 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const read = async path => JSON.parse(await readFile(path, 'utf8'));
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'pcp-transcript-stream-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, 'pcp-transcript-stream-');
   const cfg = { codexHome: join(root, 'codex'), stateDir: join(root, 'state'),
     instanceId: 'pin_fixture', deviceId: 'fixture', baseUrl: 'https://pcp.invalid', token: 'fixture' };
-  const lease = { runId: '38252411-3900-45b1-a4b1-98cfb79a3aef', instanceId: cfg.instanceId, baseUrl: cfg.baseUrl,
-    status: 'active', remoteId: 'ses_fixture', externalKey: cfg.deviceId + ':codex:' + id,
-    expiresAt: new Date(Date.now() + 300_000).toISOString() };
+  const expiresAt = new Date(Date.now() + 300_000).toISOString();
   await atomic(join(cfg.stateDir, 'settings.json'), JSON.stringify({
     instance_id: cfg.instanceId, device_id: cfg.deviceId, client_type: 'plugin', revision: 1,
     purpose: 'upload', session_id: null, config: { sync_enabled: true },
@@ -39,20 +34,7 @@ async function fixture(t) {
   const file = join(cfg.codexHome, 'sessions', 'rollout-' + id + '.jsonl');
   const hook = { session_id: id, transcript_path: file };
   const receipt = join(cfg.stateDir, 'receipts', id + '.json');
-  const calls = [];
-  const request = async (url, options) => {
-    const route = url.split('/').at(-1);
-    const body = JSON.parse(options.body);
-    calls.push({ route, body });
-    if (route === 'lifecycle') return Response.json({});
-    if (route === 'session-stats') return Response.json({ accepted: body.events.length });
-    assert.equal(route, 'sync');
-    return Response.json({ session_id: lease.remoteId, external_key: lease.externalKey,
-      verified: !!body.expected_ids, stats_version: 1, stats_timing_version: 1,
-      sync: { state: 'synced', source_fingerprint: body.fingerprint } });
-  };
-  const sync = () => syncTranscript(cfg, hook, request, lease);
-  return { cfg, hook, file, receipt, calls, lease, request, sync };
+  return { ...uploadServer(cfg, hook, { expiresAt, timing: 1, strictSync: true }), file, receipt };
 }
 
 test('mixed prompt parts exclude injected context before deriving IDs, telemetry and task summaries', async t => {
@@ -175,7 +157,7 @@ test('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint a
   assert.equal(verified.fingerprint, fingerprint);
   assert.equal(verified.turns, 3);
   assert.deepEqual(await read(receipt), verified);
-  assert.deepEqual(calls.map(c => c.route), ['lifecycle', 'sync', 'sync', 'session-stats']);
+  assertRoutes(calls, 'lifecycle', 'sync', 'sync', 'session-stats');
   const [, { body: batch }, { body: proof }, { body: stats }] = calls;
   assert.deepEqual(batch.messages, compact.messages);
   const originalKey = (role, ms, content) => digest(JSON.stringify(['codex', id, role, epoch + ms, content]));
@@ -214,7 +196,7 @@ test('a legacy raw fingerprint needs a fresh remote proof without replaying matc
   calls.length=0;
   assert.equal(await receiptMatches(cfg,hook,lease.remoteId),false);
   assert.equal((await sync()).projection,2);
-  assert.deepEqual(calls.map(c=>c.route),['sync']);
+  assertRoutes(calls, 'sync');
   assert.deepEqual(calls[0].body.messages,[]);
   assert.equal(calls[0].body.expected_ids.length,1);
   assert.equal(await receiptMatches(cfg,hook,lease.remoteId),true);
@@ -229,7 +211,7 @@ test('receipt retry respects consent and identity, then an expired snapshot must
   const initial = await sync();
   assert.equal(initial.fingerprint, digest(text));
   const batch = calls.find(c => c.body.messages?.length).body;
-  assert.deepEqual(calls.map(c => c.route), ['lifecycle', 'sync', 'sync']);
+  assertRoutes(calls, 'lifecycle', 'sync', 'sync');
   calls.length = 0;
   await sync();
   await configureStats(cfg, 'on');
@@ -241,29 +223,24 @@ test('receipt retry respects consent and identity, then an expired snapshot must
   assert.equal(await receiptMatches(cfg, hook, lease.remoteId, { lease: expired, request }), true);
   assert.equal(calls.length, 0);
   assert.equal(await receiptMatches(cfg, hook, lease.remoteId, { lease, request }), true);
-  assert.deepEqual(calls.map(c => c.route), ['sync', 'session-stats']);
-  assert.deepEqual(calls[0].body.messages, []);
+  assertStatsRecheck(calls);
   assert.deepEqual(calls[1].body.events, parseRollout(text, id, { stats: true }).events);
   const current = await read(receipt);
   await atomic(receipt, JSON.stringify({ ...current, verified_at: 0 }));
   calls.length = 0;
   const fresh = await sync();
   assert.ok(fresh.verified_at > 0);
-  assert.deepEqual(calls.map(c => c.route), ['lifecycle', 'sync', 'sync']);
+  assertRoutes(calls, 'lifecycle', 'sync', 'sync');
   assert.deepEqual(calls[1].body, batch);
 });
 
 test('a changed source during verification is queued again without confirming or publishing Stats', async t => {
-  const { cfg, hook, file, receipt, calls, lease, request } = await fixture(t);
+  const { cfg, hook, file, receipt, calls, lease, duringProof } = await fixture(t);
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'Before')]));
-  const race = async (url, options) => {
-    const response = await request(url, options);
-    if (calls.at(-1).body.expected_ids) await writeFile(file, lines([meta, message('user', 'During')]));
-    return response;
-  };
+  const race = duringProof(() => writeFile(file, lines([meta, message('user', 'During')])));
   assert.equal(await syncTranscript(cfg, hook, race, lease), undefined);
-  assert.deepEqual(calls.map(c => c.route), ['lifecycle', 'sync', 'sync', 'sync']);
+  assertRoutes(calls, 'lifecycle', 'sync', 'sync', 'sync');
   assert.deepEqual(calls.at(-1).body.messages, []);
   assert.equal(calls.at(-1).body.expected_ids, undefined);
   assert.equal((await observations(cfg)).sync_pending, 1);
@@ -293,7 +270,7 @@ test('a hook deadline stops initial, prefix and replay scans at the current reco
 });
 
 test('a deadline after remote verification preserves the last receipt until the watcher completes', async t => {
-  const { cfg, hook, file, receipt, calls, lease, request, sync } = await fixture(t);
+  const { cfg, hook, file, receipt, calls, lease, duringProof, sync } = await fixture(t);
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'First')]));
   const before = await sync();
@@ -302,13 +279,9 @@ test('a deadline after remote verification preserves the last receipt until the 
   cfg.hookDeadline = clock.signal;
   const reason = new DOMException('Hook deadline', 'TimeoutError');
   calls.length = 0;
-  const expire = async (url, options) => {
-    const reply = await request(url, options);
-    if (calls.at(-1).body.expected_ids) clock.abort(reason);
-    return reply;
-  };
+  const expire = duringProof(() => clock.abort(reason));
   await assert.rejects(syncTranscript(cfg, hook, expire, lease, undefined, { lifecycle: true }), error => error === reason);
-  assert.deepEqual(calls.map(c => c.route), ['lifecycle', 'sync', 'sync']);
+  assertRoutes(calls, 'lifecycle', 'sync', 'sync');
   assert.deepEqual(await read(receipt), before);
   await assert.rejects(receiptMatches(cfg, hook, lease.remoteId), error => error === reason);
   delete cfg.hookDeadline;
@@ -317,20 +290,17 @@ test('a deadline after remote verification preserves the last receipt until the 
 });
 
 test('Stats preserves a newer receipt even when the local run is unchanged', async t => {
-  const { cfg, hook, file, receipt, lease, request, calls } = await fixture(t);
+  const { cfg, hook, file, receipt, lease, afterReply, calls } = await fixture(t);
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'First')]));
   let newer;
-  const race = async (url, options) => {
-    const reply = await request(url, options);
-    if (url.endsWith('/session-stats')) {
-      const current = await read(receipt);
-      newer = { ...current, verified_at: current.verified_at + 1 };
-      await atomic(receipt, JSON.stringify(newer));
-      return Response.json({ code: 'STATS_UNVERIFIED' }, { status: 409 });
-    }
-    return reply;
-  };
+  const race = afterReply(async ({ route }) => {
+    if (route !== 'session-stats') return;
+    const current = await read(receipt);
+    newer = { ...current, verified_at: current.verified_at + 1 };
+    await atomic(receipt, JSON.stringify(newer));
+    return Response.json({ code: 'STATS_UNVERIFIED' }, { status: 409 });
+  });
   const result = await syncTranscript(cfg, hook, race, lease);
   assert.equal(calls.at(-1).route, 'session-stats');
   assert.equal(result.turns, 1);
@@ -365,17 +335,12 @@ test('growth during a scan can only retry the original bytes in the same file',a
 });
 
 test('a growing active rollout retries just the proved prefix and still verifies all rows', async t => {
-  const { cfg, hook, file, receipt, calls, lease, request, sync } = await fixture(t);
+  const { cfg, hook, file, receipt, calls, lease, request, sync, duringProof, sizes } = await fixture(t);
   const rows = [meta, ...Array.from({length: 41}, (_, n) => message('user', 'Step ' + n, n))];
   await writeFile(file, lines(rows));
-  const race = async (url, options) => {
-    const reply = await request(url, options);
-    if (calls.at(-1).body.expected_ids) await appendFile(file, '\n' + lines([message('assistant', 'Next')]));
-    return reply;
-  };
+  const race = duringProof(() => appendFile(file, '\n' + lines([message('assistant', 'Next')])));
   assert.equal(await syncTranscript(cfg, hook, race, lease), undefined);
   await assert.rejects(read(receipt), {code: 'ENOENT'});
-  const sizes = () => calls.filter(c => c.route === 'sync').map(c => c.body.messages.length);
   assert.deepEqual(sizes(), [20, 20, 1, 0, 0]);
   calls.length = 0;
   assert.equal((await sync()).turns, 42);
@@ -391,11 +356,10 @@ test('a growing active rollout retries just the proved prefix and still verifies
 });
 
 test('a changed prefix or writer requires full replay and a missing remote row gets one repair', async t => {
-  const { cfg, hook, file, calls, lease, request, sync } = await fixture(t);
+  const { cfg, hook, file, calls, lease, request, sync, duringProof, sizes } = await fixture(t);
   const rows = [meta, ...Array(20).fill(message('user', 'Old'))];
   await writeFile(file, lines(rows));
   await sync();
-  const sizes = () => calls.filter(c => c.route === 'sync').map(c => c.body.messages.length);
   rows[1] = message('user', 'New');
   await writeFile(file, lines(rows));
   calls.length = 0;
@@ -404,14 +368,11 @@ test('a changed prefix or writer requires full replay and a missing remote row g
   await appendFile(file, '\n' + lines([message('user', 'Another')]));
   calls.length = 0;
   let missing = true;
-  const recover = async (url, options) => {
-    const reply = await request(url, options);
-    if (missing && calls.at(-1).body.expected_ids) {
-      missing = false;
-      return Response.json({code: 'REMOTE_TRANSCRIPT_MISMATCH'}, {status: 409});
-    }
-    return reply;
-  };
+  const recover = duringProof(() => {
+    if (!missing) return;
+    missing = false;
+    return Response.json({ code: 'REMOTE_TRANSCRIPT_MISMATCH' }, { status: 409 });
+  });
   await syncTranscript(cfg, hook, recover, lease);
   assert.deepEqual(sizes(), [1, 0, 20, 1, 0]);
   calls.length = 0;
@@ -421,13 +382,10 @@ test('a changed prefix or writer requires full replay and a missing remote row g
 });
 
 test('a proof for a different remote session cannot unlock presence or optional Stats', async t => {
-  const { cfg, hook, file, calls, lease, request, receipt } = await fixture(t);
+  const { cfg, hook, file, calls, lease, afterReply, receipt } = await fixture(t);
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'My thread')]));
-  const wrong = async (url, options) => {
-    const reply = await request(url, options);
-    return Response.json({ ...await reply.json(), session_id: 'ses_unrelated' });
-  };
+  const wrong = afterReply(async (_, reply) => Response.json({ ...await reply.json(), session_id: 'ses_unrelated' }));
   await assert.rejects(syncTranscript(cfg, hook, wrong, lease), /REMOTE_TRANSCRIPT_MISMATCH/);
   await assert.rejects(read(receipt), { code: 'ENOENT' });
   assert.ok(calls.every(c => c.route !== 'session-stats'));
@@ -445,7 +403,7 @@ test('legacy records before the header respect fork privacy and retain their ord
 });
 
 test('partial and invalid lines cannot publish earlier batches or replace a verified receipt', async t => {
-  const { cfg, hook, file, receipt, calls, lease, sync } = await fixture(t);
+  const { cfg, hook, file, receipt, calls, lease, sync, sizes } = await fixture(t);
   const prefix = lines([meta, ...Array(21).fill(message('user', 'Repeat'))]) + '\n';
   const end = JSON.stringify(message('assistant', 'Finished'));
   const invalid = error => error instanceof SyntaxError || error.message === 'TRANSCRIPT_INVALID_JSON';
@@ -461,7 +419,7 @@ test('partial and invalid lines cannot publish earlier batches or replace a veri
   const confirmed = await sync();
   assert.equal(confirmed.fingerprint, digest(prefix + end));
   assert.equal(confirmed.turns, 22);
-  assert.deepEqual(calls.filter(c => c.route === 'sync').map(c => c.body.messages.length), [20, 2, 0]);
+  assert.deepEqual(sizes(), [20, 2, 0]);
   assert.equal((await observations(cfg)).sync_pending, 0);
   calls.length = 0;
   await appendFile(file, '\n{bad json}\n' + end);

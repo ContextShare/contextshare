@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, realpath, rm, symlink, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, realpath, symlink, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json } from './lib/instance.mjs';
 import { configureRecovery, recoverLaunches } from './lib/discovery.mjs';
 import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
@@ -11,8 +11,7 @@ import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 const id='01a26797-4086-7f02-919f-aa29fb245140';
 const linux={skip:process.platform!=='linux'};
 async function fixture(t){
-  const cwd=await realpath(await mkdtemp(join(tmpdir(),'pcp-discover-')));
-  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const cwd = await realpath(await temporaryDirectory(t, 'pcp-discover-'));
   const cfg={stateDir:join(cwd,'state'),codexHome:cwd,instanceId:'pin_test',baseUrl:'http://localhost:3000'};
   const settings={instance_id:cfg.instanceId,purpose:'upload',config:{sync_enabled:true}};
   await atomic(join(cfg.stateDir,'settings.json'),JSON.stringify(settings));
@@ -126,8 +125,7 @@ test('the watcher never reopens closed or fenced runs',linux,async t=>{
 });
 
 test('Windows recovery requires opt-in, live native work and the exact named checkout', async t=>{
-  const cwd=await realpath(await mkdtemp(join(tmpdir(),'contextshare-recover-')));
-  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const cwd = await realpath(await temporaryDirectory(t, 'contextshare-recover-'));
   const cfg={stateDir:join(cwd,'state'),codexHome:cwd,instanceId:'enrolled',deviceId:'pc',baseUrl:'https://example.test'};
   const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,purpose:'upload',config:{sync_enabled:true}};
   const git=async()=>({stdout:'git@example.test:Org/Project.git'});

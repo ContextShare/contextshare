@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json, load } from './lib/instance.mjs';
 import { ensureInstalledWatcher, selectWatchTarget } from './lib/watch-target.mjs';
 
 async function fixture(t, old = '0.4.13', version = '0.4.14') {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcp-watch-upgrade-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const stateDir = await temporaryDirectory(t, 'pcp-watch-upgrade-');
   const lock = join(stateDir, 'watch.lock');
   const target = join(stateDir, 'watch-version.json');
   if (old) await atomic(target, JSON.stringify(old));

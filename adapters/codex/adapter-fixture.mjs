@@ -1,0 +1,32 @@
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+export async function temporaryDirectory(t, prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export async function loopback(t, reply) {
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    res.end(await reply(req.url, body, res));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+const exec = promisify(execFile);
+export function runCli(script, args, options) {
+  const cli = fileURLToPath(new URL('./bin/' + script + '.mjs', import.meta.url));
+  return exec(process.execPath, [cli, ...args], options);
+}

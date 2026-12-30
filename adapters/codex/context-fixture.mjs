@@ -1,7 +1,8 @@
+import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { atomic, json, load } from './lib/instance.mjs';
 import { lifecycleFile } from './lib/lifecycle.mjs';
 import { refreshContext, refreshHookContext, readBoundContext } from './lib/context.mjs';
@@ -10,9 +11,8 @@ const root = '/api/v1/agent/context';
 const history = root + '/sources/ses_source/messages?after=0';
 const write = (path, value) => atomic(path, JSON.stringify(value));
 
-async function fixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'pcp-context-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+async function fixture(t, { bound = false } = {}) {
+  const dir = await temporaryDirectory(t, 'pcp-context-');
   await mkdir(join(dir, 'lifecycle'));
   const id = randomUUID(), baseUrl = 'https://fixture.invalid';
   const configFile = join(dir, 'instance.json'), settingsFile = join(dir, 'settings.json');
@@ -31,6 +31,7 @@ async function fixture(t) {
     briefs: [{ title: 'Current brief' }], siblings: [], sources: [],
     continuation: { source_id: 'ses_source', parent_id: 'tsk_parent', revision: 'one', state: 'synced' } };
   const f = { cfg, id, file, settingsFile, settings, state, grant, manifest, calls: [] };
+  if (bound) grant.binding = homeBinding(f);
   const request = async (url, options) => {
     const path = new URL(url).pathname;
     f.calls.push(path);
@@ -42,6 +43,13 @@ async function fixture(t) {
   };
   f.refresh = options => refreshContext(cfg, id, request, options);
   f.hook = options => refreshHookContext('UserPromptSubmit',cfg,id,request,options);
+  f.hookText = async () => (await f.hook()).hookSpecificOutput.additionalContext;
+  f.disableSync = () => write(settingsFile, { ...settings, config: { sync_enabled: false } });
+  f.ruleRequest = reply => async (url, options) => {
+    assert.equal(url, cfg.baseUrl + '/api/v1/plugin/rules');
+    assert.equal(options.headers.authorization, 'Bearer ' + cfg.token);
+    return Response.json(reply(JSON.parse(options.body)));
+  };
   f.read = (path = history) => readBoundContext(cfg, id, path, request);
   f.local = () => json(file);
   return f;

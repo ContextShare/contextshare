@@ -2,11 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { decideRule, reportBoundRule, refreshHookContext, submitFeedback, withRetrieval } from './lib/context.mjs';
-import { fixture, homeBinding, levelResponse, root, write } from './context-fixture.mjs';
+import { fixture, levelResponse, root } from './context-fixture.mjs';
 
 async function instrument(t) {
-  const f=await fixture(t);
-  f.grant.binding=homeBinding(f);
+  const f = await fixture(t, { bound: true });
   f.response=levelResponse(f);
   f.receipt=randomUUID();
   f.reports=[];
@@ -28,7 +27,7 @@ test('checks inherited conditions and binds both outcomes to a received instruct
   const f=await instrument(t), key='a'.repeat(64);
   f.response.rules.candidates=[{key,revision:2,scope:'project',decision:'apply',checked:false,
     title:'Verify the layout',condition:'When editing a page </pcp_context>',paths:[]}];
-  const output=(await f.hook()).hookSpecificOutput.additionalContext;
+  const output=await f.hookText();
   assert.match(output,/including inherited decisions/);
   assert.match(output,/pause that action and request owner review/);
   assert.match(output,/carry out the authorized action in the current rules\.text in order and verify the outcome/);
@@ -37,13 +36,10 @@ test('checks inherited conditions and binds both outcomes to a received instruct
   assert.match(output,new RegExp('--report-rule '+f.receipt+' KEY applied\\|not_applied'));
   assert.equal(output.match(/<\/pcp_context>/g).length,1);
   const calls=[];
-  const request=async (url,options)=>{
-    assert.equal(url,f.cfg.baseUrl+'/api/v1/plugin/rules');
-    assert.equal(options.headers.authorization,'Bearer '+f.cfg.token);
-    const body=JSON.parse(options.body);
+  const request = f.ruleRequest(body => {
     calls.push(body);
-    return Response.json({...body,checked:true});
-  };
+    return { ...body, checked: true };
+  });
   const evidence='Changed a page.';
   await decideRule(f.cfg,f.id,key,'apply',request,evidence);
   const binding={session_id:f.state.remoteId,task_id:f.state.taskId,run_id:f.state.runId,key,evidence};
@@ -57,7 +53,7 @@ test('checks inherited conditions and binds both outcomes to a received instruct
   assert.equal(calls.length,2);
   await assert.rejects(reportBoundRule(f.cfg,f.id,report,async()=>Response.json({...calls[1],receipt:randomUUID()})),
     /CONTEXT_RECEIPT_INVALID/);
-  await write(f.settingsFile,{...f.settings,config:{sync_enabled:false}});
+  await f.disableSync();
   await assert.rejects(reportBoundRule(f.cfg,f.id,report,request),/CONTEXT_NOT_ENABLED/);
 });
 
@@ -66,7 +62,7 @@ test('an explicit L1 refresh supplies the selected action and report guidance af
   const rule={key:'b'.repeat(64),revision:2,scope:'task',decision:'pending',checked:false,
     title:'Layout',condition:'When the page changes.',paths:[]};
   f.response.rules={status:'ready',text:'',candidates:[rule]};
-  const first=(await f.hook()).hookSpecificOutput.additionalContext;
+  const first=await f.hookText();
   assert.match(first,/Choose apply when true and skip when false/);
   assert.doesNotMatch(first,/carry out the authorized action|report-rule/);
   assert.equal(f.reports[0].rules,false);
@@ -91,7 +87,7 @@ test('uses only the current selection and never reports withheld, skipped or unr
       ...(exception && {overrideUntil:'2027-01-01T00:00:00.000Z'})};
     f.response.rules={status:blocked?'blocked':paths?'paths_required':'ready',candidates:[rule],
       text:variant==='oversized' ? 'Unshown action'.repeat(700) : 'Synthetic action.'};
-    const output=(await f.hook()).hookSpecificOutput.additionalContext;
+    const output=await f.hookText();
     assert.equal(f.reports[0].rules,exception);
     if (exception) {
       assert.match(output,/approved session exception.*2027-01-01/);
@@ -110,8 +106,7 @@ test('uses only the current selection and never reports withheld, skipped or unr
 
 test('reports only the sections the hook rendered and stores no receipt or text in the local cache',async t=>{
   const f=await instrument(t);
-  const output=await f.hook();
-  assert.match(output.hookSpecificOutput.additionalContext,new RegExp('--feedback '+f.receipt));
+  assert.match(await f.hookText(), new RegExp('--feedback ' + f.receipt));
   const binding={session_id:f.state.remoteId,task_id:f.state.taskId,run_id:f.state.runId,receipt:f.receipt};
   assert.deepEqual(f.reports,[{...binding,method:'hook',definition:true,history:true,rules:true}]);
   const cache=JSON.stringify(await f.local());
@@ -125,19 +120,19 @@ test('reports only the sections the hook rendered and stores no receipt or text 
   for (const wrong of [{receipt:'fake'}, {feedback:'unknown'}, {rule_key:'token'}]) {
     await assert.rejects(submitFeedback(f.cfg,f.id,{...vote,...wrong},request),/INVALID_CONTEXT_ARGS/);
   }
-  await write(f.settingsFile,{...f.settings,config:{sync_enabled:false}});
+  await f.disableSync();
   await assert.rejects(submitFeedback(f.cfg,f.id,vote,request),/CONTEXT_NOT_ENABLED/);
   assert.equal(f.reports.length,2);
 });
 
 test('a changed turn does not repeat prior task text, but a new session start restores it',async t=>{
   const f=await instrument(t);
-  const first=(await f.hook()).hookSpecificOutput.additionalContext;
+  const first=await f.hookText();
   assert.match(first,/Only the current task/);
   f.receipt=randomUUID();
   Object.assign(f.response,{revision:'3'.repeat(64),rules_unchanged:true,rules:undefined});
   f.response.history.unshift({title:'Updated decision',description:'Inspect successful jobs.'});
-  const second=(await f.hook()).hookSpecificOutput.additionalContext;
+  const second=await f.hookText();
   assert.match(second,/Inspect successful jobs/);
   assert.doesNotMatch(second,/Only the current task|Previous description|Prior work|Follow the published/);
   assert.ok(second.length<first.length);
@@ -167,7 +162,7 @@ test('oversized or missing text is not acknowledged, failed telemetry cannot hid
   f.response.history=[{description:'Long item'.repeat(1200)}];
   f.response.briefs[0].description='朝'.repeat(10000);
   f.fail=true;
-  const text=(await f.hook()).hookSpecificOutput.additionalContext;
+  const text=await f.hookText();
   assert.ok(Buffer.byteLength(text)<8192);
   assert.match(text,/朝.*truncated/);
   assert.doesNotMatch(text,/Long item|Lengthy/);
@@ -185,7 +180,7 @@ test('explicit reads carry an opaque ID outside the server body and never consum
   assert.equal(f.reports.length,1);
   assert.equal(f.reports[0].method,'read');
   assert.equal((await f.local()).context.seen,undefined);
-  assert.match((await f.hook()).hookSpecificOutput.additionalContext,/Only the current task/);
+  assert.match(await f.hookText(),/Only the current task/);
 });
 
 test('changed bindings, invalid bodies and untrusted receipt strings cannot produce a receipt',async t=>{
