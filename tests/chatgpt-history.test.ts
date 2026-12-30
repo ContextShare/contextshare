@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {describe,expect,it} from 'vitest';
-import {historyPlan} from '../src/lib/chatgpt-history';
+import {historyPlan,historyUploadBatches} from '../src/lib/chatgpt-history';
 import {importSchema,maxBatchBytes} from '../src/lib/chatgpt-contract';
 import {transcriptOrder} from '../src/components/dashboard/chatgpt-message';
 
@@ -29,17 +29,54 @@ describe('ChatGPT history review',()=>{
     }
   });
 
-  it('bounds lookahead to 20 IDs and leaves a full request intact when no hints fit',()=>{
+  it('bounds lookahead and only splits a full request when a verified later message needs room',async()=>{
     const chat=conversation('2024-01-01T12:00:00Z');
     const many=Array.from({length:42},()=>sample());
     expect(plan({...chat,messages:many}).batches[0].following_message_ids).toEqual(many.slice(20,40).map(m=>m.id));
     const messages=[sample('文'.repeat(99000)),sample('')];
     const room=maxBatchBytes-Buffer.byteLength(JSON.stringify({...chat,messages}));
     messages[1].content='字'.repeat(Math.floor(room/3))+'x'.repeat(room%3);
-    const [full,next]=plan({...chat,messages:[...messages,sample()]}).batches;
+    const later=sample();
+    const reviewed=plan({...chat,messages:[...messages,later]});
+    const [full,next]=reviewed.batches;
     expect(Buffer.byteLength(JSON.stringify(full))).toBe(maxBatchBytes);
     expect(full.following_message_ids).toBeUndefined();
     expect(next.messages).toHaveLength(1);
+    expect(await historyUploadBatches(reviewed,async()=>({ok:true,matched:[]}))).toEqual(reviewed.batches);
+    const ordered=await historyUploadBatches(reviewed,async body=>{
+      expect(body.check_message_ids).toEqual([...messages,later].map(m=>m.id));
+      return {ok:true,matched:[2]};
+    });
+    expect(ordered.map(b=>b.following_message_ids)).toEqual([[later.id],[later.id],undefined]);
+    expect(ordered.flatMap(b=>b.messages)).toEqual([...messages,later]);
+    for (const batch of ordered) {
+      expect(importSchema.safeParse(batch).success).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(maxBatchBytes);
+    }
+    const interior=await historyUploadBatches(reviewed,async()=>({ok:true,matched:[1,2]}));
+    expect(interior[0].following_message_ids?.[0]).toBe(messages[1].id);
+    expect(reviewed.batches).toEqual([full,next]);
+  });
+
+  it('checks long gaps in bounded groups and keeps unchanged new conversations in chronological order',async()=>{
+    const first=conversation('2024-01-01T12:00:00Z'), second=conversation('2025-01-01T12:00:00Z');
+    const messages=Array.from({length:206},(_,i)=>sample('Private content '+i));
+    const reviewed=plan([{...second,messages},{...first,messages}]);
+    const calls:number[]=[];
+    const ordered=await historyUploadBatches(reviewed,async body=>{
+      const ids=body.check_message_ids;
+      calls.push(ids.length);
+      expect(Object.keys(body).sort()).toEqual(['check_message_ids','conversation_id']);
+      const match=ids.indexOf(messages[202].id);
+      return {ok:true,matched:body.conversation_id===first.conversation_id && match>=0 ? [match] : []};
+    });
+    expect(calls).toEqual([64,64,58,64,64,58]);
+    expect(ordered[0].following_message_ids).toContain(messages[202].id);
+    expect(ordered.slice(11)).toEqual(reviewed.batches.slice(11));
+    expect(ordered.flatMap(batch=>batch.messages)).toEqual([...messages,...messages]);
+    expect(ordered.every(batch=>importSchema.safeParse(batch).success)).toBe(true);
+    await expect(historyUploadBatches(reviewed,async()=>({ok:true,matched:[63]}))).rejects.toThrow();
+    await expect(historyUploadBatches(reviewed,async()=>({ok:true,matched:['unknown']}))).rejects.toThrow();
   });
 
   it('follows the active branch and preserves only measured fields and safe tool activity',()=>{

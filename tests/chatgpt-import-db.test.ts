@@ -5,7 +5,7 @@ import { jsonRequest, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
-import { historyPlan } from '../src/lib/chatgpt-history';
+import { historyPlan, historyUploadBatches } from '../src/lib/chatgpt-history';
 import { transcriptOrder } from '../src/components/dashboard/chatgpt-message';
 import type { Message } from '../src/components/dashboard/types';
 
@@ -35,6 +35,13 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     return data;
   }
   const issue = async (login=owner) => settings('POST',{},login,201);
+  async function submitHistory(body: object, login: Login | string=owner, status=200) {
+    const {POST}=await import('../src/app/api/v1/chatgpt-import/history/route');
+    const response=await POST(jsonRequest('/api/v1/chatgpt-import/history','POST',login,body));
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    return response.json();
+  }
   async function send(token: string, body: object | string, status=200, headers:Record<string,string>={}) {
     const response = await upload.POST(new NextRequest('https://pcp.test/api/v1/agent/chatgpt',{
       method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token,...headers},
@@ -338,6 +345,67 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     expect(end.map(r=>[r.ordinal,r.content,r.source_json])).toEqual([
       [1,'Owner edit',null],[24,'No verified overlap',null],[25,'Still no overlap',null],
     ]);
+  });
+
+  it('places 40 earlier messages and long interior gaps before the nearest recorded turns, even on retry',async()=>{
+    const {token}=await issue(), data=conversation();
+    const turns=Array.from({length:157},(_,i)=>prompt('Turn '+i));
+    const saved=[turns[40],turns[92],turns[93],turns[151]];
+    const {session_id:id}=await send(token,{...data,messages:saved});
+    const original=await rows(id);
+    const reviewed=historyPlan(JSON.stringify({...data,messages:turns}));
+    const prepare=()=>historyUploadBatches(reviewed,body=>submitHistory(body));
+    const first=await prepare();
+    expect(first[0].following_message_ids?.[0]).toBe(turns[40].id);
+    expect((await submitHistory(first[0])).accepted).toBe(20);
+    let accepted=20;
+    for (const batch of await prepare()) {
+      const result=await submitHistory(batch);
+      expect(result.session_id).toBe(id);
+      accepted+=result.accepted;
+    }
+    expect(accepted).toBe(turns.length-saved.length);
+    const recorded=()=>raw<Message[]>`SELECT id,ordinal,role,content,provider,source_json AS "sourceJson"
+      FROM messages WHERE session_id=${id} ORDER BY ordinal`;
+    const all=await recorded();
+    expect(transcriptOrder(all).map(m=>m.content)).toEqual(turns.map(m=>m.content));
+    expect((await rows(id)).slice(0,saved.length)).toEqual(original);
+    expect(all.slice(saved.length).map(m=>m.content)).toEqual(turns.filter(t=>!saved.includes(t)).map(t=>t.content));
+    for (const batch of await prepare()) expect((await submitHistory(batch)).accepted).toBe(0);
+    expect(await recorded()).toEqual(all);
+    expect(await raw`SELECT 1 FROM chatgpt_import_receipts WHERE session_id=${id}`).toHaveLength(turns.length);
+  });
+
+  it('checks only supplied positions for the signed-in owner without creating work or exposing identifiers',async()=>{
+    const {token}=await issue(), data=conversation();
+    const ids=data.messages.map(m=>m.id);
+    const query={conversation_id:data.conversation_id,check_message_ids:[randomUUID(),...ids]};
+    const empty={ok:true,matched:[]};
+    expect(await submitHistory(query)).toEqual(empty);
+    expect(await raw`SELECT 1 FROM chatgpt_conversations WHERE conversation_id=${data.conversation_id}::uuid`).toHaveLength(0);
+    const {session_id:id}=await send(token,data);
+    await send(token,query,400);
+    await submitHistory(query,token,401);
+    await submitHistory(query,recovery,403);
+    await submitHistory(query,admin,403);
+    await submitHistory(query,{...owner,csrfValue:'wrong'},403);
+    for (const invalid of [{check_message_ids:[]},{check_message_ids:['bad']},{check_message_ids:[ids[0],ids[0].toUpperCase()]},
+      {check_message_ids:Array.from({length:65},()=>randomUUID())},{owner_id:'other'},{session_id:id},{messages:data.messages}]) {
+      await submitHistory({...query,...invalid},owner,400);
+    }
+    expect(await submitHistory(query,other)).toEqual(empty);
+    expect(await submitHistory({...query,conversation_id:randomUUID()})).toEqual(empty);
+    expect(await submitHistory(query)).toEqual({ok:true,matched:[1,2]});
+    await raw`UPDATE messages SET content='Owner edit' WHERE session_id=${id} AND ordinal=1`;
+    expect(await submitHistory(query)).toEqual({ok:true,matched:[2]});
+    await raw`DELETE FROM messages WHERE session_id=${id} AND ordinal=2`;
+    expect(await submitHistory(query)).toEqual(empty);
+    await raw`UPDATE sessions SET public=true WHERE id=${id}`;
+    await submitHistory(query,owner,403);
+    await raw`UPDATE sessions SET public=false WHERE id=${id}`;
+    await raw`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+      VALUES(${id},'history-order','history-writer',now()+interval '1 hour')`;
+    await submitHistory(query,owner,409);
   });
 
   it('shares tool categories across browser and channel imports without retaining arbitrary tool labels in Stats',async()=>{
