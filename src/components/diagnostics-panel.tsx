@@ -13,7 +13,7 @@
  * actually present, and the recent activity, in one place.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, ChevronRight, RefreshCw, XCircle } from 'lucide-react';
 import { Pager } from '@cdk/pager';
 import { Table } from '@cdk/table';
@@ -344,6 +344,7 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
 
 function EventEntry({ row, query }: { row: EventRow; query: string }) {
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const when = new Date(row.created_at).toLocaleString();
   const session = row.session_title || row.session_id || '—';
   const details = row.details_text ?? JSON.stringify(row.details);
@@ -363,6 +364,7 @@ function EventEntry({ row, query }: { row: EventRow; query: string }) {
           <button
             type="button"
             aria-expanded={expanded}
+            aria-controls={expanded ? detailsId : undefined}
             aria-label={`${expanded ? 'Collapse' : 'Expand'} details for ${row.action} at ${when}`}
             onClick={() => setExpanded(open => !open)}
             className="flex w-full items-center gap-2 text-left font-mono text-xs after:absolute after:inset-0"
@@ -373,7 +375,7 @@ function EventEntry({ row, query }: { row: EventRow; query: string }) {
         </td>
       </tr>
       {expanded && (
-        <tr>
+        <tr id={detailsId}>
           <td colSpan={5} className="bg-slate-50 px-3 py-3 [overflow-wrap:anywhere] dark:bg-slate-950">
             <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div><dt className={LABEL}>When</dt><dd>{when}</dd></div>

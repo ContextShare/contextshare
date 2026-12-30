@@ -1,5 +1,6 @@
 'use client';
 import { Markdown } from '@cdk/markdown';
+import { SelectionCheckbox } from '@cdk/bulk-table';
 import { IconButton } from '@/components/icon-button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Check, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
@@ -205,10 +206,8 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
         <div className="ml-auto flex items-center gap-2">
           {selectMode ? (
             <>
-              <label className="flex cursor-pointer items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
-                <input type="checkbox" checked={allSelected} onChange={toggleAll} className="h-4 w-4 rounded border-slate-300 dark:border-slate-700" />
-                Select all
-              </label>
+              <SelectionCheckbox label="Select all" showLabel checked={allSelected} mixed={selected.size > 0 && !allSelected}
+                disabled={busy || !messages.length} toggle={toggleAll} />
               <button
                 className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40"
                 onClick={deleteSelected}
@@ -217,7 +216,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
               >
                 <Trash2 size={14} /> Delete ({selected.size})
               </button>
-              <button className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800" onClick={exitSelect} type="button">
+              <button className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800" onClick={exitSelect} type="button" disabled={busy}>
                 Done
               </button>
             </>
@@ -225,7 +224,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
             messages.length > 0 && (
               <button
                 className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-                onClick={() => { setEditingId(''); setSelectMode(true); }}
+                disabled={busy} onClick={() => { setEditingId(''); setSelectMode(true); }}
                 type="button"
               >
                 Select / delete
@@ -268,6 +267,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
                     <input
                       type="checkbox"
                       aria-label={`Select message #${message.ordinal}`}
+                      disabled={busy}
                       className={`${isUser ? 'order-last ml-2' : 'mr-2'} mt-2 h-4 w-4 shrink-0 self-start rounded border-slate-300 dark:border-slate-700`}
                       checked={selected.has(message.id)}
                       onChange={() => undefined}
