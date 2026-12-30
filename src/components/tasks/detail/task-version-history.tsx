@@ -186,7 +186,7 @@ export function TaskVersionHistory({taskId,updatedAt,disabled,onSaved}:Props) {
       canEdit={item=>!item.read_only}
       onEdit={item=>{headers(); setEditor(item);}} editLabel={()=>'Edit task version'}
       canRestore={item=>!item.read_only && !!changedTaskFields(item.current,item.saved).length && taskRevisionSchema.safeParse(item.saved).success}
-      restoreLabel={()=>'Restore task version'}
+      restoreLabel={()=>'Apply task version'}
       confirmRestore="Apply the saved task fields as a new version? All versions, project links, ownership and placement will be kept."
       onRestore={async item=>{
         if (!await save(item,item.revision)) {

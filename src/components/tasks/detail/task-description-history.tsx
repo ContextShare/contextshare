@@ -62,7 +62,7 @@ export function TaskDescriptionHistory({taskId,stored,disabled,onEdit,onRestore}
     editLabel={()=>'Edit this description'}
     onRestore={onRestore && (item=>{headers(); return onRestore(item.text);})}
     canRestore={item=>!item.readOnly && stored!==item.text && item.text.length<=4000}
-    restoreLabel={()=>'Restore this description'}
+    restoreLabel={()=>'Apply this description'}
     confirmRestore="Apply this description as a new version? All earlier versions will stay available."
   />;
 }
