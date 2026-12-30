@@ -10,6 +10,7 @@ import { projectRulesHref, type ProjectSummary } from '../src/components/project
 import type { SignedInUser } from '../src/lib/client-auth';
 import { UnassignedWarning } from '../src/components/projects/unassigned-warning';
 import { BoardGroups } from '../src/components/tasks/board/board-groups';
+import { commitProjectTags } from '../src/components/tasks/board/project-tag-input';
 import { buildForest } from '../src/components/tasks/board/forest';
 import type { RowContext } from '../src/components/tasks/board/types';
 import type { TaskItem } from '../src/lib/task-types';
@@ -113,5 +114,32 @@ describe('Project settings', () => {
     expect(taskAcceptsProject({},local)).toBe(false);
     expect(taskAcceptsProject({}, {id:'p2'})).toBe(true);
     expect(taskAcceptsProject({}, {id:'p2',archived:true})).toBe(false);
+  });
+
+  it('saves one replacement for a paste and keeps its primary, pending creation and unresolved names', async () => {
+    const projects = ['Current','Alpha','Beta','Twin','Twin','First PC','Second PC','Wrong PC','Archived']
+      .map((display_name,i) => ({id:String(i), display_name, canonical_key:String(i),
+        maintenance_device_id: display_name.endsWith('PC') ? String(i) : null, archived: i===8}));
+    const task = {...row('task',['0']), project:projects[0], maintenance_project_ids:['5','6']};
+    const save = vi.fn(async () => true);
+    const result = await commitProjectTags(task, projects,
+      ' alpha, New Name, Twin, current, First PC, Second PC, Wrong PC, Archived, Another, alpha, Beta', save);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(['0','1','5','2'],'0');
+    expect(task.project_ids).toEqual(['0']);
+    expect(result).toEqual({create:'New Name', token:'Twin, Second PC, Wrong PC, Archived, Another'});
+  });
+
+  it('skips duplicate assignments and keeps the original selection available after a failed paste', async () => {
+    const projects = ['One','Two','Three'].map(id => ({id,display_name:id,canonical_key:id}));
+    const task = row('task',['One','Two']);
+    const save = vi.fn(async () => false);
+    await commitProjectTags(task, projects, 'One, two, ,', save);
+    expect(save).not.toHaveBeenCalled();
+    expect(await commitProjectTags(task, projects, 'Three, Pending', save)).toBeNull();
+    expect(save).toHaveBeenCalledWith(['One','Two','Three'],null);
+    expect(task.project_ids).toEqual(['One','Two']);
+    await commitProjectTags(row('new',[]), projects, 'Two, One', save);
+    expect(save).toHaveBeenLastCalledWith(['Two','One'],'Two');
   });
 });
