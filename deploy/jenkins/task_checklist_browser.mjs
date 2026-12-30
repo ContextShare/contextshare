@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse, failCheck,
-  role, button, region, help, waitForTexts, assertAbsent, assertFields, fitsHorizontally,
+  role, button, region, text, help, waitForTexts, assertAbsent, assertFields, fitsHorizontally,
+  expectVisibleAfter, expectHiddenAfter,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -126,8 +127,7 @@ async function concurrentEdits(browser,sql) {
 
   phase = 'discarding a stale draft accepts the saved text without writing it';
   await save(first,newer+'\n[ ] Discard me',newer,resolved);
-  await button(panel(first),'Discard draft and use saved description').click();
-  await panel(first).getByRole('alert').waitFor({state:'hidden'});
+  await expectHiddenAfter(button(panel(first),'Discard draft and use saved description').click(), panel(first).getByRole('alert'));
   await full(first,resolved);
   await field(first).press('Tab');
   assert.equal(writes.length,6);
@@ -143,11 +143,9 @@ async function verifySessionPages(page) {
   await role(table,'rowheader','Session 51').waitFor();
   assert.equal(await table.getByRole('rowheader').count(),25);
   const wider = Number(await handle.getAttribute('aria-valuenow')) + 8;
-  await handle.press('ArrowRight');
-  await handle.and(page.locator('[aria-valuenow="'+wider+'"]')).waitFor();
+  await expectVisibleAfter(handle.press('ArrowRight'), handle.and(page.locator('[aria-valuenow="'+wider+'"]')));
   for (const [action,first] of [['Next',26],['Last',1],['Previous',26],['First',51]]) {
-    await button(pages,action+' page').press('Enter');
-    await role(table,'rowheader','Session '+first).waitFor();
+    await expectVisibleAfter(button(pages,action+' page').press('Enter'), role(table,'rowheader','Session '+first));
     assert.equal(await table.getByRole('rowheader').count(),first === 1 ? 1 : 25);
     assert.equal(await handle.getAttribute('aria-valuenow'),String(wider));
   }
@@ -221,16 +219,14 @@ async function verifyChecklist(browser,sql) {
 
   phase = 'board drawer and task switching';
   await page.goto(host+'/projects');
-  await button(page,name).click();
   const drawer = role(page,'complementary','Task detail panel');
-  await drawer.waitFor();
+  await expectVisibleAfter(button(page,name).click(), drawer);
   await full(page,updated);
   await counts(drawer,2,3);
   assert.equal(await rules(drawer).getAttribute('href'),rulePath);
   assert.equal(await files(drawer).getAttribute('href'),filePath);
   assert.deepEqual(launchRequests,[]);
-  await button(drawer,'Close task detail').click();
-  await drawer.waitFor({state:'hidden'});
+  await expectHiddenAfter(button(drawer,'Close task detail').click(), drawer);
 
   phase = 'chronological Projects bookmark';
   const chronological = page.waitForResponse(r => r.url() === host+'/api/v1/tasks?sort=started&dir=asc');
@@ -251,27 +247,23 @@ async function verifyChecklist(browser,sql) {
   }));
   const list = host+'/api/v1/tasks?sort=started&dir=asc';
   await page.route(list, route => route.fulfill({json:{...sorted,tasks}}));
-  await page.reload();
-  await button(page,'Paging fixture 1').waitFor();
   const activePages = role(page,'navigation','Active task pages');
-  await button(activePages,'Next page').click();
-  await button(page,'Paging fixture 31').waitFor();
   const archived = page.locator('details').filter({hasText:'Archived (31)'});
-  await archived.locator('summary').click();
-  await button(archived,'Paging fixture 32').waitFor();
-  await button(role(archived,'navigation','Archived task pages'),'Next page').click();
-  await button(archived,'Paging fixture 62').waitFor();
-  assert.equal(await button(page,'Paging fixture 31').count(),1);
-  await button(activePages,'Previous page').click();
-  await button(page,'Paging fixture 1').waitFor();
-  assert.equal(await button(archived,'Paging fixture 62').count(),1);
+  const archivedPages = role(archived,'navigation','Archived task pages');
+  const fixture = n => button(n > 31 ? archived : page,'Paging fixture '+n);
+  await expectVisibleAfter(page.reload(), fixture(1));
+  await expectVisibleAfter(button(activePages,'Next page').click(), fixture(31));
+  await expectVisibleAfter(archived.locator('summary').click(), fixture(32));
+  await expectVisibleAfter(button(archivedPages,'Next page').click(), fixture(62));
+  assert.equal(await fixture(31).count(),1);
+  await expectVisibleAfter(button(activePages,'Previous page').click(), fixture(1));
+  assert.equal(await fixture(62).count(),1);
   await page.unroute(list);
 
   phase = 'restricted task with no rule access';
   const denied = page.waitForResponse(r => r.request().method()==='HEAD' &&
     r.url()===host+'/api/v1/rules/library?task_id='+closed);
-  await page.goto(host+'/tasks/'+closed);
-  await field(page).waitFor();
+  await expectVisibleAfter(page.goto(host+'/tasks/'+closed), field(page));
   assert.equal((await denied).status(),404);
   await assertAbsent(rules(page), role(panel(page),'status','Action items'), button(page,'Collapse description'));
   await verifySessionPages(page);
@@ -312,11 +304,8 @@ async function verifyChecklist(browser,sql) {
   const deck = role(history,'region','Versions, newest first');
   const versions = role(historyPage,'dialog','Task version history');
   const taskTrigger = button(historyPage,'Task version history');
-  const checkPreview = async expected=>preview.getByText(expected,{exact:true}).waitFor();
-  const openDescription = async expected=>{
-    await descriptionTrigger.tap();
-    await checkPreview(expected);
-  };
+  const revision = n => text(preview, 'Revision '+n);
+  const openDescription = expected => expectVisibleAfter(descriptionTrigger.tap(), text(preview, expected));
   let requests = 0;
   historyPage.on('request',r=>{ if (r.url().includes('/versions?field=description')) requests++; });
   await historyPage.goto(task);
@@ -342,19 +331,12 @@ async function verifyChecklist(browser,sql) {
   const initialTime = await time.getAttribute('datetime');
   await history.getByRole('button',{name:/^Show version 2 ·/}).hover();
   assert.notEqual(await time.getAttribute('datetime'),initialTime);
-  await deck.press('ArrowDown');
-  await checkPreview('Revision 6');
-  await deck.press('ArrowUp');
-  await checkPreview('Revision 7');
-  for (let n=6;n>=2;n--) {
-    await button(history,'Older version').tap();
-    await checkPreview('Revision '+n);
-  }
+  await expectVisibleAfter(deck.press('ArrowDown'), revision(6));
+  await expectVisibleAfter(deck.press('ArrowUp'), revision(7));
+  for (let n=6;n>=2;n--) await expectVisibleAfter(button(history,'Older version').tap(), revision(n));
   assert.equal(requests,2);
-  await button(history,'Newer version').tap();
-  await checkPreview('Revision 3');
-  await button(history,'Cancel').tap();
-  await history.waitFor({state:'hidden'});
+  await expectVisibleAfter(button(history,'Newer version').tap(), revision(3));
+  await expectHiddenAfter(button(history,'Cancel').tap(), history);
   phase = 'description copies stay unsaved until requested and restores require confirmation';
   const detail = host+'/api/v1/tasks/'+id;
   const edits = [];
@@ -362,13 +344,11 @@ async function verifyChecklist(browser,sql) {
     if (request.url()===detail && request.method()==='PATCH') edits.push(request.postDataJSON());
   });
   await openDescription('Revision 7');
-  await button(history,'Older version').tap();
-  await checkPreview('Revision 6');
+  await expectVisibleAfter(button(history,'Older version').tap(), revision(6));
   await button(history,'Apply this description').tap();
   await button(history,'Keep reviewing').tap();
   assert.equal(await field(historyPage).inputValue(),'Revision 7');
-  await button(history,'Edit this description').tap();
-  await history.waitFor({state:'hidden'});
+  await expectHiddenAfter(button(history,'Edit this description').tap(), history);
   assert.equal(await field(historyPage).inputValue(),'Revision 6');
   await historyPage.waitForFunction(()=>document.activeElement===document.querySelector('textarea[aria-label="Description"]'));
   await field(historyPage).fill('Working draft');
@@ -381,13 +361,12 @@ async function verifyChecklist(browser,sql) {
   await button(history,'Older version').tap();
   await button(history,'Edit this description').tap();
   await field(historyPage).fill('Saved draft');
-  await button(historyPage,'Save as new description').tap();
-  await historyPage.getByText('Description updated.',{exact:true}).waitFor();
-  await button(historyPage,'Save as new description').waitFor({state:'hidden'});
+  const saveDescription = button(historyPage,'Save as new description');
+  await expectVisibleAfter(saveDescription.tap(), text(historyPage,'Description updated.'));
+  await saveDescription.waitFor({state:'hidden'});
   assert.deepEqual(edits,[{description:'Saved draft',expected_description:'Revision 7'}]);
   await openDescription('Saved draft');
-  await button(history,'Older version').tap();
-  await checkPreview('Revision 7');
+  await expectVisibleAfter(button(history,'Older version').tap(), revision(7));
   const restored = waitForResponse(historyPage, 'PATCH', detail);
   await button(history,'Apply this description').tap();
   await button(history,'Confirm apply').tap();
@@ -397,15 +376,11 @@ async function verifyChecklist(browser,sql) {
   assert.deepEqual(edits[1],{description:'Revision 7',expected_description:'Saved draft'});
 
   phase = 'shared task version history on a narrow screen';
-  await taskTrigger.tap();
-  await versions.waitFor();
-  await role(versions,'region','Version preview').waitFor();
-  await versions.getByText('Current',{exact:true}).waitFor();
+  await expectVisibleAfter(taskTrigger.tap(), versions, region(versions,'Version preview'), text(versions,'Current'));
   assert.equal(await button(versions,'Apply task version').count(),0);
   await button(versions,'Older version').tap();
-  await button(versions,'Edit task version').tap();
   const dialog = role(historyPage,'dialog','Edit task version');
-  await dialog.waitFor();
+  await expectVisibleAfter(button(versions,'Edit task version').tap(), dialog);
   assert.equal(await field(dialog).inputValue(),'Saved draft');
   await role(dialog,'textbox','Title').fill('New title');
   await role(dialog,'combobox','Priority').selectOption('0');
@@ -418,24 +393,20 @@ async function verifyChecklist(browser,sql) {
   phase = 'concurrent changes force a fresh review without losing the task draft';
   await sql`UPDATE tasks SET title='Another tab' WHERE id=${id}`;
   await postVersion(submit, 409);
-  await button(dialog,'Review latest task').tap();
-  await dialog.getByText('Current · Another tab',{exact:true}).waitFor();
+  await expectVisibleAfter(button(dialog,'Review latest task').tap(), text(dialog,'Current · Another tab'));
   assert.equal(await role(dialog,'textbox','Title').inputValue(),'New title');
-  await postVersion(submit, 200);
-  await dialog.waitFor({state:'hidden'});
+  await expectHiddenAfter(postVersion(submit, 200), dialog);
   await role(historyPage,'heading','New title').waitFor();
   phase = 'confirmed restore replays only the reviewed task fields and appends a revision';
   const rows = ()=>sql`SELECT id,action FROM task_versions WHERE task_id=${id} ORDER BY created_at DESC,id DESC`;
   const before = await rows();
   await taskTrigger.tap();
-  await button(versions,'Older version').tap();
-  await versions.getByText('Saved · Another tab',{exact:true}).waitFor();
+  await expectVisibleAfter(button(versions,'Older version').tap(), text(versions,'Saved · Another tab'));
   await button(versions,'Apply task version').tap();
   await button(versions,'Keep reviewing').tap();
   assert.equal((await sql`SELECT title FROM tasks WHERE id=${id}`)[0].title,'New title');
   await button(versions,'Apply task version').tap();
-  await postVersion(button(versions, 'Confirm apply'), 200);
-  await versions.waitFor({state:'hidden'});
+  await expectHiddenAfter(postVersion(button(versions, 'Confirm apply'), 200), versions);
   await role(historyPage,'heading','Another tab').waitFor();
   const [current] = await sql`SELECT title,description,priority,completed FROM tasks WHERE id=${id}`;
   assert.deepEqual(current,{title:'Another tab',description:'Revision 7',priority:null,completed:false});
@@ -450,8 +421,7 @@ async function verifyChecklist(browser,sql) {
     ['Inherited rules','No rules project is linked to this task or its parents.'],
   ]) {
     const control = widgets.locator('summary').filter({hasText:label});
-    await control.tap();
-    await widgets.getByText(expected,{exact:true}).waitFor();
+    await expectVisibleAfter(control.tap(), text(widgets,expected));
     await control.tap();
   }
   phase = 'task index opens in Health and diagnostics';
@@ -476,8 +446,7 @@ async function verifyChecklist(browser,sql) {
   await historyPage.context().addCookies([{
     name:'__Host-pcp_csrf',url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax',value:randomUUID(),
   }]);
-  await submit.tap();
-  await dialog.getByRole('alert').waitFor();
+  await expectVisibleAfter(submit.tap(), dialog.getByRole('alert'));
   assert.equal(attempts,0);
   await button(dialog,'Cancel').tap();
   await historyPage.context().close();
@@ -493,8 +462,7 @@ async function verifyChecklist(browser,sql) {
       await button(window,'Older version').press('Enter');
       await role(window,'region','Version preview').locator('pre,dl').waitFor();
       assert.equal(await window.getByRole('button',{name:/^(Edit |Restore |Apply)/}).count(),0);
-      await button(window,'Cancel').click();
-      await window.waitFor({state:'hidden'});
+      await expectHiddenAfter(button(window,'Cancel').click(), window);
     }
     await reader.context().close();
   } finally {
@@ -519,17 +487,12 @@ async function checkBriefHistory(browser,sql) {
   for (let n=1;n<=7;n++) await insert(n);
   let pages = 0;
   page.on('request',r=>{if (r.url().startsWith(endpoint+'?history=1')) pages++;});
-  await page.reload();
-  await trigger.waitFor();
+  await expectVisibleAfter(page.reload(), trigger);
   assert.equal(pages,0);
-  const show = n=>preview.getByText('Goal '+n,{exact:true}).waitFor();
-  await trigger.tap();
-  await show(7);
+  const goal = n => text(preview,'Goal '+n);
+  await expectVisibleAfter(trigger.tap(), goal(7));
   assert.equal(await button(dialog,'Apply this brief').count(),0);
-  for (let n=6;n>=2;n--) {
-    await button(dialog,'Older version').tap();
-    await show(n);
-  }
+  for (let n=6;n>=2;n--) await expectVisibleAfter(button(dialog,'Older version').tap(), goal(n));
   assert.equal(pages,2);
   assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await button(dialog,'Apply this brief').tap();
@@ -539,15 +502,11 @@ async function checkBriefHistory(browser,sql) {
     await expectResponse(page, 'PUT', endpoint, status, () => button(dialog,'Confirm apply').tap());
   };
   await insert(8);
-  await apply(409);
-  await dialog.getByText(/published brief changed/).waitFor();
+  await expectVisibleAfter(apply(409), dialog.getByText(/published brief changed/));
   await button(dialog,'Cancel').tap();
-  await trigger.tap();
-  await show(8);
-  await button(dialog,'Older version').tap();
-  await show(7);
-  await apply(200);
-  await dialog.waitFor({state:'hidden'});
+  await expectVisibleAfter(trigger.tap(), goal(8));
+  await expectVisibleAfter(button(dialog,'Older version').tap(), goal(7));
+  await expectHiddenAfter(apply(200), dialog);
   await page.getByText('Brief saved as a new version.',{exact:true}).waitFor();
   const rows=await sql`SELECT revision,body FROM task_published_briefs WHERE task_id=${id} ORDER BY revision`;
   assert.equal(rows.length,9);

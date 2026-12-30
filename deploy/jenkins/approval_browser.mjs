@@ -7,6 +7,7 @@ import { chromium } from 'playwright-core';
 import {
   host as baseUrl, api, fixtureTransaction, privateRead, signedPage, reviewerIdentity, fitsScreen, waitForResponse, hash,
   waitForTexts, assertAbsent, assertFields, approvalWriter, expectResponse, accountRequest,
+  expectVisibleAfter, expectHiddenAfter, role, text as exact, button as btn,
 } from './browser_fixture.mjs';
 const stateDir = '/tmp/approval-fixture';
 const native_id = randomUUID(), run_id = randomUUID();
@@ -115,6 +116,7 @@ async function appendFixture(rows, linkProject = false) {
   });
 }
 const contextPath = '/approvals/'+id+'/context';
+const heading = (scope,title) => role(scope,'heading',title);
 const noTranscript = text => assert.ok(!text.includes('Context fixture:'),'Unexpected message outside the context view');
 async function readContext(cookie, status = 200) {
   const response = await privateRead(api('approvals/' + id + '/context'), cookie, status);
@@ -127,7 +129,7 @@ async function readContext(cookie, status = 200) {
   return response.json();
 }
 async function contextLink(scope, approvalId) {
-  const link = scope.getByRole('link',{name:'Latest message',exact:true});
+  const link = role(scope,'link','Latest message');
   await link.waitFor();
   assert.equal(await link.getAttribute('href'),'/approvals/'+approvalId+'/context');
   assert.equal(await link.getAttribute('target'),'_blank');
@@ -139,8 +141,7 @@ async function openContext(phone, link) {
   const [view] = await Promise.all([phone.context().waitForEvent('page',{timeout:15000}),link.tap()]);
   view.setDefaultTimeout(15000);
   await view.bringToFront();
-  await view.waitForURL(baseUrl+contextPath);
-  await view.getByRole('heading',{name:'Latest message',exact:true}).waitFor();
+  await expectVisibleAfter(view.waitForURL(baseUrl+contextPath),heading(view,'Latest message'));
   assert.equal(await view.evaluate(() => window.opener === null),true);
   assert.equal(await view.getByRole('link',{name:'Back to question'}).getAttribute('href'),'/approvals?id='+id);
   assert.equal(await view.getByRole('link',{name:'Open session'}).getAttribute('href'),'/dashboard?session='+session_id);
@@ -150,8 +151,8 @@ async function verifyContext(view, title, message) {
   const data = await readContext(process.env.PCP_PHONE_SESSION);
   assert.deepEqual(data,{id,title,session_id,message});
   const article = view.getByRole('article',{name:'Latest session message'});
-  await article.getByText(message.content,{exact:true}).waitFor();
-  await view.getByText(title,{exact:true}).waitFor();
+  await exact(article,message.content).waitFor();
+  await exact(view,title).waitFor();
   assert.ok((await article.innerText()).includes('#'+message.ordinal));
   assert.equal(await article.locator('strong').textContent(),message.role);
   assert.equal(await article.locator('time').getAttribute('datetime'),message.observed_at);
@@ -173,19 +174,24 @@ try {
   }
   const page = await reviewer(false);
   const phone = await reviewer(true);
-  const button = name => page.getByRole('button',{name,exact:true});
+  const button = name => btn(page,name);
+  const board = baseUrl+'/approvals';
+  const openQuestion = (client,id) => client.goto(board+'?id='+id);
+  const questionRows = client => client.locator('aside[aria-label="Questions"] li');
+  const empty = client => exact(client,'No open questions.');
+  const decision = exact(page,'Decision · Full text');
   const approveAll = 'Approve all recommended';
   const click = name => button(name).click();
   async function submit(name, client = page, status = 200) {
     const [response] = await Promise.all([
       waitForResponse(client, 'POST', api('approvals')),
-      client.getByRole('button',{name,exact:true}).click(),
+      btn(client,name).click(),
     ]);
     assert.equal(response.status(),status,name + ' returned HTTP ' + response.status());
     return response;
   }
   async function askForClarification(message) {
-    await phone.getByRole('button',{name:'Ask for clarification',exact:true}).tap();
+    await btn(phone,'Ask for clarification').tap();
     await phone.getByRole('textbox',{name:/what should the agent clarify/i}).fill(message);
     await submit('Send clarification request',phone);
   }
@@ -220,46 +226,40 @@ try {
   assert.equal((await override.json()).code,'PERMANENT_UPLOAD_BINDING_PROTECTED');
   assert.ok(await find(id,'open',1));
   console.log('Verified a temporary grant cannot overwrite the active Approval writer.');
-  await page.goto(baseUrl+'/approvals?id='+id);
-  await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  await expectVisibleAfter(openQuestion(page,id),heading(page,question.title));
   // A phone reviewer should be able to discover the real wait without a link.
-  await phone.goto(baseUrl+'/profile');
   const primary = phone.getByRole('navigation', { name: 'Primary' });
   const shortcuts = primary.getByRole('group', { name: 'Page shortcuts' });
-  const approvals = shortcuts.getByRole('link', { name: 'Approvals', exact: true });
-  await approvals.waitFor();
+  const approvals = role(shortcuts,'link','Approvals');
+  await expectVisibleAfter(phone.goto(baseUrl+'/profile'),approvals);
   assert.equal(await approvals.getAttribute('href'), '/approvals');
   assert.equal(await primary.getByRole('button', { name: 'Jump to a page' }).getAttribute('aria-expanded'), 'false');
   await approvals.tap();
   await phone.waitForURL('**/approvals');
-  const phoneRow = title => phone.locator('aside[aria-label="Questions"] li').filter({hasText:title});
+  const phoneRow = title => questionRows(phone).filter({hasText:title});
   await contextLink(phoneRow(question.title),id);
-  const phoneApprove = phone.getByRole('button',{name:approveAll,exact:true});
-  await phone.getByText('1 of 1 eligible',{exact:true}).waitFor();
+  const phoneApprove = btn(phone,approveAll);
+  await exact(phone,'1 of 1 eligible').waitFor();
   assert.ok(await phoneApprove.isEnabled());
-  await phone.getByRole('button').filter({hasText:question.title}).tap();
-  await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  await expectVisibleAfter(phone.getByRole('button').filter({hasText:question.title}).tap(),heading(phone,question.title));
   assert.equal(new URL(phone.url()).searchParams.get('id'),id);
   await attempt('single recommendation in the phone detail viewport',() => phoneApprove.evaluate(element => {
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
   }));
-  await phoneApprove.tap();
-  const phoneDialog = phone.getByRole('dialog',{name:'Review recommendations',exact:true});
-  await phoneDialog.getByText('1 eligible · 0 excluded',{exact:true}).waitFor();
-  await phoneDialog.getByRole('button',{name:'Confirm 1 recommendation',exact:true}).waitFor();
-  await phoneDialog.getByText('Model confidence 55%',{exact:true}).waitFor();
+  const phoneDialog = role(phone,'dialog','Review recommendations');
+  await expectVisibleAfter(phoneApprove.tap(),exact(phoneDialog,'1 eligible · 0 excluded'),
+    btn(phoneDialog,'Confirm 1 recommendation'),exact(phoneDialog,'Model confidence 55%'));
   await fitsScreen(phone, 0);
   assert.equal((await find(id,'open',1)).decision,null);
-  await phoneDialog.getByRole('button',{name:'Cancel',exact:true}).tap();
-  await phoneDialog.waitFor({state:'hidden'});
+  await expectHiddenAfter(btn(phoneDialog,'Cancel').tap(),phoneDialog);
   assert.equal((await find(id,'open',1)).decision,null);
   console.log('Verified the phone Approvals shortcut opens the pending question from the packaged waiter.');
   await readContext(null,401);
   assert.deepEqual(await readContext(process.env.PCP_PHONE_SESSION),{id,title:question.title,session_id,message:null});
-  const selected = await contextLink(phone.getByRole('article',{name:question.title,exact:true}),id);
+  const selected = await contextLink(role(phone,'article',question.title),id);
   const preview = await openContext(phone,selected);
-  await preview.getByText('No messages recorded yet.',{exact:true}).waitFor();
+  await exact(preview,'No messages recorded yet.').waitFor();
   await appendFixture(messages.slice(0,3));
   await readContext(process.env.PCP_OTHER_SESSION,404);
   await preview.getByRole('button',{name:'Refresh latest message'}).tap();
@@ -333,21 +333,18 @@ try {
   assert.equal(current.question.title,revised.title);
   assert.equal(current.decision,null);
   await page.getByRole('alert').filter({hasText:'The agent revised this question'}).waitFor();
-  await page.getByRole('heading',{name:revised.title,exact:true}).waitFor();
+  await heading(page,revised.title).waitFor();
   assert.equal(await button('Submit choice').isDisabled(),true);
   assert.equal(await page.getByRole('radio',{checked:true}).count(),0);
   await page.unroute(api('approvals'), delayAnswer);
-  const revisions = client => client.getByRole('combobox',{name:'Revision',exact:true});
-  await revisions(page).selectOption('1');
-  await page.getByRole('heading',{name:question.title,exact:true}).waitFor();
+  const revisions = client => role(client,'combobox','Revision');
+  await expectVisibleAfter(revisions(page).selectOption('1'),heading(page,question.title));
   await waitForTexts(page, 'Which columns are covered?', 'Only the visible title is searched.');
-  const demoButton=page.getByRole('button',{name:'Preview demo for Bounded SQL',exact:true});
-  const previewDialog=page.getByRole('dialog',{name:'Demo · Bounded SQL',exact:true});
+  const previewDialog=role(page,'dialog','Demo · Bounded SQL');
   async function checkSample(rev) {
-    await demoButton.click();
+    await click('Preview demo for Bounded SQL');
     const frame=previewDialog.frameLocator('iframe');
-    await frame.getByText('Sample '+rev,{exact:true}).click();
-    await frame.getByText('Revision '+rev+' example',{exact:true}).waitFor();
+    await expectVisibleAfter(exact(frame,'Sample '+rev).click(),exact(frame,'Revision '+rev+' example'));
     assert.equal(await frame.locator('script,img,form,input').count(),0);
     assert.equal(await previewDialog.locator('iframe').getAttribute('sandbox'),'');
     await previewDialog.getByRole('button',{name:'Close'}).click();
@@ -359,8 +356,7 @@ try {
   assert.equal(await page.getByRole('radio',{checked:true}).count(),0);
   console.log('Verified a delayed original answer was rejected and the automatic read showed the unselected replacement revision.');
   assert.equal((await find(id,'open',2)).decision,null);
-  await phone.getByRole('button',{name:'Refresh approvals'}).click();
-  await phone.getByRole('heading',{name:revised.title,exact:true}).waitFor();
+  await expectVisibleAfter(phone.getByRole('button',{name:'Refresh approvals'}).click(),heading(phone,revised.title));
   await phone.getByRole('radio',{name:'Full text'}).check();
   await submit('Submit choice',phone);
   const result = await second;
@@ -374,54 +370,47 @@ try {
   const replay = await waiter('wait','--id',id);
   assert.equal(replay.code,2);
   assert.equal(JSON.parse(replay.output).event,'reconcile');
-  await page.getByRole('button',{name:'Refresh approvals'}).click();
-  await page.getByText('No open questions.',{exact:true}).waitFor();
-  await phone.getByText('No open questions.',{exact:true}).waitFor();
-  await click('Approval history');
-  await page.getByText('Decision · Full text',{exact:true}).waitFor();
+  await expectVisibleAfter(page.getByRole('button',{name:'Refresh approvals'}).click(),empty(page),empty(phone));
+  await expectVisibleAfter(click('Approval history'),decision);
   await revisions(page).selectOption('1');
-  assert.equal(await page.getByText('Decision · Full text',{exact:true}).count(),0);
-  await page.getByText('Branch from revision 1',{exact:true}).click();
+  await assertAbsent(decision);
+  await exact(page,'Branch from revision 1').click();
   const branchNote = await page.getByLabel('Branch request',{exact:true}).inputValue();
   assert.ok(branchNote.includes('source_id='+id) && branchNote.includes('source_revision=1'));
   assert.equal((await find(id,'consumed',2)).decision.id,event.decision_id);
-  await click('Back to inbox');
-  await page.getByText('No open questions.',{exact:true}).waitFor();
+  await expectVisibleAfter(click('Back to inbox'),empty(page));
   console.log('Independent phone and desktop sessions passed clarification, stale rejection, revised choice, claim, acknowledgment and replay.');
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
   await appendFixture(messages.slice(3),true);
-  await phone.goto(baseUrl+'/approvals');
-  await phone.getByRole('button',{name:'Approval history',exact:true}).tap();
+  await phone.goto(board);
+  await btn(phone,'Approval history').tap();
   const historyLink = await contextLink(phoneRow(revised.title),id);
   const historyView = await openContext(phone,historyLink);
   await verifyContext(historyView,revised.title,messages[3]);
   await historyView.close();
   await phone.bringToFront();
   assert.ok(await find(id,'consumed',2));
-  await phoneRow(revised.title).getByRole('button',{name:/Choose the fallback for title search/}).tap();
-  await phone.getByRole('heading',{name:revised.title,exact:true}).waitFor();
-  const folderLink=phone.getByRole('link',{name:'Approval folder',exact:true});
+  await expectVisibleAfter(phoneRow(revised.title).getByRole('button',{name:/Choose the fallback for title search/}).tap(),
+    heading(phone,revised.title));
+  const folderLink=role(phone,'link','Approval folder');
   assert.equal(await folderLink.getAttribute('href'),folderPath);
   const [folderPage]=await Promise.all([phone.context().waitForEvent('page',{timeout:15000}),folderLink.tap()]);
   folderPage.setDefaultTimeout(15000);
-  await folderPage.waitForURL(baseUrl+folderPath);
-  await folderPage.getByRole('heading',{name:'approval/'+id+'/',exact:true}).waitFor();
+  await expectVisibleAfter(folderPage.waitForURL(baseUrl+folderPath),heading(folderPage,'approval/'+id+'/'));
   assert.equal(await folderPage.getByRole('link',{name:'Open approval'}).getAttribute('href'),'/approvals?id='+id);
   const info=await folderInfo(process.env.PCP_PHONE_SESSION,200);
   assert.equal(info.files.length,2);
   assert.deepEqual(info.files[1],initialFolder.files[0]);
   assert.equal(info.folder.project_id,null);
   assert.deepEqual(info.folder.pin_project,{id:fixtureProject,name:'Preview project'});
-  const linkProject = folderPage.getByRole('button',{name:'Link to project',exact:true});
-  await linkProject.tap();
-  await folderPage.getByText(fixtureProject,{exact:true}).waitFor();
-  await folderPage.getByRole('button',{name:'Cancel',exact:true}).press('Escape');
+  const linkProject = btn(folderPage,'Link to project');
+  await expectVisibleAfter(linkProject.tap(),exact(folderPage,fixtureProject));
+  await btn(folderPage,'Cancel').press('Escape');
   assert.equal(await linkProject.getAttribute('aria-expanded'),'false');
   assert.equal((await folderInfo(process.env.PCP_UI_SESSION,200)).folder.project_id,null);
   await linkProject.tap();
-  await expectResponse(folderPage, 'POST', folderApi, 200,
-    () => folderPage.getByRole('button',{name:'Confirm link',exact:true}).tap());
-  const projectLink = folderPage.getByRole('link',{name:'Open project',exact:true});
+  await expectResponse(folderPage, 'POST', folderApi, 200, () => btn(folderPage,'Confirm link').tap());
+  const projectLink = role(folderPage,'link','Open project');
   assert.equal(await projectLink.getAttribute('href'),'/projects/'+fixtureProject);
   assert.equal(await folderPage.getByRole('link',{name:'Preview project / approval'}).getAttribute('href'),
     '/artifacts?approval_folder=all&project_id='+fixtureProject);
@@ -435,13 +424,13 @@ try {
     const file=info.files[i];
     assert.equal(file.name,'revision-'+rev+'-sql.html');
     assert.equal(file.pin.sha256, hash(previewHtml(rev)));
-    const href=await folderPage.getByRole('link',{name:'Preview '+file.name,exact:true}).getAttribute('href');
+    const href=await role(folderPage,'link','Preview '+file.name).getAttribute('href');
     const expected='/artifacts?task_id='+task_id+'&file_id='+file.pin.asset_id+'&version=1&sha256='+file.pin.sha256+'&approval_id='+id;
     assert.equal(href,expected);
   }
   await fitsScreen(folderPage);
-  await folderPage.getByRole('link',{name:'Preview revision-1-sql.html'}).tap();
-  await folderPage.frameLocator('iframe[title="Isolated HTML preview"]').getByText('Sample 1',{exact:true}).waitFor();
+  await expectVisibleAfter(folderPage.getByRole('link',{name:'Preview revision-1-sql.html'}).tap(),
+    exact(folderPage.frameLocator('iframe[title="Isolated HTML preview"]'),'Sample 1'));
   await folderPage.close();
   await phone.bringToFront();
   console.log('Verified packaged HTML uploads, old and new sandboxed previews, private folder and phone links.');
@@ -458,42 +447,36 @@ try {
   const sensitive = await create('Batch access','security');
   const missing = await create('Batch manual choice','normal',undefined,null);
   const outside = await create('Individual selection','normal',undefined,'sql',scored(0.75,0.25));
-  await page.goto(baseUrl+'/approvals');
-  await page.getByText('3 of 5 eligible',{exact:true}).waitFor();
-  const queue = page.locator('aside[aria-label="Questions"] li');
+  const eligible = exact(page,'3 of 5 eligible');
+  await expectVisibleAfter(page.goto(board),eligible);
+  const queue = questionRows(page);
   assert.match(await queue.first().innerText(),/Batch ranking/);
   assert.match(await queue.last().innerText(),/Batch queue scope/);
-  await queue.first().getByText('Uncertainty 1.00',{exact:true}).waitFor();
-  await page.getByRole('heading',{name:'Batch ranking',exact:true}).waitFor();
-  assert.equal(await page.getByText('Model confidence 50%',{exact:true}).count(),2);
+  await exact(queue.first(),'Uncertainty 1.00').waitFor();
+  await heading(page,'Batch ranking').waitFor();
+  assert.equal(await exact(page,'Model confidence 50%').count(),2);
   assert.equal(await page.locator('main input[type="search"]').count(),0);
   const filter = page.getByRole('combobox',{name:'Question type'});
-  await filter.selectOption('restricted');
-  await page.getByText('0 of 1 eligible',{exact:true}).waitFor();
+  await expectVisibleAfter(filter.selectOption('restricted'),exact(page,'0 of 1 eligible'));
   assert.ok(await button(approveAll).isDisabled());
-  await filter.selectOption('all');
-  await page.getByText('3 of 5 eligible',{exact:true}).waitFor();
+  await expectVisibleAfter(filter.selectOption('all'),eligible);
 
   // Without an agent polling, a saved answer remains 'answered'. The phone
   // should already be on the next open question and stay there on refresh.
-  await phone.goto(baseUrl+'/approvals?id='+outside);
+  await openQuestion(phone,outside);
   await phone.getByRole('radio',{name:'Bounded SQL'}).check();
-  await submit('Submit choice',phone);
-  await phone.getByRole('heading',{name:'Batch queue scope',exact:true}).waitFor();
+  await expectVisibleAfter(submit('Submit choice',phone),heading(phone,'Batch queue scope'));
   await phone.waitForURL(url => url.pathname === '/approvals' && url.searchParams.get('id') === normal);
   assert.equal(await phone.getByRole('radio',{checked:true}).count(),0);
   const single = await find(outside,'answered',1);
   assert.equal(single.decision.choice_id,'sql');
   await phone.getByRole('button',{name:'Refresh approvals'}).tap();
-  await phone.getByRole('button',{name:'Approval history'}).tap();
-  const latest = phone.locator('aside[aria-label="Questions"] li').first();
-  await latest.getByText('Individual selection',{exact:true}).waitFor();
+  const latest = questionRows(phone).first();
+  await expectVisibleAfter(phone.getByRole('button',{name:'Approval history'}).tap(),exact(latest,'Individual selection'));
   assert.equal(await latest.locator('time').getAttribute('datetime'),single.decision.at);
-  await phone.goto(baseUrl+'/approvals?id='+outside);
-  await phone.getByText('Decision · Bounded SQL',{exact:true}).waitFor();
+  await expectVisibleAfter(openQuestion(phone,outside),exact(phone,'Decision · Bounded SQL'));
   console.log('Verified immediate advance before agent pickup, newest decision first and direct history links.');
-  await click('Refresh approvals');
-  await page.getByText('2 of 4 eligible',{exact:true}).waitFor();
+  await expectVisibleAfter(click('Refresh approvals'),exact(page,'2 of 4 eligible'));
   const review = await submit(approveAll);
   const reviewText = await review.text();
   noTranscript(reviewText);
@@ -501,23 +484,25 @@ try {
   assert.deepEqual(offered.eligible.map(item => item.id),[another,normal]);
   assert.deepEqual(new Set(offered.skipped.map(item => item.id)),new Set([sensitive,missing]));
   const dialog = page.getByRole('dialog');
-  await dialog.getByText('2 eligible · 2 excluded',{exact:true}).waitFor();
-  await dialog.locator('ol li').first().getByText('Model confidence 50%',{exact:true}).waitFor();
-  await dialog.locator('ol li').last().getByText('Model confidence 95%',{exact:true}).waitFor();
+  const offeredRows = dialog.locator('ol li');
+  await exact(dialog,'2 eligible · 2 excluded').waitFor();
+  await exact(offeredRows.first(),'Model confidence 50%').waitFor();
+  await exact(offeredRows.last(),'Model confidence 95%').waitFor();
   await dialog.getByText(/All questions · 4 in this review/).waitFor();
   await dialog.getByText(/Individual review required/).waitFor();
   await dialog.getByText(/No recommendation/).waitFor();
   assert.equal(await dialog.getByText('Individual selection').count(),0);
-  await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
-  await contextLink(dialog.locator('li').filter({hasText:sensitive}),sensitive);
+  const reviewLink = id => contextLink(dialog.locator('li').filter({hasText:id}),id);
+  await reviewLink(normal);
+  await reviewLink(sensitive);
   noTranscript(await dialog.textContent());
   const late = await create('Batch queue Later request');
   const confirmed = await submit('Confirm 2 recommendations');
   const submitted = confirmed.request().postDataJSON();
   assert.equal(submitted.preview_id,offered.preview_id);
   assert.deepEqual(submitted.items,offered.eligible);
-  await page.getByText('Accepted (2)',{exact:true}).waitFor();
-  await contextLink(dialog.locator('li').filter({hasText:normal}),normal);
+  await exact(page,'Accepted (2)').waitFor();
+  await reviewLink(normal);
   noTranscript(await dialog.textContent());
   await click('Done');
   assert.equal((await find(normal,'answered',1)).decision.choice_id,'sql');
@@ -526,8 +511,8 @@ try {
   assert.ok(await find(outside,'answered',1));
   assert.ok(await find(sensitive,'open',1));
   assert.ok(await find(late,'open',1));
-  await phone.goto(baseUrl+'/approvals?id='+sensitive);
-  await phone.getByRole('button',{name:'Decide locally',exact:true}).tap();
+  await openQuestion(phone,sensitive);
+  await btn(phone,'Decide locally').tap();
   await fitsScreen(phone, 0);
   await submit('Confirm local decision',phone);
   await attempt('local decision',() => find(sensitive,'local',1));
@@ -563,49 +548,47 @@ try {
   phone.on('request', request => {
     if (request.url().includes('/unexpected-preview-request')) isolatedReads.push('unexpected');
   });
-  await phone.goto(baseUrl+'/approvals?id='+unsupported);
-  await phone.getByText(/cannot wait for remote decisions/).waitFor();
-  assert.equal(await phone.getByRole('button',{name:'Submit choice'}).count(),0);
-  await phone.getByText('Example source',{exact:true}).waitFor({state:'attached'});
-  await phone.getByRole('button',{name:'Preview demo for Full text'}).tap();
   const isolated = phone.getByRole('dialog',{name:'Demo · Full text'});
   const frame = isolated.frameLocator('iframe');
-  await frame.getByText('Explore example').tap();
-  await frame.getByText('Example details').waitFor();
+  const closePreview = isolated.getByRole('button',{name:'Close'});
+  const source = exact(phone,'Example source');
+  const artifactLink = phone.getByRole('link',{name:'Open Bounded SQL in Artifacts, version 1'});
+  async function explorePreview() {
+    await phone.getByRole('button',{name:'Preview demo for Full text'}).tap();
+    await expectVisibleAfter(frame.getByText('Explore example').tap(),frame.getByText('Example details'));
+  }
+  await expectVisibleAfter(openQuestion(phone,unsupported),phone.getByText(/cannot wait for remote decisions/));
+  await assertAbsent(phone.getByRole('button',{name:'Submit choice'}));
+  await source.waitFor({state:'attached'});
+  await explorePreview();
   assert.equal(await frame.locator('script,form,a,img,input,meta[http-equiv=refresh]').count(),0);
   assert.equal(await isolated.locator('iframe').getAttribute('sandbox'),'');
   assert.equal(await isolated.locator('iframe').evaluate(el => el.contentDocument === null),true);
-  await isolated.getByRole('button',{name:'Close'}).tap();
+  await closePreview.tap();
   assert.deepEqual(isolatedReads,[]);
-  const artifact = await phone.getByRole('link',{name:'Open Bounded SQL in Artifacts, version 1'}).getAttribute('href');
+  const artifact = await artifactLink.getAttribute('href');
   assert.ok(artifact.startsWith('/artifacts?task_id='+task_id+'&file_id='+sample.asset_id+'&version=1&sha256='+sample.sha256));
   await phone.goto(baseUrl+artifact);
   const demo = phone.getByRole('region',{name:'Interactive demo'});
-  await demo.getByText('Example source',{exact:true}).tap();
-  await demo.getByText('Example only').waitFor();
+  await expectVisibleAfter(exact(demo,'Example source').tap(),demo.getByText('Example only'));
   await fitsScreen(phone);
-  await phone.getByRole('button',{name:'Source',exact:true}).tap();
-  await phone.getByLabel('File source').filter({hasText:'contextshare.ui-demo.v1'}).waitFor();
+  await expectVisibleAfter(btn(phone,'Source').tap(),phone.getByLabel('File source').filter({hasText:'contextshare.ui-demo.v1'}));
   assert.equal((await find(unsupported,'local',1)).decision,null);
   console.log('Verified isolated HTML and the pinned JSON page from Approval history on a phone.');
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
   const branchWait = {native_id,run_id,task_id,session_id,id:branchId};
-  await phone.goto(baseUrl+'/approvals?id='+branchId);
+  await openQuestion(phone,branchId);
   await askForClarification('Try a text version.');
   await plugin('approvals',{...branchWait,revision:1,action:'revise',question,response:'Text only.'});
-  await phone.reload();
-  await phone.getByRole('heading',{name:question.title,exact:true}).waitFor();
-  assert.equal(await phone.getByRole('button',{name:'Preview demo for Bounded SQL'}).count(),0);
-  await revisions(phone).selectOption('1');
-  await phone.getByRole('heading',{name:'Previous designs',exact:true}).waitFor();
-  await phone.getByText('Example source',{exact:true}).waitFor({state:'attached'});
-  assert.equal(await phone.getByRole('link',{name:'Open Bounded SQL in Artifacts, version 1'}).getAttribute('href'),artifact.replace(unsupported,branchId));
-  await phone.getByRole('button',{name:'Preview demo for Full text'}).tap();
-  await frame.getByText('Explore example').tap();
-  await frame.getByText('Example details').waitFor();
-  await isolated.getByRole('button',{name:'Close'}).tap();
-  assert.equal(await phone.getByRole('radio').count(),0);
-  await phone.getByRole('button',{name:'Branch from revision 1',exact:true}).tap();
+  await expectVisibleAfter(phone.reload(),heading(phone,question.title));
+  await assertAbsent(phone.getByRole('button',{name:'Preview demo for Bounded SQL'}));
+  await expectVisibleAfter(revisions(phone).selectOption('1'),heading(phone,'Previous designs'));
+  await source.waitFor({state:'attached'});
+  assert.equal(await artifactLink.getAttribute('href'),artifact.replace(unsupported,branchId));
+  await explorePreview();
+  await closePreview.tap();
+  await assertAbsent(phone.getByRole('radio'));
+  await btn(phone,'Branch from revision 1').tap();
   await phone.getByRole('textbox',{name:/what should the agent change from revision 1/i}).fill('Use the first design.');
   const requested = (await (await submit('Request branch',phone)).json()).item;
   assert.equal(requested.revision,2);
@@ -614,11 +597,10 @@ try {
   const branched = (await plugin('approvals',{...branchWait,revision:2,action:'revise',
     question:{...question,title:'Updated design',options:previews},response:'Kept both previews.'})).item;
   assertFields(branched, { revision: 3, revision_label: '1.1' });
-  await phone.reload();
-  await phone.getByRole('heading',{name:'Updated design',exact:true}).waitFor();
+  await expectVisibleAfter(phone.reload(),heading(phone,'Updated design'));
   assert.equal(await revisions(phone).locator('option:checked').textContent(),'Revision 1.1');
   await waitForTexts(phone, 'Use the first design.', 'Kept both previews.');
-  await assertAbsent(phone.getByText('Text only.',{exact:true}), phone.getByRole('radio',{checked:true}));
+  await assertAbsent(exact(phone,'Text only.'), phone.getByRole('radio',{checked:true}));
   await fitsScreen(phone);
   await plugin('approvals',{...branchWait,revision:3,action:'cancel'});
   console.log('Verified revision-specific cards, original demos, questions and replies, and a fresh branch.');
@@ -634,7 +616,7 @@ try {
   const threshold = client => client.getByRole('spinbutton',{name:'Uncertainty below'});
   let policyId;
   try {
-    await page.goto(baseUrl+'/approvals');
+    await page.goto(board);
     await settings(page).click();
     await toggle(page).check();
     await threshold(page).fill('0.5');
@@ -644,7 +626,7 @@ try {
     policyId = await create('Policy boundary','normal',['decision.wait.v1','decision.clarify.v1'],'sql',
       [...scored(0.5,0.3),{...question.options[0],id:'cache',label:'Cached results',confidence:0.2}]);
     assert.ok(await find(policyId,'open',1));
-    await phone.goto(baseUrl+'/approvals?id='+policyId);
+    await openQuestion(phone,policyId);
     await settings(phone).tap();
     assert.ok(await toggle(phone).isChecked());
     assert.equal(await threshold(phone).inputValue(),'0.5');
@@ -663,25 +645,19 @@ try {
       assert.deepEqual((await readBoard()).auto_approval,{...previous,version:version+1});
     }
   }
-  await page.goto(baseUrl+'/approvals?id='+policyId);
-  await queue.filter({hasText:'Automatic choice'}).getByText('Auto-approved',{exact:true}).waitFor();
-  const automatic = page.getByText('Auto-approved · Option uncertainty 0.25 below 0.5 · Confidence 0.75 · Policy v1',{exact:true});
-  await automatic.waitFor();
-  await page.getByText('Decision · Full text',{exact:true}).waitFor();
-  await revisions(page).selectOption('1');
-  await page.getByRole('heading',{name:'Policy boundary',exact:true}).waitFor();
-  assert.equal(await automatic.count(),0);
-  await revisions(page).selectOption('2');
-  await automatic.waitFor();
+  const automatic = exact(page,'Auto-approved · Option uncertainty 0.25 below 0.5 · Confidence 0.75 · Policy v1');
+  await expectVisibleAfter(openQuestion(page,policyId),
+    exact(queue.filter({hasText:'Automatic choice'}),'Auto-approved'),automatic,decision);
+  await expectVisibleAfter(revisions(page).selectOption('1'),heading(page,'Policy boundary'));
+  await assertAbsent(automatic);
+  await expectVisibleAfter(revisions(page).selectOption('2'),automatic);
   console.log('Verified account auto-approval, strict boundary, highest confidence and revision-specific history.');
 
   // At the exact confirmation boundary withdraw the session from the
   // second signed-in client. Do not mock the archive or decision response.
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
-  await page.goto(baseUrl+'/approvals');
-  await page.getByText('1 of 2 eligible',{exact:true}).waitFor();
-  await submit(approveAll);
-  await page.getByText('1 eligible · 1 excluded',{exact:true}).waitFor();
+  await expectVisibleAfter(page.goto(board),exact(page,'1 of 2 eligible'));
+  await expectVisibleAfter(submit(approveAll),exact(page,'1 eligible · 1 excluded'));
   let archived = false;
   const sessionRequest = {
     headers:{cookie:'__Host-pcp_session='+process.env.PCP_PHONE_SESSION,'x-pcp-csrf':process.env.PCP_PHONE_CSRF},
@@ -707,9 +683,9 @@ try {
     await readContext(process.env.PCP_PHONE_SESSION,404);
     await folderInfo(process.env.PCP_PHONE_SESSION,404);
     assert.equal(backgroundReads,0,'The board must not prefetch private messages');
-    await phone.goto(baseUrl+contextPath);
-    await phone.getByRole('alert').filter({hasText:'This message is unavailable.'}).waitFor();
-    assert.equal(await phone.getByRole('link',{name:'Open session'}).count(),0);
+    await expectVisibleAfter(phone.goto(baseUrl+contextPath),
+      phone.getByRole('alert').filter({hasText:'This message is unavailable.'}));
+    await assertAbsent(phone.getByRole('link',{name:'Open session'}));
     noTranscript(await phone.locator('main').textContent());
   } finally {
     if (archived) {

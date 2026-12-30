@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, expectResponse, role, button, hash, help,
   waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest, failCheck,
+  expectVisibleAfter, text as exact, region,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -118,8 +119,7 @@ async function checkCopy(page, action, original) {
       writes: [], async writeText(text) { this.writes.push(text); },
     }});
   });
-  await button(page, action).click();
-  await page.getByText(action === 'Copy Rules only' ? 'Rules copied' : 'Copied', {exact: true}).waitFor();
+  await expectVisibleAfter(button(page, action).click(), exact(page, action === 'Copy Rules only' ? 'Rules copied' : 'Copied'));
   assert.deepEqual(await page.evaluate(() => navigator.clipboard.writes), [original]);
 }
 
@@ -127,8 +127,7 @@ async function open(browser, phone) {
   const page = await signedPage(browser, errors, reviewerIdentity(phone),
     phone ? { mobile: true, width: 390, height: 844, colorScheme: 'dark' } : {});
   await page.goto(host + '/rules');
-  await button(page, 'Project library').click();
-  await page.getByText('Delivery on', { exact: true }).waitFor();
+  await expectVisibleAfter(button(page, 'Project library').click(), exact(page, 'Delivery on'));
   return page;
 }
 
@@ -251,8 +250,7 @@ async function distinguishDrafts(page) {
   for (const { text, digest, condition } of alternatives) {
     const row = rows.filter({has: page.locator('summary').filter({hasText:condition})});
     const summary = row.locator('summary');
-    await summary.click();
-    await row.getByText(text, {exact:true}).waitFor();
+    await expectVisibleAfter(summary.click(), exact(row, text));
     assert.ok(!(await row.textContent()).includes(digest.slice(0,12)));
     await button(row, 'Edit draft').click();
     const dialog = role(page, 'dialog', 'Edit draft');
@@ -300,8 +298,7 @@ async function projectRules(page) {
   await help(page, button(page, 'About path preview'),
     ['No changed files', 'Specific files', 'Files unknown', 'docs/setup.md', 'docs/**', 'never reads or uploads'], 'hover');
   assert.equal(await button(page, 'Path changes').count(), 0);
-  await paths(page, 'unknown');
-  await instructions(page).getByText('Rule preview blocked', {exact: true}).waitFor();
+  await expectVisibleAfter(paths(page, 'unknown'), exact(instructions(page), 'Rule preview blocked'));
   await assertAbsent(resolved(page), button(page, 'Copy project rules'), button(page, 'Path changes'));
   await paths(page, 'files');
   assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
@@ -368,13 +365,13 @@ async function checkSessionException(page,sql) {
   const approve=button(row,'Approve skipping for this session');
   assert.ok(await approve.isDisabled());
   await role(row,'textbox','Reason for the exception').fill('Isolated browser exception');
-  await change(page,approve);
-  await entry(page,'addition').getByText('1 session exception',{exact:true}).waitFor();
+  const exception = exact(entry(page,'addition'), '1 session exception');
+  await expectVisibleAfter(change(page,approve), exception);
   const decision=await expand(page,'addition');
   await decision.getByText(/Isolated browser exception/).waitFor();
   await change(page,button(decision,'Revoke exception'));
   await (await expand(page,'addition')).getByText('Applies to this task',{exact:true}).waitFor();
-  assert.equal(await entry(page,'addition').getByText('1 session exception',{exact:true}).count(),0);
+  assert.equal(await exception.count(),0);
   const [evidence]=await sql`SELECT revoked_at IS NOT NULL AS ended,approved_by,applies
     FROM rule_session_overrides WHERE session_id=${recording}`;
   assert.deepEqual(evidence,{ended:true,approved_by:'reviewer',applies:false});
@@ -451,10 +448,8 @@ async function linkedPrompt(page, original, sql) {
   await role(page, 'combobox', 'Project for task').selectOption(project);
   await help(page, button(page, 'About project selection'), ['linked project', 'requires confirmation']);
   await button(page, 'Link project').click();
-  await change(page, button(page, 'Confirm link'));
-  await button(page, 'Unlink project').waitFor();
-  await promptFor(page, 'leaf').click();
-  await page.getByText('Inherited from ' + title('root') + '.', {exact: true}).waitFor();
+  await expectVisibleAfter(change(page, button(page, 'Confirm link')), button(page, 'Unlink project'));
+  await expectVisibleAfter(promptFor(page, 'leaf').click(), exact(page, 'Inherited from ' + title('root') + '.'));
   taskRule = await addRule(page, true);
   for (const name of ['PCP global rules', 'Project rules', 'Task rules']) await role(page, 'region', name).waitFor();
   await checkSessionException(page,sql);
@@ -481,21 +476,17 @@ async function linkedPrompt(page, original, sql) {
   await button(activity,'Sort by triggered').press('Enter');
   await activity.locator('th[aria-label="Triggered"][aria-sort="descending"]').waitFor();
   assert.equal(await sortRules.inputValue(), 'applies');
-  await sortRules.selectOption('cost');
-  await activity.getByText('0 B repeated',{exact:true}).first().waitFor();
-  await sortRules.selectOption('useful');
-  await activity.getByText('1/1 helpful',{exact:true}).waitFor();
+  await expectVisibleAfter(sortRules.selectOption('cost'), exact(activity,'0 B repeated').first());
+  await expectVisibleAfter(sortRules.selectOption('useful'), exact(activity,'1/1 helpful'));
   await button(activity,'History for '+title('addition')).press('Enter');
   const log=role(activity,'region','Access history');
   await waitForTexts(log, '1 of 1 rated helpful', 'In prompt', 'Selected for task',
     'Checked · Applies', 'Reported applied', observation, evidenceText);
   assert.equal(await log.getByRole('time').count(),4);
   assert.equal(await role(log,'link','Test exception').first().getAttribute('href'),'/dashboard?session='+recording);
-  await picker.selectOption('');
-  await button(activity,'History for '+title('default')).waitFor();
+  await expectVisibleAfter(picker.selectOption(''), button(activity,'History for '+title('default')));
   assert.equal(await button(activity,'History for '+title('addition')).count(),0);
-  await picker.selectOption(leaf);
-  await activity.getByText('Applies',{exact:true}).waitFor();
+  await expectVisibleAfter(picker.selectOption(leaf), exact(activity,'Applies'));
   await button(activity,'Properties for '+title('addition')).click();
   await role(page,'region','Rule properties').getByText('Applies to this task',{exact:true}).waitFor();
   await picker.selectOption('');
@@ -509,21 +500,15 @@ async function linkedPrompt(page, original, sql) {
   await waitForTexts(entry(page, 'addition'), 'Applies to task', taskText);
   await entry(page, 'default').getByText('Pending decision', {exact:true}).waitFor();
   await picker.locator('option[value="'+branch+'"]').waitFor({state:'attached'});
-  await picker.selectOption(branch);
-  await button(instructions(page), 'New task rule').waitFor();
+  await expectVisibleAfter(picker.selectOption(branch), button(instructions(page), 'New task rule'));
   assert.equal(await entry(page, 'addition').count(), 0);
-  await picker.selectOption('');
-  await button(instructions(page), 'New project rule').waitFor();
+  await expectVisibleAfter(picker.selectOption(''), button(instructions(page), 'New project rule'));
   assert.equal(await prompt(page).count(), 0);
-  await button(page, 'Task prompts').click();
-  await promptFor(page, 'leaf').waitFor();
+  await expectVisibleAfter(button(page, 'Task prompts').click(), promptFor(page, 'leaf'));
   await assertAbsent(promptFor(page,'root'), promptFor(page,'branch'), promptFor(page,'private'));
-  await role(page,'checkbox','Show all tasks').check();
-  await promptFor(page,'root').waitFor();
-  await promptFor(page, 'leaf').click();
-  await entry(page, 'addition').getByText('Applies to task', {exact:true}).waitFor();
-  await paths(page, 'unknown');
-  await page.getByText('Rule preview blocked', {exact: true}).waitFor();
+  await expectVisibleAfter(role(page,'checkbox','Show all tasks').check(), promptFor(page,'root'));
+  await expectVisibleAfter(promptFor(page, 'leaf').click(), exact(entry(page, 'addition'),'Applies to task'));
+  await expectVisibleAfter(paths(page, 'unknown'), exact(page,'Rule preview blocked'));
   assert.equal(await button(page, 'Copy prompt').count(), 0);
   await checkPreview(previewFor(page, 'Task text without project rules'), original);
   await assertAbsent(button(page, 'Copy Rules only'), page.locator('[data-prompt-section="git"]'));
@@ -554,8 +539,7 @@ async function linkedPrompt(page, original, sql) {
   await stalePrompt(page, sql);
   await promptFor(page, 'root').click();
   await button(page, 'Unlink project').click();
-  await change(page, button(page, 'Confirm unlink'));
-  await button(page, 'Link project').waitFor();
+  await expectVisibleAfter(change(page, button(page, 'Confirm unlink')), button(page, 'Link project'));
   assert.ok(!(await prompt(page).textContent()).includes(mirrorText));
 }
 
@@ -572,10 +556,8 @@ async function revisionChecks(page, active) {
   await current.getByText(/Active publication/).waitFor();
   await button(history, 'Edit revision 2 as draft').waitFor();
   assert.equal(await button(history, 'Apply').count(), 0);
-  await button(history,'Older version').press('Enter');
-  await current.getByText(/Revision 1 · draft/).waitFor();
-  await button(history,'Apply').click();
-  await history.getByText(/Apply this revision as a new draft/).waitFor();
+  await expectVisibleAfter(button(history,'Older version').press('Enter'), current.getByText(/Revision 1 · draft/));
+  await expectVisibleAfter(button(history,'Apply').click(), history.getByText(/Apply this revision as a new draft/));
   const restored = await change(page,button(history,'Confirm apply'));
   assertFields(restored, { id: active.id, revision: 3 }, 'restored');
   await row.locator('summary').filter({hasText: 'Draft revision 3'}).waitFor();
@@ -591,8 +573,7 @@ async function revisionChecks(page, active) {
   assert.equal(retired.revision, 4);
   await row.locator('summary').filter({hasText: 'retired'}).waitFor();
   assert.equal(await resolved(page).textContent(), unconditional);
-  await button(page, 'Path changes').click();
-  await page.getByText('These paths add no instructions.', {exact: true}).waitFor();
+  await expectVisibleAfter(button(page, 'Path changes').click(), exact(page,'These paths add no instructions.'));
   await button(page, 'All rules').click();
   assert.equal(await resolved(page).textContent(), unconditional);
 
@@ -614,8 +595,7 @@ async function revisionChecks(page, active) {
   await button(page, 'Reload rules').click();
   await projectOption(page).click();
   await button(page,'Drafts & preview').click();
-  await expand(page, 'cart');
-  await row.getByText('Concurrent changes retained.', {exact: true}).waitFor();
+  await expectVisibleAfter(expand(page, 'cart'), exact(row,'Concurrent changes retained.'));
 
   phase = 'hidden tab clears private source and editor';
   await button(instructions(page), 'New project rule').click();
@@ -675,11 +655,9 @@ async function checkSessionHistory(page) {
     page.viewportSize().width<500 ? 'tap' : 'focus');
   await role(panel,'combobox','Filter rule scope').selectOption('task');
   await role(panel,'combobox','Filter rule project').selectOption(project);
-  await role(panel,'combobox','Filter events').selectOption('reports');
-  await panel.getByText(evidenceText,{exact:true}).waitFor();
+  await expectVisibleAfter(role(panel,'combobox','Filter events').selectOption('reports'), exact(panel,evidenceText));
   assert.equal(await panel.getByText(observation,{exact:true}).count(),0);
-  await panel.getByText('Condition and scope',{exact:true}).click();
-  await role(panel,'link','Defining task').waitFor();
+  await expectVisibleAfter(exact(panel,'Condition and scope').click(), role(panel,'link','Defining task'));
   await fitsScreen(page);
   await button(panel,'Current rules').click();
   await waitForTexts(panel, 'Checked here', 'Reported applied');
@@ -694,11 +672,9 @@ async function checkSessionHistory(page) {
     await help(page, button(modes,'About Recording mode'), ['redact secrets','including credentials','read-only'], 'tap');
     assert.equal(await selected.innerText(), before);
     const opener=button(page,'Session history');
-    await opener.click();
     const history=role(page,'dialog','Session history');
-    await history.getByText('Checked here',{exact:true}).waitFor();
-    await button(history,'Timeline').click();
-    await history.getByText(evidenceText,{exact:true}).waitFor();
+    await expectVisibleAfter(opener.click(), exact(history,'Checked here'));
+    await expectVisibleAfter(button(history,'Timeline').click(), exact(history,evidenceText));
     await fitsScreen(page);
 
     phase='nested history Escape and focus restoration';
@@ -761,22 +737,18 @@ async function verify(browser, sql) {
   await help(page, button(page, 'About Rules views'), ['Project library', 'Task prompts']);
   const active = await projectRules(page);
   phase='tasks with no applied rules hidden by default, explicit access for authoring';
-  await button(page, 'Task prompts').press('Enter');
   const showAll=role(page,'checkbox','Show all tasks');
-  await showAll.waitFor();
+  await expectVisibleAfter(button(page, 'Task prompts').press('Enter'), showAll);
   assert.ok(!(await showAll.isChecked()));
   await assertAbsent(promptFor(page,'leaf'), promptFor(page,'root'));
-  await showAll.check();
-  await button(page, 'View prompt for ' + title('sibling') + ' 43').waitFor();
+  await expectVisibleAfter(showAll.check(), button(page, 'View prompt for ' + title('sibling') + ' 43'));
   await button(page, 'Collapse ' + title('root')).press('Enter');
   assert.equal(await promptFor(page, 'leaf').count(), 0);
   await button(page, 'Expand ' + title('root')).press('Enter');
-  await promptFor(page, 'root').press('Enter');
-  await prompt(page).waitFor();
+  await expectVisibleAfter(promptFor(page, 'root').press('Enter'), prompt(page));
   assert.ok((await prompt(page).innerText()).includes(goal));
   assert.ok(!(await prompt(page).innerText()).includes('Generated context'));
-  await promptFor(page, 'leaf').press('Enter');
-  await page.getByText('Last line.', { exact: false }).first().waitFor();
+  await expectVisibleAfter(promptFor(page, 'leaf').press('Enter'), page.getByText('Last line.', {exact:false}).first());
   await checkPreview(prompt(page), result.text);
   assert.equal(await prompt(page).locator('strong').count(), 0);
   await checkCopy(page, 'Copy prompt', result.text);
@@ -786,20 +758,15 @@ async function verify(browser, sql) {
 
   phase = 'filter and policy revalidation';
   const search = role(page, 'searchbox', 'Filter tasks');
-  await search.fill(title('leaf'));
-  await promptFor(page, 'leaf').waitFor();
-  await button(page, 'Collapse ' + title('branch')).waitFor();
+  await expectVisibleAfter(search.fill(title('leaf')), promptFor(page, 'leaf'), button(page, 'Collapse ' + title('branch')));
   assert.equal(await promptFor(page, 'private').count(), 0);
   await search.fill('');
-  await promptFor(page, 'private').click();
-  await page.getByText('Task sharing is off.', { exact: false }).waitFor();
+  await expectVisibleAfter(promptFor(page, 'private').click(), page.getByText('Task sharing is off.', {exact:false}));
   await assertAbsent(prompt(page), button(page, 'Copy prompt'));
-  await promptFor(page, 'leaf').click();
-  await prompt(page).waitFor();
+  await expectVisibleAfter(promptFor(page, 'leaf').click(), prompt(page));
   await sql`INSERT INTO task_context_policies(task_id,owner_user_id,instance_ids,enabled,revision)
     VALUES (${branch},'reviewer','["fixture"]',true,7)`;
-  await button(page, 'Refresh library').click();
-  await button(page, 'Reload task and prompt').waitFor();
+  await expectVisibleAfter(button(page, 'Refresh library').click(), button(page, 'Reload task and prompt'));
   await assertAbsent(prompt(page), button(page, 'Copy prompt'));
   await button(page, 'Reload task and prompt').click();
   await page.getByText('Approved connections only · policy rev 7', { exact: false }).click();
@@ -811,8 +778,7 @@ async function verify(browser, sql) {
   await checkCopy(page, 'Copy prompt', restricted.text);
   assert.equal(await page.getByText('Preview ready', { exact: true }).count(), 0);
   await help(page, button(page, 'About the example'), ['sample files', 'leaves your prompts unchanged']);
-  await button(page, 'Path and budget example').click();
-  await page.getByText('Preview ready', { exact: true }).waitFor();
+  await expectVisibleAfter(button(page, 'Path and budget example').click(), exact(page, 'Preview ready'));
   await revisionChecks(page, active);
   phase = 'project settings shortcut and active publication alongside a draft';
   await page.goto(host + '/settings#projects');
@@ -839,8 +805,7 @@ async function verify(browser, sql) {
   const edit = role(page,'dialog','Edit draft');
   await role(edit, 'textbox', 'Action (Markdown)').fill('Unpublished instructions.');
   await role(edit, 'textbox', 'Rationale').fill('Review the alternative.');
-  await change(page, button(edit,'Save draft'));
-  await projectPrompt.getByText(instruction, {exact:true}).waitFor();
+  await expectVisibleAfter(change(page, button(edit,'Save draft')), exact(projectPrompt,instruction));
   assert.ok(!(await projectPrompt.innerText()).includes('Unpublished instructions.'));
   assert.ok(!(await resolved(page).innerText()).includes('Unpublished instructions.'));
   await changePublication(page, projectPrompt, 'Retire', 'End this check.', 'project prompt');
@@ -857,14 +822,11 @@ async function verify(browser, sql) {
   await button(phone, 'Choose project').tap();
   await projectOption(phone).tap();
   await phone.waitForURL(host + '/rules?project_id=' + project);
-  await button(phone,'History for '+title('default')).tap();
-  await role(phone,'region','Access history').waitFor();
+  await expectVisibleAfter(button(phone,'History for '+title('default')).tap(), region(phone,'Access history'));
   await fitsScreen(phone);
-  await button(phone,'Properties for '+title('default')).tap();
-  await role(phone,'region','Rule properties').waitFor();
+  await expectVisibleAfter(button(phone,'Properties for '+title('default')).tap(), region(phone,'Rule properties'));
   await fitsScreen(phone);
-  await button(phone,'Drafts & preview').tap();
-  await entry(phone, 'default').locator('summary').waitFor();
+  await expectVisibleAfter(button(phone,'Drafts & preview').tap(), entry(phone, 'default').locator('summary'));
   assert.equal(await button(phone, 'Choose project').getAttribute('aria-expanded'), 'false');
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
   await expand(phone, 'default');
@@ -875,15 +837,13 @@ async function verify(browser, sql) {
   await button(phone, 'Path changes').waitFor({state:'detached'});
   phase = 'phone draft editing';
   await fitsScreen(phone);
-  await button(instructions(phone), 'New project rule').tap();
   const mobileEditor = role(phone, 'dialog', 'New project rule');
-  await mobileEditor.waitFor();
+  await expectVisibleAfter(button(instructions(phone), 'New project rule').tap(), mobileEditor);
   assert.ok(await mobileEditor.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await button(mobileEditor, 'Cancel').tap();
   await button(phone, 'Task prompts').tap();
   await role(phone,'checkbox','Show all tasks').check();
-  await promptFor(phone, 'leaf').tap();
-  await prompt(phone).waitFor();
+  await expectVisibleAfter(promptFor(phone, 'leaf').tap(), prompt(phone));
   await checkPreview(prompt(phone), restricted.text);
   await help(phone, button(phone, 'How agents load context'), ['L1', 'L2', 'L3', 'same root'], 'tap');
   await checkPreview(prompt(phone), restricted.text);

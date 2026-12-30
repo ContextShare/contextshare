@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, role, button,
-  fitsHorizontally, dismissWithEscape, failCheck,
+  fitsHorizontally, dismissWithEscape, failCheck, expectVisibleAfter, expectHiddenAfter, assertAbsent, region,
 } from './browser_fixture.mjs';
 
 // Only use the disposable database, loopback app and browser cookies created by approval_test.sh.
@@ -110,9 +110,12 @@ async function checkScope() {
 }
 
 const inspect = (parent, name) => button(parent, 'Inspect ' + title(name));
-const forest = page => role(page, 'region', 'Task forest');
+const forest = page => region(page, 'Task forest');
 const graph = page => role(forest(page), 'group', 'Task dependency graph');
-const details = page => role(page, 'region', 'Task details');
+const details = page => region(page, 'Task details');
+const taskHeading = (page, name) => role(details(page), 'heading', name);
+const fitForest = page => button(forest(page), 'Fit forest');
+const taskSearch = page => role(forest(page), 'searchbox', 'Find a task');
 const node = id => 'button[data-task-id="' + id + '"]';
 const edge = (type, from, to) => 'svg [data-edge="' + type + '"][data-from="' + from + '"][data-to="' + to + '"]';
 
@@ -125,7 +128,7 @@ async function checkInitialFocus(page, id) {
     return marker.width >= 20 && Math.abs(marker.x + marker.width/2 - bounds.x - bounds.width/2) < 1 &&
       Math.abs(marker.y + marker.height/2 - bounds.y - bounds.height/2) < 1;
   }, node(id) + '[data-marker="point"]');
-  assert.equal(await details(page).count(), 0);
+  await assertAbsent(details(page));
 }
 
 async function open(browser, phone) {
@@ -133,21 +136,18 @@ async function open(browser, phone) {
     mobile: phone, timeout: 15000, failure: 'page error',
   });
   await page.bringToFront();
-  await page.goto(host + '/stats');
-  await graph(page).waitFor();
-  await role(page, 'region', 'Session totals').waitFor();
   const analytics = role(page, 'heading', 'Session analytics');
-  await analytics.waitFor();
-  await role(page, 'group', 'Session activity window').waitFor();
-  const panel = forest(page);
-  for (const label of ['Task list', 'Graph']) assert.equal(await button(panel, label).count(), 0);
+  const panel = forest(page), diagram = graph(page);
+  await expectVisibleAfter(page.goto(host + '/stats'), diagram, region(page, 'Session totals'),
+    analytics, role(page, 'group', 'Session activity window'));
+  await assertAbsent(button(panel, 'Task list'), button(panel, 'Graph'));
   const rect = await panel.boundingBox();
   assert.ok(rect.height > 100 && rect.y + rect.height <= (await analytics.boundingBox()).y + 1);
-  assert.equal(await inspect(panel, 'foreign').count(), 0);
-  await inspect(graph(page), 'outside').waitFor();
+  await assertAbsent(inspect(panel, 'foreign'));
+  await inspect(diagram, 'outside').waitFor();
   await role(panel, 'combobox', 'Filter forest by project').selectOption({label});
-  await graph(page).locator(node(outside)).waitFor({state: 'detached'});
-  await inspect(graph(page), 'leaf').waitFor();
+  await diagram.locator(node(outside)).waitFor({state: 'detached'});
+  await inspect(diagram, 'leaf').waitFor();
   await checkInitialFocus(page, leaf);
   return page;
 }
@@ -181,9 +181,8 @@ async function checkGraph(page) {
   const panel = forest(page), diagram = graph(page);
   const shared = role(panel, 'checkbox', 'Shared context');
   await shared.check();
-  await button(panel, 'Fit forest').click();
-  await diagram.locator(node(root) + '[data-completed="false"]').waitFor();
-  await diagram.locator(node(leaf) + '[data-completed="true"]').waitFor();
+  await expectVisibleAfter(fitForest(page).click(),
+    diagram.locator(node(root) + '[data-completed="false"]'), diagram.locator(node(leaf) + '[data-completed="true"]'));
   await checkLayout(diagram);
   for (const name of ['root','bridge']) {
     const item = inspect(diagram,name);
@@ -235,46 +234,45 @@ async function checkPreview(page) {
   await diagram.scrollIntoViewIfNeeded();
   const marker = inspect(diagram,'leaf');
   const hint = diagram.getByRole('tooltip');
-  await marker.hover();
-  await hint.waitFor();
+  await expectVisibleAfter(marker.hover(), hint);
   assert.equal(await hint.getAttribute('id'),await marker.getAttribute('aria-describedby'));
   const text = await hint.textContent();
   for (const term of [title('leaf'),'Completed','Level 2','1 session']) assert.ok(text.includes(term));
   assert.match(text,/unmeasured/i);
   assert.ok(!text.includes(secret));
-  assert.equal(await details(page).count(),0);
+  await assertAbsent(details(page));
   const area = await diagram.boundingBox(), popup = await hint.boundingBox();
   assert.ok(popup.x>=area.x && popup.x+popup.width<=area.x+area.width &&
     popup.y>=area.y && popup.y+popup.height<=area.y+area.height);
   await dismissWithEscape(page, hint);
-  await marker.click();
   const card = button(diagram,'Collapse '+title('leaf'));
-  await card.waitFor();
+  await expectVisibleAfter(marker.click(), card);
   assert.equal(await card.getAttribute('data-marker'),'expanded');
   assert.equal(await card.getAttribute('aria-expanded'),'true');
   assert.ok((await card.innerText()).includes(title('leaf')));
-  await role(details(page),'heading',title('leaf')).waitFor();
+  await taskHeading(page, title('leaf')).waitFor();
   await card.click();
   await details(page).waitFor({state:'detached'});
   await marker.waitFor();
   assert.equal(await marker.getAttribute('data-marker'),'point');
-  await button(forest(page),'Fit forest').click();
+  await fitForest(page).click();
 }
 
 async function checkZoom(page) {
-  const panel = forest(page);
+  const panel = forest(page), diagram = graph(page);
   const selector = node(branch);
-  const {width: fitted, x: origin} = await graph(page).locator(selector).boundingBox();
+  const marker = diagram.locator(selector);
+  const {width: fitted, x: origin} = await marker.boundingBox();
   await button(panel, 'Zoom in').click();
   await page.waitForFunction(({selector, fitted}) => document.querySelector(selector)?.getBoundingClientRect().width > fitted + 0.5,
     {selector, fitted});
-  const larger = (await graph(page).locator(selector).boundingBox()).width;
+  const larger = (await marker.boundingBox()).width;
   await button(panel, 'Zoom out').click();
   await page.waitForFunction(({selector, larger}) => document.querySelector(selector)?.getBoundingClientRect().width < larger - 0.5,
     {selector, larger});
   phase = 'drag and refit';
-  await graph(page).scrollIntoViewIfNeeded();
-  const point = await graph(page).evaluate(el => {
+  await diagram.scrollIntoViewIfNeeded();
+  const point = await diagram.evaluate(el => {
     const box = el.getBoundingClientRect();
     for (let y = box.y + 18; y < box.bottom - 24; y += 30) {
       for (let x = box.x + 18; x < box.right - 60; x += 30) {
@@ -284,14 +282,14 @@ async function checkZoom(page) {
     }
   });
   assert.ok(point);
-  const before = (await graph(page).locator(selector).boundingBox()).x;
+  const before = (await marker.boundingBox()).x;
   await page.mouse.move(point.x, point.y);
   await page.mouse.down();
   await page.mouse.move(point.x + 40, point.y + 12, {steps: 6});
   await page.mouse.up();
   await page.waitForFunction(({selector, before}) =>
     Math.abs(document.querySelector(selector)?.getBoundingClientRect().x - before) > 8, {selector, before});
-  await button(panel, 'Fit forest').click();
+  await fitForest(page).click();
   await page.waitForFunction(({selector, fitted, origin}) => {
     const rect = document.querySelector(selector)?.getBoundingClientRect();
     return rect && Math.abs(rect.width - fitted) < 1 && Math.abs(rect.x - origin) < 1;
@@ -318,9 +316,7 @@ async function checkDetails(page, name, phone = false) {
   assert.equal(await prompt.getAttribute('href'), '/rules?task_id=' + key(name));
   await noOverflow(page);
   const close = button(card, 'Close task details');
-  if (phone) await close.tap();
-  else await close.press('Enter');
-  await prompt.waitFor({state: 'hidden'});
+  await expectHiddenAfter(phone ? close.tap() : close.press('Enter'), prompt);
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-task-id') === id, key(name));
   if (name!=='root') assert.equal(await inspect(graph(page),name).getAttribute('data-marker'),'point');
 }
@@ -361,12 +357,17 @@ async function checkClearance(diagram, tasks, references) {
   assert.deepEqual(result,{nodes:tasks.length,lines:tasks.filter(t=>t.parent_id).length+references.length});
 }
 
+function mockForest(session_count) {
+  const tasks = [], references = [];
+  const add = (id,parent_id,completed=false) => tasks.push({id,parent_id,title:id,completed,
+    session_count,round_count:null,health:'unmeasured',projects:[],updated_at:'2026-01-01T00:00:00.000Z'});
+  return { tasks, references, add };
+}
+
 async function checkRouting(page) {
   // A row of three followed by a row of two puts roots over the gap
   // between children. A long wire must avoid every intermediate card.
-  const tasks = [], references = [];
-  const add = (id,parent_id,completed=false) => tasks.push({id,parent_id,title:id,completed,
-    session_count:1,round_count:null,health:'unmeasured',projects:[],updated_at:'2026-01-01T00:00:00.000Z'});
+  const { tasks, references, add } = mockForest(1);
   add('a',null);
   for (const part of ['a2','a3','a4']) add(part,'a');
   add('a5','a4');
@@ -383,24 +384,20 @@ async function checkRouting(page) {
   for (const to of ['a5','a8','a9']) references.push({from:'a',to,type:'inherited_brief',revision:2});
   references.push({from:'a3',to:'b1',type:'linked_session',revision:null});
   await page.route(endpoint, route => route.fulfill({json:{tasks,references}}));
-  await page.goto(host+'/stats');
   const diagram = graph(page);
-  await diagram.locator(node('a8')).waitFor();
-  await button(forest(page),'Fit forest').click();
+  await expectVisibleAfter(page.goto(host+'/stats'), diagram.locator(node('a8')));
+  await fitForest(page).click();
   await checkClearance(diagram,tasks,references);
-  await diagram.locator(node('a7')).click();
-  await role(details(page),'heading','a7').waitFor();
+  await expectVisibleAfter(diagram.locator(node('a7')).click(), taskHeading(page, 'a7'));
   await checkClearance(diagram,tasks,references);
   await page.unroute(endpoint);
 }
 
 async function checkDense(page) {
   // Stress the renderer without adding rows to the fixture database.
-  const tasks = [], references = [];
+  const { tasks, references, add } = mockForest(0);
   for (let i = 0; i < 23; i++) {
     const base = 'tsk_overview_' + String(i).padStart(2,'0');
-    const add = (id,parent_id,completed) => tasks.push({id,parent_id,title:id,completed,projects:[],
-      session_count:0,round_count:null,health:'unmeasured',updated_at:'2026-01-01T00:00:00.000Z'});
     add(base,null,false);
     for (const status of ['doing','done']) {
       let parent = base;
@@ -413,24 +410,24 @@ async function checkDense(page) {
     }
   }
   await page.route(endpoint, route => route.fulfill({json:{tasks,references}}));
-  await page.goto(host+'/stats');
   const diagram = graph(page);
-  await diagram.waitFor();
+  await expectVisibleAfter(page.goto(host+'/stats'), diagram);
   const navigator = role(forest(page),'slider','Browse root tasks');
-  await navigator.press('Home');
-  assert.equal(await navigator.getAttribute('aria-valuenow'),'1');
+  const next = button(forest(page),'Next root task');
+  const positionAfter = async (action,position) => {
+    await action;
+    assert.equal(await navigator.getAttribute('aria-valuenow'),position);
+  };
+  await positionAfter(navigator.press('Home'),'1');
   assert.ok(await button(forest(page),'Previous root task').isDisabled());
-  await button(forest(page),'Next root task').click();
-  assert.equal(await navigator.getAttribute('aria-valuenow'),'2');
-  await navigator.press('End');
-  assert.equal(await navigator.getAttribute('aria-valuenow'),'23');
-  assert.ok(await button(forest(page),'Next root task').isDisabled());
-  await navigator.click();
-  assert.equal(await navigator.getAttribute('aria-valuenow'),'12');
-  await diagram.locator(node('tsk_overview_11')).waitFor();
-  await button(forest(page), 'Fit forest').click();
+  await positionAfter(next.click(),'2');
+  await positionAfter(navigator.press('End'),'23');
+  assert.ok(await next.isDisabled());
+  await positionAfter(navigator.click(),'12');
+  const focus = diagram.locator(node('tsk_overview_11'));
+  await focus.waitFor();
   const canvas = diagram.locator('canvas');
-  await canvas.waitFor();
+  await expectVisibleAfter(fitForest(page).click(), canvas);
   await diagram.scrollIntoViewIfNeeded();
   await page.waitForFunction(() => {
     const canvas = document.querySelector('[aria-label="Task dependency graph"] canvas');
@@ -439,13 +436,11 @@ async function checkDense(page) {
   });
   assert.ok((await diagram.locator('[data-task-id]').count()) <= 2);
   const box = await diagram.boundingBox();
-  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
-  await diagram.getByRole('tooltip').filter({hasText:'tsk_overview_11'}).waitFor();
-  assert.equal(await details(page).count(),0);
-  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
-  await role(details(page),'heading','tsk_overview_11').waitFor();
+  const x = box.x+box.width/2, y = box.y+box.height/2;
+  await expectVisibleAfter(page.mouse.move(x,y), diagram.getByRole('tooltip').filter({hasText:'tsk_overview_11'}));
+  await assertAbsent(details(page));
+  await expectVisibleAfter(page.mouse.click(x,y), taskHeading(page, 'tsk_overview_11'));
   await canvas.waitFor({state:'detached'});
-  const focus = diagram.locator(node('tsk_overview_11'));
   await focus.waitFor();
   const rect = await focus.boundingBox();
   assert.ok(rect.width > 150);
@@ -525,13 +520,18 @@ async function checkPhoneGestures(page,width) {
   assert.ok(start);
   const {x,y} = start;
   const cd = await page.context().newCDPSession(page);
-  const send = (type,...xs) => cd.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y,id:id+1}))});
+  async function gesture(y,positions) {
+    const send = (type,xs) => cd.send('Input.dispatchTouchEvent',{
+      type,touchPoints:xs.map((x,id)=>({x,y,id:id+1})),
+    });
+    await send('touchStart',positions(0));
+    for (let i=1; i<=6; i++) await send('touchMove',positions(i));
+    await send('touchEnd',[]);
+  }
   try {
     const before = await rootMarker.boundingBox();
     const started = await diagram.evaluate(el=>el.getBoundingClientRect().top);
-    await send('touchStart',x-35);
-    for (let i=1; i<=6; i++) await send('touchMove',x-35+6*i);
-    await send('touchEnd');
+    await gesture(y,i=>[x-35+6*i]);
     await page.waitForFunction(({selector,before}) =>
       document.querySelector(selector).getBoundingClientRect().x > before.x+15, {selector,before});
     // A drag may also begin on a task. It must never open its details.
@@ -539,24 +539,19 @@ async function checkPhoneGestures(page,width) {
     const onMarker = await rootMarker.boundingBox();
     const midX = onMarker.x+onMarker.width/2;
     const midY = onMarker.y+onMarker.height/2;
-    const drag = (type,x) => cd.send('Input.dispatchTouchEvent',{type,touchPoints:x===null?[]:[{x,y:midY,id:1}]});
-    await drag('touchStart',midX);
-    for (let i=1; i<=6; i++) await drag('touchMove',midX-6*i);
-    await drag('touchEnd',null);
+    await gesture(midY,i=>[midX-6*i]);
     await page.waitForFunction(({selector,onMarker}) =>
       document.querySelector(selector).getBoundingClientRect().x < onMarker.x-15, {selector,onMarker});
-    assert.equal(await details(page).count(),0);
+    await assertAbsent(details(page));
     phase = width+'px two-finger pinch zoom';
-    await button(forest(page),'Fit forest').tap();
+    await fitForest(page).tap();
     await diagram.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
     const after = await diagram.evaluate(el=>el.getBoundingClientRect().top);
     assert.ok(Math.abs(started-after)<2);
-    await send('touchStart',x-35,x+35);
-    for (let i=1; i<=6; i++) await send('touchMove',x-35-i*4,x+35+i*4);
-    await send('touchEnd');
+    await gesture(y,i=>[x-35-i*4,x+35+i*4]);
     await page.waitForFunction(({selector,before}) =>
       document.querySelector(selector).getBoundingClientRect().width > before.width*1.2, {selector,before});
-    assert.equal(await details(page).count(),0);
+    await assertAbsent(details(page));
   } catch (error) {
     const trace = await diagram.evaluate((el,selector)=>{
       const area = el.getBoundingClientRect(), root = el.querySelector(selector).getBoundingClientRect();
@@ -586,11 +581,10 @@ async function checkMobileTree(page,width) {
   let ordered = tasks.map(t => t.health === 'working' ? {...t,health:'turn_complete'} : t);
   await page.setViewportSize({width,height:780});
   await page.route(endpoint,route=>route.fulfill({json:{tasks:ordered,references}}));
-  await page.goto(host+'/stats');
   const diagram = graph(page);
-  const fit = () => button(forest(page),'Fit forest').tap();
+  const fit = () => fitForest(page).tap();
   const long = inspect(diagram,'point01');
-  await long.waitFor();
+  await expectVisibleAfter(page.goto(host+'/stats'), long);
   await page.waitForFunction(() => {
     const graph = document.querySelector('[aria-label="Task dependency graph"]');
     const area = graph.getBoundingClientRect();
@@ -633,8 +627,7 @@ async function checkMobileTree(page,width) {
   assert.equal(await color('finished'),await color('archived'));
   assert.match(await inspect(diagram,'finished').getAttribute('aria-description'),/completed.*failed.*90 rounds/i);
   phase = width+'px fitted touch expansion with nearby points';
-  await long.tap();
-  await role(details(page),'heading',title('point01')).waitFor();
+  await expectVisibleAfter(long.tap(), taskHeading(page, title('point01')));
   const text = await details(page).innerText();
   assert.match(text,/90 rounds/i);
   assert.match(text,/failed/i);
@@ -647,8 +640,7 @@ async function checkMobileTree(page,width) {
   ordered = [...tasks].reverse();
   const refreshed = page.waitForResponse(r=>r.url()===endpoint && r.ok());
   await button(forest(page),'Refresh forest').tap();
-  await refreshed;
-  await page.locator('[aria-labelledby="task-forest"][aria-busy="false"]').waitFor();
+  await expectVisibleAfter(refreshed, page.locator('[aria-labelledby="task-forest"][aria-busy="false"]'));
   assert.deepEqual(await phonePositions(diagram,tasks),positions);
   await checkPhoneGestures(page,width);
   phase = width+'px refit after pinch zoom';
@@ -657,9 +649,8 @@ async function checkMobileTree(page,width) {
   await noOverflow(page);
   phase = width+'px search for a deep task after maximum zoom';
   for (let i=0;i<8;i++) await button(forest(page),'Zoom in').tap();
-  const find = role(forest(page),'searchbox','Find a task');
-  await find.fill(title('grandchild'));
-  await button(forest(page),'Go to '+title('grandchild')).waitFor();
+  const find = taskSearch(page);
+  await expectVisibleAfter(find.fill(title('grandchild')),button(forest(page),'Go to '+title('grandchild')));
   await find.press('Enter');
   await checkExpandedCard(page,'grandchild');
   await checkDetails(page,'grandchild',true);
@@ -684,33 +675,30 @@ async function verify(browser, sql) {
   await page.keyboard.press('Enter');
   await checkDetails(page, 'blocked');
   phase = 'task search keyboard navigation';
-  const find = role(panel, 'searchbox', 'Find a task');
+  const find = taskSearch(page);
   const matches = panel.locator('[data-task-result]');
-  const focused = element => document.activeElement === element;
-  await find.fill('Forest');
-  await matches.nth(1).waitFor();
-  await find.press('ArrowDown');
-  assert.ok(await matches.first().evaluate(focused));
-  await page.keyboard.press('ArrowDown');
-  assert.ok(await matches.nth(1).evaluate(focused));
-  await page.keyboard.press('ArrowUp');
-  assert.ok(await matches.first().evaluate(focused));
-  await page.keyboard.press('ArrowUp');
-  assert.ok(await find.evaluate(focused));
+  const focusAfter = async (action, target) => {
+    await action;
+    assert.ok(await target.evaluate(element => document.activeElement === element));
+  };
+  await expectVisibleAfter(find.fill('Forest'), matches.nth(1));
+  await focusAfter(find.press('ArrowDown'), matches.first());
+  await focusAfter(page.keyboard.press('ArrowDown'), matches.nth(1));
+  await focusAfter(page.keyboard.press('ArrowUp'), matches.first());
+  await focusAfter(page.keyboard.press('ArrowUp'), find);
   await find.press('Escape');
   await matches.first().waitFor({state:'detached'});
-  await find.fill(title('leaf'));
-  await button(panel, 'Go to ' + title('leaf')).waitFor();
-  await find.press('ArrowDown');
-  assert.ok(await button(panel, 'Go to ' + title('leaf')).evaluate(focused));
+  const goToLeaf = button(panel, 'Go to ' + title('leaf'));
+  await expectVisibleAfter(find.fill(title('leaf')), goToLeaf);
+  await focusAfter(find.press('ArrowDown'), goToLeaf);
   await page.keyboard.press('Enter');
   await checkDetails(page, 'leaf');
   await inspect(graph(page), 'branch').waitFor();
   phase = 'follow shared context to source task';
-  await button(panel, 'Fit forest').click();
+  await fitForest(page).click();
   await inspect(graph(page), 'leaf').click();
-  await button(details(page), 'Inherited brief · rev 2 · from ' + title('root')).click();
-  await role(details(page), 'heading', title('root')).waitFor();
+  await expectVisibleAfter(button(details(page), 'Inherited brief · rev 2 · from ' + title('root')).click(),
+    taskHeading(page, title('root')));
   phase = 'task prompt navigation';
   const openPrompt = role(details(page), 'link', 'View task prompt');
   assert.equal(await openPrompt.getAttribute('href'), '/rules?task_id=' + root);
@@ -733,7 +721,7 @@ async function verify(browser, sql) {
   phase = '320px touch selection';
   await inspect(graph(phone), 'leaf').tap();
   await checkDetails(phone, 'leaf', true);
-  await button(forest(phone), 'Fit forest').tap();
+  await fitForest(phone).tap();
   await inspect(graph(phone), 'root').tap();
   await checkDetails(phone, 'root', true);
   await graph(phone).locator(node(leaf) + '[data-completed="true"]').waitFor();
@@ -742,9 +730,8 @@ async function verify(browser, sql) {
   await sql`UPDATE tasks SET completed=false,completed_at=NULL,updated_at=clock_timestamp() WHERE id=${leaf}`;
   const refreshed = phone.waitForResponse(r => r.url() === endpoint && r.ok());
   await phone.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await refreshed;
-  await graph(phone).locator(node(leaf) + '[data-completed="false"]').waitFor();
-  await button(forest(phone), 'Fit forest').tap();
+  await expectVisibleAfter(refreshed, graph(phone).locator(node(leaf) + '[data-completed="false"]'));
+  await fitForest(phone).tap();
   await checkLayout(graph(phone), true);
   await inspect(graph(phone), 'leaf').tap();
   await checkDetails(phone, 'leaf', true);

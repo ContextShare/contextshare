@@ -6,7 +6,8 @@ import postgres from 'postgres';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, signedPage, addWebSession, role, primaryNav as nav, selectedSettings, settingsNav,
-  expectResponse, randomSecret, assertFields, accountRequest,
+  expectResponse, randomSecret, assertFields, accountRequest, expectVisibleAfter, waitForTexts, assertAbsent,
+  button, region, text,
 } from './browser_fixture.mjs';
 
 const target = process.env.PCP_TEST_SEARCH_URL;
@@ -79,62 +80,57 @@ async function checkIndexOperations() {
     const page = await newPage(true, session, proof);
     await page.bringToFront();
     await page.goto(host + '/settings#diagnostics');
-    const panel = role(page, 'region', 'Index operations');
-    await panel.getByText('Green', {exact: true}).waitFor();
-    for (const text of ['1 / 1', 'Index storage', 'Deleted documents', 'Shard queries', 'Indexing operations']) {
-      await panel.getByText(text, {exact: true}).waitFor();
-    }
-    assert.equal(await panel.getByText('Unknown', {exact: true}).count(), 0);
+    const panel = region(page, 'Index operations');
+    await waitForTexts(panel, 'Green', '1 / 1', 'Index storage', 'Deleted documents', 'Shard queries', 'Indexing operations');
+    await assertAbsent(text(panel, 'Unknown'));
     assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
       el.getBoundingClientRect().right <= innerWidth), true);
     stage = 'admin access withdrawn';
     await sql`UPDATE users SET is_admin=false WHERE id=${uid}`;
     const updated = page.waitForResponse(r => r.url() === api('search/status') && r.ok());
-    await role(page, 'button', 'Refresh index status').click();
+    await button(page, 'Refresh index status').click();
     const ordinary = await (await updated).json();
     assertFields(ordinary, { operations: undefined, dashboards_url: undefined });
-    await role(page, 'region', 'OpenSearch').getByText('Responding', {exact: true}).waitFor();
-    assert.equal(await panel.count(), 0);
+    await text(region(page, 'OpenSearch'), 'Responding').waitFor();
+    await assertAbsent(panel);
     await page.context().close();
   } finally {
     // The web session cascades with its dedicated synthetic user.
     await sql`DELETE FROM users WHERE id=${uid} AND oidc_sub=${uid} AND oidc_issuer='https://id.test'`;
   }
 }
-async function checkFind(page, enhanced, mobile = false) {
+async function openFind(page) {
   const settings = page.waitForResponse(r => r.url() === api('components') && r.ok());
   await page.goto(host + '/dashboard?session=' + sid);
   await settings;
-  await page.getByText(phrase, {exact: true}).first().waitFor();
-  const field = input(page);
-  await field.fill(word);
-  const count = matchCount(page);
-  await count.filter({hasText: '1 of 2'}).waitFor();
+  await text(page, phrase).first().waitFor();
+  const field = input(page), count = matchCount(page);
+  await expectVisibleAfter(field.fill(word), count.filter({hasText: '1 of 2'}));
+  const results = region(nav(page), 'PCP results');
+  const match = results.locator('a[href="/dashboard?session=' + sid + '"]');
+  return { field, count, results, match };
+}
+async function checkFind(page, enhanced, mobile = false) {
+  const { field, count, results, match } = await openFind(page);
   await page.waitForFunction(() => CSS.highlights.get('pcp-find')?.size === 2);
   const active = () => page.evaluate(() => Array.from(CSS.highlights.get('pcp-current') ?? [])[0]?.toString());
   assert.equal(await active(), word);
-  const results = role(nav(page), 'region', 'PCP results');
-  const match = results.locator('a[href="/dashboard?session=' + sid + '"]');
   await match.waitFor();
   assert.ok((await match.innerText()).includes(title));
   assert.equal(await role(results, 'link', 'Search all').getAttribute('href'), '/search?q=' + word);
-  assert.equal(await results.getByText('OpenSearch', {exact: true}).count(), enhanced ? 1 : 0);
+  assert.equal(await text(results, 'OpenSearch').count(), enhanced ? 1 : 0);
   assert.ok(!(await results.innerText()).includes('Private'));
   const dialog = role(nav(page), 'dialog', 'Find results');
   assert.equal(await dialog.evaluate(el => {
     const rect = el.getBoundingClientRect();
     return rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1;
   }), true);
-  if (mobile) await role(dialog, 'button', 'Next match').tap();
-  else await field.press('Enter');
-  await count.filter({hasText: '2 of 2'}).waitFor();
+  const move = (label, key) => mobile ? button(dialog, label).tap() : field.press(key);
+  await expectVisibleAfter(move('Next match', 'Enter'), count.filter({hasText: '2 of 2'}));
   await page.waitForFunction(expected => Array.from(CSS.highlights.get('pcp-current') ?? [])[0]?.toString() === expected,
     word.toUpperCase());
-  if (mobile) await role(dialog, 'button', 'Previous match').tap();
-  else await field.press('Shift+Enter');
-  await count.filter({hasText: '1 of 2'}).waitFor();
-  if (mobile) await role(dialog, 'button', 'Close find').tap();
-  else await field.press('Escape');
+  await expectVisibleAfter(move('Previous match', 'Shift+Enter'), count.filter({hasText: '1 of 2'}));
+  await move('Close find', 'Escape');
   await dialog.waitFor({state: 'detached'});
   await page.waitForFunction(() => !CSS.highlights.has('pcp-find') && !CSS.highlights.has('pcp-current'));
   assert.equal(await field.inputValue(), '');
@@ -162,22 +158,16 @@ try {
   assert.ok(fallback.results.some(hit => hit.id === sid && hit.title === title));
   browser = await chromium.launch({headless: true, args: ['--no-sandbox']});
   const page = await newPage();
-  await page.goto(host + '/settings#search');
-  const report = role(page, 'region', 'OpenSearch');
+  const report = region(page, 'OpenSearch');
   const settings = selectedSettings(page);
-  await role(settings, 'link', 'Check index health').waitFor();
-  assert.equal(await report.count(), 0);
-  await role(settings, 'link', 'Check index health').click();
-  await page.waitForURL(host + '/settings#diagnostics');
-  await report.getByText('Unavailable', {exact: true}).waitFor();
+  const health = role(settings, 'link', 'Check index health');
+  await expectVisibleAfter(page.goto(host + '/settings#search'), health);
+  await assertAbsent(report);
+  await health.click();
+  await expectVisibleAfter(page.waitForURL(host + '/settings#diagnostics'), text(report, 'Unavailable'));
   const offline = await newPage(true);
-  const ready = offline.waitForResponse(r => r.url() === api('components') && r.ok());
-  await offline.goto(host + '/dashboard?session=' + sid);
-  await ready;
-  await offline.getByText(phrase, {exact: true}).first().waitFor();
-  await input(offline).fill(word);
-  await matchCount(offline).filter({hasText: '1 of 2'}).waitFor();
-  await role(nav(offline), 'region', 'PCP results').locator('a[href="/dashboard?session=' + sid + '"]').waitFor();
+  const { match } = await openFind(offline);
+  await match.waitFor();
   await offline.context().close();
   await page.bringToFront();
 
@@ -208,11 +198,9 @@ try {
   assert.equal(full.counts.sessions, 1);
   assert.deepEqual(full.results.map(row => row.id), [sid]);
   assert.ok(!JSON.stringify(full).includes('Private'));
-  await role(report, 'button', 'Refresh index status').click();
-  await report.getByText('Responding', {exact: true}).waitFor();
-  await report.getByText('Indexed messages', {exact: true}).waitFor();
-  assert.equal(await report.getByRole('link').count(), 0);
-  assert.equal(await role(report, 'region', 'Index operations').count(), 0);
+  await expectVisibleAfter(button(report, 'Refresh index status').click(),
+    text(report, 'Responding'), text(report, 'Indexed messages'));
+  await assertAbsent(report.getByRole('link'), region(report, 'Index operations'));
   stage = 'search queries without index diagnostics';
   let reports = 0;
   const countReports = req => { if (req.url() === api('search/status')) reports++; };
@@ -222,10 +210,9 @@ try {
   await page.waitForURL(host + '/search');
   const search = role(page, 'combobox', 'Search PCP');
   await search.fill(word);
-  await search.press('Enter');
-  await role(page, 'link', title).waitFor();
+  await expectVisibleAfter(search.press('Enter'), role(page, 'link', title));
   assert.equal(new URL(page.url()).searchParams.get('q'), word);
-  assert.equal(await report.count(), 0);
+  await assertAbsent(report);
   assert.equal(reports, 0);
   page.off('request', countReports);
 
@@ -247,39 +234,35 @@ try {
   async function checkApproval(enhanced) {
     stage = 'shared approval search (' + (enhanced ? 'enhanced' : 'core') + ')';
     const href = '/approvals?id=' + approval.id;
-    await input(page).fill(approval.id);
-    const quick = role(nav(page), 'region', 'PCP results');
-    const hit = quick.locator('a[href="' + href + '"]');
-    await hit.waitFor();
+    const quick = region(nav(page), 'PCP results');
+    const selector = 'a[href="' + href + '"]';
+    const hit = quick.locator(selector);
+    await expectVisibleAfter(input(page).fill(approval.id), hit);
     assert.ok((await hit.innerText()).includes(approval.title));
     await role(quick, 'link', 'Search all').click();
-    await page.waitForURL(host + '/search?q=' + approval.id);
-    await role(page, 'combobox', 'Search PCP').waitFor();
-    const category = role(page, 'region', 'Approvals');
-    await category.locator('a[href="' + href + '"]').waitFor();
-    assert.equal(await nav(page).getByRole('combobox').count(), 0);
+    const result = region(page, 'Approvals').locator(selector);
+    await expectVisibleAfter(page.waitForURL(host + '/search?q=' + approval.id), role(page, 'combobox', 'Search PCP'), result);
+    await assertAbsent(nav(page).getByRole('combobox'));
     assert.equal(await role(page, 'navigation', 'Session matching').count(), enhanced ? 1 : 0);
     await role(page, 'navigation', 'Search scope').locator('a[href*="scope=approvals"]').click();
     await page.waitForURL(url => url.searchParams.get('scope') === 'approvals');
-    await category.locator('a[href="' + href + '"]').click();
-    await page.waitForURL(host + href);
-    await role(page, 'heading', approval.title).waitFor();
-    assert.equal(await page.getByRole('searchbox').count(), 0);
+    await result.click();
+    await expectVisibleAfter(page.waitForURL(host + href), role(page, 'heading', approval.title));
+    await assertAbsent(page.getByRole('searchbox'));
     assert.equal(await nav(page).getByRole('combobox').count(), 1);
   }
   await checkApproval(true);
   stage = 'disable and restore';
   await page.goto(host + '/settings#components');
-  const components = role(page, 'region', 'Components');
+  const components = region(page, 'Components');
   const checkbox = role(components, 'checkbox', 'Search');
   await expectResponse(page, 'PATCH', api('components'), 200, () => checkbox.click());
   disabled = true;
   await components.getByRole('checkbox', {name: 'Search', exact: true, checked: false}).waitFor();
   const blocked = await apiRead('search/status', 503);
   assert.equal(blocked.code, 'SEARCH_DISABLED');
-  await page.goto(host + '/settings#diagnostics');
-  await role(settings, 'heading', 'Health & diagnostics').waitFor();
-  assert.equal(await report.count(), 0);
+  await expectVisibleAfter(page.goto(host + '/settings#diagnostics'), role(settings, 'heading', 'Health & diagnostics'));
+  await assertAbsent(report);
   const core = await apiRead('search', 200, {q: word, scope: 'sessions', mode: 'keyword'});
   assert.equal(core.counts.sessions, full.counts.sessions);
   assert.deepEqual(core.results.map(item => item.id), full.results.map(item => item.id));
@@ -287,7 +270,7 @@ try {
   await apiRead('search/suggestions', 200, {q: word});
   await checkFind(page, false);
   await checkApproval(false);
-  assert.equal(await report.count(), 0);
+  await assertAbsent(report);
   assert.deepEqual(errors, []);
   console.log('Verified shared approval search, core and OpenSearch coverage, administrator metrics, mobile page find and access checks.');
 } catch {

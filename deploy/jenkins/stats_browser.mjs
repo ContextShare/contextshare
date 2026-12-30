@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
-  role, button, primaryNav, fitsScreen, expectResponse, help, pluginPost,
+  role, button, text as exact, primaryNav, fitsScreen, expectResponse, help, pluginPost,
+  expectVisibleAfter, expectHiddenAfter,
   waitForTexts, assertAbsent, assertFields, assertTextMatches, accountRequest,
 } from './browser_fixture.mjs';
 
@@ -148,16 +149,12 @@ async function inspectSteps(panel, phone) {
   const detail = role(panel, 'region', 'Event details');
   const items = list.getByRole('listitem');
   const inspect = async name => {
-    await activate(list.getByRole('button', { name }));
-    await detail.waitFor();
+    await expectVisibleAfter(activate(list.getByRole('button', { name })), detail);
     // Inspection moves keyboard focus on the next frame. Wait for that
     // handoff so Enter cannot activate Back to list instead of the next step.
     if (!phone) await button(panel, 'Back to list').and(panel.locator(':focus')).waitFor();
   };
-  const showList = async () => {
-    await activate(button(panel, 'Event list'));
-    await list.waitFor();
-  };
+  const showList = () => expectVisibleAfter(activate(button(panel, 'Event list')), list);
   const fits = async section => {
     assert.ok(await section.evaluate(el => {
       const aside = el.closest('aside');
@@ -171,8 +168,7 @@ async function inspectSteps(panel, phone) {
   assert.equal(await items.count(), 50);
   assert.match(await pager.innerText(), /1 of 2/);
   assert.ok(await button(pager, 'Previous event list').isDisabled());
-  await activate(button(pager, 'Next event list'));
-  await pager.getByText('2 of 2').waitFor();
+  await expectVisibleAfter(activate(button(pager, 'Next event list')), pager.getByText('2 of 2'));
   assert.equal(await items.count(), events.filter(e => e.kind !== 'round').length - 50);
   assert.ok(await button(pager, 'Next event list').isDisabled());
   const link = parent => role(parent, 'link', source);
@@ -186,14 +182,12 @@ async function inspectSteps(panel, phone) {
   await activate(button(detail, 'Previous event'));
   await detail.getByText('No public source URL was recorded for this lookup.').waitFor();
   assert.equal(await detail.getByRole('link').count(), 0);
-  await activate(button(detail, 'Next event'));
-  await link(detail).waitFor();
+  await expectVisibleAfter(activate(button(detail, 'Next event')), link(detail));
   for (const [scope, name, expectedPage] of [
     [panel, 'Back to list', '2 of 2'], [list, 'First', '1 of 2'],
     [list, 'Last', '2 of 2'], [pager, 'Previous event list', '1 of 2'],
   ]) {
-    await activate(button(scope, name));
-    await pager.getByText(expectedPage).waitFor();
+    await expectVisibleAfter(activate(button(scope, name)), pager.getByText(expectedPage));
   }
 
   await kind.selectOption('web');
@@ -201,8 +195,7 @@ async function inspectSteps(panel, phone) {
   await showList();
   assert.equal(await items.count(), 1);
   await inspect(/web\.open_page/);
-  await activate(button(detail, 'Token reports for turn 2'));
-  await list.waitFor();
+  await expectVisibleAfter(activate(button(detail, 'Token reports for turn 2')), list);
   assert.equal(await kind.inputValue(), 'tokens');
   assert.equal(await turn.inputValue(), '2');
   assert.equal(await query.inputValue(), '');
@@ -214,8 +207,7 @@ async function inspectSteps(panel, phone) {
   await turn.selectOption('0');
   await showList();
   assert.equal(await items.count(), 2, 'The two reports must exclude aggregate turns and individual tools');
-  await activate(items.first().getByRole('button'));
-  await role(detail, 'heading', 'Messages').waitFor();
+  await expectVisibleAfter(activate(items.first().getByRole('button')), role(detail, 'heading', 'Messages'));
   await assertTextMatches(detail, /Timestamp only/, /Total\s*38/);
   await kind.selectOption('command');
   await query.fill('npm run dev');
@@ -233,9 +225,8 @@ async function inspectSteps(panel, phone) {
 async function timeline(page, phone) {
   let reads = 0;
   page.on('request', req => { if (req.url() === statsApi) reads++; });
-  await page.goto(dashboard);
   const toggle = button(page, 'Session stats');
-  await toggle.waitFor();
+  await expectVisibleAfter(page.goto(dashboard), toggle);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(reads, 0, 'Collapsed dock must not fetch measurements');
   if (phone) await toggle.tap(); else await toggle.press('Enter');
@@ -321,13 +312,12 @@ async function timeline(page, phone) {
   await list.getByRole('button',{name:/exec_command/}).click();
   assert.match(await detail.innerText(),/750 ms/);
   assert.equal(await selected.count(),0,'Inspecting a selection must not jump to the transcript');
-  await button(panel,'Back to selection').click();
-  await list.waitFor();
+  const backToSelection = button(panel,'Back to selection');
+  await expectVisibleAfter(backToSelection.click(), list);
   if (!phone) {
     await lane('turns').locator('button[data-stats-kind]').first().click();
     await role(detail, 'heading', 'Turns').waitFor();
-    await button(panel,'Back to selection').click();
-    await list.waitFor();
+    await expectVisibleAfter(backToSelection.click(), list);
   }
   await button(panel,'Zoom to selection').click();
   await onChart();
@@ -361,17 +351,15 @@ async function timeline(page, phone) {
   await role(panel, 'combobox', 'Turn').selectOption('1');
   assert.equal(await length(),1000);
   const query = role(panel, 'searchbox', 'Filter session stats');
-  await query.fill('exec_command');
   const tool = lane('command').locator('button[data-stats-kind]');
-  await tool.waitFor();
+  await expectVisibleAfter(query.fill('exec_command'), tool);
   const ordinal = await tool.getAttribute('data-message-ordinal');
   if (phone) await tool.tap(); else await tool.press('Enter');
   await detail.waitFor();
   assert.match(await detail.innerText(),/exec_command/);
   assert.equal(await selected.count(),0);
-  await button(panel,'Go to message').click();
   const context = role(selected, 'region', 'Selected operation');
-  await context.waitFor();
+  await expectVisibleAfter(button(panel,'Go to message').click(), context);
   assert.equal(await selected.getAttribute('aria-label'), 'Message #' + ordinal);
   assert.match(await selected.innerText(), /Show the first result/);
   await assertTextMatches(context, /exec_command/, /750 ms/);
@@ -388,14 +376,11 @@ async function timeline(page, phone) {
   await detail.waitFor();
   assert.match(await detail.innerText(),/apply_patch/);
   await fit();
-  await button(panel, 'Close session stats').click();
-  await panel.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(button(panel, 'Close session stats').click(), panel);
   const anchor = button(page, 'Show stats for message #' + ordinal);
-  await anchor.click();
-  await detail.waitFor();
+  await expectVisibleAfter(anchor.click(), detail);
   assert.ok((await detail.innerText()).includes('Message #'+ordinal));
-  await button(panel, 'Go to message').press('Escape');
-  await panel.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(button(panel, 'Go to message').press('Escape'), panel);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.doesNotMatch(await page.locator('body').innerText(), /omit-/);
   console.log('Verified ' + (phone?'dark phone':'desktop') + ' action rows, waits, drag, event pages, source links, commands, turn reports, zoom, refresh and both navigation directions.');
@@ -437,11 +422,9 @@ async function charts(page, phone, data) {
   await cedar.waitFor();
   await projects.locator('summary').click();
   const search = role(projects, 'searchbox', 'Find a project');
-  await search.fill('iris');
-  await role(projects, 'checkbox', 'Iris').waitFor();
+  await expectVisibleAfter(search.fill('iris'), role(projects, 'checkbox', 'Iris'));
   assert.equal(await projects.getByRole('checkbox').count(), 1);
-  await button(projects, 'Show only Iris').click();
-  await cedar.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(button(projects, 'Show only Iris').click(), cedar);
   await projects.locator('summary').click();
   assert.equal(await projects.locator('[data-series]').count(), 1);
   const path = await projects.locator('[data-series]').getAttribute('d');
@@ -452,19 +435,17 @@ async function charts(page, phone, data) {
   if (phone) await button(details, 'Previous day').tap(); else await day.press('ArrowLeft');
   await iris.getByText('Unmeasured', { exact: true }).waitFor();
   assert.match(await day.getAttribute('aria-valuetext'), /Iris Unmeasured/);
-  await day.press('ArrowLeft');
-  await iris.getByText('40', { exact: true }).waitFor();
-  await role(projects, 'combobox', 'Token measure').selectOption('input');
-  await iris.getByText('10', { exact: true }).waitFor();
+  await expectVisibleAfter(day.press('ArrowLeft'), exact(iris, '40'));
+  const measure = role(projects, 'combobox', 'Token measure');
+  await expectVisibleAfter(measure.selectOption('input'), exact(iris, '10'));
   await day.press('Home');
   assert.equal(await day.getAttribute('aria-valuenow'), '1');
   await day.press('End');
   assert.equal(await day.getAttribute('aria-valuenow'), String(data.days));
-  await role(projects, 'combobox', 'Token measure').selectOption('total');
+  await measure.selectOption('total');
   await projects.locator('summary').click();
   await button(projects, 'Reset projects').click();
-  await projects.locator('summary').click();
-  await cedar.waitFor();
+  await expectVisibleAfter(projects.locator('summary').click(), cedar);
 
   const actions = role(page, 'region', 'Time by action');
   const actionPie = role(actions, 'group', 'Time by action pie chart');
@@ -512,8 +493,7 @@ async function efficiency(page, phone, data) {
   const compare = panel.locator('summary').filter({ hasText: 'Compare similar work' });
   if (phone) await compare.tap(); else await compare.press('Enter');
   const project = role(panel, 'combobox', 'Project to compare');
-  await project.selectOption({ label: 'Iris' });
-  await panel.getByText(/both halves/).waitFor();
+  await expectVisibleAfter(project.selectOption({ label: 'Iris' }), panel.getByText(/both halves/));
   await project.selectOption({ label: 'Cedar' });
   const table = panel.locator('dl[aria-label="Project comparison"]');
   await waitForTexts(table, '450', '22');
@@ -606,9 +586,7 @@ async function personalStats(page, phone, session) {
   let reads = 0;
   const countReads = request => { if (/\/api\/v1\/sessions\/[^/]+\/stats(?:\?|$)/.test(request.url())) reads++; };
   page.on('request', countReads);
-  await page.goto(host + '/stats');
-  await role(page, 'heading', 'Stats').waitFor();
-  await open.waitFor();
+  await expectVisibleAfter(page.goto(host + '/stats'), role(page, 'heading', 'Stats'), open);
   assert.equal(await button(ranges, '30 days').getAttribute('aria-pressed'), 'true');
   assert.equal(await role(page, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
   let snapshot;
@@ -629,8 +607,7 @@ async function personalStats(page, phone, session) {
   await waitForTexts(actions, 'Commands', 'Editing files');
   await charts(page, phone, snapshot);
   await efficiency(page, phone, snapshot);
-  await button(actions, 'Waits only').click();
-  await actions.getByText('Subagent wait', { exact: true }).waitFor();
+  await expectVisibleAfter(button(actions, 'Waits only').click(), exact(actions, 'Subagent wait'));
   assert.equal(await actions.getByText('Commands', { exact: true }).count(), 0);
   await button(actions, 'Waits only').click();
   await pages(page, phone, report, snapshot);
@@ -638,9 +615,8 @@ async function personalStats(page, phone, session) {
   await row.getByText('76', { exact: true }).waitFor();
   await row.locator('[data-metric="failures"]').getByText('1', { exact: true }).waitFor();
   assert.doesNotMatch(await row.innerText(),/Unmeasured|Activity unknown|Recording unverified/);
-  await button(row, 'Details').click();
   const details = role(report, 'region', session.title);
-  await details.waitFor();
+  await expectVisibleAfter(button(row, 'Details').click(), details);
   assert.equal(await report.locator('tbody [aria-expanded=true]').count(), 1);
   for (const [name, value] of [['Input', 60], ['Cached input', 24], ['Output', 16], ['Reasoning output', 6]]) {
     const pair = details.locator('dl > div').filter({ has: page.getByText(name, { exact: true }) });
@@ -653,8 +629,7 @@ async function personalStats(page, phone, session) {
   if (phone) await open.tap(); else await open.click();
   await page.waitForURL(dashboard + '&stats=1');
   await role(page, 'group', 'Session timeline').waitFor();
-  await button(page, 'Close session stats').click();
-  await role(page, 'region', 'Session stats panel').waitFor({ state: 'hidden' });
+  await expectHiddenAfter(button(page, 'Close session stats').click(), role(page, 'region', 'Session stats panel'));
   await page.waitForURL(dashboard);
 }
 
@@ -697,8 +672,7 @@ async function approvalRefresh(page, data) {
     if (await cell.count()) assert.match(await cell.textContent(),/No measurement reported/);
   }
   const decision = actions.getByText('PCP decision', { exact: true });
-  await button(actions, 'Waits only').click();
-  await decision.waitFor();
+  await expectVisibleAfter(button(actions, 'Waits only').click(), decision);
   await disableWhileVisible(api('stats?days=30&sort=input&order=desc'), async next => {
     assert.ok(!next.actions.some(row => row.lane === 'decision'));
     assert.deepEqual(next.efficiency.overall.waiting, next.summary.paired);
@@ -744,8 +718,8 @@ async function preferences(page) {
   await approvalRefresh(page, data);
   await comparisonFixtures();
   assert.ok(!(await overview(process.env.PCP_OTHER_SESSION)).trend.projects.length);
-  await page.goto(host + '/profile');
-  await role(page, 'heading', 'Personal sessions').waitFor();
+  const personal = role(page, 'heading', 'Personal sessions');
+  await expectVisibleAfter(page.goto(host + '/profile'), personal);
   for (const [label, description] of [
     ['Personal sessions', 'Counts include only your own records'],
     ['Storage used', 'each attachment reference'],
@@ -784,13 +758,10 @@ async function preferences(page) {
   assert.equal(await menu.getByRole('listitem').count(), 8);
   assert.equal(await nav.locator('a[href="/stats"]').count(), 0);
   await page.keyboard.press('Escape');
-  await page.goto(host + '/stats');
-  await page.getByText('Stats is off.', { exact: true }).waitFor();
+  await expectVisibleAfter(page.goto(host + '/stats'), exact(page, 'Stats is off.'));
   await assertAbsent(role(page, 'region', 'Compare sessions'), page.locator('main a[href*="stats=1"]'));
-  await page.goto(host + '/profile');
-  await role(page, 'heading', 'Personal sessions').waitFor();
-  await page.goto(dashboard + '&stats=1');
-  await button(page, 'Session connection').waitFor();
+  await expectVisibleAfter(page.goto(host + '/profile'), personal);
+  await expectVisibleAfter(page.goto(dashboard + '&stats=1'), button(page, 'Session connection'));
   assert.equal(await button(page, 'Session stats').count(), 0);
   await page.goto(host + '/settings#components');
   await settings.getByRole('checkbox', { name: 'Stats', exact: true, checked: false }).waitFor();
@@ -802,12 +773,10 @@ async function preferences(page) {
   await role(menu, 'link', 'Conditional Rules').click();
   await page.waitForURL('**/rules');
   await role(page, 'heading', 'Rules').waitFor();
-  await button(page, 'Path and budget example').click();
-  await page.getByText('Preview ready', { exact: true }).waitFor();
-  await role(page, 'spinbutton', 'Byte budget').fill('0');
-  await page.getByText('Preview blocked', { exact: true }).waitFor();
-  await button(page, 'Reset example').click();
-  await page.getByText('Preview ready', { exact: true }).waitFor();
+  const ready = exact(page, 'Preview ready');
+  await expectVisibleAfter(button(page, 'Path and budget example').click(), ready);
+  await expectVisibleAfter(role(page, 'spinbutton', 'Byte budget').fill('0'), exact(page, 'Preview blocked'));
+  await expectVisibleAfter(button(page, 'Reset example').click(), ready);
   console.log('Verified the page switcher, saved opt-out and recovery, and a blocked and valid rule preview.');
 }
 

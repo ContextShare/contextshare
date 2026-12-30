@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, role, button, region, text as exact, randomSecret, hash,
-  waitForTexts, assertAbsent, assertFields, assertTextMatches, fitsHorizontally,
+  waitForTexts, expectVisibleAfter, expectHiddenAfter, assertAbsent, assertFields, assertTextMatches, fitsHorizontally,
 } from './browser_fixture.mjs';
 
 const endpoint = host+'/api/v1/stats/context-usage';
@@ -205,38 +205,31 @@ async function verifyDevice(browser,touch,sql) {
   const ranges = role(page,'group','Session activity window');
   await activate(button(ranges,'90 days'));
   const rankPager = role(ranking,'navigation','Sessions by response size pages');
-  await activate(button(rankPager,'Next Sessions by response size'));
-  await exact(ranking,'6–9 of 9').waitFor();
+  await expectVisibleAfter(activate(button(rankPager,'Next Sessions by response size')), exact(ranking,'6–9 of 9'));
   assert.equal(await ranking.getByRole('link').count(),4);
-  await activate(button(rankPager,'Previous Sessions by response size'));
-  await exact(ranking,'1–5 of 9').waitFor();
-  await showBreakdown(overview,touch);
-  await exact(flagged,'Flagged sessions · 1–5 of 6').waitFor();
+  await expectVisibleAfter(activate(button(rankPager,'Previous Sessions by response size')), exact(ranking,'1–5 of 9'));
+  await expectVisibleAfter(showBreakdown(overview,touch), exact(flagged,'Flagged sessions · 1–5 of 6'));
   assert.equal(await flagged.getByRole('link').count(),5);
   const pager = role(flagged,'navigation','Flagged session pages');
   const turn = async name => touch ? button(pager,name+' Flagged session').tap() : button(pager,name+' Flagged session').press('Enter');
-  await turn('Next');
-  await exact(flagged,'Flagged sessions · 6–6 of 6').waitFor();
+  await expectVisibleAfter(turn('Next'), exact(flagged,'Flagged sessions · 6–6 of 6'));
   if (!touch) await flagged.locator('h4:focus').waitFor();
   assert.equal(await flagged.getByRole('link').count(),1);
   assert.equal(await flagged.getByRole('link').getAttribute('href'),'/dashboard?session='+earlier[4]+'&stats=1&stats_days=90');
   assert.match(await flagged.innerText(),/Triggered by session count · external volume · external share/);
   await exact(flagged,'0 other tasks · 5 other sessions').waitFor();
   assert.ok(await button(pager,'Next Flagged session').isDisabled());
-  await turn('Previous');
-  await exact(flagged,'Flagged sessions · 1–5 of 6').waitFor();
+  await expectVisibleAfter(turn('Previous'), exact(flagged,'Flagged sessions · 1–5 of 6'));
   assert.ok(await button(pager,'Previous Flagged session').isDisabled());
   assert.ok(await flagged.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
 
   phase = device+' reporting window and measured session';
-  await activate(button(ranges,'7 days'));
-  await exact(overview,'6 requests · 400,000 bytes').waitFor();
+  await expectVisibleAfter(activate(button(ranges,'7 days')), exact(overview,'6 requests · 400,000 bytes'));
   await showBreakdown(overview,touch);
   assert.doesNotMatch(await overview.innerText(),/Partial coverage/);
   await waitForTexts(overview, '75%', '80%');
   await sql`UPDATE session_presence SET seen_at=now() WHERE session_id=${home}`;
-  await activate(button(ranges,'30 days'));
-  await exact(overview,'7 requests · 500,000 bytes').waitFor();
+  await expectVisibleAfter(activate(button(ranges,'30 days')), exact(overview,'7 requests · 500,000 bytes'));
   const compare = region(page,'Compare sessions');
   const row = title => compare.getByRole('row').filter({has:role(page,'heading',title)});
   phase = device+' comparison with measured context, model input and health explanations';
@@ -265,8 +258,7 @@ async function verifyDevice(browser,touch,sql) {
   assert.equal(await role(compare,'combobox','Sessions per page').count(),0);
   const measured=role(compare,'checkbox','Only measured');
   assert.equal(await measured.isChecked(),false);
-  await activate(measured);
-  await row('Context reader').waitFor({state:'hidden'});
+  await expectHiddenAfter(activate(measured), row('Context reader'));
   assert.equal(await table.getByRole('link',{name:'View timeline'}).count(),1);
   await sortBy('context');
   await role(first,'heading','Context reader').waitFor();
@@ -275,10 +267,9 @@ async function verifyDevice(browser,touch,sql) {
   assert.equal(await table.locator('[data-metric="failures"]').count(),0);
   assert.ok(await measured.isChecked());
   assert.equal(await table.getByRole('link',{name:'View timeline'}).count(),2);
-  await activate(measured);
-  await table.locator('tbody').getByRole('heading',{name:'No evidence',exact:true}).waitFor();
-  await activate(measured);
-  await table.locator('tbody').getByRole('heading',{name:'No evidence',exact:true}).waitFor({state:'hidden'});
+  const unmeasured = role(table.locator('tbody'),'heading','No evidence');
+  await expectVisibleAfter(activate(measured), unmeasured);
+  await expectHiddenAfter(activate(measured), unmeasured);
   assert.equal(await exact(compare,'How to read metrics').count(),0);
   const help = button(compare,'About Only measured');
   const hint = compare.getByRole('tooltip').filter({hasText:'keeps recorded zeros'});
@@ -300,21 +291,18 @@ async function verifyDevice(browser,touch,sql) {
     await separator.press('Home');
     assert.equal(await width(),initial);
   }
-  await activate(button(row('Context reader'),'Details'));
   const selected = region(compare,'Session context usage');
-  await exact(selected,'6 requests · 400,000 bytes').waitFor();
-  await role(compare,'link','Check sync').waitFor();
+  await expectVisibleAfter(activate(button(row('Context reader'),'Details')),
+    exact(selected,'6 requests · 400,000 bytes'), role(compare,'link','Check sync'));
   const history = role(selected,'group','Retrieval history');
   await waitForTexts(history, 'Prompt rendered', 'Client read', 'Useful', 'Not useful');
   await activate(history.locator('summary').first());
   await waitForTexts(history, '1,200 bytes sent · Included', '2,000 bytes sent · Omitted', '300 bytes sent · Omitted');
   assert.doesNotMatch(await history.innerText(),/omit-/);
   const historyPager = role(history,'navigation','Retrieval history pages');
-  await activate(button(historyPager,'Next Retrieval history'));
-  await exact(history,'6–6 of 6').waitFor();
+  await expectVisibleAfter(activate(button(historyPager,'Next Retrieval history')), exact(history,'6–6 of 6'));
   assert.equal(await history.getByRole('listitem').count(),1);
-  await activate(button(historyPager,'Previous Retrieval history'));
-  await exact(history,'1–5 of 6').waitFor();
+  await expectVisibleAfter(activate(button(historyPager,'Previous Retrieval history')), exact(history,'1–5 of 6'));
   await showBreakdown(selected,touch);
   await waitForTexts(selected, 'Includes requests across all task assignments.', '1 other task · 2 other sessions');
   await breakdown(selected,touch);
@@ -344,19 +332,17 @@ async function verifyDevice(browser,touch,sql) {
     await role(forest,'searchbox','Find a task').fill(name);
     await activate(button(forest,'Go to '+name));
   }
-  await selectTask('Measured task');
   const taskPanel = region(forest,'Task context usage');
-  await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
+  await expectVisibleAfter(selectTask('Measured task'), exact(taskPanel,'7 requests · 500,000 bytes'));
   await showBreakdown(taskPanel,touch);
   assert.match(await taskPanel.innerText(),/Requests count under this task even if the session later moved/);
   await exact(taskPanel,'Drift evaluated in 1 of 2 sessions with recorded requests.').waitFor();
   assert.equal(await timeline(taskPanel).getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_task='+task);
   await breakdown(taskPanel,touch);
-  await expectUsage(button(forest,'Refresh forest'), 'task_id', task, 200);
-  await exact(taskPanel,'7 requests · 500,000 bytes').waitFor();
-  await role(taskPanel,'group','Sessions by response size').waitFor();
-  await selectTask('Unmeasured task');
-  await taskPanel.getByText(/No context requests were recorded/).waitFor();
+  const taskRanking = role(taskPanel,'group','Sessions by response size');
+  await expectVisibleAfter(expectUsage(button(forest,'Refresh forest'), 'task_id', task, 200),
+    exact(taskPanel,'7 requests · 500,000 bytes'), taskRanking);
+  await expectVisibleAfter(selectTask('Unmeasured task'), taskPanel.getByText(/No context requests were recorded/));
   assert.equal(await taskPanel.getByRole('status').count(),0);
 
   phase = device+' dashboard session details preserve the selected context window';
@@ -364,11 +350,9 @@ async function verifyDevice(browser,touch,sql) {
   const days = touch ? 7 : 90;
   if (touch) {
     phase = device+' return to measured task through the graph finder';
-    await selectTask('Measured task');
-    await role(taskPanel,'group','Sessions by response size').waitFor();
+    await expectVisibleAfter(selectTask('Measured task'), taskRanking);
   }
-  await activate(button(ranges,days+' days'));
-  await exact(overview,'All sessions · Last '+days+' days').waitFor();
+  await expectVisibleAfter(activate(button(ranges,days+' days')), exact(overview,'All sessions · Last '+days+' days'));
   phase = device+' follow the updated reporting window to the timeline';
   if (touch) {
     await showBreakdown(taskPanel,touch);
@@ -385,13 +369,13 @@ async function verifyDevice(browser,touch,sql) {
   const dock = region(page,'Session stats panel');
   const sessionPanel = region(dock,'Session context usage');
   await waitForTexts(sessionPanel, 'Session · Last '+days+' days', '6 requests · 400,000 bytes');
-  await role(dock,'searchbox','Filter session stats').waitFor();
-  await activate(button(dock,'Context retrieval'));
-  await button(dock,'Timeline').waitFor();
-  await role(sessionPanel,'group','Retrieval history').waitFor();
-  assert.equal(await role(dock,'searchbox','Filter session stats').count(),0);
-  await activate(button(dock,'Timeline'));
-  await role(dock,'searchbox','Filter session stats').waitFor();
+  const filter = role(dock,'searchbox','Filter session stats');
+  const timelineButton = button(dock,'Timeline');
+  const retrieval = role(sessionPanel,'group','Retrieval history');
+  await filter.waitFor();
+  await expectVisibleAfter(activate(button(dock,'Context retrieval')), timelineButton, retrieval);
+  assert.equal(await filter.count(),0);
+  await expectVisibleAfter(activate(timelineButton), filter);
   await showBreakdown(sessionPanel,touch);
   await breakdown(sessionPanel,touch);
   if (touch) {
@@ -423,8 +407,7 @@ async function verifyDevice(browser,touch,sql) {
   phase = device+' measured empty responses and below-threshold history';
   await page.goto(host+'/dashboard?session='+minimal+'&stats=1&stats_days=90');
   await sessionPanel.locator('p').filter({hasText:/^1 request · 0 bytes$/}).waitFor();
-  await showBreakdown(sessionPanel,touch);
-  await exact(sessionPanel,'No response body to apportion.').waitFor();
+  await expectVisibleAfter(showBreakdown(sessionPanel,touch), exact(sessionPanel,'No response body to apportion.'));
   await assertTextMatches(sessionPanel, /Drift · Unmeasured · No direct history text was measured/, /6,000 bytes avoided \(100%\)/);
   assert.doesNotMatch(await sessionPanel.innerText(),/Other tasks|Other sessions|No drift threshold/);
   await page.goto(host+'/dashboard?session='+below+'&stats=1&stats_days=90');
@@ -443,14 +426,11 @@ async function verifyDevice(browser,touch,sql) {
   await showBreakdown(sessionPanel,touch);
   assert.match(await sessionPanel.getByRole('status').innerText(),/Possible drift in 1 of 1 session/);
   await page.unroute(review);
-  await expectUsage(button(dock,'Refresh session stats'), 'session_id', home, 200);
-  await failed.waitFor({state:'hidden'});
-  await role(dock,'searchbox','Filter session stats').waitFor();
+  await expectHiddenAfter(expectUsage(button(dock,'Refresh session stats'), 'session_id', home, 200), failed);
+  await filter.waitFor();
   await exact(sessionPanel,'6 requests · 400,000 bytes').waitFor();
   phase = device+' direct link to retrieval history';
-  await page.goto(full+'&stats_view=context');
-  await button(dock,'Timeline').waitFor();
-  await role(sessionPanel,'group','Retrieval history').waitFor();
+  await expectVisibleAfter(page.goto(full+'&stats_view=context'), timelineButton, retrieval);
   assert.ok(await dock.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await activate(button(page,'Close session stats'));
   await page.waitForURL(dashboard);

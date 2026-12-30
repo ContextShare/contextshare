@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, signedPage, hash, role, button, text, expectResponse, assertFields, failCheck,
+  expectVisibleAfter, expectHiddenAfter, waitForTexts, assertAbsent,
 } from './browser_fixture.mjs';
 
 const owner = process.env.PCP_UI_SESSION;
@@ -62,36 +63,30 @@ async function verify(browser, sql) {
   const dialog = role(page, 'dialog', 'Session outcome');
   const save = button(dialog, 'Save outcome');
   async function choose(label) {
-    await button(page, 'Session outcome').click();
-    await dialog.waitFor();
+    await expectVisibleAfter(button(page, 'Session outcome').click(), dialog);
     assert.equal(await save.isDisabled(), true);
     await role(dialog, 'radio', label).check();
   }
   phase = 'independent owner outcome';
-  await page.goto(dashboard);
-  await button(page, 'Session outcome').waitFor();
-  assert.equal(await section.count(), 0);
-  assert.equal(await text(page, 'Agent suggests · Done').count(), 0);
+  await expectVisibleAfter(page.goto(dashboard), button(page, 'Session outcome'));
+  await assertAbsent(section, text(page, 'Agent suggests · Done'));
   await choose('Ready for review');
   await text(dialog, 'Agent suggests · Done').waitFor();
-  await save.click();
-  await dialog.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(save.click(), dialog);
   phase = 'personal health in Settings';
   await button(page, 'Session settings').click();
   const shortcut = role(role(page, 'dialog', 'Session settings'), 'link', 'Health & diagnostics');
   assert.equal(await shortcut.getAttribute('href'), '/settings?session=' + sid + '#diagnostics');
   await shortcut.click();
   await page.waitForURL(host + '/settings?session=' + sid + '#diagnostics');
-  await text(section, 'Owner · Ready for review').waitFor();
-  await text(section, 'Agent suggests · Done').waitFor();
+  await waitForTexts(section, 'Owner · Ready for review', 'Agent suggests · Done');
   assert.equal(await role(section, 'combobox', 'Recording').inputValue(), sid);
   assert.equal(await button(section, 'Session outcome').count(), 0);
   await role(section, 'searchbox', 'Filter recordings').fill('not-an-id-' + suffix);
   assert.equal(await role(section, 'link', 'Open recording').count(), 0);
   await role(section, 'searchbox', 'Filter recordings').fill('Outcome check');
   await role(section, 'combobox', 'Recording').selectOption(sid);
-  await button(section, 'Refresh session health').click();
-  await text(section, 'Owner · Ready for review').waitFor();
+  await expectVisibleAfter(button(section, 'Refresh session health').click(), text(section, 'Owner · Ready for review'));
   await role(section, 'link', 'Open recording').click();
   await page.waitForURL(dashboard);
   await button(page, 'Session outcome').waitFor();
@@ -114,8 +109,7 @@ async function verify(browser, sql) {
     VALUES (${tid},1,'reviewer','{"goal":"New requirement"}')`;
   await save.click();
   await dialog.getByRole('alert').filter({ hasText: 'The recording or its outcome changed' }).waitFor();
-  await button(dialog, 'Refresh session').click();
-  await dialog.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(button(dialog, 'Refresh session').click(), dialog);
   assert.equal((await read(owner)).owner, null);
 
   phase = 'narrow layout and clear';
@@ -124,16 +118,14 @@ async function verify(browser, sql) {
   await text(dialog, 'Outcome outdated').waitFor();
   assert.equal(await text(dialog, 'Agent suggests · Done').count(), 0);
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-  await save.click();
-  await dialog.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(save.click(), dialog);
   await page.goto(host + '/settings#diagnostics');
   await role(section, 'combobox', 'Recording').selectOption(sid);
   await text(section, 'Owner · Terminated').waitFor();
   assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await role(section, 'link', 'Open recording').click();
   await choose('Clear my outcome');
-  await save.click();
-  await dialog.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(save.click(), dialog);
   await button(page, 'Session outcome').waitFor();
   const cleared = await read(owner);
   assertFields(cleared, { owner: null, task_completed: false, superseded: false });
@@ -150,8 +142,7 @@ async function verify(browser, sql) {
   await title.fill('Discard this draft');
   await role(settings, 'combobox', 'Category').focus();
   assert.equal(await title.inputValue(), 'Discard this draft');
-  await button(settings, 'Cancel').click();
-  await settings.waitFor({ state: 'hidden' });
+  await expectHiddenAfter(button(settings, 'Cancel').click(), settings);
   await open();
   assert.equal(await title.inputValue(), 'Outcome check');
   const renamed = 'Outcome check ' + suffix;

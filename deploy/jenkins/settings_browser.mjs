@@ -5,7 +5,7 @@ import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
   selectedSettings as panel, settingsNav as sidebar, fitsScreen, expectResponse, waitForTexts, assertFields,
-  dismissWithEscape, accountRequest, reviewerIdentity,
+  dismissWithEscape, accountRequest, reviewerIdentity, expectVisibleAfter, text as exact, assertAbsent, region,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -17,6 +17,7 @@ const uid = 'settings-'+randomUUID();
 const administrator = { session: secret(), csrf: secret() };
 const errors = [];
 const link = (p,n) => role(sidebar(p),'link',n);
+const heading = (p,n) => role(panel(p),'heading',n);
 let phase = 'setup';
 async function pageFor(width,admin=false,recovery=false) {
   const context = await browser.newContext({viewport:{width,height:810},hasTouch:width===320,isMobile:width===320});
@@ -44,18 +45,18 @@ const interval = p => role(panel(p),'spinbutton','Live session refresh');
 const palette = p => p.evaluate(()=>['primary','secondary'].map(k=>getComputedStyle(document.documentElement).getPropertyValue('--pcp-'+k).trim()));
 async function saveSite(p,button) {
   const result = await expectResponse(p, 'PUT', siteEndpoint, 200, () => btn(panel(p),button).click());
-  await panel(p).getByText(button==='Save colors'?'Site colors saved.':'Refresh settings saved.',{exact:true}).waitFor();
+  await exact(panel(p),button==='Save colors'?'Site colors saved.':'Refresh settings saved.').waitFor();
   return (await result.json()).settings;
 }
 
 async function verifyStorage(page,admin) {
   const settings = panel(page);
-  await role(settings,'heading','Storage map').waitFor();
+  await heading(page,'Storage map').waitFor();
   for (const [name,path] of [['Task storage','/app/task-assets'],['Attachment storage','/app/blobs']]) {
-    const group = role(settings,'region',name);
+    const group = region(settings,name);
     await waitForTexts(group, 'Mounted', path);
     for (const text of ['Shared filesystem','Configured host directory']) {
-      assert.equal(await group.getByText(text,{exact:true}).count(),admin?1:0);
+      assert.equal(await exact(group,text).count(),admin?1:0);
     }
     assert.equal(await group.locator('meter').count(),admin?1:0);
   }
@@ -72,67 +73,51 @@ try {
   const page = await pageFor(1024);
   const reads = [];
   page.on('request',req=>{ if(req.url().startsWith(api)) reads.push(req.url().slice(api.length)); });
-  await page.goto(host+'/settings');
-  await role(panel(page),'heading','General').waitFor();
-  for (const label of ['Application Settings','Component Settings','Developer Settings']) {
-    await sidebar(page).getByText(label,{exact:true}).waitFor();
-  }
+  await expectVisibleAfter(page.goto(host+'/settings'),heading(page,'General'));
+  await waitForTexts(sidebar(page),'Application Settings','Component Settings','Developer Settings');
   assert.equal(await sidebar(page).locator('a[aria-current="page"]').count(),1);
-  await btn(panel(page),'Re-enable move-task warning').click();
-  await page.getByText('Move-task warning re-enabled.',{exact:true}).waitFor();
+  await expectVisibleAfter(btn(panel(page),'Re-enable move-task warning').click(),exact(page,'Move-task warning re-enabled.'));
   assert.ok(!reads.some(path=>/^(?:events|diagnostics|artifacts\/storage|plugin-instances|search\/status|notifications\/providers)/.test(path)));
   await link(page,'Overview').focus();
-  await page.keyboard.press('Enter');
-  await role(panel(page),'region','Components').waitFor();
-  await role(panel(page),'checkbox','Stats').waitFor();
+  await expectVisibleAfter(page.keyboard.press('Enter'),region(panel(page),'Components'),role(panel(page),'checkbox','Stats'));
   assert.equal(await panel(page).getByRole('checkbox').count(),5);
   for (const [label,key] of entries) {
     phase = label + ' component';
-    assert.equal(await link(page,label).getAttribute('href'),'#'+key);
-    await link(page,label).click();
-    await role(panel(page),'heading',label+' settings').waitFor();
-    await role(panel(page),'checkbox',label).waitFor();
+    const entry = link(page,label);
+    assert.equal(await entry.getAttribute('href'),'#'+key);
+    await expectVisibleAfter(entry.click(),heading(page,label+' settings'),role(panel(page),'checkbox',label));
     assert.equal(await panel(page).getByRole('checkbox').count(),1);
-    assert.equal(await link(page,label).getAttribute('aria-current'),'page');
+    assert.equal(await entry.getAttribute('aria-current'),'page');
     assert.equal(new URL(page.url()).hash,'#'+key);
     if (key==='artifacts') await verifyStorage(page,false);
     else assert.equal(await role(page,'heading','Storage map').count(),0);
     if (key==='search') assert.equal(await role(panel(page),'link','Check index health').getAttribute('href'),'#diagnostics');
-    assert.equal(await role(panel(page),'region','OpenSearch').count(),0);
+    await assertAbsent(region(panel(page),'OpenSearch'));
     await fits(page);
   }
   phase = 'history and account panels';
   await page.goBack();
   await verifyStorage(page,false);
-  await page.goForward();
-  await role(panel(page),'heading','Conditional Rules settings').waitFor();
+  await expectVisibleAfter(page.goForward(),heading(page,'Conditional Rules settings'));
   await link(page,'Approvals').click();
-  await role(panel(page),'link','Choose notification events').click();
-  await role(panel(page),'heading','Notifications').waitFor();
+  await expectVisibleAfter(role(panel(page),'link','Choose notification events').click(),heading(page,'Notifications'));
   await link(page,'Connections').click();
-  await page.waitForURL('**/settings#installed-plugins');
-  await role(panel(page),'heading','Connections').waitFor();
+  await expectVisibleAfter(page.waitForURL('**/settings#installed-plugins'),heading(page,'Connections'));
   assert.equal(await page.locator('#installed-plugins').count(),1);
   assert.equal(await link(page,'Session launch').count(),0);
   await link(page,'Integration credentials').click();
-  await btn(panel(page),'Manage scoped tokens').click();
   const dialog = role(page,'dialog','Token manager');
-  await dialog.waitFor();
+  await expectVisibleAfter(btn(panel(page),'Manage scoped tokens').click(),dialog);
   assert.equal(await btn(dialog,'Global (full access)').count(),0);
   await dismissWithEscape(page, dialog);
   assert.ok(!reads.includes('search/status'));
-  await link(page,'Health & diagnostics').click();
-  await role(panel(page),'heading','Health & diagnostics').waitFor();
-  await role(panel(page),'heading','Installed version').waitFor();
-  await role(panel(page),'region','Session health').waitFor();
-  await role(panel(page),'region','OpenSearch').waitFor();
-  await role(panel(page),'heading','Event log').waitFor();
-  assert.equal(await role(panel(page),'heading','Deployment diagnostics').count(),0);
+  await expectVisibleAfter(link(page,'Health & diagnostics').click(),
+    heading(page,'Health & diagnostics'),heading(page,'Installed version'),region(panel(page),'Session health'),
+    region(panel(page),'OpenSearch'),heading(page,'Event log'));
+  await assertAbsent(heading(page,'Deployment diagnostics'));
   phase = 'member admin route denial';
-  await page.goto(host+'/settings#site-colors');
-  await role(panel(page),'heading','General').waitFor();
-  assert.equal(await sidebar(page).getByText('Admin Settings',{exact:true}).count(),0);
-  for (const [name] of adminEntries) assert.equal(await link(page,name).count(),0);
+  await expectVisibleAfter(page.goto(host+'/settings#site-colors'),heading(page,'General'));
+  await assertAbsent(exact(sidebar(page),'Admin Settings'),...adminEntries.map(([name])=>link(page,name)));
   assert.ok(!reads.includes('admin/settings'));
   for (const method of ['GET','PUT']) {
     const res = await accountRequest(siteEndpoint, reviewer, method,
@@ -142,8 +127,7 @@ try {
 
   phase = 'desktop administrator group and color preview';
   const admin = await pageFor(1280,true);
-  await admin.goto(host+'/settings#site-colors');
-  await primary(admin).waitFor();
+  await expectVisibleAfter(admin.goto(host+'/settings#site-colors'),primary(admin));
   assert.equal(await sidebar(admin).locator('p').last().innerText(),'Admin Settings');
   for (const [name,key] of adminEntries) assert.equal(await link(admin,name).getAttribute('href'),'#'+key);
   const original = await palette(admin);
@@ -153,12 +137,10 @@ try {
   assert.deepEqual(await palette(admin),original);
   assert.equal(await panel(admin).getByLabel('Pick primary color',{exact:true}).inputValue(),custom[0]);
   await saveSite(admin,'Save colors');
-  await admin.reload();
-  await primary(admin).waitFor();
+  await expectVisibleAfter(admin.reload(),primary(admin));
   assert.deepEqual(await palette(admin),custom);
   assert.equal(await secondary(admin).inputValue(),custom[1]);
-  await page.reload();
-  await role(panel(page),'heading','General').waitFor();
+  await expectVisibleAfter(page.reload(),heading(page,'General'));
   assert.deepEqual(await palette(page),custom);
   assert.equal(await primary(page).count(),0);
   await page.context().close();
@@ -186,8 +168,7 @@ try {
 
   phase = 'phone administrator persistence and reset';
   const compact = await pageFor(320,true);
-  await compact.goto(host+'/settings#refresh');
-  await cutoff(compact).waitFor();
+  await expectVisibleAfter(compact.goto(host+'/settings#refresh'),cutoff(compact));
   assert.equal(await cutoff(compact).inputValue(),'45');
   assert.equal(await interval(compact).inputValue(),'3');
   await fits(compact);
@@ -195,37 +176,30 @@ try {
   const reset = await saveSite(compact,'Save intervals');
   assertFields(reset, { cutoffSeconds: 30, refreshSeconds: 5 }, 'reset');
   await btn(compact,'Settings menu').tap();
-  await link(compact,'Site colors').tap();
-  await primary(compact).waitFor();
+  await expectVisibleAfter(link(compact,'Site colors').tap(),primary(compact));
   assert.deepEqual(await palette(compact),custom);
   assert.equal(await primary(compact).inputValue(),custom[0]);
   await fits(compact);
   await btn(panel(compact),'Reset to defaults').tap();
   await saveSite(compact,'Save colors');
   assert.equal(new URL(compact.url()).hash,"#site-colors");
-  await compact.reload();
-  await primary(compact).waitFor();
+  await expectVisibleAfter(compact.reload(),primary(compact));
   assert.deepEqual(await palette(compact),original);
   await compact.context().close();
 
   phase = 'administrator access';
-  await link(admin,'Access').click();
-  for (const name of ['Global tokens','Linked identities','Service credentials']) {
-    await role(panel(admin),'heading',name).waitFor();
-  }
+  await expectVisibleAfter(link(admin,'Access').click(),
+    heading(admin,'Global tokens'),heading(admin,'Linked identities'),heading(admin,'Service credentials'));
   await fits(admin);
   phase = 'administrator deployment policy';
-  await link(admin,'Deployment').click();
-  await role(panel(admin),'heading','Deployment').waitFor();
+  await expectVisibleAfter(link(admin,'Deployment').click(),heading(admin,'Deployment'));
   assert.equal(await panel(admin).locator('input,select,textarea').count(),0);
   await fits(admin);
   const debug = role(panel(admin),'switch','Debug mode');
-  async function toggleDebug(previous, notice, heading) {
+  async function toggleDebug(previous, notice, diagnostic) {
     assert.equal(await debug.getAttribute('aria-checked'), previous);
-    await debug.click();
-    await panel(admin).getByText(notice, {exact:true}).waitFor();
-    await link(admin,'Health & diagnostics').click();
-    await role(panel(admin),'heading',heading).waitFor();
+    await expectVisibleAfter(debug.click(),exact(panel(admin),notice));
+    await expectVisibleAfter(link(admin,'Health & diagnostics').click(),heading(admin,diagnostic));
   }
   await toggleDebug('false', 'Debug mode is on.', 'Deployment diagnostics');
   await link(admin,'Deployment').click();
@@ -235,24 +209,19 @@ try {
   const landing = await pageFor(320,true);
   const setupCalls = [];
   landing.on('request', req => { if (req.url().startsWith(api+'setup/')) setupCalls.push(req.url()); });
-  await landing.goto(host+'/');
-  await role(landing.locator('header'),'heading','ContextShare').waitFor();
-  await role(landing,'heading','Explore the workspace').waitFor();
-  await role(landing,'link','Open taskboard').waitFor();
+  await expectVisibleAfter(landing.goto(host+'/'),role(landing.locator('header'),'heading','ContextShare'),
+    role(landing,'heading','Explore the workspace'),role(landing,'link','Open taskboard'));
   await fits(landing);
   assert.deepEqual(setupCalls,[]);
   assert.equal(await role(landing,'heading','Setup status').count(),0);
   await role(landing.locator('footer'),'link','Server status').click();
-  await landing.waitForURL('**/server-status');
-  await role(landing,'heading','Setup status').waitFor();
+  await expectVisibleAfter(landing.waitForURL('**/server-status'),role(landing,'heading','Setup status'));
   await waitForTexts(landing, 'App initialized', 'Signed in as Settings administrator.');
   assert.equal(await role(landing,'link','Open sessions').getAttribute('href'),'/dashboard');
   assert.equal(await role(landing,'heading','Deployment configuration').count(),0);
   await role(landing,'link','Health & diagnostics').click();
-  await landing.waitForURL('**/settings#diagnostics');
-  await role(panel(landing),'heading','Health & diagnostics').waitFor();
-  await role(panel(landing),'region','Session health').waitFor();
-  await role(panel(landing),'heading','Event log').waitFor();
+  await expectVisibleAfter(landing.waitForURL('**/settings#diagnostics'),
+    heading(landing,'Health & diagnostics'),region(panel(landing),'Session health'),heading(landing,'Event log'));
   await fits(landing);
   await landing.context().close();
   phase = 'direct admin link, refresh after loss of administrator access';
@@ -274,7 +243,7 @@ try {
     await expectResponse(admin, 'PATCH', api + 'components', 200, () => checkbox.click());
     await panel(admin).getByRole('checkbox',{name:'Artifacts',exact:true,checked:enabled}).waitFor();
     if (enabled) await verifyStorage(admin,false);
-    else assert.equal(await role(panel(admin),'heading','Storage map').count(),0);
+    else await assertAbsent(heading(admin,'Storage map'));
   }
   await admin.context().close();
 
@@ -283,32 +252,28 @@ try {
   await phone.goto(host+'/settings#storage');
   await verifyStorage(phone,false);
   const menu = btn(phone,'Settings menu');
-  await menu.tap();
-  await link(phone,'Search').waitFor();
+  await expectVisibleAfter(menu.tap(),link(phone,'Search'));
   await dismissWithEscape(phone, sidebar(phone));
   await menu.tap();
-  await link(phone,'Stats').tap();
-  await role(panel(phone),'heading','Stats settings').waitFor();
+  const stats = heading(phone,'Stats settings');
+  await expectVisibleAfter(link(phone,'Stats').tap(),stats);
   assert.equal(await menu.getAttribute('aria-expanded'),'false');
   await fits(phone);
-  await phone.reload();
-  await role(panel(phone),'heading','Stats settings').waitFor();
+  await expectVisibleAfter(phone.reload(),stats);
   await phone.context().close();
 
   phase = 'recovery account';
   const recovery = await pageFor(1152,false,true);
-  await recovery.goto(host+'/settings#notifications');
-  await role(panel(recovery),'heading','Admin token').waitFor();
+  await expectVisibleAfter(recovery.goto(host+'/settings#notifications'),heading(recovery,'Admin token'));
   for (const item of ['Notifications','Connections','ChatGPT import','Integration credentials']) {
     assert.equal(await link(recovery,item).count(),0);
   }
-  await link(recovery,'Artifacts').click();
-  await role(panel(recovery),'checkbox','Artifacts').waitFor();
-  assert.equal(await role(panel(recovery),'heading','Storage map').count(),0);
-  assert.ok(await role(panel(recovery),'checkbox','Artifacts').isDisabled());
-  await link(recovery,'Health & diagnostics').click();
-  await role(panel(recovery),'heading','Health & diagnostics').waitFor();
-  assert.equal(await role(panel(recovery),'region','Session health').count(),0);
+  const artifacts = role(panel(recovery),'checkbox','Artifacts');
+  await expectVisibleAfter(link(recovery,'Artifacts').click(),artifacts);
+  await assertAbsent(heading(recovery,'Storage map'));
+  assert.ok(await artifacts.isDisabled());
+  await expectVisibleAfter(link(recovery,'Health & diagnostics').click(),heading(recovery,'Health & diagnostics'));
+  await assertAbsent(region(panel(recovery),'Session health'));
   await recovery.context().close();
   assert.deepEqual(errors,[]);
   console.log('Verified Settings groups, five individual panels, keyboard, history, mobile menu, scopes, storage privacy, admin-only colors and live refresh settings.');

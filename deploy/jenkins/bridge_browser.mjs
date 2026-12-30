@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, waitForResponse, role, randomSecret as token,
-  assertFields, fitsHorizontally, accountRequest, failCheck,
+  assertFields, fitsHorizontally, accountRequest, failCheck, expectVisibleAfter, expectHiddenAfter, text, region,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/task-bridges';
@@ -13,10 +13,10 @@ const readerTitle = 'Reader '+owner.slice(-8), sourceTitle = 'Source '+'S'.repea
 const errors = [];
 let phase = 'isolated runtime';
 
-const panel = page => role(page,'region','Task bridges');
+const panel = page => region(page,'Task bridges');
 const button = (page,name) => role(panel(page),'button',name);
 const review = page => role(panel(page),'link','Review in Approvals');
-const state = (page,name) => role(panel(page),'heading',name).waitFor();
+const state = (page,name) => role(panel(page),'heading',name);
 const desktop = {session:token(),csrf:token()}, phone = {session:token(),csrf:token()};
 
 function open(browser, identity, touch) {
@@ -45,15 +45,14 @@ async function forest(expected) {
 async function inspectForest(page) {
   await page.bringToFront();
   await page.goto(host+'/stats');
-  const view = role(page,'region','Task forest');
+  const view = region(page,'Task forest');
   await role(view,'checkbox','Shared context').check();
   const graph = role(view,'group','Task dependency graph');
   const path = graph.locator('svg [data-reference="task_bridge"][data-from="'+source+'"][data-to="'+reader+'"]');
   await path.waitFor({state:'attached'});
   assert.ok(await path.evaluate(el => getComputedStyle(el).markerEnd!=='none'));
-  await role(graph,'button','Inspect '+readerTitle).click();
-  const details = role(page,'region','Task details');
-  await role(details,'button','Approved L2 bridge · from '+sourceTitle).waitFor();
+  await expectVisibleAfter(role(graph,'button','Inspect '+readerTitle).click(),
+    role(region(page,'Task details'),'button','Approved L2 bridge · from '+sourceTitle));
 }
 
 async function direction(page) {
@@ -68,18 +67,23 @@ async function direction(page) {
 
 async function submit(page,label,touch,status=200) {
   const response = waitForResponse(page, 'POST', api);
-  if (touch) await button(page,label).tap();
-  else await button(page,label).click();
+  const control = button(page,label);
+  if (touch) await control.tap();
+  else await control.click();
   const reply = await response;
   assert.equal(reply.status(),status);
   return {sent:reply.request().postDataJSON(),received:await reply.json()};
 }
 
+async function decide(page,label,touch,expected) {
+  const {sent} = await submit(page,label,touch);
+  assert.deepEqual(sent,expected);
+}
+
 async function request(page,touch) {
   await page.goto(host+'/tasks/'+reader);
-  await expand(page,touch);
   const select = role(panel(page),'combobox','Source task');
-  await select.waitFor();
+  await expectVisibleAfter(expand(page,touch),select);
   assert.deepEqual(await select.locator('option').evaluateAll(options => options.map(o=>o.value).sort()),['',source,other].sort());
   assert.ok(await button(page,'Request task bridge').isDisabled());
   await role(panel(page),'searchbox','Find a task under another root').fill(sourceTitle);
@@ -88,7 +92,7 @@ async function request(page,touch) {
   const {sent,received} = await submit(page,'Request task bridge',touch);
   assert.deepEqual(sent,{action:'request',id:received.bridge.id,reader_task_id:reader,source_task_id:source});
   assertFields(received.bridge, { state: 'pending', revision: 1 });
-  await state(page,'Pending review');
+  await state(page,'Pending review').waitFor();
   const path = '/approvals?bridge='+sent.id;
   assert.equal(await review(page).getAttribute('href'),path);
   assert.equal(await button(page,'Approve bridge').count(),0);
@@ -103,32 +107,29 @@ async function verify(browser,sql) {
   await forest(false);
 
   phase = 'pending access excluded from automatic and bulk recommendations';
-  await narrow.goto(host+'/approvals');
-  await role(narrow,'button','Approve all recommended').waitFor();
-  assert.ok(await role(narrow,'button','Approve all recommended').isDisabled());
-  await narrow.getByText('0 of 0 eligible',{exact:true}).waitFor();
+  const approveAll = role(narrow,'button','Approve all recommended');
+  await expectVisibleAfter(narrow.goto(host+'/approvals'),approveAll);
+  assert.ok(await approveAll.isDisabled());
+  await text(narrow,'0 of 0 eligible').waitFor();
   await expand(narrow,true);
   await direction(narrow);
   assert.equal(await review(narrow).getAttribute('href'),first.path);
   await review(narrow).tap();
-  await narrow.waitForURL(host+first.path);
-  await state(narrow,'Pending review');
+  await expectVisibleAfter(narrow.waitForURL(host+first.path),state(narrow,'Pending review'));
   await direction(narrow);
   await panel(narrow).getByText(/one-way shortcut to the source in the reader’s L2 list/).waitFor();
   await panel(narrow).getByText(/shared projects in L3 or read eligible history you own using a known task ID/).waitFor();
-  assert.equal(await role(narrow,'button','Approve all recommended').count(),0);
+  assert.equal(await approveAll.count(),0);
 
   phase = 'phone approval of one exact request';
-  const approved = await submit(narrow,'Approve bridge',true);
-  assert.deepEqual(approved.sent,{action:'approve',id:first.id,revision:1});
-  await state(narrow,'Active');
+  await expectVisibleAfter(decide(narrow,'Approve bridge',true,{action:'approve',id:first.id,revision:1}),
+    state(narrow,'Active'));
   phase = 'approved source-to-reader relationship in Stats';
   await forest(true);
   await inspectForest(wide);
   phase = 'active access on the source task';
   await wide.goto(host+'/tasks/'+source);
-  await expand(wide,false);
-  await state(wide,'Active');
+  await expectVisibleAfter(expand(wide,false),state(wide,'Active'));
   await direction(wide);
   assert.equal(await role(panel(wide),'link','View in Approvals').getAttribute('href'),first.path);
 
@@ -136,13 +137,10 @@ async function verify(browser,sql) {
   const preference = enabled => send(host+'/api/v1/components','PATCH',{id:'contextapproval',enabled});
   await preference(false);
   await forest(false);
-  await narrow.reload();
-  await role(narrow,'heading','Approvals unavailable').waitFor();
-  await state(narrow,'Paused');
+  await expectVisibleAfter(narrow.reload(),role(narrow,'heading','Approvals unavailable'),state(narrow,'Paused'));
   assert.equal(await button(narrow,'Approve bridge').count(),0);
-  const revoked = await submit(narrow,'Revoke bridge',true);
-  assert.deepEqual(revoked.sent,{action:'revoke',id:first.id,revision:2});
-  await state(narrow,'Revoked');
+  await expectVisibleAfter(decide(narrow,'Revoke bridge',true,{action:'revoke',id:first.id,revision:2}),
+    state(narrow,'Revoked'));
   await preference(true);
   await forest(false);
 
@@ -151,19 +149,17 @@ async function verify(browser,sql) {
   assert.notEqual(second.id,first.id);
   await review(narrow).tap();
   await narrow.waitForURL(host+second.path);
-  const denied = await submit(narrow,'Deny bridge',true);
-  assert.deepEqual(denied.sent,{action:'deny',id:second.id,revision:1});
-  await state(narrow,'Denied');
+  await expectVisibleAfter(decide(narrow,'Deny bridge',true,{action:'deny',id:second.id,revision:1}),
+    state(narrow,'Denied'));
 
   phase = 'another decision wins before desktop submission';
   const third = await request(wide,false);
   await review(wide).click();
-  await wide.waitForURL(host+third.path);
-  await state(wide,'Pending review');
+  await expectVisibleAfter(wide.waitForURL(host+third.path),state(wide,'Pending review'));
   await send(api,'POST',{action:'deny',id:third.id,revision:1});
   const stale = await submit(wide,'Approve bridge',false,409);
   assert.equal(stale.received.code,'BRIDGE_CHANGED');
-  await state(wide,'Denied');
+  await state(wide,'Denied').waitFor();
   await panel(wide).getByRole('alert').filter({hasText:'This request changed'}).waitFor();
   assert.equal(await button(wide,'Approve bridge').count(),0);
 
@@ -171,12 +167,10 @@ async function verify(browser,sql) {
   const last = await request(wide,false);
   await preference(false);
   await wide.reload();
-  await expand(wide,false);
-  await state(wide,'Pending review');
+  await expectVisibleAfter(expand(wide,false),state(wide,'Pending review'));
   assert.equal(await button(wide,'Request task bridge').count(),0);
-  const withdrawn = await submit(wide,'Withdraw request',false);
-  assert.deepEqual(withdrawn.sent,{action:'revoke',id:last.id,revision:1});
-  await button(wide,'Withdraw request').waitFor({state:'hidden'});
+  await expectHiddenAfter(decide(wide,'Withdraw request',false,{action:'revoke',id:last.id,revision:1}),
+    button(wide,'Withdraw request'));
   const rows = await sql`SELECT state,revision FROM task_bridges WHERE owner_id=${owner} ORDER BY created_at`;
   assert.deepEqual(Array.from(rows,r=>[r.state,r.revision]),[['revoked',3],['denied',2],['denied',2],['revoked',2]]);
 
@@ -188,14 +182,12 @@ async function verify(browser,sql) {
     await send(api,'POST',{action:'request',id:randomUUID(),reader_task_id:reader,source_task_id:id});
   }
   await narrow.goto(host+'/approvals');
-  await expand(narrow,true);
-  await panel(narrow).getByText('Page 1 of 2',{exact:true}).waitFor();
+  await expectVisibleAfter(expand(narrow,true),text(panel(narrow),'Page 1 of 2'));
   assert.equal(await review(narrow).count(),4);
-  await button(narrow,'Next').tap();
-  await panel(narrow).getByText('Page 2 of 2',{exact:true}).waitFor();
+  await expectVisibleAfter(button(narrow,'Next').tap(),text(panel(narrow),'Page 2 of 2'));
   assert.equal(await review(narrow).count(),1);
-  await role(panel(narrow),'searchbox','Filter task bridges').fill('Extra source 4');
-  await role(panel(narrow),'link','Extra source 4').waitFor();
+  await expectVisibleAfter(role(panel(narrow),'searchbox','Filter task bridges').fill('Extra source 4'),
+    role(panel(narrow),'link','Extra source 4'));
   assert.equal(await review(narrow).count(),1);
   await forest(false);
   assert.deepEqual(errors,[]);

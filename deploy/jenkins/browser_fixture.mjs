@@ -156,10 +156,7 @@ export async function fitsHorizontally(locator) {
   }), 'Panel or contents exceed the available width');
 }
 
-export async function dismissWithEscape(page, locator) {
-  await page.keyboard.press('Escape');
-  await locator.waitFor({ state: 'hidden' });
-}
+export const dismissWithEscape = (page, locator) => expectHiddenAfter(page.keyboard.press('Escape'), locator);
 
 export const waitForResponse = (page, method, url) =>
   page.waitForResponse(response => response.request().method() === method && response.url() === url);
@@ -178,6 +175,18 @@ export const text = (scope, name) => scope.getByText(name, { exact: true });
 export const primaryNav = page => role(page, 'navigation', 'Primary');
 export const settingsNav = page => role(page, 'navigation', 'Settings');
 export const selectedSettings = page => region(page, 'Selected settings');
+
+// Locators resolve lazily. Finish the gesture before checking each resulting
+// state, in order, with the page's own timeout and Playwright diagnostics.
+export async function expectVisibleAfter(action, first, ...others) {
+  await action;
+  for (const locator of [first, ...others]) await locator.waitFor();
+}
+
+export async function expectHiddenAfter(action, locator) {
+  await action;
+  await locator.waitFor({ state: 'hidden' });
+}
 
 // Check only the listed fields, retaining strict equality for null and undefined.
 export function assertFields(actual, expected, label) {

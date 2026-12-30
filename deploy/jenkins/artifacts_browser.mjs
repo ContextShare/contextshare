@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signedPage, reviewerIdentity, accountRequest, fitsScreen, primaryNav, role, help } from './browser_fixture.mjs';
+import {
+  host, fixtureDatabase, signedPage, reviewerIdentity, accountRequest, fitsScreen, primaryNav, role, help,
+  expectVisibleAfter, expectHiddenAfter, text as exact, assertAbsent,
+} from './browser_fixture.mjs';
 
 const {
   PCP_UI_SESSION, PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF,
@@ -58,8 +61,7 @@ async function taskFiles(page, phone) {
   page.on('request',observe);
   await view.getByLabel('Find a task folder').fill(taskTitle);
   await click(view,'Search tasks');
-  await click(view,'Open task '+taskTitle);
-  await role(view,'heading',taskTitle).waitFor();
+  await expectVisibleAfter(click(view,'Open task '+taskTitle), role(view,'heading',taskTitle));
   assert.equal(await page.locator('input[type=file]').count(),0);
   await fitsScreen(page, 1, 'Task folder exceeds viewport');
   const media = role(view,'region','Task attachments');
@@ -75,8 +77,7 @@ async function taskFiles(page, phone) {
   const filename = editor.getByLabel('Filename',{exact:true});
   const contents = editor.getByLabel('File contents',{exact:true});
   async function saveFile(version, savedName = name) {
-    await click(editor, 'Save file');
-    await view.getByText('Saved '+savedName+' · Version '+version, {exact:true}).waitFor();
+    await expectVisibleAfter(click(editor, 'Save file'), exact(view,'Saved '+savedName+' · Version '+version));
   }
   await help(page, role(editor,'button','About document imports'), ['UTF-8', '64 KiB'], interaction);
   stage = 'import selected UTF-8 documentation as a local draft';
@@ -84,20 +85,16 @@ async function taskFiles(page, phone) {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'),click(editor,'Import document')]);
     await chooser.setFiles({name,buffer,mimeType:'text/plain'});
   }
-  await selectDocument('large.md',Buffer.alloc(65537,65));
-  await editor.getByRole('alert').filter({hasText:'up to 64 KiB'}).waitFor();
-  await selectDocument('binary.md',Buffer.from([0xff,0xfe]));
-  await editor.getByRole('alert').filter({hasText:'readable UTF-8'}).waitFor();
-  await selectDocument('control.md',Buffer.from('a\0b'));
-  await editor.getByRole('alert').filter({hasText:'readable UTF-8'}).waitFor();
+  const error = hasText => editor.getByRole('alert').filter({hasText});
+  await expectVisibleAfter(selectDocument('large.md',Buffer.alloc(65537,65)), error('up to 64 KiB'));
+  await expectVisibleAfter(selectDocument('binary.md',Buffer.from([0xff,0xfe])), error('readable UTF-8'));
+  await expectVisibleAfter(selectDocument('control.md',Buffer.from('a\0b')), error('readable UTF-8'));
   assert.equal(await contents.inputValue(),'');
-  await selectDocument(name,Buffer.from(text));
-  await editor.getByText('Unsaved changes',{exact:true}).waitFor();
+  await expectVisibleAfter(selectDocument(name,Buffer.from(text)), exact(editor,'Unsaved changes'));
   assert.equal(await contents.inputValue(),text);
   assert.equal(await filename.inputValue(),name);
   assert.ok(await role(editor,'button','Import document').isDisabled());
-  await filename.fill('../escape.txt');
-  await editor.locator('#asset-name-help').waitFor();
+  await expectVisibleAfter(filename.fill('../escape.txt'), editor.locator('#asset-name-help'));
   assert.equal(await role(editor,'button','Save file').isDisabled(),true);
   await filename.fill(name);
   await fitsScreen(page, 1, 'Editor exceeds viewport');
@@ -122,8 +119,7 @@ async function taskFiles(page, phone) {
   stage = 'hide a task after its last visible attachment disappears';
   await sql`UPDATE sessions SET archived=true WHERE id=${sid}`;
   try {
-    await click(view,'All tasks');
-    await view.getByText('No matching tasks with attachments.',{exact:true}).waitFor();
+    await expectVisibleAfter(click(view,'All tasks'), exact(view,'No matching tasks with attachments.'));
     assert.equal(await role(view,'button','Open task '+taskTitle).count(),0);
     const direct = await (await request(taskPath,token,200)).json();
     assert.equal(direct.task.attachment_count,0);
@@ -131,8 +127,7 @@ async function taskFiles(page, phone) {
   } finally {
     await sql`UPDATE sessions SET archived=false WHERE id=${sid}`;
   }
-  await click(view,'Refresh task files');
-  await role(view,'button','Open task '+taskTitle).waitFor();
+  await expectVisibleAfter(click(view,'Refresh task files'), role(view,'button','Open task '+taskTitle));
 
   stage = 'private task file preview from a search result';
   await page.goto(host+'/artifacts?task_id='+task+'&file_id='+file.id);
@@ -141,12 +136,10 @@ async function taskFiles(page, phone) {
   assert.equal(await preview.locator('pre').textContent(),text);
   assert.equal(await editor.count(),0);
   assert.equal(writes,1);
-  await click(preview,'Open task folder');
-  await role(view,'button','Open file '+name).waitFor();
+  await expectVisibleAfter(click(preview,'Open task folder'), role(view,'button','Open file '+name));
   stage = 'reopen and versioned edit';
   await page.reload();
-  await click(view,'Open file '+name);
-  await contents.waitFor();
+  await expectVisibleAfter(click(view,'Open file '+name), contents);
   assert.equal(await contents.inputValue(),text);
   await contents.fill(text+'\nRevised');
   await saveFile(2);
@@ -157,8 +150,7 @@ async function taskFiles(page, phone) {
       await contents.fill(draft);
       const response = await accountRequest(api+taskPath+'/'+file.id, reviewerIdentity(true), 'PATCH', { version, content });
       assert.equal(response.status, 200);
-      await click(editor, 'Save file');
-      await editor.getByRole('alert').filter({hasText:'newer version'}).waitFor();
+      await expectVisibleAfter(click(editor, 'Save file'), error('newer version'));
     }
     stage = 'concurrent saves retain the draft and the newer version';
     await conflictWithPhone(2, text+'\nMy draft', 'Other tab');
@@ -173,8 +165,7 @@ async function taskFiles(page, phone) {
     stage = 'reload a newer version, edit and save against the updated folder';
     await conflictWithPhone(3, 'Draft to discard', 'Latest saved text');
     page.once('dialog', dialog => dialog.accept());
-    await click(editor,'Reload saved version');
-    await editor.getByText('Version 4 · Saved',{exact:true}).waitFor();
+    await expectVisibleAfter(click(editor,'Reload saved version'), exact(editor,'Version 4 · Saved'));
     assert.equal(await contents.inputValue(),'Latest saved text');
     assert.equal(await editor.getByRole('alert').count(),0);
     await contents.fill('Edited after reload');
@@ -197,18 +188,14 @@ async function taskFiles(page, phone) {
   const trigger = 'Document history for '+name;
   const version = number => history.getByLabel('Version '+number+' contents',{exact:true});
   const first = async (scope,latest) => {
-    await click(scope,trigger);
-    await version(latest).waitFor();
+    await expectVisibleAfter(click(scope,trigger), version(latest));
     for (let number=latest-1; number>0; number--) {
-      await click(history,'Older version');
-      await version(number).waitFor();
+      await expectVisibleAfter(click(history,'Older version'), version(number));
     }
   };
   await first(view,head);
-  await click(history,'Newer version');
-  await version(2).waitFor();
-  await click(history,'Cancel');
-  await history.waitFor({state:'hidden'});
+  await expectVisibleAfter(click(history,'Newer version'), version(2));
+  await expectHiddenAfter(click(history,'Cancel'), history);
   assert.equal(writes,initial);
   await click(view,'Open file '+name);
   await first(editor,head);
@@ -218,8 +205,7 @@ async function taskFiles(page, phone) {
   await click(history,'Apply version 1');
   await click(history,'Keep reviewing');
   assert.equal(writes,initial);
-  await click(history,'Edit version 1');
-  await history.waitFor({state:'hidden'});
+  await expectHiddenAfter(click(history,'Edit version 1'), history);
   assert.equal(await contents.inputValue(),text);
   assert.ok(await role(editor,'button',trigger).isDisabled());
   assert.equal(writes,initial);
@@ -228,8 +214,7 @@ async function taskFiles(page, phone) {
   await first(view,head+1);
   await click(history,'Apply version 1');
   assert.equal(writes,initial+1);
-  await click(history,'Confirm apply');
-  await history.waitFor({state:'hidden'});
+  await expectHiddenAfter(click(history,'Confirm apply'), history);
   await view.getByText('Saved '+name+' · Version '+(head+2),{exact:true}).waitFor();
   assert.equal(writes,initial+2);
   const restored = await (await request(filePath,token,200)).json();
@@ -245,8 +230,7 @@ async function taskFiles(page, phone) {
   stage = 'revoke private task access';
   await sql`UPDATE tasks SET owner_user_id='other' WHERE id=${task} AND owner_user_id='reviewer'`;
   try {
-    await click(view,'Refresh task files');
-    await view.getByRole('alert').filter({hasText:'unavailable'}).waitFor();
+    await expectVisibleAfter(click(view,'Refresh task files'), view.getByRole('alert').filter({hasText:'unavailable'}));
     assert.ok(!(await view.innerText()).includes(taskTitle));
     assert.equal(await role(view,'button','Open file '+name).count(),0);
     await request(taskPath+'/'+file.id,token,404);
@@ -275,25 +259,19 @@ async function checkFolderChanges(page) {
     const folders = role(page,'navigation','Session folders');
     const current = role(page,'navigation','Current folder');
     await click(page,'Refresh files');
-    await click(folders,'Next session folders');
-    await current.getByText(title,{exact:true}).waitFor();
+    await expectVisibleAfter(click(folders,'Next session folders'), exact(current,title));
     assert.equal(await folders.getByText(title,{exact:true}).count(),0);
     await page.getByLabel('Find a file or session').fill('no-such-file');
-    await click(page,'Search files');
-    await current.getByText('0 files',{exact:true}).waitFor();
+    await expectVisibleAfter(click(page,'Search files'), exact(current,'0 files'));
     stage = 'renamed off-page folder with no matching files';
     await sql`UPDATE sessions SET title=${renamed} WHERE id=${sid} AND owner_user_id='reviewer'`;
-    await click(page,'Refresh files');
-    await current.getByText(renamed,{exact:true}).waitFor();
+    await expectVisibleAfter(click(page,'Refresh files'), exact(current,renamed));
     assert.equal(await current.getByText(title,{exact:true}).count(),0);
-    await click(page,'Clear filter');
-    await current.getByText('21 files',{exact:true}).waitFor();
+    await expectVisibleAfter(click(page,'Clear filter'), exact(current,'21 files'));
     stage = 'withdrawn attachment access';
     await sql`UPDATE sessions SET owner_user_id='other' WHERE id=${sid} AND owner_user_id='reviewer'`;
-    await click(page,'Refresh files');
-    await current.getByText('Folder unavailable',{exact:true}).waitFor();
-    assert.equal(await page.getByText(renamed,{exact:true}).count(),0);
-    assert.equal(await role(page,'table','Files').count(),0);
+    await expectVisibleAfter(click(page,'Refresh files'), exact(current,'Folder unavailable'));
+    await assertAbsent(exact(page,renamed), role(page,'table','Files'));
     await request('sessions/'+sid+'/attachments',PCP_UI_SESSION,403);
     await request('attachments/'+sid+'-3/content',PCP_UI_SESSION,403);
     await folders.getByRole('button',{name:/^All attachments/}).click();
@@ -315,33 +293,30 @@ async function check(phone) {
   });
   let storageReads = 0;
   page.on('request', req => { if (req.url() === api + 'artifacts/storage') storageReads++; });
-  await page.goto(host + '/artifacts');
-  await role(page,'heading','Artifacts').waitFor();
+  await expectVisibleAfter(page.goto(host + '/artifacts'), role(page,'heading','Artifacts'));
   await taskFiles(page,phone);
   assert.equal(await page.getByText(/Configured host directory|Container directory|Shared filesystem|Storage map/).count(),0);
   assert.equal(await page.getByRole('region',{name:/^(Task|Attachment) storage$/}).count(),0);
   const folders = role(page,'navigation','Session folders');
   await folders.getByRole('button',{name:/Files for release review/}).click();
-  await click(page, 'Next files');
   const files = role(page,'table','Files');
-  await files.getByRole('button',{name:/pixel-01.png/}).waitFor();
-  await files.getByRole('rowheader',{name:/pixel-01.png/}).waitFor();
-  await click(page,'Previous files');
-  await files.getByRole('button',{name:/pixel-21.png/}).waitFor();
+  const firstFile = files.getByRole('button',{name:/pixel-01.png/});
+  await expectVisibleAfter(click(page, 'Next files'), firstFile, files.getByRole('rowheader',{name:/pixel-01.png/}));
+  await expectVisibleAfter(click(page,'Previous files'), files.getByRole('button',{name:/pixel-21.png/}));
   const sorted = files.locator('th[aria-sort]');
   assert.equal(await sorted.getAttribute('aria-label'), 'Added');
   assert.equal(await sorted.getAttribute('aria-sort'), 'descending');
   const order = role(page,'combobox','Sort files');
   if (phone) await order.selectOption('name');
   else await role(files,'button','Sort by name').press('Enter');
-  await files.getByRole('button',{name:/pixel-01.png/}).waitFor();
+  await firstFile.waitFor();
   assert.equal(await order.inputValue(), 'name');
   assert.equal(await sorted.getAttribute('aria-label'), 'Name');
   assert.equal(await sorted.getAttribute('aria-sort'), 'ascending');
   const search = page.getByLabel('Find a file or session');
   await search.fill('PIXEL-03');
-  await click(page,'Search files');
-  await role(page,'navigation','Current folder').getByText('1 file',{exact:true}).waitFor();
+  const current = role(page,'navigation','Current folder');
+  await expectVisibleAfter(click(page,'Search files'), exact(current,'1 file'));
   assert.equal(await files.locator('tbody').getByRole('button').count(),1);
   await files.getByRole('button',{name:/pixel-03.png/}).click();
   const pane = role(page,'region','File details');
@@ -353,10 +328,8 @@ async function check(phone) {
   assert.equal(storageReads,0);
   await fitsScreen(page, 1, 'File details exceed viewport');
   await verifyDownload(page, role(pane, 'link', 'Download'), hash);
-  await click(page,'Close file details');
-  await pane.waitFor({state:'hidden'});
-  await click(page,'Clear filter');
-  await role(page,'navigation','Current folder').getByText('21 files',{exact:true}).waitFor();
+  await expectHiddenAfter(click(page,'Close file details'), pane);
+  await expectVisibleAfter(click(page,'Clear filter'), exact(current,'21 files'));
   if (!phone) await checkFolderChanges(page);
   await page.context().close();
 }
