@@ -503,6 +503,11 @@ before retrying.
 - GET|POST `/tasks`
 - GET|PATCH `/tasks/board`
 - GET|PATCH|DELETE `/tasks/:id`
+- GET `/tasks/:id?session_page=1` pages the task's directly linked, visible
+  sessions in groups of 25. Use `task.session_count` for the total. Rows sort
+  by last message, creation time and ID, all descending. An out-of-range
+  page returns the last page. Provide one positive integer or omit the
+  parameter for the original response of up to 500 sessions.
 - PATCH `/tasks/:id/projects` replaces project links. The Settings review
   sends `only_if_unassigned: true` to protect existing and newly inferred
   links. Refresh the task on HTTP 409 before trying again.

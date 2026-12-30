@@ -224,10 +224,17 @@ task. Returns `{ success, id, title, topic_id, parent_id }`.
 
 ### GET|PATCH|DELETE `/tasks/:id`
 
-`GET` returns the detail: `{ task, categories, projects, sessions, resources }`.
-`sessions` rows are `{ id, title, context_title, external_key, health
-(healthy|stale|drift), run_count, hosted_machine, agent_name, last_updated,
-project_id, project_name, resume_code, session_url }`; `resources` rows are
+`GET` returns `{ task, categories, projects, sessions, resources, viewer_is_owner }`.
+The detail page and drawer request `?session_page=1` for the first 25 visible
+sessions directly attached to the task. `task.session_count` includes every
+page and excludes child tasks. Results sort by last message, creation time
+and ID, all descending. Pages past the end return the last page. Duplicate
+or invalid page numbers return 400. Omitting the parameter keeps the
+original limit of 500 sessions.
+
+`sessions` rows contain `id`, `title`, `context_title`, `health`, `run_count`,
+`hosted_machine`, `agent_name`, `last_updated`, `project_id`, `project_name`,
+`session_url`, optional `resume_url` and sync status. The `resources` rows are
 `{ id, title, url, kind (doc|remote|local), source (agent|human), created_at }`.
 
 The task session badge displays `drift` as **Project mismatch**. It means

@@ -1,6 +1,7 @@
 import { authorizeTaskReferences } from '@/lib/board-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { authErrorResponse, providerSignInRequired } from '@/lib/ui-auth';
+import { validationError } from '@/lib/route-error';
 import { taskJson, taskRequest } from '@/lib/task-route';
 import { deleteTask, updateTask } from '@/lib/task-store';
 import { taskDetail } from '@/lib/task-views';
@@ -14,7 +15,12 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     access: 'board', consequence: 'Unable to load task',
     operation: 'load task', cause: 'task query failed',
   }, async ({ auth, consequence }) => {
-    const detail = await taskDetail(auth.actor, params.id);
+    const pages = request.nextUrl.searchParams.getAll('session_page');
+    const page = pages.length ? Number(pages[0]) : undefined;
+    if (page !== undefined && (pages.length !== 1 || !/^[1-9]\d*$/.test(pages[0]) || !Number.isSafeInteger(page))) {
+      return validationError(consequence, 'task administration / session list', undefined, 'session_page must be one positive integer');
+    }
+    const detail = await taskDetail(auth.actor, params.id, page);
     if (!detail) return NextResponse.json({ error: `${consequence}: task administration / task lookup - task not found`, code: 'NOT_FOUND' }, { status: 404 });
     return NextResponse.json(detail, { headers: { 'Cache-Control': 'private, no-store' } });
   });

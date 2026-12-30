@@ -72,6 +72,13 @@ export interface BoardView {
   tasks: TaskItem[];
 }
 
+export const TASK_SESSION_PAGE_SIZE = 25;
+
+/** Unlinking the final row on a page takes the reader back to the last remaining page. */
+export function taskSessionPage(page: number, total: number) {
+  return Math.max(1, Math.min(page, Math.ceil(total / TASK_SESSION_PAGE_SIZE)));
+}
+
 export interface TaskSession {
   id: string;
   title: string;

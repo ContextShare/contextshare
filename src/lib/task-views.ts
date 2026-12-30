@@ -8,7 +8,7 @@ import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm'
 import { db } from './db';
 import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
 import { boardIdFor, ensureBoard, inferredProjectSource, maintenanceTaskConflict, type TaskRow } from './task-store';
-import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
+import { sortTasks, TASK_SESSION_PAGE_SIZE, taskSessionPage, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
 
@@ -259,12 +259,15 @@ function asString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail | null> {
+export async function taskDetail(actor: UiActor, id: string, sessionPage?: number): Promise<TaskDetail | null> {
   const [row] = await db.select().from(tasks).where(and(eq(tasks.id, id),visibleTasksFilter(actor))).limit(1);
   if (!row) return null;
 
   const { categories, projectResult, meta } = await loadTaskTree(actor, { taskId: id });
   const task = buildTaskItem(row, meta);
+  // Existing callers omit session_page and receive up to 500 rows as before.
+  const limit = sessionPage === undefined ? 500 : TASK_SESSION_PAGE_SIZE;
+  const page = taskSessionPage(sessionPage ?? 1, task.session_count);
 
   // The unique (session_id, ordinal) index supplies one latest row. Left joins
   // retain sessions without messages, a project or a sync receipt.
@@ -296,8 +299,8 @@ export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail
     .leftJoin(projects, eq(projects.id, sessions.projectId))
     .leftJoin(syncReceipts, eq(syncReceipts.sessionId, sessions.id))
     .where(and(eq(sessions.taskId, id),visibleSessionsFilter(actor)))
-    .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt))
-    .limit(500);
+    .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt), desc(sessions.id))
+    .limit(limit).offset((page - 1) * limit);
 
   const taskProjectIds = new Set(task.project_ids);
 
