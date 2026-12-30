@@ -145,3 +145,12 @@ verified automatic sync when the account control or transcript appears
 after a layout change. The browser workflows and backup restore passed.
 The healthy app and broker matched the push. PostgreSQL was healthy.
 The public installer served version 1.1.16.
+
+## 0.4.95 · December 30, 2026
+
+Push `9c5fa02` started Jenkins 278. All 81 standalone, 873 application,
+579 database, 144 ChatGPT adapter and 291 Codex adapter checks passed.
+Offline Chromium verified recovery after the next chat failed to open.
+The browser workflows, migration replay and backup restore passed.
+The healthy app and broker matched the push. The notification worker
+and PostgreSQL were healthy. The public installer served version 1.1.17.

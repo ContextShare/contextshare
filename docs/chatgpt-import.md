@@ -111,13 +111,23 @@ page and check **Status** before starting history sync again.
 In version 1.1.17, if the next chat fails to open, the script tells you
 and stops the history run. It allows 30 seconds for a page change and
 stops immediately if the browser rejects the navigation. A random ID
-identifies each saved queue so cancelling a transfer or waiting too long
-for a save cannot clear a replacement. Normal sync can continue once the
+identifies each saved queue. Starting in version 1.1.18 the script
+checks the tab again before clearing an interrupted transfer. It leaves
+a replacement queue alone if it sees one. Tampermonkey saves the tab
+separately, so a change after the last check can still race with that
+save. Normal sync can continue once the
 script verifies tab storage. If the new chat opens in a hidden tab,
 you’ll see the interruption when you return. Keep the tab visible and
 restart history sync. Previously confirmed messages stay in place.
 
 ### Resume a paused chat
+
+In version 1.1.18, a busy indicator with no growth in the visible reply
+for 30 seconds pauses the history run. The script tracks only the reply
+length while it waits. When generation finishes, choose **Retry paused
+history sync** in the same tab to continue the queue. The original
+deadline still applies. Ordinary page sync keeps waiting for a finished
+reply and resumes automatically.
 
 Version 1.1.12 pauses on an unreadable section after 30 seconds, an
 oversized message or a rejected import. **Status** shows the chat number,
