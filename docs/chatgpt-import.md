@@ -49,12 +49,14 @@ switching accounts or opening a conversation you want to keep out of PCP.
    Otherwise the script reads the sidebar from bottom to top. Pinned or
    grouped chats can make that order approximate.
 3. Keep this tab visible. **ContextShare · Status** shows progress. On
-   supported pages, history sync scrolls from the top, checks that each
-   section overlaps the previous one and expands **Show more** on long
-   user prompts. It waits for the final reply and confirmation of each
-   batch before continuing. If a section stays unreadable for 30 seconds,
-   check the current chat and retry. **Cancel history sync** leaves
-   ordinary sync enabled. **Pause sync** stops both.
+   supported pages, history sync checks overlapping sections from top to
+   bottom, then returns to the top before uploading. If older turns appear,
+   it repeats the check. During import it expands **Show more** on long user
+   prompts and waits for the final reply and confirmation of each batch.
+   It checks the beginning again before leaving the chat. If a section stays
+   unreadable for 30 seconds, sync stops for this chat. Check the page and
+   retry the history command. **Cancel history sync** leaves ordinary sync
+   enabled. **Pause sync** stops both.
 
 The command uses only the conversation links already rendered in the
 sidebar. It skips duplicates, shared chats, hidden links and links with
@@ -98,6 +100,19 @@ additional tabs can send earlier turns again. The server checks message
 IDs and records a turn only once. A repeat import can supply previously
 missing metadata. A conflicting change stops that import
 and leaves stored messages intact. Replacing a token keeps these links.
+
+When an import fills a gap, Dashboard shows the newly found turns before
+the next verified message in the same conversation. Message numbers still
+identify the original recording order. For example, two earlier turns can
+appear as #7 and #8 above #1 through #6. Edits and deletions are preserved.
+
+When earlier turns appear after browser sync, the script can reference
+the next visible message already confirmed by the server. For split file
+uploads, **Import history** can include up to 20 following message IDs
+when space permits. If the server cannot verify a following message, the
+new turns stay in recording order. Retrying a stopped import checks the
+same IDs and adds only missing turns. It leaves previously saved positions
+intact.
 
 On first import, a matching [folder mapping](components/rules.md#group-new-tasks)
 takes precedence. Other named folders get a private parent task with the

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.1
+// @version      1.1.2
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -61,16 +61,13 @@
     '[data-is-streaming="true"]', '.result-streaming', '[aria-busy="true"]',
   ].join(',');
   const menus = [];
-  const received = new Set();
-  const lastLeaf = new Map();
+  const received = new Map(), lastLeaf = new Map();
   // Remember IDs, never transcript text, even when a single-page navigation
   // replaces the old elements with copies before rendering the new chat.
   const bindings = new Map();
-  const titleOwners = new WeakMap();
-  const projectOwners = new WeakMap();
+  const titleOwners = new WeakMap(), projectOwners = new WeakMap();
   let config, timer, watch, observer, request, timeout;
-  let suspended = false;
-  let current, pending, stopped, retryAt = 0, failures = 0;
+  let current, pending, stopped, suspended = false, retryAt = 0, failures = 0;
   let status = 'Not configured.';
   let tab, batch, moving = false, settledAt, walk, waitingSince;
 
@@ -119,9 +116,7 @@
     return !element.checkVisibility || element.checkVisibility({opacityProperty:true,visibilityProperty:true});
   }
 
-  function shown(element) {
-    return rendered(element) && !element.closest(omitted);
-  }
+  const shown = element=>rendered(element) && !element.closest(omitted);
 
   function pane(route) {
     const panels = Array.from(document.querySelectorAll(timeline));
@@ -290,9 +285,7 @@
     if (/^\d{1,13}$/.test(value) && +value>=min && +value<=max) return +value;
   }
 
-  function epoch(value) {
-    return integer(value,4102444800000,946684800000);
-  }
+  const epoch = value=>integer(value,4102444800000,946684800000);
 
   function instant(value) {
     if (!value) return;
@@ -426,8 +419,7 @@
     const result = {};
     const parent = read('data-parent-message-id') ?? read('data-parent-id');
     if (uuid.test(parent) && parent.toLowerCase()!==id) result.parent_id = parent.toLowerCase();
-    const time = local('time[datetime]').find(item=>
-      shown(item) && !item.closest(excludedMetadata));
+    const time = local('time[datetime]').find(item=>shown(item) && !item.closest(excludedMetadata));
     const timestamp = instant(read('data-message-timestamp')) ?? instant(read('data-created-at')) ??
       instant(time?.getAttribute('datetime')) ?? details?.timestamp;
     if (timestamp) result.provider_timestamp = timestamp;
@@ -449,27 +441,59 @@
     if (!batch) return;
     waitingSince ??= Date.now();
     if (Date.now()-waitingSince<30000) return queue();
+    // A subsequent render must not immediately send the same partial page via
+    // ordinary sync. A manual retry or a different chat can resume collection.
+    stopped = current;
     endBatch('History sync stopped in this chat. '+message+
       ' Check that earlier messages are loaded and prompts are expanded, then retry or use a ChatGPT export.');
     window.alert(status);
   }
 
-  // The last reply can stay mounted while thousands of pixels of older turns
-  // are absent. Start at the top and accept only a contiguous run that overlaps
-  // the last acknowledged turn. Never scroll a panel during ordinary sync.
+  function returnHome(phase=walk.phase) {
+    walk.phase = phase;
+    walk.anchor = walk.head = walk.next = undefined;
+    walk.main.scrollTop = 0;
+    return waitForHistory(phase==='probe' ? 'Loading the beginning of the conversation.' :
+      'Rechecking the beginning of the conversation.');
+  }
+
+  function scrollHistory() {
+    const {main,next} = walk;
+    const previous = main.scrollTop;
+    main.scrollTop += next.step;
+    if (main.scrollTop<=previous) return waitForHistory('Waiting for the conversation to scroll.');
+    walk.anchor = next;
+    settledAt = waitingSince = undefined;
+    status = walk.phase==='probe' ? 'Checking for earlier conversation turns.' : 'Loading the next overlapping conversation turns.';
+    queue();
+  }
+
+  // A plausible first row at zero can be the start of a partial transcript.
+  // Probe overlapping windows without sending or expanding, then verify Home
+  // before delivery. Only the explicit history command enters this walk.
   function historyWindow(main,messages) {
-    if (walk?.main!==main) walk = {main};
-    if (!walk.anchor && main.scrollTop!==0) {
-      walk.head = undefined;
-      main.scrollTop = 0;
-      return waitForHistory('Loading the beginning of the conversation.');
-    }
+    // The route-verified panel can remount. Keep only IDs and measurements
+    // across renders and always scroll the currently selected element.
+    walk ??= {phase:'probe',previous:new Set(),expanded:new Set()};
+    walk.main = main;
+    if (!walk.anchor && main.scrollTop!==0) return returnHome();
     const top = main.getBoundingClientRect().top;
     const rows = Array.from(main.querySelectorAll('[data-turn-key]'))
       .filter(turn=>turn.closest(timeline)===main && shown(turn))
-      .map(turn=>({turn,key:turn.getAttribute('data-turn-key'),rect:turn.getBoundingClientRect()}))
+      .map(turn=>{
+        const key = turn.getAttribute('data-turn-key')?.trim();
+        return {turn,key:uuid.test(key) ? key.toLowerCase() : key,rect:turn.getBoundingClientRect()};
+      })
       .sort((a,b)=>a.rect.top-b.rect.top);
-    const start = walk.anchor ? rows.findIndex(row=>row.key===walk.anchor) : 0;
+    const start = walk.anchor ? rows.findIndex(row=>row.key===walk.anchor.key) : 0;
+    // A prepend can keep the old first row mounted or displace the overlap
+    // completely. Allow one recovery for lost overlap per distinct beginning.
+    if (walk.anchor && (rows.findIndex(row=>row.key===walk.first.key)>0 ||
+        (start<0 && main.scrollHeight>walk.anchor.height+1))) {
+      if (walk.recovered) return waitForHistory('The oldest conversation turn keeps changing.');
+      walk.recovered = true;
+      return returnHome('probe');
+    }
     // Allow the conversation header above the first turn and ordinary margins
     // between turns. A virtual spacer is never evidence of an empty transcript.
     if (!main.clientHeight || !rows[start] || (!walk.anchor && rows[start].rect.top-top>160) ||
@@ -477,21 +501,32 @@
       walk.head = undefined;
       return waitForHistory('Waiting for overlapping conversation turns to load.');
     }
-    // ChatGPT can prepend another page of turns after a jump to the top.
-    // Require two observations of the same beginning at exactly zero.
-    if (!walk.anchor) {
-      const head = [rows[0].key,main.scrollHeight,rows[0].rect.top-top].join('/');
-      if (walk.head!==head) {
-        walk.head = head;
-        return waitForHistory('Waiting for the beginning of the conversation to settle.');
-      }
-    }
     let end = start;
     while (end+1<rows.length && rows[end+1].rect.top-rows[end].rect.bottom<=96) end++;
     const selected = new Map(rows.slice(start,end+1).map(({turn})=>[turn,[]]));
     for (const entry of messages) selected.get(entry.turn)?.push(entry);
     if (Array.from(selected.values()).some(items=>!items.length)) {
+      walk.head = undefined;
       return waitForHistory('A conversation turn has no readable messages yet.');
+    }
+    if (!walk.anchor) {
+      const first = rows[0];
+      const identity = JSON.stringify([first.key,selected.get(first.turn)[0].id]);
+      const offset = first.rect.top-top;
+      // Require a locally stable layout at zero. Measurements can change as
+      // virtual spacers are replaced, so compare identities across visits.
+      if (walk.head?.identity!==identity || Math.abs(walk.head.offset-offset)>1 ||
+          Math.abs(walk.head.height-main.scrollHeight)>1) {
+        walk.head = {identity,offset,height:main.scrollHeight};
+        return waitForHistory('Waiting for the beginning of the conversation to settle.');
+      }
+      if (walk.first?.identity!==identity) {
+        if (walk.previous.has(identity)) return waitForHistory('The oldest conversation turn keeps changing.');
+        if (walk.first) walk.previous.add(walk.first.identity);
+        walk.first = {identity,key:first.key};
+        walk.phase = 'probe';
+        walk.recovered = false;
+      } else if (walk.phase==='confirm') walk.phase = 'deliver';
     }
     const remaining = main.scrollHeight-main.clientHeight-main.scrollTop;
     const {key,rect} = rows[end];
@@ -499,7 +534,11 @@
     if (remaining<=3 ? end!==rows.length-1 : step<=3) {
       return waitForHistory('Waiting for a gap in the conversation to fill.');
     }
-    walk.next = remaining>3 ? {key,step} : undefined;
+    walk.next = remaining>3 && walk.phase!=='finish' ? {key,step,height:main.scrollHeight} : undefined;
+    if (walk.phase==='probe') {
+      if (walk.next) return scrollHistory();
+      if (walk.anchor) return returnHome('confirm');
+    }
     return Array.from(selected.values()).flat();
   }
 
@@ -567,8 +606,8 @@
       // An acknowledged ID cannot later be overwritten with the full prompt.
       // Only the explicitly confirmed history command can expand the control.
       if (batch) {
-        if (walk.expanding!==entry.id && !more.disabled && more.getAttribute('aria-disabled')!=='true') {
-          walk.expanding = entry.id;
+        if (!walk.expanded.has(entry.id) && !more.disabled && more.getAttribute('aria-disabled')!=='true') {
+          walk.expanded.add(entry.id);
           waitingSince = undefined;
           more.click();
         }
@@ -586,9 +625,16 @@
     const atEnd = main.clientHeight>0 && main.scrollHeight-main.clientHeight-main.scrollTop<=3;
     if (!incomplete && (!modern || (tail.role==='assistant' && atEnd)) &&
         messageText(tail)) body.active_leaf_id = tail.id;
+    // Separate a late prepend from any new tail. Older servers reject
+    // unknown fields, so only use IDs acknowledged with ordering support.
+    const first = messages.findIndex(({id})=>!received.has(route.id+'/'+id));
+    const next = first>=0 && messages.find(({id},i)=>i>first && received.get(route.id+'/'+id))?.id;
+    if (next) body.following_message_ids = [next];
+    const fits = ()=>bytes.encode(JSON.stringify(body)).length<=maxBody;
     const turns = new Map();
     for (const entry of messages) {
       const {id,role} = entry;
+      if (id===next) break;
       const changedLeaf = body.active_leaf_id===id && lastLeaf.get(route.id)!==id;
       if (received.has(route.id+'/'+id) && !changedLeaf) continue;
       const content = redact(messageText(entry));
@@ -601,7 +647,11 @@
       }
       if (entry.turn && !turns.has(entry.turn)) turns.set(entry.turn,turnDetails(main,entry.turn));
       body.messages.push({id,role,content,...metadata(entry,turns.get(entry.turn)?.get(entry.element))});
-      if (bytes.encode(JSON.stringify(body)).length > maxBody) {
+      if (!fits()) {
+        if (next && body.messages.length===1) {
+          delete body.following_message_ids;
+          if (fits()) break;
+        }
         body.messages.pop();
         if (!body.messages.length) {
           status = 'ChatGPT sync stopped at a message over the import size limit.';
@@ -653,10 +703,7 @@
     batch = job;
     const first = routeOf(job.paths[0]);
     const active = chat();
-    if (active?.id===first.id && (!first.group || first.group===active.group)) {
-      syncCurrent();
-      return;
-    }
+    if (active?.id===first.id && (!first.group || first.group===active.group)) return syncCurrent();
     abort();
     moving = true;
     tab.contextShareHistory = job;
@@ -739,22 +786,13 @@
       endBatch('History sync stopped because the chat changed or the batch expired.');
       return;
     }
-    if (walk?.next) {
-      walk.anchor = walk.next.key;
-      const previous = walk.main.scrollTop;
-      walk.main.scrollTop += walk.next.step;
-      if (walk.main.scrollTop<=previous) return waitForHistory('Waiting for the conversation to scroll.');
-      settledAt = waitingSince = undefined;
-      status = 'Loading the next overlapping conversation turns.';
-      queue();
-      return;
+    if (walk?.next) return scrollHistory();
+    if (walk?.phase!=='finish') {
+      const now = Date.now();
+      settledAt ??= now+1800;
+      if (now<settledAt) return queue(settledAt-now);
+      if (walk?.anchor) return returnHome('finish');
     }
-    if (settledAt===undefined) {
-      settledAt = Date.now()+1800;
-      queue(1800);
-      return;
-    }
-    if (Date.now()<settledAt) { queue(settledAt-Date.now()); return; }
     const paths = batch.paths.slice(1);
     if (paths.length) openNext({...batch,paths});
     else endBatch('History sync finished for '+batch.total+' chats.');
@@ -821,7 +859,8 @@
       if (response?.status === 200 && (!response.finalUrl || response.finalUrl === endpoint) &&
         result?.ok === true && typeof result.session_id === 'string' && result.session_id &&
         Number.isInteger(result.accepted) && result.accepted >= 0 && result.accepted <= body.messages.length) {
-        for (const {id} of body.messages) received.add(route.id+'/'+id);
+        const order = /^X-ContextShare-ChatGPT-Order:[ \t]*following_message_ids[ \t]*$/im.test(response.responseHeaders);
+        for (const {id} of body.messages) received.set(route.id+'/'+id,order);
         if (body.active_leaf_id) lastLeaf.set(route.id,body.active_leaf_id);
         retryAt = failures = 0;
         status = 'The visible messages synced.';
@@ -894,7 +933,7 @@
     abort();
     // Ask the server to recheck even acknowledged IDs for edits. Its
     // receipts protect against duplicates and preserve owner changes.
-    for (const key of received) if (key.startsWith(route.id+'/')) received.delete(key);
+    for (const key of received.keys()) if (key.startsWith(route.id+'/')) received.delete(key);
     retryAt = 0;
     stopped = pending = undefined;
     queue(0);
@@ -906,13 +945,10 @@
     observer?.disconnect();
     clearInterval(watch);
     if (value?.token !== config?.token) { received.clear(); lastLeaf.clear(); }
-    current = undefined;
-    stopped = undefined;
+    current = stopped = undefined;
     config = tokenFormat.test(value?.token) && typeof value.enabled === 'boolean' ? value : undefined;
     for (const id of menus.splice(0)) GM_unregisterMenuCommand(id);
-    function menu(label,action) {
-      menus.push(GM_registerMenuCommand('ContextShare · '+label,action));
-    }
+    const menu = (label,action)=>menus.push(GM_registerMenuCommand('ContextShare · '+label,action));
     menu('Open import settings',()=>GM_openInTab(settings,{active:true}));
     menu('Configure',configure);
     if (config) {
@@ -927,9 +963,7 @@
     if (!config?.enabled) { status = config?'Sync is paused.':'Not configured.'; return; }
     menu('Sync this chat now',syncCurrent);
     menu('Sync visible history (oldest first)',startBatch);
-    menu('Cancel history sync',()=>{
-      if (batch) endBatch('History sync cancelled. Normal sync remains enabled.');
-    });
+    menu('Cancel history sync',()=>endBatch('History sync cancelled. Normal sync remains enabled.'));
     status = 'Waiting for a normal conversation tab.';
     observer = new MutationObserver(changes=>{
       navigate(changes.some(change=>
