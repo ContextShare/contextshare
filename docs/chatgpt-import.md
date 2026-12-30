@@ -55,16 +55,20 @@ requires a reviewed script with its own matching destination, permission
 and settings link. Use one browser profile per account. Pause sync before
 switching accounts or opening a conversation you want to keep out of PCP.
 
-## Sync several visible chats
+## Sync your history in one tab
 
-1. Open the ChatGPT history sidebar. Scroll until the oldest chat you want
-   is available. Save any unsent drafts. The script reuses this tab.
-2. Choose **ContextShare · Sync visible history (oldest first)** in
-   Tampermonkey. Review the count and order before confirming. If every
-   visible link has a reliable update time, the oldest update goes first.
-   Otherwise the script reads the sidebar from bottom to top. Pinned or
-   grouped chats can make that order approximate.
-3. Keep this tab visible. **ContextShare · Status** shows progress. On
+1. Open ChatGPT, show the history sidebar and save any unsent drafts.
+2. In Tampermonkey, choose **ContextShare · Sync all sidebar history
+   (oldest first)**. Version 1.1.11 scrolls the sidebar for you. It checks
+   that adjacent groups overlap and waits 20 seconds at the end for older
+   links to load. **Status** shows the count. **Cancel history sync** stops
+   the scan. To use only links already loaded, choose **Sync visible
+   history (oldest first)** instead.
+3. Review the count and order before confirming. With a reliable update
+   time on every link the oldest update goes first. Otherwise the script
+   reads from the bottom up. Pinned or grouped chats can make this order
+   approximate. Only chats that the sidebar reveals are included.
+4. Keep this tab visible. **ContextShare · Status** shows progress. On
    supported pages, history sync checks overlapping sections from top to
    bottom, then returns to the top before uploading. If older turns appear,
    it repeats the check. During import it uses **Show more** on long prompts
@@ -79,8 +83,12 @@ switching accounts or opening a conversation you want to keep out of PCP.
    retry the history command. **Cancel history sync** leaves ordinary sync
    enabled. **Pause sync** stops both.
 
-The command uses only the conversation links already rendered in the
-sidebar. It skips duplicates, shared chats, hidden links and links with
+Leave the sidebar open and avoid scrolling it during discovery. A change
+of page, account settings or visibility stops discovery. If the sidebar
+has been stuck for 45 seconds, or scanning has taken 10 minutes, check
+the sidebar and retry. A slow page can still reveal more links later.
+
+The script skips duplicates, shared chats, hidden links and links with
 query strings or fragments. Tampermonkey temporarily keeps the remaining
 paths and progress in this tab. Each new conversation has a 30-minute
 deadline. The entire queue can take longer. Refreshing, switching chats

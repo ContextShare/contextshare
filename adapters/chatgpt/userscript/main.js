@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.10
+// @version      1.1.11
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -46,7 +46,6 @@
   const acceptedPrompt = '[data-chatgpt-search-message-ids][data-accepted-prompt-id]';
   const finalSelections = responseBody+' '+selection+','+annotatedReply+' '+markdownTarget;
   const projectId = /^g-p-([a-f\d]{32}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})(?=-|$)/i;
-  const historyLinks = 'nav[aria-label="Chat history"] a[href*="/c/"]';
   const titleMenu = '[data-chat-title-menu]';
   const breadcrumb = 'nav[aria-label="Breadcrumb"] button[aria-label^="Project actions for "]';
   const omitted = [
@@ -275,7 +274,7 @@
     }
   }
 
-  // Insert rendered message helpers here.
+  // Insert userscript helpers here.
 
   function stopSync(message) {
     stopped = current;
@@ -291,7 +290,7 @@
     // A subsequent render must not immediately send the same partial page via
     // ordinary sync. A manual retry or a different chat can resume collection.
     stopSync('History sync stopped in this chat. '+message+
-      ' Check that earlier messages are loaded and prompts are expanded, then retry or use a ChatGPT export.');
+      ' Check that earlier messages are loaded and prompts are expanded, then retry from the Tampermonkey menu.');
     window.alert(status);
   }
 
@@ -580,6 +579,7 @@
   }
 
   function endBatch(message) {
+    if (scan) return stopScan(message);
     if (!batch) return;
     clearHistory();
     batch = settledAt = walk = waitingSince = undefined;
@@ -611,7 +611,7 @@
       if (saved.contextShareHistory?.revision!==job.revision || saved.contextShareHistory.paths[0]!==job.paths[0]) {
         return endBatch('History sync stopped because Tampermonkey could not save this tab’s queue.');
       }
-      if (suspended || document.hidden || location.pathname!==from || !routeOf(job.paths[0]) || !signedIn()) {
+      if (!historyPageReady() || location.pathname!==from || !routeOf(job.paths[0])) {
         return endBatch('History sync stopped because the active ChatGPT page changed.');
       }
       location.assign('https://chatgpt.com'+job.paths[0]);
@@ -632,41 +632,6 @@
     batch = job;
     moving = false;
     queue();
-  }
-
-  function startBatch() {
-    if (!sameConfiguration() || !config?.enabled || batch || document.hidden || suspended) return;
-    if (!tab || !signedIn() || temporary() || (!chat() && !draft())) {
-      return window.alert('History sync needs Tampermonkey tab access and a normal signed-in ChatGPT page.');
-    }
-    const chats = new Map();
-    // Visit the regular history position before a duplicate in a pinned group.
-    for (const anchor of Array.from(document.querySelectorAll(historyLinks)).reverse()) {
-      if (!shown(anchor)) continue;
-      const href = anchor.getAttribute('href');
-      const path = href?.startsWith(location.origin+'/') ? href.slice(location.origin.length) : href;
-      const route = routeOf(path);
-      if (!route) continue;
-      const time = anchor.querySelector('time[datetime]');
-      const date = instant(anchor.getAttribute('data-updated-at') ?? (shown(time) && time.getAttribute('datetime')));
-      const previous = chats.get(route.id);
-      if (!previous) chats.set(route.id,{path,date});
-      else {
-        previous.date ??= date;
-        if (route.group?.startsWith('g-p-') && !routeOf(previous.path).group) previous.path = path;
-      }
-    }
-    if (!chats.size) return window.alert('History sync found no visible conversation links. Open the ChatGPT history sidebar and try again.');
-    const rows = Array.from(chats.values());
-    const dated = rows.every(row=>row.date);
-    if (dated) rows.sort((a,b)=>a.date.localeCompare(b.date));
-    const order = dated ? 'by oldest update first' : 'from the bottom of the sidebar up, assuming newest chats are listed first';
-    if (!window.confirm('Open and sync '+rows.length+' visible history chats in this tab, '+order+
-      '? This scrolls each chat from the top and uses Show more on collapsed user prompts and Show source on supported code and math previews in final replies. It imports rendered messages and metadata. Chats absent from the sidebar are excluded. Save any drafts first. Use Cancel history sync to stop.') ||
-        !sameConfiguration()) return;
-    if (!config.revision) save(config);
-    openNext({paths:rows.map(row=>row.path),total:rows.length,revision:config.revision,
-      scroll:true,showSource:true,showCodeSource:true});
   }
 
   function advanceBatch() {
@@ -695,11 +660,12 @@
   }
 
   function queue(delay=500) {
-    if (!config?.enabled || moving || request || timer || suspended || document.hidden) return;
+    if (!config?.enabled || scan || moving || request || timer || suspended || document.hidden) return;
     timer = setTimeout(check,Math.max(delay,retryAt-Date.now()));
   }
 
   function navigate(renderedTurnsChanged = false) {
+    if (scan && !onScanPage(scan)) stopScan('Sidebar scan stopped because the active ChatGPT page changed.');
     const route = chat();
     if (batch && !moving && !suspended && !document.hidden &&
         (batch.until<Date.now() || route?.id!==routeOf(batch.paths[0]).id)) {
@@ -833,7 +799,7 @@
   }
 
   function syncCurrent() {
-    if (!sameConfiguration() || moving) return;
+    if (!sameConfiguration() || scan || moving) return;
     const route = chat();
     if (!route) return;
     abort();
@@ -870,7 +836,8 @@
     menu('Status',()=>window.alert('ContextShare · '+(batch?'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ':'')+status));
     if (!config?.enabled) { status = config?'Sync is paused.':'Not configured.'; return; }
     menu('Sync this chat now',syncCurrent);
-    menu('Sync visible history (oldest first)',startBatch);
+    menu('Sync visible history (oldest first)',()=>startBatch(false));
+    menu('Sync all sidebar history (oldest first)',()=>startBatch(true));
     menu('Cancel history sync',()=>endBatch('History sync cancelled. Normal sync remains enabled.'));
     status = 'Waiting for a normal conversation tab.';
     observer = new MutationObserver(changes=>{
@@ -904,6 +871,7 @@
   },true);
   window.addEventListener('pagehide',()=>{
     suspended = true;
+    if (scan) stopScan('Sidebar scan stopped because the page closed.');
     abort();
     clearHistory();
     supplements.clear();
