@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { ArrowDown, ArrowUp, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount } from '@/lib/client-auth';
+import { sendPrivateJson } from '@/lib/client-request';
+import { useUiRead } from './account-snapshot';
 import { markMatches, pageMatches, revealMatch } from '@/lib/page-find';
 import { IconButton } from '@/components/icon-button';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
@@ -15,37 +17,17 @@ const control = 'inline-flex h-10 w-10 shrink-0 items-center justify-center roun
 const muted = 'text-xs text-slate-600 dark:text-slate-400';
 
 function CatalogMatches({query, close}: {query: string; close: () => void}) {
-  const [data, setData] = useState<Results | 'offline' | 'disabled' | null>(null);
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    const auth = uiAuthHeaders();
-    async function load() {
-      const response = await fetch('/api/v1/search/quick', {
-        method: 'POST', cache: 'no-store', redirect: 'error', signal: controller.signal,
-        headers: {...auth, 'Content-Type': 'application/json'}, body: JSON.stringify({q: query}),
-      });
-      const body = await response.json();
-      if (!active) return;
-      if (body.code === 'SEARCH_DISABLED' || [401,403].includes(response.status) || !sameUiAccount(auth)) {
-        setData('disabled');
-        refreshComponentSettings();
-        return;
-      }
-      if (!response.ok || !Array.isArray(body.results)) throw new Error();
-      setData(body);
+  const {data: results, failed} = useUiRead(query, async (q, signal, headers): Promise<Results | 'disabled'> => {
+    const response = await sendPrivateJson('/api/v1/search/quick', 'POST', { q }, headers, signal);
+    const body = await response.json();
+    if (body.code === 'SEARCH_DISABLED' || [401,403].includes(response.status) || !sameUiAccount(headers)) {
+      if (!signal.aborted) refreshComponentSettings();
+      return 'disabled';
     }
-    const timer = window.setTimeout(() => {
-      void load().catch(() => { if (active) setData('offline'); });
-    }, 300);
-    const timeout = window.setTimeout(() => controller.abort(), 9000);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [query]);
+    if (!response.ok || !Array.isArray(body.results)) throw new Error();
+    return body;
+  }, { delayMs: 300, timeoutMs: 9000 });
+  const data = failed ? 'offline' : results;
   if (data === 'disabled') return null;
   return <section aria-label="PCP results" className="border-t p-2 dark:border-slate-700">
     <div className="flex items-center justify-between gap-2 px-1 py-1">
@@ -184,7 +166,7 @@ export function PageFind({localOnly}: {localOnly: boolean}) {
           <IconButton label="Close find" icon={X} className={control} onClick={dismiss} />
         </div>
       </div>
-      {!localOnly && <CatalogMatches key={query} query={query} close={close} />}
+      {!localOnly && <CatalogMatches query={query} close={close} />}
     </div>}
   </div>;
 }

@@ -13,12 +13,13 @@
  * actually present, and the recent activity, in one place.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, ChevronRight, RefreshCw, XCircle } from 'lucide-react';
 import { Pager } from '@cdk/pager';
 import { Table } from '@cdk/table';
 import { requestContext } from '@/lib/client-request';
-import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
+import type { SignedInUser } from '@/lib/client-auth';
+import { useUiRead } from './account-snapshot';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { SearchIndexStatus, TaskIndex } from '@features/search/widgets';
 import { SessionDiagnostics } from './session-health/diagnostics';
@@ -64,112 +65,54 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
   const searchEnabled = useComponentEnabled('contextsearch');
   const taskId = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('task_id');
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
-  const [data, setData] = useState<Diagnostics | null>(null);
-  const [version, setVersion] = useState('');
-  const probe = useRef<AbortController | null>(null);
-  const [events, setEvents] = useState<EventRow[] | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [eventLoading, setEventLoading] = useState(true);
   const [eventPage, setEventPage] = useState(1);
   const [eventQuery, setEventQuery] = useState('');
-  const [eventRefresh, setEventRefresh] = useState(0);
-  const [highlightedQuery, setHighlightedQuery] = useState('');
-  const [eventHasMore, setEventHasMore] = useState(false);
-  const [eventError, setEventError] = useState('');
-  const eventScroll = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!visible) {
-      setEvents(null);
-      setHighlightedQuery('');
-      setEventHasMore(false);
-      return;
-    }
-    const controller = new AbortController();
-    setEventLoading(true);
-    setEventError('');
-    async function loadEvents() {
-      const context = requestContext('Unable to read the activity log', 'settings / event request');
-      try {
-        const params = new URLSearchParams({ limit: '25', page: String(eventPage), q: eventQuery.trim() });
-        const response = await fetch(`/api/v1/events?${params}`, {
-          headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal,
-        });
-        const list = await context.read<{ events: EventRow[]; query?: string; has_more?: boolean }>(response, 'the events endpoint');
-        if (!response.ok || list.error) throw new Error(list.error || 'Unable to read the activity log.');
-        if (controller.signal.aborted) return;
-        setEvents(list.events);
-        setHighlightedQuery(list.query ?? '');
-        setEventHasMore(list.has_more === true);
-        if (eventScroll.current) eventScroll.current.scrollTop = 0;
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setEventError(context.failed(err));
-        setEvents([]);
-        setEventHasMore(false);
-      } finally {
-        if (!controller.signal.aborted) setEventLoading(false);
-      }
-    }
-    const timer = window.setTimeout(() => void loadEvents(), 180);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [eventPage, eventQuery, eventRefresh, visible]);
-
-  const load = useCallback(async () => {
-    const context = requestContext('Unable to read diagnostics', 'settings / diagnostics request');
-    probe.current?.abort();
-    const controller = new AbortController();
-    probe.current = controller;
-    setData(null);
-    setVersion('');
-    setLoading(true);
-    setError('');
-    try {
-      const response = await fetch('/api/v1/diagnostics', {
-        headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal,
-      });
-      const diag = await context.read<Diagnostics & { debug_enabled?: boolean }>(response, 'the diagnostics endpoint');
-      if (controller.signal.aborted) return;
-      if (!response.ok || diag.error) {
-        setError(response.status === 404
-          ? 'This deployment does not serve /api/v1/diagnostics, so it was built before this panel existed.'
-          : diag.error || 'Unable to read diagnostics.');
-        return;
-      }
-      setVersion(diag.build.version);
-      if (admin && diag.debug_enabled === true) setData(diag);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      setError(context.failed(err, 'diagnostics'));
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [admin]);
-
-  useEffect(() => {
-    if (!document.hidden) void load();
-    const recheck = () => {
-      setVisible(!document.hidden);
-      if (document.hidden) {
-        probe.current?.abort();
-        setData(null);
-      } else void load();
-    };
+    const recheck = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', recheck);
-    return () => {
-      probe.current?.abort();
-      document.removeEventListener('visibilitychange', recheck);
-    };
-  }, [load]);
+    return () => document.removeEventListener('visibilitychange', recheck);
+  }, []);
+
+  const probe = useUiRead('/api/v1/diagnostics', async (url, signal, headers) => {
+    const context = requestContext('Unable to read diagnostics', 'settings / diagnostics request');
+    try {
+      const response = await fetch(url, { headers, cache: 'no-store', redirect: 'error', signal });
+      const diag = await context.read<Diagnostics & { debug_enabled?: boolean }>(response, 'the diagnostics endpoint');
+      if (!response.ok || diag.error) return { error: response.status === 404
+        ? 'This deployment does not serve /api/v1/diagnostics, so it was built before this panel existed.'
+        : diag.error || 'Unable to read diagnostics.' };
+      return { version: diag.build.version, data: admin && diag.debug_enabled === true ? diag : undefined };
+    } catch (err) { return { error: context.failed(err, 'diagnostics') }; }
+  });
+  const data = admin ? probe.data?.data : undefined;
+  const version = probe.data?.version;
+  const error = probe.failed ? 'Cannot show diagnostics because the current sign-in could not be verified.' : probe.data?.error;
+  const loading = probe.loading;
+
+  const params = new URLSearchParams({ limit: '25', page: String(eventPage), q: eventQuery.trim() });
+  const log = useUiRead('/api/v1/events?' + params, async (url, signal, headers) => {
+    const context = requestContext('Unable to read the activity log', 'settings / event request');
+    try {
+      const response = await fetch(url, { headers, cache: 'no-store', redirect: 'error', signal });
+      const list = await context.read<{ events: EventRow[]; page: number; query: string; has_more: boolean }>(response, 'the events endpoint');
+      if (!response.ok || list.error) throw new Error(list.error || 'Unable to read the activity log.');
+      if (!Array.isArray(list.events) || list.page !== eventPage || list.query !== eventQuery.trim()) {
+        throw new Error('The activity log returned an unexpected page or filter.');
+      }
+      return list;
+    } catch (err) { return { error: context.failed(err) }; }
+  }, { delayMs: 180 });
+  const eventLoading = log.loading;
+  const eventError = log.failed ? 'Cannot show the activity log because the current sign-in could not be verified.' : log.data?.error;
+  const page = log.data && 'events' in log.data ? log.data : undefined;
+  const events = page?.events ?? [];
+  const highlightedQuery = page?.query ?? '';
 
   function refreshAll() {
-    void load();
-    setEventPage(1);
-    setEventRefresh(value => value + 1);
+    probe.refresh();
+    if (eventPage === 1) log.refresh();
+    else setEventPage(1);
   }
 
   return (
@@ -311,12 +254,12 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
         </label>
 
         {eventError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{eventError}</p>}
-        {!eventLoading && !eventError && events?.length === 0 && (
+        {!eventLoading && !eventError && events.length === 0 && (
           <p className="text-sm text-slate-500 dark:text-slate-400">{highlightedQuery ? 'No matching events.' : 'Nothing recorded yet.'}</p>
         )}
 
-        {events !== null && events.length > 0 && (
-          <div ref={eventScroll} tabIndex={0} role="region" aria-label="Event entries" className="max-h-[min(28rem,60vh)] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
+        {events.length > 0 && (
+          <div tabIndex={0} role="region" aria-label="Event entries" className="max-h-[min(28rem,60vh)] overflow-auto rounded-md border border-slate-200 dark:border-slate-800">
             <Table label="Event log" storageKey="pcp_event_log_columns" scrollContainer="parent"
               className="w-full table-fixed text-left text-sm" busy={eventLoading}
               headClassName="sticky top-0 z-10 border-b border-slate-200 bg-white text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
@@ -335,7 +278,7 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
         )}
         <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
           {eventLoading && <span role="status">Loading…</span>}
-          <Pager label="events" page={eventPage} hasMore={eventHasMore} busy={eventLoading} change={setEventPage} />
+          <Pager label="events" page={eventPage} hasMore={page?.has_more === true} busy={eventLoading} change={setEventPage} />
         </div>
       </section>
     </div>

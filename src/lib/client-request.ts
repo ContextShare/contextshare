@@ -17,8 +17,8 @@ export async function getPrivateJson<T>(url: string, headers: Record<string, str
   return response.json();
 }
 
-export function sendPrivateJson(url: string, method: JsonMethod, body: object, headers: Record<string, string>) {
-  return fetch(url, { ...privateOptions, ...jsonMutation(method, body, headers) });
+export function sendPrivateJson(url: string, method: JsonMethod, body: object, headers: Record<string, string>, signal?: AbortSignal) {
+  return fetch(url, { ...privateOptions, ...jsonMutation(method, body, headers), signal });
 }
 
 /** Keep response parsing and error messages consistent without taking over the caller's status or cancellation checks. */

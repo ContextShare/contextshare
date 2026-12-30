@@ -4,6 +4,22 @@ import { useMemo, useState } from 'react';
 import { useVisibleRead } from '@cdk/visible-read';
 import { browserSession, sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 
+/** A UI read, including break-glass views, stays with the account that opened this panel. */
+export function useUiRead<S extends string | object, T>(scope: S | null,
+  read: (scope: S, signal: AbortSignal, headers: Record<string, string>) => Promise<T>,
+  { delayMs, timeoutMs }: { delayMs?: number; timeoutMs?: number } = {}) {
+  const [reader] = useState(browserSession);
+  return useVisibleRead(scope, async signal => {
+    if (delayMs) await new Promise<void>(resolve => {
+      const timer = window.setTimeout(resolve, delayMs);
+      signal.addEventListener('abort', () => { window.clearTimeout(timer); resolve(); }, { once: true });
+    });
+    // A search may have been cancelled or the user may have signed out while typing.
+    if (scope === null || signal.aborted || document.hidden || !reader?.current()) throw new Error();
+    return { data: await read(scope, signal, uiAuthHeaders()), current: reader.current };
+  }, { timeoutMs });
+}
+
 /** Automatic refreshes stay bound to the initial reader until the user explicitly retries. */
 export function usePersonalRead<T>(scope: string | null, timeoutMs: number, read: (signal: AbortSignal) => Promise<T>) {
   const [attempt, retry] = useState(0);
