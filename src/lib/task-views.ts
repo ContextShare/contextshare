@@ -7,23 +7,20 @@ import type { UiActor } from './ui-auth';
 import { and, asc, count, desc, eq, isNotNull, max, ne, sql } from 'drizzle-orm';
 import { db } from './db';
 import { messages, projects, sessions, sessionPresence, syncReceipts, taskProjects, taskResources, taskVersions, tasks, topics } from './schema';
-import { boardIdFor, ensureBoard, inferredProjectSource, maintenanceTaskConflict } from './task-store';
+import { boardIdFor, ensureBoard, inferredProjectSource, maintenanceTaskConflict, type TaskRow } from './task-store';
 import { sortTasks, type BoardView, type TaskDetail, type TaskItem, type TaskSession, type TaskSortKey, type SortDir, type TaskVersion } from './task-types';
 
 /** Board reads use the same workspace scope as task search and direct links. */
 
 interface TaskMeta {
-  taskIds: Set<string>;
+  tree: ReturnType<typeof visibleTaskTree>;
   topics: Map<string, string>;
   projects: Map<string, { id: string; display_name: string }>;
   projectIds: Map<string, string[]>;
   primaryProject: Map<string, string>;
-  subtaskCount: Map<string, number>;
   sessionCount: Map<string, number>;
   maintenanceDevice: Map<string, string | null>;
   maintenanceProjects: Map<string, string[]>;
-  turns: Map<string, number>;
-  lastActivity: Map<string, Date | null>;
 }
 
 async function projectMeta(actor: UiActor) {
@@ -120,63 +117,54 @@ async function sessionCounts(actor: UiActor, chronological = false) {
   return { sessionCount, maintenanceDevice, turns, lastActivity, firstActivity };
 }
 
-/** Roll each task's own turns up through its subtree. */
-function rollupTurns(taskRows: typeof tasks.$inferSelect[], ownTurns: Map<string, number>, subtaskCount: Map<string, number>): Map<string, number> {
-  const byParent = new Map<string, string[]>();
-  for (const row of taskRows) {
-    if (row.parentId) {
-      const list = byParent.get(row.parentId) ?? [];
-      list.push(row.id);
-      byParent.set(row.parentId, list);
-      subtaskCount.set(row.parentId, (subtaskCount.get(row.parentId) ?? 0) + 1);
-    }
+/** Fold each visible branch into its parent once, starting at the leaves. */
+function visibleTaskTree(rows: TaskRow[], counts: Awaited<ReturnType<typeof sessionCounts>>, chronological: boolean) {
+  const tree = new Map(rows.map(({ id, parentId, createdAt }) => {
+    // Imported messages may predate the task record.
+    const first = chronological ? counts.firstActivity.get(id) ?? createdAt : undefined;
+    return [id, {
+      parentId, pending: 0, subtaskCount: 0,
+      turns: counts.turns.get(id) ?? 0,
+      lastActivity: counts.lastActivity.get(id) ?? null,
+      firstActivity: first && createdAt < first ? createdAt : first,
+    }];
+  }));
+  for (const node of tree.values()) {
+    const parent = node.parentId && tree.get(node.parentId);
+    if (parent) parent.pending++;
+    else node.parentId = null;
   }
-  const memo = new Map<string, number>();
-  const visit = (id: string): number => {
-    if (memo.has(id)) return memo.get(id)!;
-    let total = ownTurns.get(id) ?? 0;
-    for (const child of byParent.get(id) ?? []) total += visit(child);
-    memo.set(id, total);
-    return total;
-  };
-  for (const row of taskRows) visit(row.id);
-  return memo;
+
+  const ready = [...tree.values()].filter(node => !node.pending);
+  for (const node of ready) {
+    if (!node.parentId) continue;
+    const parent = tree.get(node.parentId)!;
+    parent.subtaskCount++;
+    parent.turns += node.turns;
+    if (node.lastActivity && (!parent.lastActivity || node.lastActivity > parent.lastActivity)) {
+      parent.lastActivity = node.lastActivity;
+    }
+    if (node.firstActivity && parent.firstActivity && node.firstActivity < parent.firstActivity) {
+      parent.firstActivity = node.firstActivity;
+    }
+    if (--parent.pending === 0) ready.push(parent);
+  }
+  // Only cycle members can still be pending. Ignore those edges in this
+  // view while keeping each member's ordinary children and their totals.
+  for (const node of tree.values()) if (node.pending) node.parentId = null;
+  return tree;
 }
 
-/** Aggregate only the visible tree. Imported messages may predate the task record. */
-function rollupActivity(taskRows: typeof tasks.$inferSelect[], own: ReadonlyMap<string, Date | null>, first = false): Map<string, Date | null> {
-  const byParent = new Map<string, string[]>();
-  for (const row of taskRows) {
-    if (row.parentId) {
-      const list = byParent.get(row.parentId) ?? [];
-      list.push(row.id);
-      byParent.set(row.parentId, list);
-    }
-  }
-  const memo = new Map<string, Date | null>();
-  const visit = (id: string): Date | null => {
-    if (memo.has(id)) return memo.get(id)!;
-    let best = own.get(id) ?? null;
-    for (const child of byParent.get(id) ?? []) {
-      const c = visit(child);
-      if (c && (!best || (first ? c < best : c > best))) best = c;
-    }
-    memo.set(id, best);
-    return best;
-  };
-  for (const row of taskRows) visit(row.id);
-  return memo;
-}
-
-function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): TaskItem {
+function buildTaskItem(row: TaskRow, meta: TaskMeta): TaskItem {
   const projectIds = (meta.projectIds.get(row.id) ?? []).filter(id => meta.projects.has(id));
   const primaryId = meta.primaryProject.get(row.id);
   const project = primaryId ? (meta.projects.get(primaryId) ?? null) : null;
-  const currentTurns = meta.turns.get(row.id) ?? 0;
+  const branch = meta.tree.get(row.id);
+  const currentTurns = branch?.turns ?? 0;
   const expected = row.expectedTurns;
   return {
     id: row.id,
-    parent_id: row.parentId && meta.taskIds.has(row.parentId) ? row.parentId : null,
+    parent_id: branch?.parentId ?? null,
     topic_id: row.topicId && meta.topics.has(row.topicId) ? row.topicId : null,
     topic_title: row.topicId ? (meta.topics.get(row.topicId) ?? null) : null,
     title: row.title,
@@ -189,10 +177,11 @@ function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): TaskItem
     position: row.position,
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
-    last_activity_at: meta.lastActivity.get(row.id)?.toISOString() ?? null,
+    last_activity_at: branch?.lastActivity?.toISOString() ?? null,
+    ...(branch?.firstActivity && { first_activity_at: branch.firstActivity.toISOString() }),
     project,
     project_ids: projectIds,
-    subtask_count: meta.subtaskCount.get(row.id) ?? 0,
+    subtask_count: branch?.subtaskCount ?? 0,
     session_count: meta.sessionCount.get(row.id) ?? 0,
     maintenance_device_id: meta.maintenanceDevice.get(row.id) ?? null,
     maintenance_project_ids: meta.maintenanceProjects.get(row.id) ?? [],
@@ -216,48 +205,36 @@ async function loadTaskTree(actor: UiActor, { taskId, chronological = false }: {
     eligibleMaintenanceProjects(actor, taskId),
   ]);
 
-  const subtaskCount = new Map<string, number>();
   const meta: TaskMeta = {
-    taskIds: new Set(taskRows.map(t => t.id)),
+    tree: visibleTaskTree(taskRows, counts, chronological),
     topics: new Map(topicRows.map(t => [t.id, t.title])),
     projects: projectResult.refs,
     projectIds: links.projectIds,
     primaryProject: links.primaryProject,
-    subtaskCount,
     sessionCount: counts.sessionCount,
     maintenanceDevice: counts.maintenanceDevice,
     maintenanceProjects,
-    turns: rollupTurns(taskRows, counts.turns, subtaskCount),
-    lastActivity: rollupActivity(taskRows, counts.lastActivity),
   };
   // Archived categories still label existing tasks but are absent from the picker.
   const categories = topicRows.filter(t => !t.archived).map(t => ({
     id: t.id, title: t.title, open_count: 0, completed_count: 0,
   }));
-  return { taskRows, categories, projectResult, counts, meta };
+  return { taskRows, categories, projectResult, meta };
 }
 
 export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', dir?: SortDir): Promise<BoardView> {
   const board = await ensureBoard(boardIdFor(actor));
-  const { taskRows, categories, projectResult, counts, meta } =
+  const { taskRows, categories, projectResult, meta } =
     await loadTaskTree(actor, { chronological: sort === 'started' });
 
+  const items = taskRows.map(row => buildTaskItem(row, meta));
   const byCategory = new Map(categories.map(c => [c.id, c]));
-  for (const task of taskRows) {
-    if (task.topicId === null || (task.parentId && meta.taskIds.has(task.parentId))) continue;
-    const category = byCategory.get(task.topicId);
+  for (const task of items) {
+    if (task.topic_id === null || task.parent_id) continue;
+    const category = byCategory.get(task.topic_id);
     if (category) category[task.completed ? 'completed_count' : 'open_count']++;
   }
 
-  const items = taskRows.map(row => buildTaskItem(row, meta));
-  if (sort === 'started') {
-    for (const row of taskRows) {
-      const activity = counts.firstActivity.get(row.id);
-      if (!activity || row.createdAt < activity) counts.firstActivity.set(row.id, row.createdAt);
-    }
-    const starts = rollupActivity(taskRows, counts.firstActivity, true);
-    for (const item of items) item.first_activity_at = starts.get(item.id)?.toISOString() ?? item.created_at;
-  }
   return {
     board: { id: board.id, name: board.name },
     categories,
