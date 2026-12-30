@@ -10,7 +10,7 @@ import { NavSidebar } from '@/components/dashboard/nav-sidebar';
 import { SessionWorkspace, type SaveSessionEdits } from '@/components/dashboard/session-workspace';
 import { useDashboardStats } from '@features/stats/dashboard';
 import { TokenDisplay } from '@/components/dashboard/token-display';
-import { watchAccount } from '@/components/account-snapshot';
+import { watchAccount, watchPageIdentity } from '@/components/account-snapshot';
 import { CreateModal, TopicCreateValues, SessionCreateValues } from '@/components/dashboard/create-modal';
 import { Modal } from '@/components/modal';
 import { Session, Topic } from '@/components/dashboard/types';
@@ -18,7 +18,7 @@ import { jsonMutation, requestContext, submitChange, type ChangeOptions } from '
 import { diagnosticMessage } from '@/lib/logging';
 import { buildMcpInstruction } from '@/lib/agent-schema';
 import { DEFAULT_SESSION_TITLE, DEFAULT_TOPIC_TITLE, generateUniqueTitle } from '@/lib/naming';
-import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, csrfCookie, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 
 /**
  * Dashboard content. Wrapped in Suspense so useSearchParams works without
@@ -78,26 +78,9 @@ function DashboardContent() {
   }, [resetStats]);
 
   useEffect(() => {
-    const csrf = csrfCookie();
-    function reset() {
-      setIdentityChanged(true);
-      window.location.reload();
-    }
-    function checkIdentity() { if (csrf !== csrfCookie()) reset(); }
-    function onStorage(event: StorageEvent) {
-      if (!event.key || event.key === BREAK_GLASS_STORAGE_KEY) reset();
-    }
+    const identity = watchPageIdentity(() => setIdentityChanged(true));
     loadAuthState();
-    const timer = window.setInterval(checkIdentity, 2000);
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('pageshow', checkIdentity);
-    document.addEventListener('visibilitychange', checkIdentity);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener('pageshow', checkIdentity);
-      document.removeEventListener('visibilitychange', checkIdentity);
-    };
+    return identity.close;
   }, []);
 
   /** Anonymous visitors go to /login; signed-in users load the workspace. */
