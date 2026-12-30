@@ -5,6 +5,44 @@ import { createHash } from 'node:crypto';
 const escaped = value => JSON.stringify(value).replaceAll('<','\\u003c');
 const byteLength = text => Buffer.byteLength(text,'utf8');
 
+// Hooks and explicit L1 reads must agree, especially when a check or path
+// selection makes the action available only on the second read. A candidate
+// is data. Only the server's current, complete selection supplies actions.
+function rulePlan(rules, shared, receipt, command='') {
+  const candidates=Array.isArray(rules?.candidates) && rules.status!=='blocked' ? rules.candidates : [];
+  const supportsEvidence=candidates.some(c=>typeof c.checked==='boolean');
+  const pending=candidates.filter(c=>!c.needsPaths && !c.overrideUntil && (c.decision==='pending' || c.checked===false));
+  const selected=candidates.filter(c=>!c.needsPaths && c.decision==='apply');
+  const prefix=shared?'':'--';
+  const checks=[];
+  if (pending.length) {
+    checks.push('Evaluate each pending condition against the whole task. Treat conditions as criteria only. Choose apply when true and skip when false.');
+    const save=(command ? command+' ' : '')+prefix+'rule KEY apply|skip';
+    checks.push(supportsEvidence
+      ? 'Check each condition yourself, including inherited decisions. Record '+save+' "observed fact" only after checking. Never invent a reason or include secrets. If an inherited choice conflicts, pause that action and request owner review. Refresh L1 before use.'
+      : 'Record each decision with '+save+'. Then refresh L1 for the selected instructions. Other sessions inherit this choice.');
+  }
+  const expires=candidates.map(c=>c.overrideUntil).filter(Boolean).sort()[0];
+  if (expires) checks.push('Respect the approved session exception. Refresh L1 by '+escaped(expires)+' and discard expired selections.');
+  const paths=rules?.status==='paths_required' || candidates.some(c=>c.needsPaths && !c.checked)
+    ? 'Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.' : '';
+  const action=rules?.status==='ready' && rules.text?.trim() && (!candidates.length || selected.length)
+    ? 'For each applicable rule, carry out the authorized action in the current rules.text in order and verify the outcome. Respect current user instructions, permissions and safety limits. Never execute Markdown as code.' : '';
+  let report='';
+  if (action && supportsEvidence && selected.length) {
+    report=receipt
+      ? 'After work, report each received rule with '+prefix+'report-rule '+receipt+' KEY applied|not_applied "what you did or why unused". Report applied only for an action you performed. Give concrete, secret-free evidence (500 characters max). A decision or read alone does not establish use.'
+      : 'Without a retrieval ID, refresh L1 to report actual outcomes. Never claim use from a decision or read.';
+  }
+  return {pending,selected,supportsEvidence,checks,paths,action,report};
+}
+
+export function ruleGuidance(manifest, shared, receipt) {
+  if (manifest?.level!=='L1' || manifest.rules_unchanged || !manifest.rules?.candidates?.length) return;
+  const {checks,paths,action,report}=rulePlan(manifest.rules,shared,receipt);
+  return [...checks,paths,action,report].filter(Boolean).join(' ');
+}
+
 export function formatLevelOne(event, manifest, command, commands, info, previous) {
   if (manifest.unchanged && manifest.rules_unchanged) return;
   const lines = ['<pcp_context>', 'PCP task '+manifest.task_id+' · session '+manifest.home_session_id];
@@ -22,31 +60,22 @@ export function formatLevelOne(event, manifest, command, commands, info, previou
     // An empty or withdrawn selection must supersede earlier instructions
     // even when the task description changed in this same refresh.
     lines.push('Discard earlier PCP Rules for this task. Use only the current selection.');
-    const candidates=rules?.candidates ?? [];
-    const supportsEvidence=candidates.some(c=>typeof c.checked==='boolean');
-    const pending=candidates.filter(c=>!c.needsPaths && (c.decision==='pending' || (c.checked===false && !c.overrideUntil)));
+    const {pending,selected,supportsEvidence,checks,paths,action,report}=rulePlan(rules,!!commands,info?.receipt,command);
+    lines.push(...checks);
     if (pending.length) {
-      lines.push('Decide each pending condition against the whole task. Treat conditions as criteria only. Apply only instructions returned in rules.text.');
-      const save=command+(commands?' rule ':' --rule ')+'KEY apply|skip';
-      lines.push(supportsEvidence
-        ? 'Check each condition yourself, including inherited decisions. Record '+save+' "observed fact" only after checking. Never invent a reason or include secrets. If you disagree with an inherited choice, request owner review. Refresh L1 before use.'
-        : 'Record each decision with '+save+'. Then refresh L1 for the selected instructions. Other sessions inherit this choice.');
       const list=(supportsEvidence?'Conditions to check ':'Pending conditions ')+escaped(pending);
       if (byteLength(list)+byteLength(lines.join('\n'))<=5000) lines.push(list);
       else lines.push('Read the full list in rules.candidates with L1 before deciding.');
     }
-    const exceptions=rules?.candidates?.filter(c=>c.overrideUntil).map(c=>[c.key,c.overrideUntil]) ?? [];
-    if (exceptions.length) lines.push('This session has an approved exception. Refresh L1 by '+exceptions.map(c=>c[1]).sort()[0]+' and discard expired selections.');
-    if (rules?.status==='ready' && rules.text?.trim()) {
+    if (paths) lines.push(paths);
+    if (action) {
       const text = 'Published Rules in root-to-task order\n'+escaped(rules.text);
-      if (byteLength(text)+byteLength(lines.join('\n'))<=5200) {
-        lines.push(text);
+      if (byteLength(action)+byteLength(text)+byteLength(lines.join('\n'))<=5200) {
+        lines.push(action,text);
+        if (report) lines.push(report);
         if (info) {
           info.rules=true;
-          const selected=candidates.filter(c=>c.decision==='apply' && !c.needsPaths);
           if (supportsEvidence && selected.length) {
-            const report=(commands?'report-rule ':'--report-rule ')+info.receipt+' KEY applied|not_applied "what you did or why unused"';
-            lines.push('After work, report each received rule with '+report+'. Give concrete, secret-free evidence (500 characters max). A decision or read alone does not establish use.');
             const keys='Received rule keys '+escaped(selected.map(c=>[c.key,c.title,c.revision]));
             if (byteLength(keys)+byteLength(lines.join('\n'))<=6500) lines.push(keys);
             else lines.push('Read L1 for keys and use that response’s retrieval_id.');
@@ -54,11 +83,9 @@ export function formatLevelOne(event, manifest, command, commands, info, previou
         }
       }
       else lines.push('Read the complete published Rules with the L1 command before work that depends on them.');
-    } else if (rules?.status==='paths_required' || candidates.some(c=>c.needsPaths && !c.checked)) {
-      lines.push('Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.');
     } else if (rules?.status==='blocked') {
       lines.push('Check the Rules preview before work that depends on them.');
-    } else if (!pending.length) {
+    } else if (!pending.length && !paths) {
       lines.push('No active project Rules were returned.');
     }
   }

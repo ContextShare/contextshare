@@ -5,7 +5,7 @@ import { atomic, call, json, load, origin } from './instance.mjs';
 import { busyRevision, lifecycleFile, withLifecycleLock } from './lifecycle.mjs';
 import { failureReason, loseContext, transientContext } from './context-state.mjs';
 import { join } from 'node:path';
-import { formatLevelOne } from './context-format.mjs';
+import { formatLevelOne, ruleGuidance } from './context-format.mjs';
 
 const root = '/api/v1/agent/context';
 
@@ -180,9 +180,11 @@ export async function readContext(cfg, token, path, request = fetch, validators,
 // Record a hook only after successful validation, rendering and local save.
 const retrievals = new WeakMap();
 export const retrievalInfo = result => retrievals.get(result);
-export function withRetrieval(result) {
+export function withRetrieval(result, {shared=false}={}) {
   const info = retrievalInfo(result);
-  return info ? {...result,retrieval_id:info.receipt} : result;
+  const guidance = ruleGuidance(result,shared,info?.receipt);
+  return info || guidance ? {...result,...(info && {retrieval_id:info.receipt}),
+    ...(guidance && {rule_guidance:guidance})} : result;
 }
 export async function acknowledgeContext(cfg, session, result, method, request=fetch) {
   const info = retrievalInfo(result);

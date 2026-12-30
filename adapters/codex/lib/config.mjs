@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { atomic, json, diagnostic } from './instance.mjs';
 
@@ -9,6 +10,13 @@ export function validate(config) {
     typeof config.sync_enabled !== 'boolean' || !Number.isInteger(config.poll_seconds) || config.poll_seconds < 30 || config.poll_seconds > 300) throw Error('INVALID_SETTINGS');
   return config;
 }
+// A shared hook may have only the credential file, with no in-memory
+// instance ID. Bind its cached labels to this specific check-in locally.
+export function groupingScope(cfg,settings) {
+  return createHash('sha256').update(JSON.stringify([cfg.baseUrl,cfg.token,settings.instance_id,
+    settings.device_id,settings.credential_expires_at,settings.task_grouping])).digest('hex');
+}
+
 export async function applyConfig(cfg, desired) {
   validate(desired.config);
   if (!Number.isInteger(desired.revision) || desired.revision < 1) throw Error('INVALID_REVISION');
@@ -18,6 +26,7 @@ export async function applyConfig(cfg, desired) {
   // MVP settings govern sync only. Never open or rewrite Codex's local config,
   // including when an older server supplies a model policy.
   desired = { ...desired, config: { ...desired.config, model: null, reasoning_effort: null } };
+  if (desired.task_grouping) desired.task_grouping_scope=groupingScope(cfg,desired);
   await atomic(cacheFile, JSON.stringify(desired));
   if (previous?.revision !== desired.revision) await diagnostic(cfg, 'CONFIG_APPLIED');
   return desired.config;

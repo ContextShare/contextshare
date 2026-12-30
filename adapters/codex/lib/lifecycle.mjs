@@ -11,7 +11,7 @@ import { findThreadWriter, writerIsLive } from './local-activity.mjs';
 import { windowsWriterEvent } from './windows-presence.mjs';
 import { redactSecrets } from './redact.mjs';
 import { taskTitle, threadTitle } from './task-title.mjs';
-import { repositoryKey, workspaceEvidence, workspaceKeys } from './launch.mjs';
+import { nativeTitleGrouping, repositoryKey, workspaceEvidence, workspaceKeys } from './launch.mjs';
 
 const validId=id=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || '');
 export const lifecycleFile=(cfg,id)=>join(cfg.stateDir,'lifecycle',`${id}.json`);
@@ -98,7 +98,7 @@ export function resumeMarker(prompt) {
   const match=/^PCP-RESUME (ses_[\w-]{1,128})(?: (tsk_[\w-]{1,128}|-) ([a-f0-9]{64}))?$/.exec(prompt?.trim());
   if(match)return {source:match[1],parent:match[2]==='-'?undefined:match[2],revision:match[3]};
 }
-export async function metadata(cfg,hook,snapshot) {
+export async function metadata(cfg,hook,snapshot,pendingNativeTitle=false) {
   const rollout = hook.transcript_path ? snapshot ?? await readRollout(cfg,hook) : {messages:[]};
   const parent = rollout.parent || hook.parentNativeId;
   const nickname = typeof rollout.nickname === 'string' && taskTitle(`Subagent: ${rollout.nickname}`);
@@ -117,7 +117,9 @@ export async function metadata(cfg,hook,snapshot) {
     while(resumeMarker(prompts[0]))prompts.shift();
     return {marker,summary:prompts.length?`Request: ${prompts.at(-1).slice(0,1800)}`:undefined};
   }
-  if(!prompts.length)return {parent,title:hook.task_title || parent?title:undefined};
+  // A label choice can arrive before Codex flushes the first user turn.
+  // Only a pending offer proves this native title already had a prompt.
+  if(!prompts.length)return {parent,title:hook.task_title || parent || pendingNativeTitle?title:undefined};
   const first=prompts[0].replace(/\s+/g,' ').trim();
   return {parent,title,summary:`Request: ${first.slice(0,1800)}${prompts.length>1?`\nLatest request: ${prompts.at(-1).slice(0,1800)}`:''}`};
 }
@@ -137,6 +139,12 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
   return withLifecycleLock(cfg,id,starting && !poll && !recover,async()=>{
     const file=lifecycleFile(cfg,id);
     let state=await json(file,null);
+    const choice=options.labelChoice;
+    if (choice && (!state?.labelOffer || state.status!=='starting' || state.remoteId ||
+        state.instanceId!==cfg.instanceId || state.baseUrl!==cfg.baseUrl ||
+        state.runId!==choice.runId || state.labelOffer.scope!==choice.scope ||
+        state.labelOffer.choice!==undefined || !Number.isInteger(choice.index) ||
+        choice.index<0 || choice.index>state.labelOffer.count)) throw Error('INVALID_LABEL_CHOICE');
     // A concurrent hook can close, block or reassign the session between
     // scheduling and this lock. Never start another run from a fast pass.
     if (options.live && (!poll || !state || JSON.stringify(options.live)!==JSON.stringify(state) ||
@@ -163,6 +171,7 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       const reopenId=state?.status==='closed' && state.externalKey===cfg.deviceId+':codex:'+id
         ? state.remoteId : undefined;
       state={runId:randomUUID(),baseUrl:cfg.baseUrl,instanceId:cfg.instanceId,status:'starting',owner,
+        ...(state?.status==='blocked' ? {reconnecting:true} : {}),
         transcript_path:hook.transcript_path,reopenId,resume:state?.resume,seenRevision:state?.seenRevision,seenPreview:state?.seenPreview};
     }
     if(owner && state.owner && owner.fd!==state.owner.fd && await confirmWriter(state.owner))throw Error('LOCAL_SESSION_ALREADY_ACTIVE');
@@ -257,7 +266,7 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       // Poll and Stop may be first to see a compaction. Only a successful
       // prompt delivery acknowledges it in the context receipt.
       if(snapshot?.compaction)state.compaction=snapshot.compaction;
-      const {marker,parent,...meta}=await metadata(cfg,current,snapshot);
+      const {marker,parent,...meta}=await metadata(cfg,current,snapshot,!!state.labelOffer);
       if(parent)state.parentNativeId=parent;
       const submitted=resumeMarker(hook.prompt);
       if(submitted && (submitted.source!==marker?.source ||
@@ -269,11 +278,25 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       }
       // Do not publish an empty thread to older servers that accept placeholders.
       let reconnect=Boolean(state.reconnecting || state.reopenId);
-      if (!state.remoteId && !state.resume && (!meta.title || state.workspaceEvidence)) {
+      // A watcher can discover the title before UserPromptSubmit, or
+      // race the agent's reply. Both must respect the same short offer.
+      // Stop, expiry or lost eligibility resumes ordinary registration.
+      const grouping=meta.title && !state.taskTitle && !hook.agent_id && state.status==='starting' &&
+        (!state.lastError || state.labelOffer) && (starting || poll || state.labelOffer?.choice!==undefined)
+        ? await nativeTitleGrouping(cfg,state,meta.title,choice?.index) : undefined;
+      if (!state.remoteId && !state.resume && (!meta.title || state.workspaceEvidence || grouping)) {
         const receipt=await json(join(cfg.stateDir,'receipts',`${id}.json`),null);
         const prior=receipt?.instance_id===cfg.instanceId && receipt?.baseUrl===cfg.baseUrl;
         if (!prior && !meta.title) return {...state,needsTitle:true};
         reconnect ||= prior;
+        if (grouping && !reconnect) {
+          if (state.labelOffer!==grouping.offer) {
+            state.labelOffer=grouping.offer;
+            await save();
+          }
+          if (grouping.labels) return {...state,needsTitle:true,labelOptions:grouping.labels};
+          meta.title=grouping.title;
+        }
       }
       const scope=state.remoteId?{parent_native_id:state.parentNativeId}:state.resume?{resume_from:state.resume.source,expected_parent:state.resume.parent}:{project_key:state.projectKey,parent_native_id:state.parentNativeId};
       const keys=!state.remoteId && !state.resume && !reconnect ? await workspaceKeys(cfg,state.workspaceEvidence) : undefined;
@@ -298,6 +321,7 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
         throw Object.assign(Error('REMOTE_TRANSCRIPT_MISMATCH'), {code:'REMOTE_TRANSCRIPT_MISMATCH'});
       }
       delete state.reopenId;
+      delete state.labelOffer;
       delete state.workspaceEvidence;
       delete state.reconnecting;
       Object.assign(state,{externalKey:result.external_key,remoteId:result.session_id,taskId:result.task_id,expiresAt:result.lease.expires_at});
