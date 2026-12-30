@@ -106,7 +106,8 @@ const messages = [
   {ordinal:3,role:'assistant',content:'Context fixture: <em>literal</em> '+ 'x'.repeat(128),observed_at:'2026-02-02T12:00:00.000Z'},
   {ordinal:4,role:'user',content:'Context fixture: after acknowledgement',observed_at:'2026-02-01T12:00:00.000Z'},
 ];
-async function appendFixture(rows) {
+const fixtureProject = 'prj_preview_'+id;
+async function appendFixture(rows, linkProject = false) {
   const database = process.env.PCP_TEST_DATABASE_URL;
   assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database),
     'Approval context requires the disposable Jenkins database');
@@ -119,6 +120,12 @@ async function appendFixture(rows) {
         FROM session_writer_locks WHERE session_id=${session_id} AND run_id=${run_id}
           AND owner_key='plugin:fixture' AND expires_at>clock_timestamp() FOR UPDATE`;
       assert.equal(lease.length,1);
+      if (linkProject) {
+        await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
+          VALUES (${fixtureProject},${'local:'+fixtureProject},'Preview project','[]','reviewer')`;
+        await tx`INSERT INTO task_projects(task_id,project_id,is_primary)
+          VALUES (${task_id},${fixtureProject},true)`;
+      }
       for (const row of rows) await tx`INSERT INTO messages
         (id,session_id,ordinal,role,content,observed_at,created_at)
         VALUES (${randomUUID()},${session_id},${row.ordinal},${row.role},${row.content},${row.observed_at},${row.observed_at})`;
@@ -394,7 +401,7 @@ try {
   await page.getByText('No open questions.',{exact:true}).waitFor();
   console.log('Independent phone and desktop sessions passed clarification, stale rejection, revised choice, claim, acknowledgment and replay.');
   await plugin('lifecycle',{native_id,run_id,action:'heartbeat'});
-  await appendFixture(messages.slice(3));
+  await appendFixture(messages.slice(3),true);
   await phone.goto(baseUrl+'/approvals');
   await phone.getByRole('button',{name:'Approval history',exact:true}).tap();
   const historyLink = await contextLink(phoneRow(revised.title),id);
@@ -415,6 +422,31 @@ try {
   const info=await folderInfo(process.env.PCP_PHONE_SESSION,200);
   assert.equal(info.files.length,2);
   assert.deepEqual(info.files[1],initialFolder.files[0]);
+  assert.equal(info.folder.project_id,null);
+  assert.deepEqual(info.folder.pin_project,{id:fixtureProject,name:'Preview project'});
+  const linkProject = folderPage.getByRole('button',{name:'Link to project',exact:true});
+  await linkProject.tap();
+  await folderPage.getByText(fixtureProject,{exact:true}).waitFor();
+  await folderPage.getByRole('button',{name:'Cancel',exact:true}).press('Escape');
+  assert.equal(await linkProject.getAttribute('aria-expanded'),'false');
+  assert.equal((await folderInfo(process.env.PCP_UI_SESSION,200)).folder.project_id,null);
+  await linkProject.tap();
+  const [linked] = await Promise.all([
+    folderPage.waitForResponse(r => r.request().method()==='POST' && r.url()===folderApi),
+    folderPage.getByRole('button',{name:'Confirm link',exact:true}).tap(),
+  ]);
+  assert.equal(linked.status(),200);
+  const projectLink = folderPage.getByRole('link',{name:'Open project',exact:true});
+  assert.equal(await projectLink.getAttribute('href'),'/projects/'+fixtureProject);
+  assert.equal(await folderPage.getByRole('link',{name:'Preview project / approval'}).getAttribute('href'),
+    '/artifacts?approval_folder=all&project_id='+fixtureProject);
+  const pinned=await folderInfo(process.env.PCP_UI_SESSION,200);
+  assert.equal(pinned.folder.project_id,fixtureProject);
+  assert.equal(pinned.folder.pin_project,undefined);
+  assert.deepEqual(pinned.files,info.files);
+  await folderInfo(process.env.PCP_OTHER_SESSION,404);
+  assert.equal((await find(id,'consumed',2)).decision.id,event.decision_id);
+  console.log('Verified confirmation of a task-only folder on a phone, with both pages and the original decision intact.');
   for(const [i,rev] of [2,1].entries()) {
     const file=info.files[i];
     assert.equal(file.name,'revision-'+rev+'-sql.html');

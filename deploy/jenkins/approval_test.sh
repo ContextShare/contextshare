@@ -181,10 +181,12 @@ DO \$\$ BEGIN
         '053_task_bridges', '054_site_settings', '055_session_stats_details', '056_task_asset_versions')) <> 11
       OR to_regclass('public.task_asset_versions') IS NULL
       OR (SELECT count(*) FROM schema_migrations WHERE version IN ('066_markdown_conditional_rules',
-        '067_task_grouping','068_chatgpt_import','069_approval_branch_numbers','070_approval_html_previews')) <> 5
+        '067_task_grouping','068_chatgpt_import','069_approval_branch_numbers','070_approval_html_previews',
+        '071_approval_preview_projects')) <> 6
       OR to_regclass('public.rule_task_grouping') IS NULL
       OR to_regclass('public.approval_branch_numbers') IS NULL
       OR to_regclass('public.approval_html_previews') IS NULL
+      OR to_regclass('public.approval_preview_projects') IS NULL
       OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
         AND table_name='chatgpt_import_receipts' AND column_name='ordinal' AND is_nullable='NO')
       OR to_regclass('public.task_bridges') IS NULL

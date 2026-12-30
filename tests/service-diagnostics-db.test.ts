@@ -246,13 +246,18 @@ describe.skipIf(!localTest)('service diagnostics and first administrator sign-in
     await client`INSERT INTO notification_runtime(id,version) VALUES ('instance_1',${version})
       ON CONFLICT (id) DO UPDATE SET version=excluded.version`;
     const browser = await web.createWebSession('admin');
-    for (const script of ['057_remembered_devices','058_recovery_login','059_oidc_provider','060_service_diagnostics']) {
+    for (const script of ['057_remembered_devices','058_recovery_login','059_oidc_provider','060_service_diagnostics',
+      '071_approval_preview_projects']) {
       await client.unsafe(await readFile('drizzle/'+script+'.sql','utf8'));
     }
     expect((await web.lookupWebSession(browser.sessionValue)).found).toBe(true);
     expect(await debug.readServiceDiagnostics()).toEqual({enabled:false,revision:1});
     expect(await runtimeDatabaseReady(client,version)).toBe(true);
     await client.begin(async tx => {
+      await tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned DROP NOT NULL`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(false);
+      await tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned SET NOT NULL`;
+      expect(await runtimeDatabaseReady(tx,version)).toBe(true);
       // Original rules and Git mirrors must be able to omit the source-derived draft citation.
       await tx`ALTER TABLE rule_revisions ALTER COLUMN citation SET NOT NULL`;
       expect(await runtimeDatabaseReady(tx,version)).toBe(false);
