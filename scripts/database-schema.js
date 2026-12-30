@@ -34,6 +34,8 @@ function additiveSchema(name, count) {
   return statements;
 }
 
+const SCOPED_TOKEN_SCHEMA_STATEMENTS = additiveSchema('0008_scoped_tokens', 4);
+const SESSION_LINK_SCHEMA_STATEMENTS = additiveSchema('0009_session_links', 3);
 const IDENTITY_SCHEMA_STATEMENTS = additiveSchema('0011_identity', 17);
 const SERVICE_SCHEMA_STATEMENTS = additiveSchema('0012_service_sync', 6);
 const PROJECT_SCHEMA_STATEMENTS = additiveSchema('0013_projects', 18);
@@ -41,6 +43,8 @@ const BROKER_SCHEMA_STATEMENTS = additiveSchema('0014_broker', 9);
 const TASK_SCHEMA_STATEMENTS = additiveSchema('0017_tasks', 10);
 const TASK_ATTR_SCHEMA_STATEMENTS = additiveSchema('0018_task_attributes', 5);
 const ACCESS_CODE_SCHEMA_STATEMENTS = additiveSchema('019_access_codes', 4);
+const SESSION_PRESENCE_SCHEMA_STATEMENTS = additiveSchema('022_session_presence', 1);
+const IMPORT_COMPACTION_SCHEMA_STATEMENTS = additiveSchema('023_import_compaction_receipts', 1);
 const SYNC_RECEIPT_SCHEMA_STATEMENTS = additiveSchema('026_sync_receipts', 2);
 const PLUGIN_BIND_SCHEMA_STATEMENTS = additiveSchema('028_plugin_bind_requests', 2);
 
@@ -87,47 +91,13 @@ const BOARD_OWNERSHIP_STATEMENTS = [
   'ALTER TABLE topics ADD COLUMN IF NOT EXISTS owner_user_id text REFERENCES users(id) ON DELETE SET NULL',
 ];
 
-const PLUGIN_INSTANCE_SCHEMA_STATEMENTS = [
-  `ALTER TABLE sync_receipts ADD COLUMN IF NOT EXISTS snapshot_hash text`,
-  `CREATE TABLE IF NOT EXISTS plugin_instances (
-  id text PRIMARY KEY,
-  owner_user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  device_id text NOT NULL,
-  label text NOT NULL,
-  token_hash text NOT NULL UNIQUE,
-  desired_config jsonb NOT NULL,
-  revision integer NOT NULL DEFAULT 1,
-  report jsonb NOT NULL DEFAULT '{}',
-  last_seen_at timestamptz,
-  revoked boolean NOT NULL DEFAULT false,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-)`,
-  `CREATE INDEX IF NOT EXISTS plugin_instances_owner_idx ON plugin_instances(owner_user_id)`,
-];
+// Setup adds the snapshot column before creating plugin_instances. Deploy adds it last.
+const [pluginTable, pluginIndex, snapshotColumn] = additiveSchema('027_plugin_instances', 3);
+const PLUGIN_INSTANCE_SCHEMA_STATEMENTS = [snapshotColumn, pluginTable, pluginIndex];
 
 const media = [
-  `CREATE TABLE IF NOT EXISTS message_sync_keys (
-    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    external_id text NOT NULL,
-    message_id text NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
-    PRIMARY KEY (session_id, external_id)
-)`,
-  `CREATE TABLE IF NOT EXISTS attachments (
-  id text PRIMARY KEY,
-  session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  message_id text NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  external_key text NOT NULL,
-  blob_sha256 text NOT NULL,
-  upload_sha256 text NOT NULL,
-  size_bytes integer NOT NULL,
-  mime_type text NOT NULL,
-  filename text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE(session_id, external_key)
-)`,
-  `CREATE INDEX IF NOT EXISTS attachments_message_idx ON attachments(message_id)`,
-  `CREATE INDEX IF NOT EXISTS attachments_blob_idx ON attachments(blob_sha256)`,
+  ...additiveSchema('0016_message_sync_keys', 1),
+  ...additiveSchema('0015_attachments', 3),
 ];
 
 const ledger = `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -270,34 +240,8 @@ function schemaStatements(version, mode) {
     'CREATE INDEX IF NOT EXISTS events_created_at_idx ON events(created_at)',
     'CREATE INDEX IF NOT EXISTS compactions_session_id_idx ON compactions(session_id)',
     ...(deploy ? [] : [topicIndex, sessionIndex]),
-    `CREATE TABLE IF NOT EXISTS scoped_tokens (
-      id text PRIMARY KEY,
-      token_hash text NOT NULL,
-      salt text NOT NULL,
-      token_prefix text,
-      name text NOT NULL,
-      scope text NOT NULL CHECK (scope IN ('global', 'folder', 'session')),
-      folder_id text REFERENCES topics(id),
-      session_id text REFERENCES sessions(id),
-      permissions_json jsonb DEFAULT '{}',
-      revoked boolean NOT NULL DEFAULT false,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      expires_at timestamptz,
-      last_used_at timestamptz
-    )`,
-    'CREATE INDEX IF NOT EXISTS scoped_tokens_prefix_idx ON scoped_tokens(token_prefix)',
-    'CREATE INDEX IF NOT EXISTS scoped_tokens_folder_idx ON scoped_tokens(folder_id)',
-    'CREATE INDEX IF NOT EXISTS scoped_tokens_session_idx ON scoped_tokens(session_id)',
-    `CREATE TABLE IF NOT EXISTS session_links (
-      id text PRIMARY KEY,
-      session_a text NOT NULL REFERENCES sessions(id),
-      session_b text NOT NULL REFERENCES sessions(id),
-      label text,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      UNIQUE (session_a, session_b)
-    )`,
-    'CREATE INDEX IF NOT EXISTS session_links_a_idx ON session_links(session_a)',
-    'CREATE INDEX IF NOT EXISTS session_links_b_idx ON session_links(session_b)',
+    ...SCOPED_TOKEN_SCHEMA_STATEMENTS,
+    ...SESSION_LINK_SCHEMA_STATEMENTS,
     users, ...(deploy ? [picture, ...identities] : [...identities, picture]),
     ...SERVICE_SCHEMA_STATEMENTS,
     ...PROJECT_SCHEMA_STATEMENTS,
@@ -312,24 +256,8 @@ function schemaStatements(version, mode) {
     ...(deploy
       ? [...plugins, ...PLUGIN_BIND_SCHEMA_STATEMENTS, ...SYNC_RECEIPT_SCHEMA_STATEMENTS, snapshot]
       : [...SYNC_RECEIPT_SCHEMA_STATEMENTS, ...PLUGIN_INSTANCE_SCHEMA_STATEMENTS, ...PLUGIN_BIND_SCHEMA_STATEMENTS]),
-    `CREATE TABLE IF NOT EXISTS import_compaction_receipts (
-    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    ordinal integer NOT NULL,
-    original_id text NOT NULL,
-    role text NOT NULL,
-    provider_timestamp timestamptz NOT NULL,
-    content_sha256 text NOT NULL,
-    removed boolean NOT NULL,
-    PRIMARY KEY (session_id, ordinal)
-  )`,
-    `CREATE TABLE IF NOT EXISTS session_presence (
-    session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    reporter text NOT NULL,
-    run_id text NOT NULL,
-    state text NOT NULL,
-    seen_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (session_id, reporter)
-  )`,
+    ...IMPORT_COMPACTION_SCHEMA_STATEMENTS,
+    ...SESSION_PRESENCE_SCHEMA_STATEMENTS,
     ...(deploy ? [] : media),
   ];
 }
