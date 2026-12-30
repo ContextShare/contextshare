@@ -75,3 +75,11 @@ Approval 22, Rules 25, Stats 23, Search 11 and Artifacts 17 published
 their packages. Jenkins 267–269 stopped before deployment because the
 host still expected Approval's previous minimum. The new Stats sizing
 helper also needed a reviewed path in the component manifest.
+
+## 0.4.87 · December 30, 2026
+
+Push `c490702` started Jenkins 270. The worker accepted Approval
+`461ea28`, Rules `8692668`, Stats `e36330d`, Search `7181c2f` and
+Artifacts `f2744f2`. All 81 standalone, 872 application and 578 database
+checks passed. Jenkins verified the browser workflows and restore.
+The healthy app and broker matched the push. PostgreSQL was healthy.
