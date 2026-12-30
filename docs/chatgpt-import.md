@@ -49,6 +49,12 @@ chats. A later visit with sync enabled can still import earlier turns.
    Check **ContextShare · Status** and then **Sessions** in ContextShare.
    Use a fictional test message for the first check.
 
+Starting in version 1.1.16, automatic sync gives the account control,
+conversation panel and messages up to 15 seconds to become visible even
+when only the layout changes. If they appear later, resizing the window
+or choosing **Sync this chat now** prompts another check. The script
+stays idle on hidden tabs.
+
 In version 1.1.14, **Status** shows how many distinct messages ContextShare
 confirmed during this visit to the open chat. An existing message counts
 once, even after a retry. A pending or rejected update needs a new receipt

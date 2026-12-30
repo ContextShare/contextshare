@@ -127,3 +127,12 @@ verified distinct receipt counts across retries and the final chat count
 after a page update. The browser workflows and backup restore passed.
 The healthy app and broker matched the push. PostgreSQL was healthy.
 The public installer served version 1.1.14.
+
+## 0.4.93 · December 30, 2026
+
+Push `95a7dfe` started Jenkins 276. All 81 standalone, 873 application,
+578 database and 129 ChatGPT adapter checks passed. Offline Chromium
+verified that switching branches after an interrupted update pauses
+history sync until a matching receipt arrives. The browser workflows
+and backup restore passed. The healthy app and broker matched the push.
+PostgreSQL was healthy. The public installer served version 1.1.15.
