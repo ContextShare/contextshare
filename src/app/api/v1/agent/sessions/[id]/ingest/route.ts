@@ -1,12 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { recordSession, recordingFailure } from '@/lib/agent-recording-route';
-import { db } from '@/lib/db';
-import { messages } from '@/lib/schema';
-import { appendMessagesToSession, recordCompaction } from '@/lib/recording-store';
-import { appendMessagesSchema, createCompactSchema } from '@/lib/validations';
 import { parseIngestPayload } from '@/lib/ingest';
-import { dedupeNewMessages } from '@/lib/import-merge';
-import { eq } from 'drizzle-orm';
+import { saveParsedImport } from '@/lib/recording-import';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,66 +27,21 @@ export async function POST(
       return recordingFailure('UNPARSEABLE_PAYLOAD', { reason: parsed.reason });
     }
 
-    const actor = `ai:${authResult.tokenId}`;
-    let compactionsImported = 0;
-
-    // Record a compaction when present (compact-only or mixed).
-    if (parsed.kind === 'compact' || parsed.kind === 'mixed') {
-      const validation = createCompactSchema.safeParse(parsed.compact);
-      if (!validation.success) {
-        return recordingFailure('VALIDATION_ERROR', { details: validation.error.errors });
-      }
-      const stored = await recordCompaction({ sessionId: params.id, compact: parsed.compact, actor });
-      if (!stored.ok) return recordingFailure(stored.code);
-      compactionsImported = 1;
+    const saved = await saveParsedImport(params.id, parsed, authResult);
+    if (!saved.ok) {
+      if (saved.code !== 'VALIDATION_ERROR') return recordingFailure(saved.code);
+      return recordingFailure(saved.code, { details: saved.details }, saved.kind === 'messages' ? [
+        'Keep each message under max_content_chars and send at most max_messages_per_request per call.',
+      ] : undefined);
     }
 
-    // Append message rows not already present (compact-only has none).
-    const incoming = parsed.kind === 'mixed' || parsed.kind === 'messages' ? parsed.messages : [];
-    let messagesImported = 0;
-    let duplicatesSkipped = 0;
-
-    if (incoming.length > 0) {
-      const existing = await db
-        .select({ role: messages.role, content: messages.content })
-        .from(messages)
-        .where(eq(messages.sessionId, params.id));
-      const deduped = dedupeNewMessages(incoming, existing);
-      duplicatesSkipped = deduped.skipped;
-
-      if (deduped.fresh.length > 0) {
-        const validation = appendMessagesSchema.safeParse({ messages: deduped.fresh });
-        if (!validation.success) {
-          return recordingFailure('VALIDATION_ERROR', { details: validation.error.errors }, [
-            'Keep each message under max_content_chars and send at most max_messages_per_request per call.',
-          ]);
-        }
-        const result = await appendMessagesToSession({
-          sessionId: params.id,
-          messages: validation.data.messages,
-          // A restricted token cannot rename; drop the suggestion rather than
-          // failing the whole ingest.
-          suggestedTitle: authResult.canRenameSession ? parsed.suggestedTitle : undefined,
-          canRenameSession: authResult.canRenameSession,
-          actor,
-        });
-        if (!result.ok) return recordingFailure(result.code);
-        messagesImported = result.messages.length - result.duplicates;
-      }
-    }
-
-    const events = (messagesImported > 0 ? 1 : 0) + compactionsImported;
-    const notice = compactionsImported > 0 && messagesImported === 0
+    const { imported, hadMessages } = saved;
+    const notice = imported.compactions > 0 && imported.messages === 0
       ? 'Imported a compact summary. No raw messages were included.'
-      : messagesImported === 0 && incoming.length > 0
+      : imported.messages === 0 && hadMessages
         ? 'Everything in the payload was already recorded.'
         : 'Imported message-level content.';
 
-    return NextResponse.json({
-      ok: true,
-      session_id: params.id,
-      imported: { messages: messagesImported, compactions: compactionsImported, events, duplicates_skipped: duplicatesSkipped },
-      notice,
-    });
+    return NextResponse.json({ ok: true, session_id: params.id, imported, notice });
   });
 }

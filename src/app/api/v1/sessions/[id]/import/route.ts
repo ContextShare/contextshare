@@ -1,22 +1,13 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { sessionRequest } from '@/lib/session-route';
-import { db } from '@/lib/db';
-import { messages } from '@/lib/schema';
 import { agentErrorBody } from '@/lib/agent-errors';
-import { appendMessagesToSession, recordCompaction, type StoreFailureCode } from '@/lib/recording-store';
 import { parseIngestPayload } from '@/lib/ingest';
-import { dedupeNewMessages } from '@/lib/import-merge';
-import { eq } from 'drizzle-orm';
+import { saveParsedImport } from '@/lib/recording-import';
 
 export const dynamic = 'force-dynamic';
 
 // Human paste-import allows a larger batch than the per-request agent limit.
 const MAX_IMPORT_MESSAGES = 500;
-
-function importFailure(kind: 'compaction' | 'messages', code: StoreFailureCode) {
-  return NextResponse.json({ error: `Unable to import ${kind}: session import / ${code}`, code },
-    { status: agentErrorBody(code).status });
-}
 
 /**
  * Human fallback import: `POST /api/v1/sessions/<id>/import` (UI token). Accepts
@@ -51,54 +42,20 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       hint: 'Paste a { "messages": [...] } block, an agent fallback JSON, a <PCP_COMPACT> block, or a plain transcript.',
     }, { status: 422 });
 
-    // Record a compaction when present (compact-only or mixed).
-    let compactionsImported = 0;
-    if (result.kind === 'compact' || result.kind === 'mixed') {
-      const stored = await recordCompaction({ sessionId: params.id, compact: result.compact, actor: 'human:import' });
-      if (!stored.ok) return importFailure('compaction', stored.code);
-      compactionsImported = 1;
-    }
+    const saved = await saveParsedImport(params.id, result, 'human:import');
+    if (!saved.ok) return NextResponse.json({
+      error: `Unable to import ${saved.kind}: session import / ${saved.code}`, code: saved.code,
+    }, { status: agentErrorBody(saved.code).status });
 
-    // Append only the messages not already present (compact-only has none).
-    const incoming = result.kind === 'messages' || result.kind === 'mixed' ? result.messages : [];
-    let messagesImported = 0;
-    let skipped = 0;
-
-    if (incoming.length > 0) {
-      const existing = await db
-        .select({ role: messages.role, content: messages.content })
-        .from(messages)
-        .where(eq(messages.sessionId, params.id));
-
-      const deduped = dedupeNewMessages(incoming, existing);
-      skipped = deduped.skipped;
-
-      if (deduped.fresh.length > 0) {
-        const appended = await appendMessagesToSession({
-          sessionId: params.id,
-          messages: deduped.fresh,
-          canRenameSession: true,
-          actor: 'human:import',
-        });
-        if (!appended.ok) return importFailure('messages', appended.code);
-        messagesImported = appended.messages.length - appended.duplicates;
-      }
-    }
-
-    const notice = compactionsImported > 0 && messagesImported === 0
+    const { imported, hadMessages } = saved;
+    const notice = imported.compactions > 0 && imported.messages === 0
       ? 'Imported a compact summary. No raw messages were included.'
-      : messagesImported === 0 && incoming.length > 0
+      : imported.messages === 0 && hadMessages
         ? 'Everything in the paste was already recorded.'
-        : `Imported ${messagesImported} message(s)${compactionsImported ? ' and a compact summary' : ''}.`;
+        : `Imported ${imported.messages} message(s)${imported.compactions ? ' and a compact summary' : ''}.`;
 
-    const events = (messagesImported > 0 ? 1 : 0) + compactionsImported;
     return NextResponse.json({
-      success: true,
-      ok: true,
-      session_id: params.id,
-      imported: { messages: messagesImported, compactions: compactionsImported, events, duplicates_skipped: skipped },
-      skipped,
-      notice,
+      success: true, ok: true, session_id: params.id, imported, skipped: imported.duplicates_skipped, notice,
     });
   });
 }
