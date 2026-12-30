@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
-
-// No configurable target. CI shares only the disposable app's network namespace.
-const baseUrl = 'http://127.0.0.1:3000';
+import {
+  host as baseUrl, api, fixtureTransaction, privateRead, signedPage, reviewerIdentity, fitsScreen, waitForResponse, hash,
+} from './browser_fixture.mjs';
 const stateDir = '/tmp/approval-fixture';
 const native_id = randomUUID(), run_id = randomUUID();
 const token = process.env.PCP_TEST_PLUGIN;
-const api = path => baseUrl + '/api/v1/' + path;
 const write = (file, data) => writeFile(stateDir + '/' + file, JSON.stringify(data), {mode:0o600});
 const question = {
   title: 'Where should fallback search run?', where: 'Search / query path',
@@ -88,10 +86,7 @@ function assertWaiting({updates,output}) {
   assert.doesNotMatch(updates+output,/doctype html|unexpected-preview-request|sample\.html/);
 }
 async function folderInfo(cookie,status) {
-  const response=await fetch(folderApi,{headers:cookie?{cookie:'__Host-pcp_session='+cookie}:{},
-    redirect:'error',signal:AbortSignal.timeout(5000)});
-  assert.equal(response.status,status);
-  assert.match(response.headers.get('cache-control')||'',/no-store/);
+  const response = await privateRead(folderApi, cookie, status, 5000, /no-store/);
   const body=await response.text();
   assert.doesNotMatch(body,/doctype html|unexpected-preview-request/);
   if(status===200) return JSON.parse(body);
@@ -108,38 +103,28 @@ const messages = [
 ];
 const fixtureProject = 'prj_preview_'+id;
 async function appendFixture(rows, linkProject = false) {
-  const database = process.env.PCP_TEST_DATABASE_URL;
-  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database),
-    'Approval context requires the disposable Jenkins database');
-  const sql = postgres(database,{max:1,connect_timeout:5});
-  try {
-    await sql.begin(async tx => {
-      await tx`SELECT id FROM sessions WHERE id=${session_id} FOR UPDATE`;
-      const lease = await tx`SELECT set_config('pcp.writer_run',run_id,true),
-        set_config('pcp.writer_owner',owner_key,true)
-        FROM session_writer_locks WHERE session_id=${session_id} AND run_id=${run_id}
-          AND owner_key='plugin:fixture' AND expires_at>clock_timestamp() FOR UPDATE`;
-      assert.equal(lease.length,1);
-      if (linkProject) {
-        await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
-          VALUES (${fixtureProject},${'local:'+fixtureProject},'Preview project','[]','reviewer')`;
-        await tx`INSERT INTO task_projects(task_id,project_id,is_primary)
-          VALUES (${task_id},${fixtureProject},true)`;
-      }
-      for (const row of rows) await tx`INSERT INTO messages
-        (id,session_id,ordinal,role,content,observed_at,created_at)
-        VALUES (${randomUUID()},${session_id},${row.ordinal},${row.role},${row.content},${row.observed_at},${row.observed_at})`;
-    });
-  } finally { await sql.end({timeout:3}); }
+  await fixtureTransaction(async tx => {
+    await tx`SELECT id FROM sessions WHERE id=${session_id} FOR UPDATE`;
+    const lease = await tx`SELECT set_config('pcp.writer_run',run_id,true),
+      set_config('pcp.writer_owner',owner_key,true)
+      FROM session_writer_locks WHERE session_id=${session_id} AND run_id=${run_id}
+        AND owner_key='plugin:fixture' AND expires_at>clock_timestamp() FOR UPDATE`;
+    assert.equal(lease.length,1);
+    if (linkProject) {
+      await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
+        VALUES (${fixtureProject},${'local:'+fixtureProject},'Preview project','[]','reviewer')`;
+      await tx`INSERT INTO task_projects(task_id,project_id,is_primary)
+        VALUES (${task_id},${fixtureProject},true)`;
+    }
+    for (const row of rows) await tx`INSERT INTO messages
+      (id,session_id,ordinal,role,content,observed_at,created_at)
+      VALUES (${randomUUID()},${session_id},${row.ordinal},${row.role},${row.content},${row.observed_at},${row.observed_at})`;
+  });
 }
 const contextPath = '/approvals/'+id+'/context';
 const noTranscript = text => assert.ok(!text.includes('Context fixture:'),'Unexpected message outside the context view');
 async function readContext(cookie, status = 200) {
-  const response = await fetch(api('approvals/'+id+'/context'), {
-    headers:cookie ? {cookie:'__Host-pcp_session='+cookie} : {}, redirect:'error', signal:AbortSignal.timeout(5000),
-  });
-  assert.equal(response.status,status);
-  assert.match(response.headers.get('cache-control') || '',/\bno-store\b/i);
+  const response = await privateRead(api('approvals/' + id + '/context'), cookie, status);
   if (status !== 200) {
     const body = await response.text();
     noTranscript(body);
@@ -178,36 +163,29 @@ async function verifyContext(view, title, message) {
   assert.equal(await article.locator('strong').textContent(),message.role);
   assert.equal(await article.locator('time').getAttribute('datetime'),message.observed_at);
   assert.equal(await article.locator('em').count(),0);
-  assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await fitsScreen(view);
 }
 const browser = await chromium.launch({headless:true});
 try {
   const errors = [];
   let backgroundReads = 0;
-  async function reviewer(session, csrf, options) {
-    const context = await browser.newContext(options);
-    const cookie = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
-    await context.addCookies([
-      {...cookie,name:'__Host-pcp_session',value:session,httpOnly:true},
-      {...cookie,name:'__Host-pcp_csrf',value:csrf},
-    ]);
-    const page = await context.newPage();
-    page.setDefaultTimeout(15000);
-    page.on('pageerror', error => errors.push(error.name));
+  async function reviewer(mobile) {
+    const page = await signedPage(browser, errors, reviewerIdentity(mobile), {
+      mobile, width: mobile ? 390 : 1280, height: mobile ? 844 : 850, timeout: 15000,
+    });
     page.on('request', request => {
       if (!request.isNavigationRequest() && /\/approvals\/[^/]+\/context$/.test(new URL(request.url()).pathname)) backgroundReads++;
     });
     return page;
   }
-  const page = await reviewer(process.env.PCP_UI_SESSION,process.env.PCP_UI_CSRF,{viewport:{width:1280,height:850}});
-  const phone = await reviewer(process.env.PCP_PHONE_SESSION,process.env.PCP_PHONE_CSRF,
-    {viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const page = await reviewer(false);
+  const phone = await reviewer(true);
   const button = name => page.getByRole('button',{name,exact:true});
   const approveAll = 'Approve all recommended';
   const click = name => button(name).click();
   async function submit(name, client = page, status = 200) {
     const [response] = await Promise.all([
-      client.waitForResponse(r => r.request().method() === 'POST' && r.url() === api('approvals')),
+      waitForResponse(client, 'POST', api('approvals')),
       client.getByRole('button',{name,exact:true}).click(),
     ]);
     assert.equal(response.status(),status,name + ' returned HTTP ' + response.status());
@@ -275,7 +253,7 @@ try {
   await phoneDialog.getByText('1 eligible · 0 excluded',{exact:true}).waitFor();
   await phoneDialog.getByRole('button',{name:'Confirm 1 recommendation',exact:true}).waitFor();
   await phoneDialog.getByText('Model confidence 55%',{exact:true}).waitFor();
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await fitsScreen(phone, 0);
   assert.equal((await find(id,'open',1)).decision,null);
   await phoneDialog.getByRole('button',{name:'Cancel',exact:true}).tap();
   await phoneDialog.waitFor({state:'hidden'});
@@ -330,7 +308,7 @@ try {
   await writePreview(2);
   const second = waiter('revise','--file',stateDir+'/revision.json','--preview','sql=sample.html');
   await attempt('revised question',() => find(id,'open',2));
-  const refreshed = page.waitForResponse(r => r.request().method() === 'GET' && r.url() === api('approvals?id='+id));
+  const refreshed = waitForResponse(page, 'GET', api('approvals?id=' + id));
   releaseAnswer();
   const stale = await staleResponse;
   assert.equal((await stale.json()).code,'STALE_REVISION');
@@ -433,7 +411,7 @@ try {
   assert.equal((await folderInfo(process.env.PCP_UI_SESSION,200)).folder.project_id,null);
   await linkProject.tap();
   const [linked] = await Promise.all([
-    folderPage.waitForResponse(r => r.request().method()==='POST' && r.url()===folderApi),
+    waitForResponse(folderPage, 'POST', folderApi),
     folderPage.getByRole('button',{name:'Confirm link',exact:true}).tap(),
   ]);
   assert.equal(linked.status(),200);
@@ -451,12 +429,12 @@ try {
   for(const [i,rev] of [2,1].entries()) {
     const file=info.files[i];
     assert.equal(file.name,'revision-'+rev+'-sql.html');
-    assert.equal(file.pin.sha256,createHash('sha256').update(previewHtml(rev)).digest('hex'));
+    assert.equal(file.pin.sha256, hash(previewHtml(rev)));
     const href=await folderPage.getByRole('link',{name:'Preview '+file.name,exact:true}).getAttribute('href');
     const expected='/artifacts?task_id='+task_id+'&file_id='+file.pin.asset_id+'&version=1&sha256='+file.pin.sha256+'&approval_id='+id;
     assert.equal(href,expected);
   }
-  assert.ok(await folderPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await fitsScreen(folderPage);
   await folderPage.getByRole('link',{name:'Preview revision-1-sql.html'}).tap();
   await folderPage.frameLocator('iframe[title="Isolated HTML preview"]').getByText('Sample 1',{exact:true}).waitFor();
   await folderPage.close();
@@ -545,7 +523,7 @@ try {
   assert.ok(await find(late,'open',1));
   await phone.goto(baseUrl+'/approvals?id='+sensitive);
   await phone.getByRole('button',{name:'Decide locally',exact:true}).tap();
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await fitsScreen(phone, 0);
   await submit('Confirm local decision',phone);
   await attempt('local decision',() => find(sensitive,'local',1));
   // Exercise the same immutable demo links in terminal history. Only the
@@ -603,7 +581,7 @@ try {
   const demo = phone.getByRole('region',{name:'Interactive demo'});
   await demo.getByText('Example source',{exact:true}).tap();
   await demo.getByText('Example only').waitFor();
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
+  await fitsScreen(phone);
   await phone.getByRole('button',{name:'Source',exact:true}).tap();
   await phone.getByLabel('File source').filter({hasText:'contextshare.ui-demo.v1'}).waitFor();
   assert.equal((await find(unsupported,'local',1)).decision,null);
@@ -644,7 +622,7 @@ try {
   await phone.getByText('Kept both previews.',{exact:true}).waitFor();
   assert.equal(await phone.getByText('Text only.',{exact:true}).count(),0);
   assert.equal(await phone.getByRole('radio',{checked:true}).count(),0);
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await fitsScreen(phone);
   await plugin('approvals',{...branchWait,revision:3,action:'cancel'});
   console.log('Verified revision-specific cards, original demos, questions and replies, and a fresh branch.');
   console.log('Bulk preview, later arrivals, security exclusion, mobile fallback and unsupported-client checks passed.');

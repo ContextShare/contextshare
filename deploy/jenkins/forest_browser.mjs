@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signIn, fixturePage, role, button } from './browser_fixture.mjs';
+import {
+  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, role, button,
+} from './browser_fixture.mjs';
 
 // Only use the disposable database, loopback app and browser cookies created by approval_test.sh.
 const endpoint = host + '/api/v1/stats/forest';
@@ -21,43 +22,42 @@ const link = randomUUID();
 const errors = [];
 let phase = 'isolated runtime identity';
 
-async function seed(sql) {
-  await sql.begin(async tx => {
-    await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,completed,description) VALUES
-      (${root},${title('root')},NULL,'reviewer',false,${secret}),
-      (${branch},${title('branch')},${root},'reviewer',true,${secret}),
-      (${leaf},${title('leaf')},${branch},'reviewer',true,NULL),
-      (${blocked},${title('blocked')},${root},'reviewer',false,NULL),
-      (${bridge},${title('bridge')},NULL,'reviewer',false,NULL),
-      (${outside},${title('outside')},NULL,'reviewer',false,NULL),
-      (${foreign},${title('foreign')},NULL,'other',false,NULL)`;
-    await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES (${project},${'name:' + project},${label},'reviewer')`;
-    await tx`INSERT INTO task_projects(task_id,project_id)
-      SELECT id,${project} FROM tasks WHERE id IN (${root},${branch},${leaf},${blocked},${bridge})`;
-    const body = tx.json({goal: secret, constraints: 'Synthetic fixture only', acceptance: 'Ready', sources: []});
-    await tx`INSERT INTO task_published_briefs(task_id,revision,publisher,body) VALUES
-      (${root},1,'reviewer',${body}),(${root},2,'reviewer',${body})`;
-    await tx`INSERT INTO task_context_policies(task_id,owner_user_id,enabled)
-      VALUES (${blocked},'reviewer',false)`;
-    await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,archived,class) VALUES
-      (${source},${secret},${branch},'reviewer',false,'trusted'),
-      (${destination},${secret},${leaf},'reviewer',false,'trusted'),
-      (${archived},${secret},${leaf},'reviewer',true,'trusted'),
-      (${group},${secret},${leaf},'reviewer',false,'group'),
-      (${first},${secret},${root},'reviewer',false,'trusted'),
-      (${second},${secret},${bridge},'reviewer',false,'trusted')`;
-    // The newest eligible recording is on a completed descendant. Newer
-    // archived and group recordings must not affect the activity timestamp.
-    await tx`UPDATE sessions SET created_at='2026-01-01T00:00:00Z',
-      last_message_at=CASE WHEN id=${destination} THEN ${leafActivity}::timestamptz
-        WHEN id IN (${archived},${group}) THEN '2026-01-03T00:00:00Z'::timestamptz END
-      WHERE id IN (${source},${destination},${archived},${group},${first},${second})`;
-    await tx`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
-      VALUES (${destination},${source},${branch},'reviewer','codex')`;
-    const [a, b] = [first, second].sort();
-    await tx`INSERT INTO session_links(id,session_a,session_b,label) VALUES (${link},${a},${b},${secret})`;
-  });
+async function seed(tx) {
+  phase = 'synthetic task fixtures';
+  await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,completed,description) VALUES
+    (${root},${title('root')},NULL,'reviewer',false,${secret}),
+    (${branch},${title('branch')},${root},'reviewer',true,${secret}),
+    (${leaf},${title('leaf')},${branch},'reviewer',true,NULL),
+    (${blocked},${title('blocked')},${root},'reviewer',false,NULL),
+    (${bridge},${title('bridge')},NULL,'reviewer',false,NULL),
+    (${outside},${title('outside')},NULL,'reviewer',false,NULL),
+    (${foreign},${title('foreign')},NULL,'other',false,NULL)`;
+  await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+    VALUES (${project},${'name:' + project},${label},'reviewer')`;
+  await tx`INSERT INTO task_projects(task_id,project_id)
+    SELECT id,${project} FROM tasks WHERE id IN (${root},${branch},${leaf},${blocked},${bridge})`;
+  const body = tx.json({goal: secret, constraints: 'Synthetic fixture only', acceptance: 'Ready', sources: []});
+  await tx`INSERT INTO task_published_briefs(task_id,revision,publisher,body) VALUES
+    (${root},1,'reviewer',${body}),(${root},2,'reviewer',${body})`;
+  await tx`INSERT INTO task_context_policies(task_id,owner_user_id,enabled)
+    VALUES (${blocked},'reviewer',false)`;
+  await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,archived,class) VALUES
+    (${source},${secret},${branch},'reviewer',false,'trusted'),
+    (${destination},${secret},${leaf},'reviewer',false,'trusted'),
+    (${archived},${secret},${leaf},'reviewer',true,'trusted'),
+    (${group},${secret},${leaf},'reviewer',false,'group'),
+    (${first},${secret},${root},'reviewer',false,'trusted'),
+    (${second},${secret},${bridge},'reviewer',false,'trusted')`;
+  // The newest eligible recording is on a completed descendant. Newer
+  // archived and group recordings must not affect the activity timestamp.
+  await tx`UPDATE sessions SET created_at='2026-01-01T00:00:00Z',
+    last_message_at=CASE WHEN id=${destination} THEN ${leafActivity}::timestamptz
+      WHEN id IN (${archived},${group}) THEN '2026-01-03T00:00:00Z'::timestamptz END
+    WHERE id IN (${source},${destination},${archived},${group},${first},${second})`;
+  await tx`INSERT INTO session_continuations(destination_id,source_id,parent_id,owner_user_id,platform)
+    VALUES (${destination},${source},${branch},'reviewer','codex')`;
+  const [a, b] = [first, second].sort();
+  await tx`INSERT INTO session_links(id,session_a,session_b,label) VALUES (${link},${a},${b},${secret})`;
 }
 
 async function cleanup(sql) {
@@ -71,10 +71,7 @@ async function cleanup(sql) {
 }
 
 async function read(cookie, status = 200, query = '') {
-  const response = await fetch(endpoint + query, {redirect: 'error', signal: AbortSignal.timeout(10000),
-    headers: cookie ? {cookie: '__Host-pcp_session=' + cookie} : {}});
-  assert.equal(response.status, status);
-  assert.match(response.headers.get('cache-control') || '', /\bno-store\b/i);
+  const response = await privateRead(endpoint + query, cookie, status, 10000);
   const body = await response.text();
   for (const value of [secret, source, destination, archived, group, first, second, link]) {
     assert.ok(!body.includes(value));
@@ -83,6 +80,7 @@ async function read(cookie, status = 200, query = '') {
 }
 
 async function checkScope() {
+  phase = 'owner scope and reference provenance';
   await read(null, 401);
   await read(owner, 400, '?user_id=other');
   const data = await read(owner), theirs = await read(other);
@@ -130,11 +128,9 @@ async function checkInitialFocus(page, id) {
 }
 
 async function open(browser, phone) {
-  const context = await browser.newContext(phone
-    ? {viewport: {width: 320, height: 740}, isMobile: true, hasTouch: true}
-    : {viewport: {width: 1280, height: 850}});
-  await signIn(context, { session: phone ? PCP_PHONE_SESSION : owner, csrf: phone ? PCP_PHONE_CSRF : PCP_UI_CSRF });
-  const page = await fixturePage(context, errors, 15000, 'page error');
+  const page = await signedPage(browser, errors, reviewerIdentity(phone), {
+    mobile: phone, timeout: 15000, failure: 'page error',
+  });
   await page.bringToFront();
   await page.goto(host + '/stats');
   await graph(page).waitFor();
@@ -156,7 +152,7 @@ async function open(browser, phone) {
 }
 
 async function noOverflow(page) {
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await fitsScreen(page);
   assert.ok(await forest(page).evaluate(element => {
     const rect = element.getBoundingClientRect();
     return rect.left >= -1 && rect.right <= innerWidth + 1 && element.scrollWidth <= element.clientWidth + 1;
@@ -762,25 +758,9 @@ async function verify(browser, sql) {
 
 async function main() {
   assert.ok(owner && other && PCP_UI_CSRF && PCP_PHONE_SESSION && PCP_PHONE_CSRF);
-  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
-  let browser, seeded = false;
-  try {
-    phase = 'synthetic task fixtures';
-    await seed(sql);
-    seeded = true;
-    phase = 'owner scope and reference provenance';
-    await checkScope();
-    browser = await chromium.launch({headless: true});
-    await verify(browser, sql);
-    assert.deepEqual(errors, []);
-    console.log('Verified owner-only task forest, project filtering, graph layout, shared context, refresh and mobile navigation.');
-  } finally {
-    try { await browser?.close(); }
-    finally {
-      try { if (seeded) await cleanup(sql); }
-      finally { await sql.end({timeout: 3}); }
-    }
-  }
+  await browserScenario({ seed, checkScope, verify, cleanup });
+  assert.deepEqual(errors, []);
+  console.log('Verified owner-only task forest, project filtering, graph layout, shared context, refresh and mobile navigation.');
 }
 
 // Avoid serializing browser request state, credentials, SQL or test content.

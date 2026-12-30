@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signIn, fixturePage, role } from './browser_fixture.mjs';
+import { host, fixtureDatabase, signedPage, reviewerIdentity, fitsScreen, primaryNav, role } from './browser_fixture.mjs';
 
 const {
   PCP_UI_SESSION, PCP_UI_CSRF, PCP_PHONE_SESSION, PCP_PHONE_CSRF,
@@ -45,7 +45,6 @@ async function taskFiles(page, phone) {
   const text = marker + '\nA private handoff · 雪';
   const name = phone ? 'phone.txt' : 'desktop.md';
   const view = role(page,'region','Private task files');
-  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1);
   let writes = 0;
   const leaks = [];
   const observe = request => {
@@ -60,7 +59,7 @@ async function taskFiles(page, phone) {
   await click(view,'Open task '+taskTitle);
   await role(view,'heading',taskTitle).waitFor();
   assert.equal(await page.locator('input[type=file]').count(),0);
-  assert.ok(await fits(),'Task folder exceeds viewport');
+  await fitsScreen(page, 1, 'Task folder exceeds viewport');
   const media = role(view,'region','Task attachments');
   await click(media,'Next task attachments');
   await verifyDownload(page,role(media,'link','Download attachment pixel-01.png'),hash);
@@ -93,10 +92,11 @@ async function taskFiles(page, phone) {
   await filename.fill('../escape.txt');
   assert.equal(await role(editor,'button','Save file').isDisabled(),true);
   await filename.fill(name);
-  assert.ok(await fits(),'Editor exceeds viewport');
-  await role(role(page,'navigation','Primary'),'combobox','Find on page').fill(marker);
+  await fitsScreen(page, 1, 'Editor exceeds viewport');
+  const find = role(primaryNav(page), 'combobox', 'Find on page');
+  await find.fill(marker);
   await page.waitForTimeout(600);
-  await role(role(page,'navigation','Primary'),'combobox','Find on page').press('Escape');
+  await find.press('Escape');
   assert.equal(writes,0);
   assert.deepEqual(leaks,[]);
   await click(editor,'Save file');
@@ -216,7 +216,7 @@ async function taskFiles(page, phone) {
   await first(editor,head);
   const original = version(1);
   assert.equal(await original.textContent(),text);
-  assert.ok(await fits(),'Document history exceeds viewport');
+  await fitsScreen(page, 1, 'Document history exceeds viewport');
   await click(history,'Apply version 1');
   await click(history,'Keep reviewing');
   assert.equal(writes,initial);
@@ -313,12 +313,9 @@ async function checkFolderChanges(page) {
 
 async function check(phone) {
   stage = phone ? 'phone' : 'desktop';
-  const context = await browser.newContext(phone
-    ? {viewport:{width:320, height:740}, hasTouch:true, isMobile:true}
-    : {viewport:{width:1360, height:860}});
-  await signIn(context, { session: phone ? PCP_PHONE_SESSION : PCP_UI_SESSION, csrf: phone ? PCP_PHONE_CSRF : PCP_UI_CSRF });
-  const page = await fixturePage(context, errors, 12000, 'browser exception');
-  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1);
+  const page = await signedPage(browser, errors, reviewerIdentity(phone), {
+    mobile: phone, width: phone ? 320 : 1360, height: phone ? 740 : 860, failure: 'browser exception',
+  });
   let storageReads = 0;
   page.on('request', req => { if (req.url() === api + 'artifacts/storage') storageReads++; });
   await page.goto(host + '/artifacts');
@@ -348,18 +345,14 @@ async function check(phone) {
   assert.ok((await pane.innerText()).includes(hash));
   assert.ok(!(await pane.innerText()).includes(hash.slice(0,2)+'/'+hash));
   assert.equal(storageReads,0);
-  assert.ok(await fits(), 'File details exceed viewport');
-  const [download] = await Promise.all([page.waitForEvent('download'),role(pane,'link','Download').click()]);
-  const stream = await download.createReadStream();
-  const digest = createHash('sha256');
-  for await (const chunk of stream) digest.update(chunk);
-  assert.equal(digest.digest('hex'),hash);
+  await fitsScreen(page, 1, 'File details exceed viewport');
+  await verifyDownload(page, role(pane, 'link', 'Download'), hash);
   await click(page,'Close file details');
   await pane.waitFor({state:'hidden'});
   await click(page,'Clear filter');
   await role(page,'navigation','Current folder').getByText('21 files',{exact:true}).waitFor();
   if (!phone) await checkFolderChanges(page);
-  await context.close();
+  await page.context().close();
 }
 
 try {

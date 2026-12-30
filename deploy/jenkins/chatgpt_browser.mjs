@@ -3,30 +3,26 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import {
+  host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, waitForResponse,
+} from './browser_fixture.mjs';
 
-const host = 'http://127.0.0.1:3000';
 const api = host+'/api/v1/';
 const endpoint = api+'chatgpt-import';
 const incoming = api+'agent/chatgpt';
-const {PCP_TEST_DATABASE_URL:database, PCP_UI_SESSION:session, PCP_UI_CSRF:csrf, PCP_UI_BASE, GIT_COMMIT} = process.env;
-assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database));
-assert.ok(session && csrf && GIT_COMMIT && PCP_UI_BASE===host);
+const { PCP_UI_SESSION: session, PCP_UI_CSRF: csrf } = process.env;
+assert.ok(session && csrf);
+const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
 const get = url=>fetch(url,{redirect:'error',signal:AbortSignal.timeout(7000)});
-const health = await (await get(api+'health')).json();
-assert.equal(health.build.target,'jenkins-ci');
-assert.equal(health.build.commit,GIT_COMMIT);
 const headers = {cookie:'__Host-pcp_session='+session+'; __Host-pcp_csrf='+csrf,'X-PCP-CSRF':csrf};
 const mutate = (path,method,auth,body)=>fetch(path,{method,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000),
   headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify(body)});
 const auth = key=>({authorization:'Bearer '+key});
-const sql = postgres(database,{max:1,connect_timeout:5,onnotice(){}});
 const name = 'Browser fixture '+randomUUID();
 const batch = {conversation_id:randomUUID(),title:name,
   messages:[{id:randomUUID(),role:'user',content:'Example request'},{id:randomUUID(),role:'assistant',content:'Example answer'}]};
-const button = (page,label)=>page.getByRole('button',{name:label,exact:true});
-const tokens = page=>page.getByRole('list',{name:'Import tokens',exact:true});
-const secret = page=>page.getByRole('textbox',{name:'New import token',exact:true});
+const tokens = page => role(page, 'list', 'Import tokens');
+const secret = page => role(page, 'textbox', 'New import token');
 const sizes = [1280,320];
 const tokenIds = new Set();
 let phase = 'userscript installation';
@@ -45,25 +41,19 @@ try {
   browser = await chromium.launch({headless:true});
   for (const width of sizes) {
     phase = 'personal Settings on '+width+'px';
-    const context = await browser.newContext({viewport:{width,height:720},hasTouch:width===320,
-      isMobile:width===320,colorScheme:width===320?'dark':'light'});
-    const base = {url:'https://127.0.0.1:3000/',secure:true,sameSite:'Lax'};
-    await context.addCookies([
-      {...base,name:'__Host-pcp_session',value:session,httpOnly:true},
-      {...base,name:'__Host-pcp_csrf',value:csrf},
-    ]);
-    const page = await context.newPage();
-    page.setDefaultTimeout(12000);
-    page.on('pageerror',()=>errors.push('unexpected page error'));
+    const page = await signedPage(browser, errors, { session, csrf }, {
+      mobile: width === 320, width, height: 720, colorScheme: width === 320 ? 'dark' : 'light',
+      failure: 'unexpected page error',
+    });
     page.on('request',r=>{ if (!r.url().startsWith(host+'/') || r.url().includes('pcp_cgpt_')) errors.push('unexpected URL'); });
     await page.goto(host+'/settings#chatgpt-import');
-    const panel = page.getByRole('region',{name:'Selected settings',exact:true});
-    await panel.getByRole('heading',{name:'ChatGPT import',exact:true}).waitFor();
+    const panel = selectedSettings(page);
+    await role(panel, 'heading', 'ChatGPT import').waitFor();
     assert.equal(await panel.getByRole('link',{name:'Install userscript'}).getAttribute('href'),'/contextshare-chatgpt.user.js');
     const personalName = name+' '+width;
     await page.getByRole('textbox',{name:'Browser name'}).fill(personalName);
     await page.getByRole('combobox',{name:'Expires in'}).selectOption('1h');
-    const created = page.waitForResponse(r=>r.url()===endpoint && r.request().method()==='POST');
+    const created = waitForResponse(page, 'POST', endpoint);
     await button(page,'Create token').click();
     const response = await created;
     assert.equal(response.status(),201);
@@ -72,7 +62,7 @@ try {
     tokenIds.add(issued.id);
     assert.ok(/^pcp_cgpt_[a-f0-9]{64}$/.test(issued.token));
     assert.ok((await secret(page).inputValue())===issued.token);
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await fitsScreen(page);
     assert.ok(!await page.evaluate(()=>/pcp_cgpt_/.test(JSON.stringify([localStorage,sessionStorage,document.cookie]))));
     if (width===1280) {
       phase = 'concurrent import, retry and token isolation';
@@ -92,7 +82,7 @@ try {
       assert.equal((await mutate(incoming,'POST',auth(issued.token),
         {...batch,messages:[{...batch.messages[0],content:'Changed'}]})).status,409);
       assert.equal((await mutate(endpoint,'PATCH',headers,{token_id:second.id,revoke:true})).status,200);
-      await page.getByRole('navigation',{name:'Settings',exact:true}).getByRole('link',{name:'General',exact:true}).click();
+      await role(settingsNav(page), 'link', 'General').click();
       await secret(page).waitFor({state:'detached'});
       await page.goBack();
       await button(page,'Create token').waitFor();
@@ -105,7 +95,7 @@ try {
     await button(row,'Revoke '+personalName).click();
     await button(row,'Cancel').click();
     await button(row,'Revoke '+personalName).click();
-    const revoked = page.waitForResponse(r=>r.url()===endpoint && r.request().method()==='PATCH');
+    const revoked = waitForResponse(page, 'PATCH', endpoint);
     await button(row,'Confirm revoke').click();
     assert.equal((await revoked).status(),200);
     await row.getByText(/· revoked/).waitFor();
@@ -120,17 +110,17 @@ try {
     }
     await button(panel,'Review import').click();
     await panel.getByText('1 conversation · 2 messages · 1 batch',{exact:true}).waitFor();
-    const receipt = page.waitForResponse(r=>r.url()===endpoint+'/history' && r.request().method()==='POST');
+    const receipt = waitForResponse(page, 'POST', endpoint + '/history');
     await button(panel,'Confirm import').click();
     assert.equal((await receipt).status(),200);
     await panel.getByText('Imported 0 new messages. Checked 2 in 1 conversation.',{exact:true}).waitFor();
     assert.equal(await panel.getByRole('textbox',{name:'Conversation JSON'}).inputValue(),'');
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await fitsScreen(page);
     await page.reload();
     await row.getByText(/· revoked/).waitFor();
     assert.equal(await secret(page).count(),0);
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    await context.close();
+    await fitsScreen(page);
+    await page.context().close();
   }
   assert.deepEqual(errors,[]);
   console.log('Verified installer, one-time token display, CSRF, import deduplication, revocation and 320px layout.');

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import {
-  host, fixtureDatabase, signIn, fixturePage, role, button as btn, randomSecret as secret, hash as sha,
+  host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
+  selectedSettings as panel, settingsNav as sidebar, fitsScreen, waitForResponse,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -14,8 +15,6 @@ const browser = await chromium.launch({args:['--no-sandbox']});
 const uid = 'settings-'+randomUUID();
 const session = secret(), csrf = secret();
 const errors = [];
-const sidebar = p => role(p,'navigation','Settings');
-const panel = p => role(p,'region','Selected settings');
 const link = (p,n) => role(sidebar(p),'link',n);
 let phase = 'setup';
 async function pageFor(width,admin=false,recovery=false) {
@@ -28,7 +27,7 @@ async function pageFor(width,admin=false,recovery=false) {
   return fixturePage(context, errors, 12000, 'client exception');
 }
 async function fits(page) {
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Horizontal overflow');
+  await fitsScreen(page);
   assert.equal(await page.locator('[id]').evaluateAll(els=>{
     const ids = els.filter(e=>e.id).map(e=>e.id);
     return ids.length-new Set(ids).size;
@@ -43,7 +42,7 @@ const cutoff = p => role(panel(p),'spinbutton','Inactivity cutoff');
 const interval = p => role(panel(p),'spinbutton','Live session refresh');
 const palette = p => p.evaluate(()=>['primary','secondary'].map(k=>getComputedStyle(document.documentElement).getPropertyValue('--pcp-'+k).trim()));
 async function saveSite(p,button) {
-  const put = p.waitForResponse(r=>r.url()===siteEndpoint && r.request().method()==='PUT');
+  const put = waitForResponse(p, 'PUT', siteEndpoint);
   await btn(panel(p),button).click();
   const result = await put;
   assert.equal(result.status(),200);
@@ -71,8 +70,7 @@ const entries = [
 try {
   await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
     VALUES (${uid},'https://id.test',${uid},'Settings administrator',true)`;
-  await sql`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
-    VALUES (${sha(session)},${uid},${sha(csrf)},now()+interval '15 minutes')`;
+  await addWebSession(sql, uid, { session, csrf }, 15);
   phase = 'desktop general';
   const page = await pageFor(1024);
   const reads = [];
@@ -285,7 +283,7 @@ try {
   phase = 'disable Artifacts and re-enable';
   const checkbox = role(panel(admin),'checkbox','Artifacts');
   for (const enabled of [false,true]) {
-    const result = admin.waitForResponse(r=>r.url()===api+'components'&&r.request().method()==='PATCH');
+    const result = waitForResponse(admin, 'PATCH', api + 'components');
     await checkbox.click();
     assert.equal((await result).status(),200);
     await panel(admin).getByRole('checkbox',{name:'Artifacts',exact:true,checked:enabled}).waitFor();

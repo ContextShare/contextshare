@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { chromium } from 'playwright-core';
-import { host, verifyRuntime, signIn, fixturePage, role, randomSecret, hash } from './browser_fixture.mjs';
+import {
+  host, api, verifyRuntime, signedPage, addWebSession, role, primaryNav as nav, selectedSettings, settingsNav,
+  waitForResponse, randomSecret,
+} from './browser_fixture.mjs';
 
 const target = process.env.PCP_TEST_SEARCH_URL;
 const id = /^http:\/\/(pcp-approval-\d+-\d+)-search:9200$/.exec(target ?? '')?.[1];
@@ -18,14 +21,12 @@ if (!id || target !== 'http://' + id + '-search:9200' || process.env.PCP_TEST_SE
   throw new Error('Search verification requires matching disposable Jenkins fixtures.');
 }
 const index = id + '-search';
-const api = path => host + '/api/v1/' + path;
 const owner = process.env.PCP_UI_SESSION;
 const csrf = process.env.PCP_UI_CSRF;
 const sid = 'ses_' + randomUUID(), foreign = 'ses_' + randomUUID();
 const word = 'maple' + randomUUID().replaceAll('-', '').slice(0, 10);
 const phrase = word + ' and ' + word.toUpperCase();
 const title = 'Field notes on red leaves';
-const nav = page => role(page, 'navigation', 'Primary');
 const input = page => role(nav(page), 'combobox', 'Find on page');
 const matchCount = page => role(nav(page), 'status', 'Page matches');
 const errors = [];
@@ -47,11 +48,9 @@ async function provision(path, body) {
   assert.ok(response.ok, 'Fixture index could not be seeded');
 }
 async function newPage(phone = false, session = owner, proof = csrf) {
-  const context = await browser.newContext(phone
-    ? {viewport: {width: 320, height: 720}, isMobile: true, hasTouch: true}
-    : {viewport: {width: 1280, height: 820}});
-  await signIn(context, { session, csrf: proof });
-  const page = await fixturePage(context, errors, 15000, 'page failure');
+  const page = await signedPage(browser, errors, { session, csrf: proof }, {
+    mobile: phone, height: phone ? 720 : 820, timeout: 15000, failure: 'page failure',
+  });
   page.on('request', req => {
     if (req.url().startsWith(target) || new URL(req.url()).port === '9200') errors.push('direct index request');
   });
@@ -63,8 +62,7 @@ async function checkIndexOperations() {
   await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
     VALUES (${uid},'https://id.test',${uid},'Search administrator',true)`;
   try {
-    await sql`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
-      VALUES (${hash(session)},${uid},${hash(proof)},now()+interval '15 minutes')`;
+    await addWebSession(sql, uid, { session, csrf: proof }, 15);
     const status = await apiRead('search/status', 200, undefined, session, proof);
     // The third document has no live session. It belongs in index diagnostics
     // only, even for a user with access to all sessions.
@@ -174,7 +172,7 @@ try {
   const page = await newPage();
   await page.goto(host + '/settings#search');
   const report = role(page, 'region', 'OpenSearch');
-  const settings = role(page, 'region', 'Selected settings');
+  const settings = selectedSettings(page);
   await role(settings, 'link', 'Check index health').waitFor();
   assert.equal(await report.count(), 0);
   await role(settings, 'link', 'Check index health').click();
@@ -227,7 +225,7 @@ try {
   let reports = 0;
   const countReports = req => { if (req.url() === api('search/status')) reports++; };
   page.on('request', countReports);
-  await role(role(page, 'navigation', 'Settings'), 'link', 'Search').click();
+  await role(settingsNav(page), 'link', 'Search').click();
   await role(page, 'link', 'Open Search').click();
   await page.waitForURL(host + '/search');
   const search = role(page, 'combobox', 'Search PCP');
@@ -282,7 +280,7 @@ try {
   await page.goto(host + '/settings#components');
   const components = role(page, 'region', 'Components');
   const checkbox = role(components, 'checkbox', 'Search');
-  const save = page.waitForResponse(r => r.url() === api('components') && r.request().method() === 'PATCH');
+  const save = waitForResponse(page, 'PATCH', api('components'));
   await checkbox.click();
   assert.equal((await save).status(), 200);
   disabled = true;

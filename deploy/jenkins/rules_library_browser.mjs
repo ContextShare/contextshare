@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { role, button } from './browser_fixture.mjs';
+import { randomUUID } from 'node:crypto';
+import { role, button, fitsScreen, hash } from './browser_fixture.mjs';
 
 const table = page => role(page,'table','Published rules');
 
@@ -11,7 +11,7 @@ export async function checkLayout(page) {
   await right.waitFor();
   for (const width of [2560,1920,1280,768,390,320]) {
     await page.setViewportSize({width,height:original.height});
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+    await fitsScreen(page);
     if (width>=1024) {
       const sidebar=await left.boundingBox(), content=await right.boundingBox();
       assert.ok(sidebar.x>=0 && sidebar.x<=24);
@@ -92,7 +92,7 @@ export async function checkPagination(page,sql,{host,project}) {
   const id=project+'-pages', repository='git:example.test/owner/'+id;
   const rules=Array.from({length:13},(_,i)=>{
     const text='Perform step '+(i+1)+' for '+id+'.\n\n- **Check** the result.\n- Keep the complete action.';
-    return {id:randomUUID(),text,digest:createHash('sha256').update(text).digest('hex')};
+    return { id: randomUUID(), text, digest: hash(text) };
   });
   await sql.begin(async tx=>{
     await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)

@@ -4,12 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { host, fixtureDatabase, hash, randomSecret } from './browser_fixture.mjs';
+import { host, api, fixtureDatabase, privateRead, hash, randomSecret } from './browser_fixture.mjs';
 
 // Run from the verified release archive in the job-private Chromium container.
 // The existing synthetic reviewer is the only account with Rules delivery on.
 const {PCP_UI_SESSION, PCP_UI_CSRF} = process.env;
-const api = part => host+'/api/v1/'+part;
 const bytes = value => Buffer.byteLength(JSON.stringify(value),'utf8');
 const tag = randomUUID(), native = randomUUID(), runId = randomUUID(), requestId = randomUUID();
 const id = label => 'tsk_levels_'+tag+'_'+label;
@@ -84,9 +83,7 @@ async function bridge(action,fields) {
 }
 
 async function usage() {
-  const response = await fetch(api('stats/context-usage?retrieval_page=1&session_id='+reader),{redirect:'error',signal:AbortSignal.timeout(10000),
-    headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION}});
-  assert.equal(response.status,200);
+  const response = await privateRead(api('stats/context-usage?retrieval_page=1&session_id=' + reader), PCP_UI_SESSION, 200, 10000);
   const text = await response.text();
   assert.doesNotMatch(text,/Private|Direct message|Home session|pcpc_|pcpi_/);
   assert.ok(!text.includes(source) && !text.includes(known));

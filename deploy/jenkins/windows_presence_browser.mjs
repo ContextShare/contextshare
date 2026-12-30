@@ -6,9 +6,8 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
-import { host, verifyRuntime, signIn } from './browser_fixture.mjs';
+import { host, api, verifyRuntime, signIn, reviewerIdentity, privateRead } from './browser_fixture.mjs';
 
-const api = path => host + '/api/v1/' + path;
 await verifyRuntime();
 const load = name => import(pathToFileURL(resolve('adapters/codex/lib/' + name + '.mjs')));
 const { trackActivity, refreshActivity } = await load('bound-presence');
@@ -42,11 +41,7 @@ async function report(hook) {
 }
 
 async function lights(cookie) {
-  const response = await fetch(api('presence'), {
-    headers: { cookie: '__Host-pcp_session=' + cookie }, redirect: 'error', signal: AbortSignal.timeout(5000),
-  });
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get('cache-control') ?? '', /\bno-store\b/);
+  const response = await privateRead(api('presence'), cookie, 200, 5000, /\bno-store\b/);
   return response.json();
 }
 
@@ -68,7 +63,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
   page.setDefaultTimeout(15000);
-  await signIn(page.context(), { session: process.env.PCP_UI_SESSION, csrf: process.env.PCP_UI_CSRF });
+  await signIn(page.context(), reviewerIdentity(false));
   await page.goto(host + '/dashboard?session=' + run.remoteId);
   const header = page.locator('header').filter({ hasText: title });
   const row = page.locator('aside button[aria-current=true]').filter({ hasText: title });

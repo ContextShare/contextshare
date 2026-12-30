@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signIn, fixturePage, role, button } from './browser_fixture.mjs';
+import { randomUUID } from 'node:crypto';
+import {
+  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, waitForResponse, role, button, hash,
+} from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
 // Only run in the same disposable app and isolated network as Approval CI.
@@ -18,16 +19,16 @@ const project = 'rules-test-' + suffix, mirror = randomUUID(), defaults = random
 const recording='ses_rules_'+suffix, writer=randomUUID();
 const repository = 'git:example.test/owner/' + project;
 const mirrorText = 'Use the local checkout fixture ' + suffix + '.';
-const mirrorHash = createHash('sha256').update(mirrorText, 'utf8').digest('hex');
+const mirrorHash = hash(mirrorText);
 const sharedText = 'Follow the shared standards for ' + suffix + '.';
-const sharedHash = createHash('sha256').update(sharedText, 'utf8').digest('hex');
+const sharedHash = hash(sharedText);
 const defaultText = 'Keep the checkout offline for ' + suffix + '.';
-const defaultHash = createHash('sha256').update(defaultText, 'utf8').digest('hex');
+const defaultHash = hash(defaultText);
 const draftTitle = title('duplicate');
 const rationale = 'Review the alternative wording.';
 const alternatives = ['First', 'Second'].map(which => {
   const text = which + ' private alternative ' + suffix;
-  return { text, condition: 'When editing the '+which.toLowerCase()+' page.', digest: createHash('sha256').update(text, 'utf8').digest('hex') };
+  return { text, condition: 'When editing the '+which.toLowerCase()+' page.', digest: hash(text) };
 });
 const unconditional = defaultText;
 let taskRule;
@@ -42,57 +43,52 @@ const evidenceText = 'Verified both cart entries against the sandbox receipt.';
 let phase = 'runtime identity';
 
 async function read(cookie, id, status = 200, endpoint = api) {
-  const reply = await fetch(endpoint + (id ? '?task_id=' + encodeURIComponent(id) : ''), {
-    redirect: 'error', headers: cookie ? { cookie: '__Host-pcp_session=' + cookie } : {},
-    signal: AbortSignal.timeout(7000),
-  });
-  assert.equal(reply.status, status);
-  assert.match(reply.headers.get('cache-control') || '', /\bno-store\b/i);
+  const url = endpoint + (id ? '?task_id=' + encodeURIComponent(id) : '');
+  const reply = await privateRead(url, cookie, status, 7000);
   return reply.json();
 }
 
-async function seed(sql) {
-  await sql.begin(async tx => {
-    await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
-      VALUES (${project},${repository},${title('project')},${tx.json([repository.slice(4)])},'reviewer')`;
-    const shared = randomUUID();
-    await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
-      VALUES (${mirror},'reviewer',${project},${repository},'git','AGENTS.md'),
-        (${shared},'reviewer',${project},${repository},'shared','standards/AGENTS.md'),
-        (${defaults},'reviewer',${project},${repository},'addition',NULL)`;
-    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${mirrorHash},${mirrorText}),
-      ('reviewer',${sharedHash},${sharedText}), ('reviewer',${defaultHash},${defaultText})`;
-    const commit = 'a'.repeat(40);
-    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale,applicability)
-      VALUES ('reviewer',${mirror},1,${title('mirror')},'mirror',${mirrorHash},'[]',
-        ${tx.json({repository,commit,path:'AGENTS.md',parentCommit:commit})},'Isolated source','When editing the repository.'),
-        ('reviewer',${shared},1,${title('shared')},'mirror',${sharedHash},'[]',
-          ${tx.json({repository:'git:example.test/common/standards',commit:'b'.repeat(40),path:'AGENTS.md',parentCommit:commit})},
-          'Shared source','When using the shared conventions.'),
-        ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default','When working on this project.')`;
-    // Duplicate titles can be distinguished by their actual conditions.
-    for (const { text, condition, digest } of alternatives) {
-      const id = randomUUID();
-      await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-        VALUES(${id},'reviewer',${project},${repository},'addition')`;
-      await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${digest},${text})`;
-      await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
-        VALUES('reviewer',${id},1,${draftTitle},'draft',${digest},'["docs/**"]',${rationale},${condition})`;
-    }
-    await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,description,generated_description) VALUES
-      (${root},${title('root')},NULL,'reviewer','Replaced root description',NULL),
-      (${branch},${title('branch')},${root},'reviewer','Generated context','Generated context'),
-      (${leaf},${title('leaf')},${branch},'reviewer',${details},NULL),
-      (${blocked},${title('private')},${root},'reviewer','Private branch goal',NULL),
-      (${foreign},${title('other')},NULL,'other','Foreign branch goal',NULL)`;
-    await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id)
-      SELECT ${key('sibling-')}::text || n::text, ${title('sibling')}::text || ' ' || n::text, ${root}, 'reviewer'
-      FROM generate_series(1,43) AS more(n)`;
-    await tx`INSERT INTO task_published_briefs (task_id,revision,publisher,body) VALUES
-      (${root},1,'reviewer',${tx.json({ goal, constraints: 'Use fixtures only.', acceptance: 'No live charges.', sources: ['omit-source'] })})`;
-    await tx`INSERT INTO task_context_policies (task_id,owner_user_id,instance_ids,enabled,revision)
-      VALUES (${blocked},'reviewer','[]',false,4)`;
-  });
+async function seed(tx) {
+  phase = 'synthetic task publications';
+  await tx`INSERT INTO projects(id,canonical_key,display_name,git_remotes_json,owner_user_id)
+    VALUES (${project},${repository},${title('project')},${tx.json([repository.slice(4)])},'reviewer')`;
+  const shared = randomUUID();
+  await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
+    VALUES (${mirror},'reviewer',${project},${repository},'git','AGENTS.md'),
+      (${shared},'reviewer',${project},${repository},'shared','standards/AGENTS.md'),
+      (${defaults},'reviewer',${project},${repository},'addition',NULL)`;
+  await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${mirrorHash},${mirrorText}),
+    ('reviewer',${sharedHash},${sharedText}), ('reviewer',${defaultHash},${defaultText})`;
+  const commit = 'a'.repeat(40);
+  await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale,applicability)
+    VALUES ('reviewer',${mirror},1,${title('mirror')},'mirror',${mirrorHash},'[]',
+      ${tx.json({repository,commit,path:'AGENTS.md',parentCommit:commit})},'Isolated source','When editing the repository.'),
+      ('reviewer',${shared},1,${title('shared')},'mirror',${sharedHash},'[]',
+        ${tx.json({repository:'git:example.test/common/standards',commit:'b'.repeat(40),path:'AGENTS.md',parentCommit:commit})},
+        'Shared source','When using the shared conventions.'),
+      ('reviewer',${defaults},1,${title('default')},'published',${defaultHash},'[]',NULL,'Project default','When working on this project.')`;
+  // Duplicate titles can be distinguished by their actual conditions.
+  for (const { text, condition, digest } of alternatives) {
+    const id = randomUUID();
+    await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+      VALUES(${id},'reviewer',${project},${repository},'addition')`;
+    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${digest},${text})`;
+    await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      VALUES('reviewer',${id},1,${draftTitle},'draft',${digest},'["docs/**"]',${rationale},${condition})`;
+  }
+  await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id,description,generated_description) VALUES
+    (${root},${title('root')},NULL,'reviewer','Replaced root description',NULL),
+    (${branch},${title('branch')},${root},'reviewer','Generated context','Generated context'),
+    (${leaf},${title('leaf')},${branch},'reviewer',${details},NULL),
+    (${blocked},${title('private')},${root},'reviewer','Private branch goal',NULL),
+    (${foreign},${title('other')},NULL,'other','Foreign branch goal',NULL)`;
+  await tx`INSERT INTO tasks (id,title,parent_id,owner_user_id)
+    SELECT ${key('sibling-')}::text || n::text, ${title('sibling')}::text || ' ' || n::text, ${root}, 'reviewer'
+    FROM generate_series(1,43) AS more(n)`;
+  await tx`INSERT INTO task_published_briefs (task_id,revision,publisher,body) VALUES
+    (${root},1,'reviewer',${tx.json({ goal, constraints: 'Use fixtures only.', acceptance: 'No live charges.', sources: ['omit-source'] })})`;
+  await tx`INSERT INTO task_context_policies (task_id,owner_user_id,instance_ids,enabled,revision)
+    VALUES (${blocked},'reviewer','[]',false,4)`;
 }
 
 // The mobile picker also displays the selected title, but has its own accessible name.
@@ -127,14 +123,8 @@ async function checkCopy(page, action, original) {
 }
 
 async function open(browser, phone) {
-  const ctx = await browser.newContext(phone
-    ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }
-    : { viewport: { width: 1280, height: 850 } });
-  await signIn(ctx, {
-    session: phone ? process.env.PCP_PHONE_SESSION : owner,
-    csrf: phone ? process.env.PCP_PHONE_CSRF : process.env.PCP_UI_CSRF,
-  });
-  const page = await fixturePage(ctx, errors);
+  const page = await signedPage(browser, errors, reviewerIdentity(phone),
+    phone ? { mobile: true, width: 390, height: 844, colorScheme: 'dark' } : {});
   await page.goto(host + '/rules');
   await button(page, 'Project library').click();
   await page.getByText('Delivery on', { exact: true }).waitFor();
@@ -158,7 +148,7 @@ async function expand(page, name) {
 
 async function change(page, action, status = 200) {
   const [response] = await Promise.all([
-    page.waitForResponse(reply => reply.url() === library && reply.request().method() === 'PUT'),
+    waitForResponse(page, 'PUT', library),
     action.click(),
   ]);
   assert.equal(response.status(), status);
@@ -688,10 +678,6 @@ async function revisionChecks(page, active) {
   assert.equal(await page.getByRole('dialog').count(), 0);
 }
 
-async function fitsScreen(page) {
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
-}
-
 async function checkGlobal(page,sql) {
   phase='private PCP global rule lifecycle on an unlinked task';
   await button(page,'PCP global').click();
@@ -765,7 +751,7 @@ async function verify(browser, sql) {
   for (const [user,enabled] of [[owner,true],[other,false]]) {
     const catalog = await read(user, null, 200, library);
     assert.equal(catalog.delivery, enabled);
-    assert.ok(!JSON.stringify(catalog).includes(createHash('sha256').update('reviewer').digest('hex')));
+    assert.ok(!JSON.stringify(catalog).includes(hash('reviewer')));
     assert.equal(catalog.projects.some(p => p.id === project), enabled);
   }
   phase = 'authenticated task hierarchy';
@@ -910,10 +896,10 @@ async function verify(browser, sql) {
   await phone.waitForURL(host + '/rules?project_id=' + project);
   await button(phone,'History for '+title('default')).tap();
   await role(phone,'region','Access history').waitFor();
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await fitsScreen(phone);
   await button(phone,'Properties for '+title('default')).tap();
   await role(phone,'region','Rule properties').waitFor();
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await fitsScreen(phone);
   await button(phone,'Drafts & preview').tap();
   await entry(phone, 'default').locator('summary').waitFor();
   assert.equal(await button(phone, 'Choose project').getAttribute('aria-expanded'), 'false');
@@ -921,7 +907,7 @@ async function verify(browser, sql) {
   await expand(phone, 'default');
   await distinguishDrafts(phone);
   phase = 'phone draft editing';
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await fitsScreen(phone);
   await button(instructions(phone), 'New project rule').tap();
   const mobileEditor = role(phone, 'dialog', 'New project rule');
   await mobileEditor.waitFor();
@@ -943,7 +929,7 @@ async function verify(browser, sql) {
   await help(phone, briefs.last().getByRole('button'), [title('branch'), title('leaf'), leaf], 'tap',
     async text => { assert.ok(!text.includes(root) && !text.includes(title('root'))); });
   await checkPreview(prompt(phone), restricted.text);
-  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await fitsScreen(phone);
   await button(phone, 'Close prompt').tap();
   assert.ok(await promptFor(phone, 'leaf').evaluate(element => element === document.activeElement));
   await phone.goto(host + '/rules?task_id=' + encodeURIComponent(leaf));
@@ -957,17 +943,9 @@ async function verify(browser, sql) {
 
 async function main() {
   assert.ok(owner && other && process.env.PCP_UI_CSRF && process.env.PCP_PHONE_CSRF && process.env.PCP_PHONE_SESSION);
-  const { sql } = await fixtureDatabase({ healthTimeout: 5000, notices: true });
-  let browser;
-  try {
-    phase = 'synthetic task publications';
-    await seed(sql);
-    browser = await chromium.launch({ headless: true });
-    await verify(browser, sql);
-    console.log('Verified private Rules, per-account delivery, conditional Markdown, export, pagination, grouping, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
-  } finally {
-    try {
-      await browser?.close();
+  await browserScenario({
+    healthTimeout: 5000, notices: true, seed, verify,
+    async cleanup(sql) {
       await sql`DELETE FROM events WHERE session_id=${recording} AND action='context.usage'`;
       await sql`DELETE FROM sessions WHERE id=${recording} AND owner_user_id='reviewer'`;
       await sql`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
@@ -976,8 +954,9 @@ async function main() {
         AND digest IN (${mirrorHash},${sharedHash},${defaultHash},${alternatives[0].digest},${alternatives[1].digest})
         AND NOT EXISTS (SELECT 1 FROM rule_revisions r WHERE r.owner_id=b.owner_id AND r.digest=b.digest)`;
       await sql`DELETE FROM tasks WHERE id IN (${root}, ${foreign})`;
-    } finally { await sql.end({ timeout: 3 }); }
-  }
+    },
+  });
+  console.log('Verified private Rules, per-account delivery, conditional Markdown, export, pagination, grouping, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
 }
 
 main().catch(error => {

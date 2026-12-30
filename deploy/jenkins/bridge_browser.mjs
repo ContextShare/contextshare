@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chromium } from 'playwright-core';
 import {
-  host, fixtureDatabase, signIn, fixturePage, role, randomSecret as token, hash,
+  host, browserScenario, addWebSession, signedPage, privateRead, waitForResponse, role, randomSecret as token,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/task-bridges';
@@ -19,12 +18,8 @@ const review = page => role(panel(page),'link','Review in Approvals');
 const state = (page,name) => role(panel(page),'heading',name).waitFor();
 const desktop = {session:token(),csrf:token()}, phone = {session:token(),csrf:token()};
 
-async function open(browser,identity,touch) {
-  const context = await browser.newContext(touch
-    ? {viewport:{width:320,height:740},isMobile:true,hasTouch:true,colorScheme:'dark'}
-    : {viewport:{width:1280,height:800}});
-  await signIn(context, identity);
-  return fixturePage(context, errors);
+function open(browser, identity, touch) {
+  return signedPage(browser, errors, identity, touch ? { mobile: true, colorScheme: 'dark' } : { height: 800 });
 }
 
 async function send(url,method,body) {
@@ -42,9 +37,7 @@ async function expand(page,touch) {
 }
 
 async function forest(expected) {
-  const response = await fetch(host+'/api/v1/stats/forest',{redirect:'error',signal:AbortSignal.timeout(10000),
-    headers:{cookie:'__Host-pcp_session='+desktop.session}});
-  assert.equal(response.status,200);
+  const response = await privateRead(host + '/api/v1/stats/forest', desktop.session, 200, 10000);
   const data = await response.json();
   const edges = data.references.filter(row => row.type==='task_bridge');
   assert.deepEqual(edges,expected ? [{type:'task_bridge',from:source,to:reader,revision:null}] : []);
@@ -78,7 +71,7 @@ async function direction(page) {
 }
 
 async function submit(page,label,touch,status=200) {
-  const response = page.waitForResponse(r => r.url()===api && r.request().method()==='POST');
+  const response = waitForResponse(page, 'POST', api);
   if (touch) await button(page,label).tap();
   else await button(page,label).click();
   const reply = await response;
@@ -213,41 +206,27 @@ async function verify(browser,sql) {
   assert.deepEqual(errors,[]);
 }
 
-async function main() {
-  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
-  let browser,seeded = false;
-  try {
-    phase = 'private fixture owner, browser sessions and task trees';
-    await sql.begin(async tx => {
-      await tx`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES (${owner},'https://id.test',${owner},'Bridge reviewer')`;
-      for (const identity of [desktop,phone]) {
-        await tx`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
-          VALUES (${hash(identity.session)},${owner},${hash(identity.csrf)},now()+interval '20 minutes')`;
-      }
-      await tx`INSERT INTO tasks(id,parent_id,title,owner_user_id) VALUES
-        (${root},null,'Reader root',${owner}),(${reader},${root},${readerTitle},${owner}),
-        (${sibling},${root},'Same root',${owner}),(${other},null,'Source root',${owner}),
-        (${source},${other},${sourceTitle},${owner})`;
-    });
-    seeded = true;
-    browser = await chromium.launch({headless:true});
-    await verify(browser,sql);
-    console.log('Verified individual desktop and phone history decisions, strict direction, stale revisions, disabled revocation and withdrawal.');
-  } finally {
-    try { await browser?.close(); }
-    finally {
-      try {
-        if (seeded) await sql.begin(async tx => {
-          await tx`DELETE FROM tasks WHERE owner_user_id=${owner}`;
-          await tx`DELETE FROM events WHERE action LIKE 'context.bridge_%' AND details_json->>'reader_task_id'=${reader}`;
-          await tx`DELETE FROM users WHERE id=${owner}`;
-        });
-      } finally { await sql.end({timeout:3}); }
-    }
-  }
+async function seed(tx) {
+  phase = 'private fixture owner, browser sessions and task trees';
+  await tx`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES (${owner},'https://id.test',${owner},'Bridge reviewer')`;
+  for (const identity of [desktop, phone]) await addWebSession(tx, owner, identity, 20);
+  await tx`INSERT INTO tasks(id,parent_id,title,owner_user_id) VALUES
+    (${root},null,'Reader root',${owner}),(${reader},${root},${readerTitle},${owner}),
+    (${sibling},${root},'Same root',${owner}),(${other},null,'Source root',${owner}),
+    (${source},${other},${sourceTitle},${owner})`;
 }
 
-main().catch(error => {
+async function cleanup(sql) {
+  await sql.begin(async tx => {
+    await tx`DELETE FROM tasks WHERE owner_user_id=${owner}`;
+    await tx`DELETE FROM events WHERE action LIKE 'context.bridge_%' AND details_json->>'reader_task_id'=${reader}`;
+    await tx`DELETE FROM users WHERE id=${owner}`;
+  });
+}
+
+browserScenario({ seed, verify, cleanup }).then(() => {
+  console.log('Verified individual desktop and phone history decisions, strict direction, stale revisions, disabled revocation and withdrawal.');
+}).catch(error => {
   console.error('Task history verification failed during '+phase+' ('+error.name+').');
   process.exitCode = 1;
 });

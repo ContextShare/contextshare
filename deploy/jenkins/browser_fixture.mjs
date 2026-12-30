@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import postgres from 'postgres';
+import { chromium } from 'playwright-core';
 
 // Only approval_test.sh's isolated runtime. Never follow a redirect to another host.
 export const host = 'http://127.0.0.1:3000';
+export const api = path => host + '/api/v1/' + path;
 export async function verifyRuntime(timeout) {
   assert.ok(process.env.PCP_UI_BASE === host && process.env.GIT_COMMIT);
   const response = await fetch(host + '/api/v1/health', {
@@ -15,11 +17,16 @@ export async function verifyRuntime(timeout) {
   return health;
 }
 
-export async function fixtureDatabase({ healthTimeout, connectTimeout = 5, notices = false }) {
+function databaseUrl() {
   const database = process.env.PCP_TEST_DATABASE_URL;
   // Assert only the boolean so invalid URLs cannot leak credentials into CI logs.
   assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database),
     'Browser verification requires the disposable Jenkins database.');
+  return database;
+}
+
+export async function fixtureDatabase({ healthTimeout, connectTimeout = 5, notices = false }) {
+  const database = databaseUrl();
   const health = await verifyRuntime(healthTimeout);
   const options = { max: 1 };
   if (connectTimeout !== null) options.connect_timeout = connectTimeout;
@@ -27,8 +34,51 @@ export async function fixtureDatabase({ healthTimeout, connectTimeout = 5, notic
   return { sql: postgres(database, options), health };
 }
 
+// Approval and Stats have already verified the runtime when adding late fixtures.
+export async function fixtureTransaction(seed) {
+  const sql = postgres(databaseUrl(), { max: 1, connect_timeout: 5 });
+  try { await sql.begin(seed); }
+  finally { await sql.end({ timeout: 3 }); }
+}
+
+// A failed seed rolls back. After a commit, remove the scenario's rows even
+// if a scope check, Chromium startup or closing the browser fails.
+export async function browserScenario({ healthTimeout = 7000, notices, seed, checkScope, verify, cleanup }) {
+  const { sql, health } = await fixtureDatabase({ healthTimeout, notices });
+  try {
+    await sql.begin(seed);
+    try {
+      await checkScope?.();
+      const browser = await chromium.launch({ headless: true });
+      try { await verify(browser, sql, health); }
+      finally { await browser.close(); }
+    } finally { await cleanup(sql); }
+  } finally { await sql.end({ timeout: 3 }); }
+}
+
 export const randomSecret = () => randomBytes(32).toString('hex');
 export const hash = value => createHash('sha256').update(value).digest('hex');
+
+export const reviewerIdentity = mobile => mobile
+  ? { session: process.env.PCP_PHONE_SESSION, csrf: process.env.PCP_PHONE_CSRF }
+  : { session: process.env.PCP_UI_SESSION, csrf: process.env.PCP_UI_CSRF };
+
+export function addWebSession(sql, user, { session, csrf }, minutes) {
+  return sql`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
+    VALUES (${hash(session)},${user},${hash(csrf)},now()+${minutes}::int * interval '1 minute')`;
+}
+
+// Keep authenticated reads on loopback. Missing cookies deliberately exercise anonymous access.
+export async function privateRead(url, session, status = 200, timeout = 5000, cache = /\bno-store\b/i) {
+  assert.ok(url.startsWith(api('')));
+  const response = await fetch(url, {
+    headers: session ? { cookie: '__Host-pcp_session=' + session } : {},
+    redirect: 'error', signal: AbortSignal.timeout(timeout),
+  });
+  assert.equal(response.status, status);
+  assert.match(response.headers.get('cache-control') || '', cache);
+  return response;
+}
 
 // Each test selects its own synthetic identity, context and error collection.
 export function signIn(context, { session, csrf }) {
@@ -46,7 +96,26 @@ export async function fixturePage(context, errors, timeout = 12000, failure) {
   return page;
 }
 
+// A separate context per identity, including when one account uses two devices.
+export async function signedPage(browser, errors, identity, {
+  mobile = false, width = mobile ? 320 : 1280, height = mobile ? 740 : 850, timeout, failure, ...options
+} = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: mobile, isMobile: mobile, ...options });
+  await signIn(context, identity);
+  return fixturePage(context, errors, timeout, failure);
+}
+
+export async function fitsScreen(page, tolerance = 1, message = 'Horizontal overflow') {
+  assert.ok(await page.evaluate(extra => document.documentElement.scrollWidth <= innerWidth + extra, tolerance), message);
+}
+
+export const waitForResponse = (page, method, url) =>
+  page.waitForResponse(response => response.request().method() === method && response.url() === url);
+
 export const role = (scope, kind, name) => scope.getByRole(kind, { name, exact: true });
 export const button = (scope, name) => role(scope, 'button', name);
 export const region = (scope, name) => role(scope, 'region', name);
 export const text = (scope, name) => scope.getByText(name, { exact: true });
+export const primaryNav = page => role(page, 'navigation', 'Primary');
+export const settingsNav = page => role(page, 'navigation', 'Settings');
+export const selectedSettings = page => region(page, 'Selected settings');

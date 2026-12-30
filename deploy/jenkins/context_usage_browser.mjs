@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chromium } from 'playwright-core';
 import {
-  host, fixtureDatabase, signIn, fixturePage, role, button, region, text as exact, randomSecret, hash,
+  host, browserScenario, addWebSession, signedPage, privateRead, role, button, region, text as exact, randomSecret, hash,
 } from './browser_fixture.mjs';
 
 const endpoint = host+'/api/v1/stats/context-usage';
@@ -14,70 +13,65 @@ const session = randomSecret(), csrf = randomSecret();
 const errors = [];
 let phase = 'isolated runtime';
 
-async function seed(sql) {
-  await sql.begin(async tx => {
-    await tx`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES (${owner},'https://id.test',${owner},'Usage reviewer')`;
-    await tx`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
-      VALUES (${hash(session)},${owner},${hash(csrf)},now()+interval '20 minutes')`;
-    await tx`INSERT INTO tasks(id,title,owner_user_id) VALUES
-      (${task},'Measured task',${owner}),(${empty},'Unmeasured task',${owner})`;
-    await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class) VALUES
-      (${home},'Context reader',${task},${owner},'trusted'),
-      (${steady},'Local reader',${task},${owner},'trusted'),
-      (${minimal},'Empty refresh',${task},${owner},'trusted'),
-      (${below},'Own history',${task},${owner},'trusted'),
-      (${unknown},'No evidence',${empty},${owner},'trusted'),
-      (${locked},'Locked recording',${empty},${owner},'trusted')`;
-    await tx`UPDATE sessions SET mode='locked' WHERE id=${locked}`;
-    await tx`INSERT INTO session_presence(session_id,reporter,run_id,state,activity)
-      VALUES (${home},'codex','stats-review','synced','working')`;
-    const anchor = 'msg_'+randomUUID(), key = hash(steady)+':1';
-    await tx`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
-      VALUES (${anchor},${steady},1,'assistant','omit-private-message',${key},now())`;
-    await tx`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,
-        end_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens)
-      VALUES (${steady},${hash(anchor)},${anchor},${key},'model','complete',1,
-        floor(extract(epoch FROM now())*1000)::bigint,2386,54,1100,18,2440)`;
-    async function event(id,kind,level,bytes,other_task_bytes,other_session_bytes,tasks,sessions,days,l1,receipt) {
-      const other_tasks = tasks.map(x=>'omit-task-'+x), other_sessions = sessions.map(x=>'omit-session-'+x);
-      const history = kind==='history';
-      const data = {task_id:task,kind,level,bytes,other_task_bytes,other_session_bytes,other_tasks,other_sessions};
-      const json = tx.json(id===steady ? {v:1,...data} : {v:receipt ? 3 : 2,...data,l1,...receipt?.text,
-        content_bytes:history ? 300000 : 0,external_content_bytes:history && (tasks.length || sessions.length) ? 300000 : 0,
-        read_tasks:history ? other_tasks : [],read_sessions:history ? other_sessions : []});
-      const eventId = 'evt_'+randomUUID();
-      await tx`INSERT INTO events(id,session_id,action,actor,details_json,created_at)
-        VALUES (${eventId},${id},'context.usage',${'user:'+owner},${json},now()-${days}::int*interval '1 day'
-          +${receipt?.index ?? 0}::int*interval '1 second')`;
-      if (receipt) await tx`INSERT INTO context_retrievals(event_id,owner_id,session_id,task_id,instance_id,run_id,home_hash,
-          received_at,method,definition_included,history_included,rules_included,rule_digest,feedback,feedback_at)
-        VALUES (${eventId},${owner},${id},${task},'omit-instance','omit-run',repeat('a',64),now()-interval '1 hour',
-          ${receipt.method},${receipt.method==='hook'},${receipt.method==='read'},false,repeat('b',64),${receipt.feedback},now())`;
-    }
-    await event(home,'L1','L1',6000,0,0,[],[],1,{result:'history',full_bytes:6000,history_saved_bytes:0,rules_saved_bytes:0},
-      {text:{definition_bytes:1200,history_bytes:2000,rule_bytes:300},index:2,method:'hook',feedback:'useful'});
-    await event(home,'L1','L1',3000,0,0,[],[],1,{result:'rules_only',full_bytes:6000,history_saved_bytes:3000,rules_saved_bytes:0});
-    await event(home,'L1','L1',1000,0,0,[],[],1,{result:'unchanged',full_bytes:6000,history_saved_bytes:3000,rules_saved_bytes:2000});
-    await event(home,'list','L2',20000,10000,0,[1,2],[],1);
-    await event(home,'list','L3',30000,20000,0,[2,3,4,5],[],1);
-    await event(home,'history','direct',340000,270000,320000,[1],[1,2],1,undefined,
-      {text:{definition_bytes:0,history_bytes:300000,rule_bytes:0},index:1,method:'read',feedback:'not_useful'});
-    await event(steady,'L1','L1',100000,0,0,[],[],14);
-    await event(minimal,'L1','L1',0,0,0,[],[],60,{result:'unchanged',no_content:true,full_bytes:6000,history_saved_bytes:5000,rules_saved_bytes:1000});
-    await event(below,'history','direct',340000,0,0,[],[],60);
-    for (const [index,id] of earlier.entries()) {
-      await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class,created_at)
-        VALUES (${id},${'Earlier reader '+(index+1)},${task},${owner},'trusted',now()-interval '100 days')`;
-      await event(id,'history','direct',340000,0,320000,[],[1,2,3,4,5],40+index);
-    }
-  });
+async function seed(tx) {
+  phase = 'private owner and core usage evidence';
+  await tx`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES (${owner},'https://id.test',${owner},'Usage reviewer')`;
+  await addWebSession(tx, owner, { session, csrf }, 20);
+  await tx`INSERT INTO tasks(id,title,owner_user_id) VALUES
+    (${task},'Measured task',${owner}),(${empty},'Unmeasured task',${owner})`;
+  await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class) VALUES
+    (${home},'Context reader',${task},${owner},'trusted'),
+    (${steady},'Local reader',${task},${owner},'trusted'),
+    (${minimal},'Empty refresh',${task},${owner},'trusted'),
+    (${below},'Own history',${task},${owner},'trusted'),
+    (${unknown},'No evidence',${empty},${owner},'trusted'),
+    (${locked},'Locked recording',${empty},${owner},'trusted')`;
+  await tx`UPDATE sessions SET mode='locked' WHERE id=${locked}`;
+  await tx`INSERT INTO session_presence(session_id,reporter,run_id,state,activity)
+    VALUES (${home},'codex','stats-review','synced','working')`;
+  const anchor = 'msg_'+randomUUID(), key = hash(steady)+':1';
+  await tx`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
+    VALUES (${anchor},${steady},1,'assistant','omit-private-message',${key},now())`;
+  await tx`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,
+      end_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens)
+    VALUES (${steady},${hash(anchor)},${anchor},${key},'model','complete',1,
+      floor(extract(epoch FROM now())*1000)::bigint,2386,54,1100,18,2440)`;
+  async function event(id,kind,level,bytes,other_task_bytes,other_session_bytes,tasks,sessions,days,l1,receipt) {
+    const other_tasks = tasks.map(x=>'omit-task-'+x), other_sessions = sessions.map(x=>'omit-session-'+x);
+    const history = kind==='history';
+    const data = {task_id:task,kind,level,bytes,other_task_bytes,other_session_bytes,other_tasks,other_sessions};
+    const json = tx.json(id===steady ? {v:1,...data} : {v:receipt ? 3 : 2,...data,l1,...receipt?.text,
+      content_bytes:history ? 300000 : 0,external_content_bytes:history && (tasks.length || sessions.length) ? 300000 : 0,
+      read_tasks:history ? other_tasks : [],read_sessions:history ? other_sessions : []});
+    const eventId = 'evt_'+randomUUID();
+    await tx`INSERT INTO events(id,session_id,action,actor,details_json,created_at)
+      VALUES (${eventId},${id},'context.usage',${'user:'+owner},${json},now()-${days}::int*interval '1 day'
+        +${receipt?.index ?? 0}::int*interval '1 second')`;
+    if (receipt) await tx`INSERT INTO context_retrievals(event_id,owner_id,session_id,task_id,instance_id,run_id,home_hash,
+        received_at,method,definition_included,history_included,rules_included,rule_digest,feedback,feedback_at)
+      VALUES (${eventId},${owner},${id},${task},'omit-instance','omit-run',repeat('a',64),now()-interval '1 hour',
+        ${receipt.method},${receipt.method==='hook'},${receipt.method==='read'},false,repeat('b',64),${receipt.feedback},now())`;
+  }
+  await event(home,'L1','L1',6000,0,0,[],[],1,{result:'history',full_bytes:6000,history_saved_bytes:0,rules_saved_bytes:0},
+    {text:{definition_bytes:1200,history_bytes:2000,rule_bytes:300},index:2,method:'hook',feedback:'useful'});
+  await event(home,'L1','L1',3000,0,0,[],[],1,{result:'rules_only',full_bytes:6000,history_saved_bytes:3000,rules_saved_bytes:0});
+  await event(home,'L1','L1',1000,0,0,[],[],1,{result:'unchanged',full_bytes:6000,history_saved_bytes:3000,rules_saved_bytes:2000});
+  await event(home,'list','L2',20000,10000,0,[1,2],[],1);
+  await event(home,'list','L3',30000,20000,0,[2,3,4,5],[],1);
+  await event(home,'history','direct',340000,270000,320000,[1],[1,2],1,undefined,
+    {text:{definition_bytes:0,history_bytes:300000,rule_bytes:0},index:1,method:'read',feedback:'not_useful'});
+  await event(steady,'L1','L1',100000,0,0,[],[],14);
+  await event(minimal,'L1','L1',0,0,0,[],[],60,{result:'unchanged',no_content:true,full_bytes:6000,history_saved_bytes:5000,rules_saved_bytes:1000});
+  await event(below,'history','direct',340000,0,0,[],[],60);
+  for (const [index,id] of earlier.entries()) {
+    await tx`INSERT INTO sessions(id,title,task_id,owner_user_id,class,created_at)
+      VALUES (${id},${'Earlier reader '+(index+1)},${task},${owner},'trusted',now()-interval '100 days')`;
+    await event(id,'history','direct',340000,0,320000,[],[1,2,3,4,5],40+index);
+  }
 }
 
 async function read(query,cookie=session,status=200) {
-  const response = await fetch(endpoint+query,{redirect:'error',signal:AbortSignal.timeout(10000),
-    headers:cookie ? {cookie:'__Host-pcp_session='+cookie} : {}});
-  assert.equal(response.status,status);
-  assert.match(response.headers.get('cache-control') || '',/no-store/i);
+  const response = await privateRead(endpoint + query, cookie, status, 10000, /no-store/i);
   const text = await response.text();
   assert.doesNotMatch(text,/omit-|Measured task|Locked recording|rule_digest|event_id|home_hash|run_id|"receipt"/);
   if (!query.includes('session_page=') || cookie!==session) assert.doesNotMatch(text,/Local reader/);
@@ -87,6 +81,7 @@ async function read(query,cookie=session,status=200) {
 }
 
 async function checkScope() {
+  phase = 'owner scope, weighting and data minimization';
   await read('',null,401);
   await read('?session_id='+home,PCP_OTHER_SESSION,404);
   await read('?task_id='+task,PCP_OTHER_SESSION,404);
@@ -183,12 +178,10 @@ async function breakdown(scope) {
   }));
 }
 
-async function verify(browser,touch,sql) {
-  const context = await browser.newContext({locale:'en-US',...(touch
-    ? {viewport:{width:320,height:740},isMobile:true,hasTouch:true,colorScheme:'dark'}
-    : {viewport:{width:1280,height:850}})});
-  await signIn(context, { session, csrf });
-  const page = await fixturePage(context, errors);
+async function verifyDevice(browser,touch,sql) {
+  const page = await signedPage(browser, errors, { session, csrf }, {
+    locale: 'en-US', mobile: touch, ...(touch && { colorScheme: 'dark' }),
+  });
   const activate = async element => touch ? element.tap() : element.click();
   const device = touch ? 'phone' : 'desktop';
   phase = device+' byte-weighted overview and warning reasons';
@@ -498,44 +491,36 @@ async function verify(browser,touch,sql) {
   assert.ok(await dock.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await activate(button(page,'Close session stats'));
   await page.waitForURL(dashboard);
-  await context.close();
+  await page.context().close();
+}
+
+async function cleanup(sql) {
+  await sql.begin(async tx => {
+    await tx`DELETE FROM session_stats WHERE session_id=${steady}`;
+    await tx`DELETE FROM messages WHERE session_id=${steady}`;
+    await tx`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE owner_user_id=${owner})`;
+    await tx`DELETE FROM sessions WHERE owner_user_id=${owner}`;
+    await tx`DELETE FROM tasks WHERE owner_user_id=${owner}`;
+    await tx`DELETE FROM users WHERE id=${owner}`;
+  });
 }
 
 async function main() {
   assert.ok(PCP_OTHER_SESSION);
-  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
-  let browser,seeded = false;
-  try {
-    phase = 'private owner and core usage evidence';
-    await seed(sql);
-    seeded = true;
-    phase = 'owner scope, weighting and data minimization';
-    await checkScope();
-    browser = await chromium.launch({headless:true});
-    await verify(browser,false,sql);
-    await verify(browser,true,sql);
-    assert.deepEqual(errors,[]);
-    console.log('Verified desktop and phone input and context ranking, health help, receipts, ratings, savings, warning pages and retrieval history.');
-  } finally {
-    try { await browser?.close(); }
-    finally {
-      try {
-        if (seeded) await sql.begin(async tx => {
-          await tx`DELETE FROM session_stats WHERE session_id=${steady}`;
-          await tx`DELETE FROM messages WHERE session_id=${steady}`;
-          await tx`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE owner_user_id=${owner})`;
-          await tx`DELETE FROM sessions WHERE owner_user_id=${owner}`;
-          await tx`DELETE FROM tasks WHERE owner_user_id=${owner}`;
-          await tx`DELETE FROM users WHERE id=${owner}`;
-        });
-      } finally { await sql.end({timeout:3}); }
-    }
-  }
+  await browserScenario({
+    seed, checkScope, cleanup,
+    async verify(browser, sql) {
+      await verifyDevice(browser, false, sql);
+      await verifyDevice(browser, true, sql);
+    },
+  });
+  assert.deepEqual(errors, []);
+  console.log('Verified desktop and phone input and context ranking, health help, receipts, ratings, savings, warning pages and retrieval history.');
 }
 
 main().catch(error=>{
   // Keep browser data, request URLs and the test credentials out of logs.
-  const line=error.stack?.match(/context_usage_browser[.]mjs:(\d+:\d+)/)?.[1] ?? 'unknown';
+  const line=error.stack?.match(/(?:context_usage_browser|run)[.]mjs:(\d+:\d+)/)?.[1] ?? 'unknown';
   const mode=error.message?.includes('strict mode violation') ? 'ambiguous locator' : error.name;
   console.error('Context usage verification failed during '+phase+' ('+mode+' at '+line+').');
   process.exitCode = 1;

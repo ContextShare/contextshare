@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, fixtureDatabase, signIn, fixturePage, role, button, region, text, randomSecret as random, hash,
+  host, browserScenario, addWebSession, signedPage, signIn, fitsScreen, primaryNav as nav, settingsNav,
+  role, button, region, text, randomSecret as random, hash,
 } from './browser_fixture.mjs';
-import { chromium } from 'playwright-core';
 
 const issuer = 'https://notifications.example.test';
 const owner = 'notification-' + randomUUID();
@@ -15,35 +15,28 @@ const marker = 'Other inbox ' + randomUUID();
 const otherTask = 'tsk_notifications_' + randomUUID();
 const cookies = [owner, owner, other, admin].map(user => ({ user, session: random(), csrf: random() }));
 const label = (root, name) => root.getByLabel(name, { exact: true });
-const nav = page => role(page, 'navigation', 'Primary');
 const bell = page => button(nav(page), 'Notifications');
 const badge = (page, n) => nav(page).locator('[aria-label="Notifications"][data-unread="' + n + '"]').waitFor();
 const panel = page => region(page, 'Notifications');
 const errors = [];
 let phase = 'disposable runtime identity';
 
-async function seed(db) {
-  await db.begin(async sql => {
-    await sql`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, email) VALUES
-      (${owner}, ${issuer}, ${owner}, 'Inbox Reviewer', 'reviewer@example.test'),
-      (${other}, ${issuer}, ${other}, 'Other Reviewer', NULL)`;
-    await sql`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
-      (${admin}, ${issuer}, ${admin}, 'Mail Administrator', true)`;
-    for (const cookie of cookies) {
-      await sql`INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at)
-        VALUES (${hash(cookie.session)},${cookie.user},${hash(cookie.csrf)},now()+interval '1 hour')`;
-    }
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${otherTask},${marker},${other})`;
-    await sql`INSERT INTO notification_inbox(user_id,kind,object_id) VALUES (${other},'task.created',${otherTask})`;
-  });
+async function seed(sql) {
+  phase = 'isolated users';
+  await sql`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, email) VALUES
+    (${owner}, ${issuer}, ${owner}, 'Inbox Reviewer', 'reviewer@example.test'),
+    (${other}, ${issuer}, ${other}, 'Other Reviewer', NULL)`;
+  await sql`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
+    (${admin}, ${issuer}, ${admin}, 'Mail Administrator', true)`;
+  for (const cookie of cookies) await addWebSession(sql, cookie.user, cookie, 60);
+  await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${otherTask},${marker},${other})`;
+  await sql`INSERT INTO notification_inbox(user_id,kind,object_id) VALUES (${other},'task.created',${otherTask})`;
 }
 
 async function open(browser, mobile, sender = false) {
-  const ctx = await browser.newContext(mobile
-    ? { viewport: { width: 320, height: 720 }, colorScheme: 'dark', isMobile: true, hasTouch: true }
-    : { viewport: { width: 1280, height: 850 }, colorScheme: 'light' });
-  await signIn(ctx, cookies[sender ? 3 : mobile ? 1 : 0]);
-  const page = await fixturePage(ctx, errors, 10000, 'page error');
+  const page = await signedPage(browser, errors, cookies[sender ? 3 : mobile ? 1 : 0], {
+    mobile, height: mobile ? 720 : 850, colorScheme: mobile ? 'dark' : 'light', timeout: 10000, failure: 'page error',
+  });
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== host) return route.abort();
@@ -78,7 +71,7 @@ async function layout(page) {
   assert.equal(await nav(page).locator('a[href="https://github.com/ContextShare/contextshare"]').count(), 0);
   await fits(nav(page));
   await fits(panel(page));
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await fitsScreen(page);
 }
 
 async function saveDuringSlowRefresh(page, triggerName, save, fail = false) {
@@ -119,7 +112,7 @@ async function saveDuringSlowRefresh(page, triggerName, save, fail = false) {
 async function configureSender(browser) {
   phase = 'admin-only SMTP setup without any outbound connection';
   const page = await open(browser, false, true);
-  const sidebar = role(page, 'navigation', 'Settings');
+  const sidebar = settingsNav(page);
   await role(sidebar, 'link', 'Outgoing email').click();
   const sender = region(page, 'Outgoing email');
   await role(sender, 'combobox', 'SMTP host').selectOption('smtp.example.test');
@@ -538,45 +531,34 @@ async function mobileChecks(browser) {
   await page.waitForURL(host + '/tasks/' + otherTask);
 }
 
-async function main() {
-  const { sql, health } = await fixtureDatabase({ healthTimeout: 5000 });
-  let browser;
-  let seeded = false;
-  try {
-    phase = 'isolated users';
-    await seed(sql);
-    seeded = true;
-    browser = await chromium.launch({headless:true});
-    const sender = await configureSender(browser);
-    const page = await open(browser, false);
-    await configure(page);
-    await activity(page, sql);
-    await upgradeNotice(page, sql, health.version);
-    await approvalDelivery(page, sql);
-    await page.context().close();
-    await sql`UPDATE notification_inbox SET read_at=now() WHERE user_id=${owner} AND read_at IS NULL`;
-    await mobileChecks(browser);
-    phase = 'remove site sender after disposable checks';
-    await button(sender, 'Remove sender').click();
-    await button(sender, 'Confirm removal').click();
-    await text(sender, 'SMTP sender removed.').waitFor();
-    await label(sender, 'SMTP username').waitFor();
-    assert.deepEqual(errors, []);
-    console.log('Verified subscription inheritance, in-app and named Bark and email destinations, admin-only SMTP, grouped and scoped deliveries, read receipts and account isolation without sending.');
-  } finally {
-    try {
-      await browser?.close();
-      if (seeded) {
-        await sql`DELETE FROM events e USING sessions s WHERE e.session_id=s.id AND s.owner_user_id=${owner}`;
-        await sql`DELETE FROM sessions WHERE owner_user_id=${owner}`;
-        await sql`DELETE FROM tasks WHERE owner_user_id IN (${owner},${other})`;
-        await sql`DELETE FROM users WHERE id IN (${owner},${other},${admin}) AND oidc_issuer=${issuer}`;
-      }
-    } finally { await sql.end({timeout:3}); }
-  }
+async function verify(browser, sql, health) {
+  const sender = await configureSender(browser);
+  const page = await open(browser, false);
+  await configure(page);
+  await activity(page, sql);
+  await upgradeNotice(page, sql, health.version);
+  await approvalDelivery(page, sql);
+  await page.context().close();
+  await sql`UPDATE notification_inbox SET read_at=now() WHERE user_id=${owner} AND read_at IS NULL`;
+  await mobileChecks(browser);
+  phase = 'remove site sender after disposable checks';
+  await button(sender, 'Remove sender').click();
+  await button(sender, 'Confirm removal').click();
+  await text(sender, 'SMTP sender removed.').waitFor();
+  await label(sender, 'SMTP username').waitFor();
+  assert.deepEqual(errors, []);
 }
 
-main().catch(error => {
+async function cleanup(sql) {
+  await sql`DELETE FROM events e USING sessions s WHERE e.session_id=s.id AND s.owner_user_id=${owner}`;
+  await sql`DELETE FROM sessions WHERE owner_user_id=${owner}`;
+  await sql`DELETE FROM tasks WHERE owner_user_id IN (${owner},${other})`;
+  await sql`DELETE FROM users WHERE id IN (${owner},${other},${admin}) AND oidc_issuer=${issuer}`;
+}
+
+browserScenario({ healthTimeout: 5000, seed, verify, cleanup }).then(() => {
+  console.log('Verified subscription inheritance, in-app and named Bark and email destinations, admin-only SMTP, grouped and scoped deliveries, read receipts and account isolation without sending.');
+}).catch(error => {
   // Browser errors can include form contents or session cookies.
   console.error('Notification browser verification failed during ' + phase + ' (' + error.name + ').');
   process.exitCode = 1;

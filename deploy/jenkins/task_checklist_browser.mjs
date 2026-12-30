@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chromium } from 'playwright-core';
-import { host, fixtureDatabase, signIn, fixturePage, role, button } from './browser_fixture.mjs';
+import { host, browserScenario, signedPage, fixturePage, waitForResponse, role, button } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
 const tag = randomUUID();
@@ -30,12 +29,8 @@ const files = page => role(page,'link','View task files');
 const filePath = '/artifacts?task_id='+encodeURIComponent(id);
 const panel = page => role(page,'region','Task description');
 
-async function open(browser,phone) {
-  const context = await browser.newContext(phone
-    ? {viewport:{width:320,height:740},isMobile:true,hasTouch:true,colorScheme:'dark'}
-    : {viewport:{width:1280,height:800}});
-  await signIn(context, { session, csrf });
-  return fixturePage(context, errorNames);
+function open(browser, phone) {
+  return signedPage(browser, errorNames, { session, csrf }, phone ? { mobile: true, colorScheme: 'dark' } : { height: 800 });
 }
 
 async function counts(page,open,finished) {
@@ -89,7 +84,7 @@ async function concurrentEdits(browser,sql) {
   const merge = page => button(panel(page),'Save merged description');
   async function save(page,value,base,conflicting,reviewed=false) {
     await field(page).fill(value);
-    const result = page.waitForResponse(r => r.url()===endpoint && r.request().method()==='PATCH');
+    const result = waitForResponse(page, 'PATCH', endpoint);
     if (reviewed) await merge(page).click();
     else await field(page).press('Tab');
     const response = await result;
@@ -142,7 +137,7 @@ async function concurrentEdits(browser,sql) {
   await first.context().close();
 }
 
-async function verify(browser,sql) {
+async function verifyChecklist(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
   const launchRequests = [];
@@ -183,7 +178,7 @@ async function verify(browser,sql) {
   await field(page).fill(updated);
   await counts(page,2,3);
   assert.equal(writes,0);
-  const response = page.waitForResponse(reply => reply.url()===host+'/api/v1/tasks/'+id && reply.request().method()==='PATCH');
+  const response = waitForResponse(page, 'PATCH', host + '/api/v1/tasks/' + id);
   await field(page).press('Tab');
   const patch = await response;
   assert.equal(patch.status(),200);
@@ -379,7 +374,7 @@ async function verify(browser,sql) {
   await openDescription('Saved draft');
   await button(history,'Older version').tap();
   await checkPreview('Revision 7');
-  const restored = historyPage.waitForResponse(r=>r.url()===detail && r.request().method()==='PATCH');
+  const restored = waitForResponse(historyPage, 'PATCH', detail);
   await button(history,'Apply this description').tap();
   await button(history,'Confirm apply').tap();
   assert.equal((await restored).status(),200);
@@ -403,7 +398,7 @@ async function verify(browser,sql) {
   await role(dialog,'checkbox','Completed').check();
   assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   const submit = button(dialog,'Save new task version');
-  const post = ()=>historyPage.waitForResponse(r=>r.url()===detail+'/versions' && r.request().method()==='POST');
+  const post = () => waitForResponse(historyPage, 'POST', detail + '/versions');
   phase = 'concurrent changes force a fresh review without losing the task draft';
   await sql`UPDATE tasks SET title='Another tab' WHERE id=${id}`;
   const conflict = post();
@@ -531,7 +526,7 @@ async function checkBriefHistory(browser,sql) {
   await button(dialog,'Keep reviewing').tap();
   const apply = async status=>{
     await button(dialog,'Apply this brief').tap();
-    const write=page.waitForResponse(r=>r.url()===endpoint && r.request().method()==='PUT');
+    const write = waitForResponse(page, 'PUT', endpoint);
     await button(dialog,'Confirm apply').tap();
     assert.equal((await write).status(),status);
   };
@@ -646,33 +641,28 @@ async function checkLiveDrawer(browser,phone) {
   await page.context().close();
 }
 
+async function seed(tx) {
+  phase = 'owned synthetic task fixtures';
+  await tx`INSERT INTO tasks(id,title,description,owner_user_id,completed) VALUES
+    (${id},${name},${description},'reviewer',false),
+    (${closed},${name+' restricted'},'No shared instructions.','reviewer',false)`;
+  await tx`INSERT INTO task_context_policies(task_id,owner_user_id,enabled)
+    VALUES (${closed},'reviewer',false)`;
+}
+
 async function main() {
   assert.ok(session && csrf);
-  const { sql } = await fixtureDatabase({ healthTimeout: 7000 });
-  let browser,seeded = false;
-  try {
-    phase = 'owned synthetic task fixtures';
-    await sql.begin(async tx => {
-      await tx`INSERT INTO tasks(id,title,description,owner_user_id,completed) VALUES
-        (${id},${name},${description},'reviewer',false),
-        (${closed},${name+' restricted'},'No shared instructions.','reviewer',false)`;
-      await tx`INSERT INTO task_context_policies(task_id,owner_user_id,enabled)
-        VALUES (${closed},'reviewer',false)`;
-    });
-    seeded = true;
-    browser = await chromium.launch({headless:true});
-    await checkLiveDrawer(browser,false);
-    await checkLiveDrawer(browser,true);
-    await verify(browser,sql);
-    await checkBriefHistory(browser,sql);
-    console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
-  } finally {
-    try { await browser?.close(); }
-    finally {
-      try { if (seeded) await sql`DELETE FROM tasks WHERE id IN (${id},${closed}) AND owner_user_id='reviewer'`; }
-      finally { await sql.end({timeout:3}); }
-    }
-  }
+  await browserScenario({
+    seed,
+    async verify(browser, sql) {
+      await checkLiveDrawer(browser, false);
+      await checkLiveDrawer(browser, true);
+      await verifyChecklist(browser, sql);
+      await checkBriefHistory(browser, sql);
+    },
+    cleanup: sql => sql`DELETE FROM tasks WHERE id IN (${id},${closed}) AND owner_user_id='reviewer'`,
+  });
+  console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
 }
 
 main().catch(error => {

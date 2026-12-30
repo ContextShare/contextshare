@@ -5,12 +5,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
-import postgres from 'postgres';
+import {
+  host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
+  role, button, primaryNav, fitsScreen, waitForResponse,
+} from './browser_fixture.mjs';
 
-// This container shares the test app's loopback interface. Never use a
-// configurable host, a developer profile or a production device here.
-const host = 'http://127.0.0.1:3000';
-const api = path => host + '/api/v1/' + path;
 const stateDir = '/tmp/stats-fixture';
 const token = process.env.PCP_TEST_PLUGIN;
 const native_id = randomUUID(), run_id = randomUUID();
@@ -27,9 +26,7 @@ await write(cfg.configFile, { baseUrl: host, token, stateDir });
 await write(stateDir + '/settings.json', { instance_id: cfg.instanceId, device_id: cfg.deviceId,
   client_type: 'plugin', purpose: 'upload', session_id: null, config: { sync_enabled: true } });
 
-const health = await (await fetch(api('health'), { redirect: 'error' })).json();
-assert.equal(health.build.target, 'jenkins-ci');
-assert.equal(health.build.commit, process.env.GIT_COMMIT);
+await verifyRuntime();
 const start = await fetch(api('plugin/lifecycle'), { method: 'POST', redirect: 'error',
   headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
   body: JSON.stringify({ native_id, run_id, action: 'start', title: 'Timing demo' }) });
@@ -79,10 +76,7 @@ await writeFile(hook.transcript_path, rows.map(row => JSON.stringify(row)).join(
 
 const owner = process.env.PCP_UI_SESSION;
 async function read(cookie, status = 200) {
-  const response = await fetch(statsApi, { headers: cookie ? { cookie: '__Host-pcp_session=' + cookie } : {},
-    redirect: 'error', signal: AbortSignal.timeout(5000) });
-  assert.equal(response.status, status);
-  assert.match(response.headers.get('cache-control') || '', /\bno-store\b/i);
+  const response = await privateRead(statsApi, cookie, status);
   const body = await response.text();
   assert.doesNotMatch(body, /omit-|first result|second result|message_key|native_id|fingerprint/i);
   return JSON.parse(body);
@@ -137,23 +131,14 @@ console.log('Verified active-run opt-in, packaged sync, exact counters, privacy,
 
 const browser = await chromium.launch({ headless: true });
 const errors = [];
-const role = (parent, type, name) => parent.getByRole(type, { name, exact: true });
-const button = (parent, name) => role(parent, 'button', name);
 const dashboard = host + '/dashboard?session=' + sid;
 async function newPage(phone) {
   const context = await browser.newContext(phone
     ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
     : { viewport: { width: 1280, height: 850 } });
-  const cookie = { url: 'https://127.0.0.1:3000/', secure: true, sameSite: 'Lax' };
-  await context.addCookies([
-    { ...cookie, name: '__Host-pcp_session', value: phone ? process.env.PCP_PHONE_SESSION : owner, httpOnly: true },
-    { ...cookie, name: '__Host-pcp_csrf', value: phone ? process.env.PCP_PHONE_CSRF : process.env.PCP_UI_CSRF },
-  ]);
+  await signIn(context, reviewerIdentity(phone));
   await context.addInitScript(dark => localStorage.setItem('pcp_theme', dark ? 'dark' : 'light'), phone);
-  const page = await context.newPage();
-  page.setDefaultTimeout(12000);
-  page.on('pageerror', err => errors.push(err.name));
-  return page;
+  return fixturePage(context, errors);
 }
 
 async function inspectSteps(panel, phone) {
@@ -435,33 +420,27 @@ async function timeline(page, phone) {
 // Run after the independent Approval fixture checks. Only the disposable
 // Jenkins database can receive these additional sessions and dated events.
 async function comparisonFixtures() {
-  const database = process.env.PCP_TEST_DATABASE_URL;
-  assert.ok(/^postgresql:\/\/postgres:[0-9a-f]{64}@pcp-approval-\d+-\d+-db:5432\/pcp_test$/.test(database),
-    'Stats comparison requires the disposable Jenkins database');
-  const sql = postgres(database, { max: 1, connect_timeout: 5 });
-  try {
-    await sql.begin(async tx => {
-      await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
-        ('stats-iris','name:stats-iris','Iris','reviewer'),
-        ('stats-cedar','name:stats-cedar','Cedar','reviewer')`;
-      await tx`INSERT INTO sessions(id,title,owner_user_id,project_id,created_at)
-        SELECT 'stats-extra-' || n, 'Comparison ' || n, 'reviewer',
-          CASE WHEN n = 1 THEN 'stats-iris' WHEN n IN (2,12) THEN 'stats-cedar' END,
-          now() - (CASE WHEN n = 12 THEN 19 ELSE n END) * interval '1 day' FROM generate_series(1,12) AS fixture(n)`;
-      await tx`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
-        SELECT 'stats-message-' || n, 'stats-extra-' || n, 1, 'assistant', 'omit-chart-content',
-          repeat('a',64) || ':' || n, now() - (CASE WHEN n = 12 THEN 19 ELSE n END) * interval '1 day'
-        FROM (VALUES (1),(2),(12)) AS fixture(n)`;
-      await tx`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,
-          end_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens)
-        SELECT 'stats-extra-' || n, lpad(seq::text,64,'0'), 'stats-message-' || n,
-          repeat('a',64) || ':' || n, 'model', 'complete', seq,
-          floor(extract(epoch FROM now() - ago * interval '24 hours') * 1000)::bigint,
-          inp, outp, CASE WHEN n=12 AND seq=2 THEN NULL ELSE inp / 2 END, outp / 2, inp + outp
-        FROM (VALUES (1,1,4,120,20),(1,2,3,24,16),(1,3,1,10,30),
-          (2,1,4,0,0),(2,2,3,4,1),(2,3,1,40,20),(12,1,19,900,60),(12,2,19,8,2)) AS fixture(n,seq,ago,inp,outp)`;
-    });
-  } finally { await sql.end({ timeout: 3 }); }
+  await fixtureTransaction(async tx => {
+    await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+      ('stats-iris','name:stats-iris','Iris','reviewer'),
+      ('stats-cedar','name:stats-cedar','Cedar','reviewer')`;
+    await tx`INSERT INTO sessions(id,title,owner_user_id,project_id,created_at)
+      SELECT 'stats-extra-' || n, 'Comparison ' || n, 'reviewer',
+        CASE WHEN n = 1 THEN 'stats-iris' WHEN n IN (2,12) THEN 'stats-cedar' END,
+        now() - (CASE WHEN n = 12 THEN 19 ELSE n END) * interval '1 day' FROM generate_series(1,12) AS fixture(n)`;
+    await tx`INSERT INTO messages(id,session_id,ordinal,role,content,external_message_id,observed_at)
+      SELECT 'stats-message-' || n, 'stats-extra-' || n, 1, 'assistant', 'omit-chart-content',
+        repeat('a',64) || ':' || n, now() - (CASE WHEN n = 12 THEN 19 ELSE n END) * interval '1 day'
+      FROM (VALUES (1),(2),(12)) AS fixture(n)`;
+    await tx`INSERT INTO session_stats(session_id,event_key,message_id,message_key,kind,state,sequence,
+        end_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens)
+      SELECT 'stats-extra-' || n, lpad(seq::text,64,'0'), 'stats-message-' || n,
+        repeat('a',64) || ':' || n, 'model', 'complete', seq,
+        floor(extract(epoch FROM now() - ago * interval '24 hours') * 1000)::bigint,
+        inp, outp, CASE WHEN n=12 AND seq=2 THEN NULL ELSE inp / 2 END, outp / 2, inp + outp
+      FROM (VALUES (1,1,4,120,20),(1,2,3,24,16),(1,3,1,10,30),
+        (2,1,4,0,0),(2,2,3,4,1),(2,3,1,40,20),(12,1,19,900,60),(12,2,19,8,2)) AS fixture(n,seq,ago,inp,outp)`;
+  });
 }
 
 async function charts(page, phone, data) {
@@ -572,7 +551,7 @@ async function efficiency(page, phone, data) {
   const cost = (585 * 2.001314 + 573 * 0.5 + 163 * 10) / 1_000_000;
   await estimate.getByText('Estimate · ' + cost.toLocaleString('en-US', { maximumSignificantDigits: 8 }),
     { exact: true }).waitFor();
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await fitsScreen(page, 0);
   assert.ok(await page.evaluate(() => !JSON.stringify([localStorage, sessionStorage]).includes('2.001314')));
   await button(panel, 'Clear rates').click();
   for (const field of [input, cached, output]) assert.equal(await field.inputValue(), '');
@@ -643,7 +622,6 @@ async function personalStats(page, phone, session) {
   const timeline = 'a[href^="/dashboard?session=' + sid + '&stats=1"]';
   const row = report.getByRole('row').filter({ has: page.locator(timeline) });
   const open = role(row, 'link', 'View timeline');
-  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
   let reads = 0;
   const countReads = request => { if (/\/api\/v1\/sessions\/[^/]+\/stats(?:\?|$)/.test(request.url())) reads++; };
   page.on('request', countReads);
@@ -688,7 +666,7 @@ async function personalStats(page, phone, session) {
     const pair = details.locator('dl > div').filter({ has: page.getByText(name, { exact: true }) });
     assert.equal(await pair.locator('dd').innerText(), String(value));
   }
-  assert.ok(await fits(), 'Session comparison overflows the viewport');
+  await fitsScreen(page, 0, 'Session comparison overflows the viewport');
   assert.equal(reads, 0, 'The overview must not fetch individual timelines');
   assert.doesNotMatch(await page.locator('main').innerText(), /omit-|first result|second result/i);
   page.off('request', countReads);
@@ -771,11 +749,8 @@ async function approvalRefresh(page, data) {
 
 async function preferences(page) {
   async function overview(cookie, status = 200) {
-    const response = await fetch(api('stats'), { headers: cookie ? { cookie: '__Host-pcp_session=' + cookie } : {},
-      redirect: 'error', signal: AbortSignal.timeout(10000) });
-    assert.equal(response.status, status);
+    const response = await privateRead(api('stats'), cookie, status, 10000);
     assert.match(response.headers.get('cache-control') || '', /\bprivate\b/i);
-    assert.match(response.headers.get('cache-control') || '', /\bno-store\b/i);
     const body = await response.text();
     assert.ok(!/omit-|first result|second result|message_key|native_id|fingerprint/i.test(body));
     return JSON.parse(body);
@@ -807,7 +782,7 @@ async function preferences(page) {
   console.log('Verified private Stats, time windows, waits, per-session tokens and timeline links on desktop and phone.');
   await page.goto(host + '/settings#components');
   const settings = role(page, 'region', 'Components');
-  const nav = role(page, 'navigation', 'Primary');
+  const nav = primaryNav(page);
   const trigger = button(nav, 'Jump to a page');
   const menu = role(nav, 'group', 'Page switcher');
   const checkbox = role(settings, 'checkbox', 'Stats');
@@ -815,7 +790,7 @@ async function preferences(page) {
   assert.equal(await settings.getByRole('checkbox').count(), 5);
   assert.equal(await settings.getByRole('checkbox', { checked: true }).count(), 5);
   async function toggle(enabled) {
-    const saved = page.waitForResponse(r => r.url() === api('components') && r.request().method() === 'PATCH');
+    const saved = waitForResponse(page, 'PATCH', api('components'));
     await checkbox.click();
     assert.equal((await saved).status(), 200);
     await settings.getByRole('checkbox', { name: 'Stats', exact: true, checked: enabled }).waitFor();
