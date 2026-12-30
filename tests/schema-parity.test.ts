@@ -6,7 +6,8 @@ import { applyMigrations, migrations, schemaHistory, schemaStatements } from '..
 import {
   SCHEMA_STATEMENTS, IDENTITY_SCHEMA_STATEMENTS, SERVICE_SCHEMA_STATEMENTS, PROJECT_SCHEMA_STATEMENTS,
   BROKER_SCHEMA_STATEMENTS, TASK_SCHEMA_STATEMENTS, TASK_ATTR_SCHEMA_STATEMENTS,
-  ACCESS_CODE_SCHEMA_STATEMENTS, SYNC_RECEIPT_SCHEMA_STATEMENTS, PLUGIN_BIND_SCHEMA_STATEMENTS,
+  ACCESS_CODE_SCHEMA_STATEMENTS, SYNC_RECEIPT_SCHEMA_STATEMENTS,
+  PLUGIN_INSTANCE_SCHEMA_STATEMENTS, PLUGIN_BIND_SCHEMA_STATEMENTS,
 } from '../src/lib/setup-schema';
 
 const folder = join(__dirname, '../drizzle');
@@ -42,6 +43,32 @@ it('retains all 73 historical DDL statements in the original setup and deploymen
   expect(deploy.filter(s => ddl.has(s))).toEqual([
     ...Object.values(common).flat(), ...PLUGIN_BIND_SCHEMA_STATEMENTS, ...SYNC_RECEIPT_SCHEMA_STATEMENTS,
   ]);
+});
+
+it('keeps the 16 session, media and plugin statements in their original positions for each caller', () => {
+  const ddl = (name: string) => readFileSync(join(folder, name + '.sql'), 'utf8')
+    .replace(/^--.*$/gm, '').split(';').map(squash).filter(Boolean);
+  const sessions = [...ddl('0008_scoped_tokens'), ...ddl('0009_session_links')];
+  const media = [...ddl('0016_message_sync_keys'), ...ddl('0015_attachments')];
+  const [table, index, snapshot] = ddl('027_plugin_instances');
+  const tracking = [...ddl('023_import_compaction_receipts'), ...ddl('022_session_presence')];
+  expect(PLUGIN_INSTANCE_SCHEMA_STATEMENTS.map(squash)).toEqual([snapshot, table, index]);
+
+  const beforeMedia = [
+    ...IDENTITY_SCHEMA_STATEMENTS, ...SERVICE_SCHEMA_STATEMENTS, ...PROJECT_SCHEMA_STATEMENTS, ...BROKER_SCHEMA_STATEMENTS,
+  ];
+  const afterMedia = [...TASK_SCHEMA_STATEMENTS, ...TASK_ATTR_SCHEMA_STATEMENTS, ...ACCESS_CODE_SCHEMA_STATEMENTS];
+  const setup = [
+    ...sessions, ...beforeMedia, ...afterMedia, ...SYNC_RECEIPT_SCHEMA_STATEMENTS,
+    snapshot, table, index, ...PLUGIN_BIND_SCHEMA_STATEMENTS, ...tracking, ...media,
+  ].map(squash);
+  const shared = new Set(setup);
+  expect(shared.size).toBe(73 + 16);
+  expect(SCHEMA_STATEMENTS.map(squash).filter(s => shared.has(s))).toEqual(setup);
+  expect(deploy.map(squash).filter(s => shared.has(s))).toEqual([
+    ...sessions, ...beforeMedia, ...media, ...afterMedia, table, index,
+    ...PLUGIN_BIND_SCHEMA_STATEMENTS, ...SYNC_RECEIPT_SCHEMA_STATEMENTS, snapshot, ...tracking,
+  ].map(squash));
 });
 
 it('preserves historical statement grouping, checksums, constraints and the one-time credential correction', () => {
