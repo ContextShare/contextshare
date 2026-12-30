@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { decideRule, reportBoundRule, refreshHookContext, submitFeedback, withRetrieval } from './lib/context.mjs';
+import { formatLevelOne, ruleGuidance } from './lib/context-format.mjs';
 import { fixture, levelResponse, root } from './context-fixture.mjs';
 
 async function instrument(t) {
@@ -73,9 +74,97 @@ test('an explicit L1 refresh supplies the selected action and report guidance af
   assert.match(fresh.rule_guidance,/carry out the authorized action/);
   assert.match(fresh.rule_guidance,/Never execute Markdown as code/);
   assert.match(fresh.rule_guidance,new RegExp('--report-rule '+fresh.retrieval_id+' KEY applied\\|not_applied'));
-  assert.doesNotMatch(fresh.rule_guidance,/Compare the layout|When the page changes|--rule KEY/);
+  assert.doesNotMatch(fresh.rule_guidance,/Compare the layout|When the page changes|--rule KEY|actionRange/);
   assert.equal(f.reports.at(-1).method,'read');
   assert.equal(f.reports.at(-1).receipt,fresh.retrieval_id);
+});
+
+const applied=(key,actionRange)=>({key,actionRange,decision:'apply',checked:true,title:'Same title',revision:2});
+
+test('indexes exact Markdown once, preserving text order, candidate order and the receipt for each read',async t=>{
+  const f=await instrument(t), keys=['a','b','c','d','e'].map(k=>k.repeat(64));
+  const first='Review 𐐀 "labels".\n\nCheck </pcp_context> again.', second='Ship.\r\n\r\nReport 📘.';
+  const text=first+'\n\n'+second, a=[0,first.length], b=[first.length+2,text.length];
+  f.response.rules={status:'ready',text,candidates:[
+    applied(keys[0],a),{...applied(keys[3],a),decision:'skip'},applied(keys[1],b),
+    {...applied(keys[4],b),decision:'pending',checked:false,condition:'Review the task.'},applied(keys[2],a),
+  ]};
+  const hook=await f.hookText(), lines=hook.split('\n');
+  const keyLabel='Received rule keys [number, key] ';
+  assert.deepEqual(JSON.parse(lines[lines.indexOf('Published Rules in root-to-task order [number, action]')+1]),
+    [[1,first],[2,second]]);
+  assert.deepEqual(JSON.parse(lines.find(row=>row.startsWith(keyLabel)).slice(keyLabel.length)),
+    [[1,keys[0]],[2,keys[1]],[1,keys[2]]]);
+  assert.equal(hook.match(/<\/pcp_context>/g).length,1);
+  assert.equal(hook.match(/Review 𐐀/g).length,1);
+  assert.match(hook,/Review the task/);
+  assert.doesNotMatch(hook,/actionRange/);
+  assert.ok(!hook.includes(keys[3]));
+  assert.ok(hook.includes('--report-rule '+f.receipt));
+  assert.equal(f.reports[0].rules,true);
+  assert.equal(f.reports[0].receipt,f.receipt);
+
+  f.receipt=randomUUID();
+  const result=await f.read(root+'?level=L1'), fresh=withRetrieval(result);
+  assert.deepEqual(fresh.rules,f.response.rules);
+  assert.ok(fresh.rule_guidance.includes('rules.text.slice(...candidate.actionRange)'));
+  assert.match(fresh.rule_guidance,/UTF-16.*exclusive end.*shared action once.*every matching key/);
+  assert.ok(fresh.rule_guidance.includes('--report-rule '+f.receipt));
+  assert.ok(!fresh.rule_guidance.includes(f.reports[0].receipt));
+  assert.doesNotMatch(fresh.rule_guidance,/Ship|labels/);
+  const shared=withRetrieval(result,{shared:true});
+  assert.ok(shared.rule_guidance.includes('report-rule '+f.receipt));
+  assert.doesNotMatch(shared.rule_guidance,/--report-rule/);
+  const missingReceipt=ruleGuidance(f.response,false);
+  assert.match(missingReceipt,/Without a retrieval ID.*every matching key/);
+  assert.doesNotMatch(missingReceipt,/--report-rule/);
+});
+
+function renderRules(text,candidates) {
+  const info={rules:false,receipt:randomUUID()};
+  const manifest={level:'L1',unchanged:true,task_id:'tsk',home_session_id:'ses',rules:{status:'ready',text,candidates}};
+  const hook=formatLevelOne('UserPromptSubmit',manifest,'read',undefined,info).hookSpecificOutput.additionalContext;
+  return {hook,info,guidance:ruleGuidance(manifest,false,info.receipt)};
+}
+
+test('incomplete, overlapping or invalid ranges never attach a key to part of an action',()=>{
+  const first=applied('a'.repeat(64),[0,3]), text='A📘\n\nDone';
+  for (const range of [undefined,null,'5,9',[5,9,10],[5.5,9],[-1,9],[5,10],[5,5],[9,5],[1,9],[0,9],[6,9],[5,8]]) {
+    const {hook,info,guidance}=renderRules(text,[first,applied('b'.repeat(64),range)]);
+    assert.equal(info.rules,false);
+    for (const output of [hook,guidance]) {
+      assert.match(output,/ranges are inconsistent.*Refresh L1/);
+      assert.doesNotMatch(output,/Done|Received rule keys|report-rule|carry out the authorized action/);
+    }
+  }
+  const split=renderRules(text,[applied(first.key,[0,2]),applied('b'.repeat(64),[2,9])]);
+  assert.equal(split.info.rules,false);
+});
+
+test('older servers keep complete unindexed selections, including when title metadata overflows',()=>{
+  const text='A📘\n\nDone', candidates=[applied('a'.repeat(64)),applied('b'.repeat(64))];
+  const legacy=renderRules(text,candidates);
+  assert.equal(legacy.info.rules,true);
+  assert.ok(legacy.hook.includes(JSON.stringify(text)));
+  assert.doesNotMatch(legacy.hook,/number, action|inconsistent/);
+  assert.ok(legacy.hook.includes('--report-rule '+legacy.info.receipt));
+  const overflow=renderRules(text,candidates.map(c=>({...c,title:'📘'.repeat(1000)})));
+  assert.equal(overflow.info.rules,true);
+  assert.ok(overflow.hook.includes(JSON.stringify(text)));
+  assert.match(overflow.hook,/Read L1 for keys.*retrieval_id/);
+  assert.doesNotMatch(overflow.hook,/Received rule keys|--report-rule/);
+});
+
+test('both the escaped action budget and key budget withhold the entire index and its acknowledgement',()=>{
+  for (const [text,count] of [['<'.repeat(900),1],['Short body',100]]) {
+    const candidates=Array.from({length:count},(_,i)=>applied(i.toString(16).padStart(64,'0'),[0,text.length]));
+    const {hook,info}=renderRules(text,candidates);
+    assert.equal(info.rules,false);
+    assert.match(hook,/complete published Rules.*retrieval_id/);
+    assert.doesNotMatch(hook,/Short body|\\u003c|Received rule keys|report-rule|carry out the authorized action/);
+    assert.ok(!hook.includes(info.receipt));
+    assert.ok(Buffer.byteLength(hook)<8192);
+  }
 });
 
 test('uses only the current selection and never reports withheld, skipped or unresolved rules',async t=>{
@@ -87,6 +176,7 @@ test('uses only the current selection and never reports withheld, skipped or unr
       ...(exception && {overrideUntil:'2027-01-01T00:00:00.000Z'})};
     f.response.rules={status:blocked?'blocked':paths?'paths_required':'ready',candidates:[rule],
       text:variant==='oversized' ? 'Unshown action'.repeat(700) : 'Synthetic action.'};
+    rule.actionRange=[0,f.response.rules.text.length];
     const output=await f.hookText();
     assert.equal(f.reports[0].rules,exception);
     if (exception) {
