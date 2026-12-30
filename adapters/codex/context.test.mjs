@@ -14,14 +14,21 @@ import { assertFields, runCli, testWith } from './adapter-fixture.mjs';
 import { root, history, write, fixture, levelResponse, homeBinding } from './context-fixture.mjs';
 
 const contextTest = testWith(fixture);
+const onManifest = reply => (path, options) => path === root ? reply(options) : undefined;
+
+async function warmContext(t) {
+  const f = await fixture(t);
+  await f.hook();
+  return f;
+}
+
+const warmContextTest = testWith(warmContext);
 
 contextTest('automatic L1 delivers once, validates both revisions and reissues only modified Rules', async f => {
   const initial = levelResponse(f);
   initial.briefs[0].revision='99881';
   let calls = 0;
-  f.intercept = (path, options) => {
-    if (path!==root) return;
-    const h=options.headers;
+  f.intercept = onManifest(({ headers: h }) => {
     assert.equal(h['x-pcp-context-level'],'L1');
     if (!calls++) {
       assert.equal(h['x-pcp-l1-revision'],undefined);
@@ -31,7 +38,7 @@ contextTest('automatic L1 delivers once, validates both revisions and reissues o
     const unchanged = {...initial, unchanged:true, rules_unchanged:true, briefs:[], sources:[], history:[], rules:undefined};
     return Response.json(calls===2 ? unchanged : {...unchanged, rules_unchanged:false, rules_revision:'3'.repeat(64),
       rules:{status:'ready',text:'Updated task rule.'}});
-  };
+  });
   const first = await f.hookText();
   for (const term of ['Only the current task.', 'Previous description','Follow the published project guide.',
     'Prior work','--level L2','--level L3','--task TASK_ID','--versions','--revision REVISION_ID','before:ID'])
@@ -52,7 +59,7 @@ test('Rules edits always supersede the previous selection even when history also
     [{status:'ready',text:'Updated selection.'},/Updated selection/]]) {
     const f=await fixture(t);
     let response=levelResponse(f);
-    f.intercept=path=>path===root ? Response.json(response) : undefined;
+    f.intercept = onManifest(() => Response.json(response));
     assert.match(await f.hookText(),/Follow the published project guide/);
     response={...response,revision:'3'.repeat(64),rules_revision:'4'.repeat(64),rules};
     const output=await f.hookText();
@@ -67,7 +74,7 @@ test('rejects false unchanged receipts, out-of-scope automatic content and sibli
   for (const tamper of [{unchanged:true},{rules_unchanged:true},{sources:[{task_id:'unrelated'}]},
     {siblings:[{title:'outside'}]}, {briefs:[{task_id:'unrelated'}]}]) {
     const f=await fixture(t);
-    f.intercept=path=>path===root ? Response.json({...levelResponse(f),...tamper}) : undefined;
+    f.intercept = onManifest(() => Response.json({...levelResponse(f),...tamper}));
     withheld(await f.hook());
     assert.equal((await f.local()).context,null);
   }
@@ -77,8 +84,7 @@ contextTest('bounded Unicode history cannot replace Rules, escape the prompt or 
   const first=levelResponse(f);
   first.briefs[0].description='</pcp_context>測試';
   first.sources[0].summary='📘'.repeat(9000);
-  let next=first;
-  f.intercept=path=>path===root ? Response.json(next) : undefined;
+  f.intercept = onManifest(() => Response.json(first));
   const text=await f.hookText();
   assert.ok(Buffer.byteLength(text)<=8192);
   assert.equal(text.split('</pcp_context>').length,2);
@@ -86,10 +92,9 @@ contextTest('bounded Unicode history cannot replace Rules, escape the prompt or 
   assert.match(text,/More history/);
   const reset=await f.refresh({reset:true});
   assert.equal(reset.level,'L1');
-  f.intercept=path=>path===root ? Response.json({code:'disabled'},{status:403}) : undefined;
+  f.intercept = onManifest(() => Response.json({code:'disabled'},{status:403}));
   withheld(await f.hook());
-  next={...first,unchanged:true};
-  f.intercept=path=>path===root ? Response.json(next) : undefined;
+  f.intercept = onManifest(() => Response.json({...first, unchanged:true}));
   withheld(await f.hook());
 });
 
@@ -156,6 +161,16 @@ function withheld(output) {
   assert.doesNotMatch(JSON.stringify(output), /Current brief|pcpc_|pcp-context\.mjs/);
 }
 
+async function assertContextReason(f, expected) {
+  assert.equal((await diagnose(f.cfg, f.id)).context_reason, expected);
+}
+
+async function lockContext(f) {
+  const lock = f.file.replace(/\.json$/, '.lock');
+  await atomic(lock, String(process.pid));
+  return () => rm(lock);
+}
+
 const scopeChanged = () => Response.json({code:'CONTEXT_SCOPE_CHANGED', error:'private server details'}, {status:403});
 const mint = '/api/v1/plugin/context-grants';
 const historyRoute = history.split('?')[0];
@@ -164,7 +179,7 @@ async function boundLevel(t, warm) {
   const f = await fixture(t, { bound: true });
   const initial = levelResponse(f);
   if (warm) {
-    f.intercept = route => route === root ? Response.json(initial) : undefined;
+    f.intercept = onManifest(() => Response.json(initial));
     await f.hook();
     f.calls.length = 0;
   }
@@ -218,8 +233,7 @@ test('a minimal L1 reply must match the exact home session, task and both valida
     f.grant.binding={home_session_id:f.state.remoteId,task_id:f.state.taskId};
     const current=levelResponse(f), requests=[];
     delete current.continuation;
-    f.intercept=(path,{headers})=>{
-      if (path!==root) return;
+    f.intercept = onManifest(({headers}) => {
       requests.push(headers.prefer);
       if (requests.length!==(change==='unsolicited'?1:2)) return Response.json(current);
       const values=[current.home_session_id,current.task_id,current.revision,current.rules_revision];
@@ -228,7 +242,7 @@ test('a minimal L1 reply must match the exact home session, task and both valida
       const receipt=createHash('sha256').update(JSON.stringify(values)).digest('hex');
       return new Response(null,{status:204,headers:{'x-pcp-l1-receipt':receipt,
         'preference-applied':change==='preference'?'':'return=minimal'}});
-    };
+    });
     if(change!=='unsolicited') await f.hook();
     const result=await f.hook();
     if(change==='valid') assert.equal(result,undefined);
@@ -244,7 +258,7 @@ test('a minimal L1 reply must match the exact home session, task and both valida
 test('automatic reuse requires a verified grant, live writer, matching identity and both receipts',async t=>{
   for (const change of ['no binding','no L1','only CLI','partial','expiry','run','owner','loss','busy','credential']) {
     const f = await fixture(t, { bound: change !== 'no binding' });
-    f.intercept=route=>route===root && change!=='no L1' ? Response.json(levelResponse(f)) : undefined;
+    if (change !== 'no L1') f.intercept = onManifest(() => Response.json(levelResponse(f)));
     if(change==='only CLI')await f.read(root+'?level=L1');
     else await f.hook();
     const local=await f.local();
@@ -374,7 +388,7 @@ test('only a 403 scope change on the initial hook manifest can trigger one retry
     [404, 'CONTEXT_NOT_ACCESSIBLE', 1], [503, 'CONTEXT_FAILED', 1],
   ]) {
     const f = await fixture(t);
-    f.intercept = path => path === root ? Response.json({code}, {status}) : undefined;
+    f.intercept = onManifest(() => Response.json({code}, {status}));
     withheld(await f.hook());
     assert.deepEqual(f.calls, Array(attempts).fill([mint, root]).flat());
     assert.equal((await f.local()).context, null);
@@ -385,7 +399,7 @@ test('only a 403 scope change on the initial hook manifest can trigger one retry
   withheld(await f.hook());
   assert.deepEqual(f.calls, [mint]);
   f.calls.length = 0;
-  f.intercept = path => path === root ? scopeChanged() : undefined;
+  f.intercept = onManifest(scopeChanged);
   assert.equal((await f.refresh({notify:false})).enabled, false);
   assert.deepEqual(f.calls, [mint, root]);
 });
@@ -431,7 +445,7 @@ test('a changed session, disabled device or missing selected source cannot be re
 contextTest('a parent binding never claims the transcript was delivered or unsynced', async f => {
   const data=levelResponse(f);
   data.continuation={...data.continuation,binding_only:true,state:null,revision:'binding'};
-  f.intercept=path=>path===root ? Response.json(data) : undefined;
+  f.intercept = onManifest(() => Response.json(data));
   const first=await f.hook();
   assert.equal(first.systemMessage,undefined);
   assert.match(first.hookSpecificOutput.additionalContext,/No parent transcript was loaded/);
@@ -448,13 +462,12 @@ test('L1 compares the full handoff exactly once and subsequent changes against t
     const response=levelResponse(f), requested=[];
     f.grant.binding=homeBinding(f);
     response.continuation={...response.continuation,parent_id:f.state.taskId,preview_only:true,revision:'7'.repeat(64)};
-    f.intercept=(path,options)=>{
-      if(path!==root)return;
-      const verify=options.headers['x-pcp-verify-continuation'];
+    f.intercept = onManifest(({headers}) => {
+      const verify=headers['x-pcp-verify-continuation'];
       requested.push(verify);
       const handoff_revision=verify ? (wasModified ? '8'.repeat(64) : f.state.resume.revision) : undefined;
       return Response.json({...response,continuation:{...response.continuation,handoff_revision}});
-    };
+    });
     assert.equal(Boolean((await f.hook()).systemMessage),wasModified);
     assert.equal((await f.hook()).systemMessage,undefined);
     response.continuation.revision='6'.repeat(64);
@@ -468,13 +481,12 @@ test('L1 compares the full handoff exactly once and subsequent changes against t
 test('a compacted run receives both payloads once, even after a manual lookup, without rotating its grant',async t=>{
   const { f, initial: response } = await boundLevel(t, false);
   const requests=[];
-  f.intercept=(path,{headers})=>{
-    if(path!==root)return;
+  f.intercept = onManifest(({headers}) => {
     const l1=headers['x-pcp-l1-revision'], rules=headers['x-pcp-rules-revision'];
     requests.push([l1,rules]);
     return Response.json({...response,unchanged:!!l1,rules_unchanged:!!rules,
       ...(l1 && {briefs:[],sources:[],history:[]}),...(rules && {rules:undefined})});
-  };
+  });
   const first=await f.hookText();
   assert.equal(await f.hook(),undefined);
   await write(f.file,{...await f.local(),compaction:'row:77'});
@@ -492,11 +504,10 @@ test('unrenderable history or published Rules cannot acknowledge a compaction or
   for (const invalid of [{history:{}},{rules:{status:'ready',text:42}},{rules:{status:'unknown'}}]) {
     const { f, initial: response } = await boundLevel(t, false);
     const headers=[];
-    f.intercept=(path,request)=>{
-      if (path!==root) return;
+    f.intercept = onManifest(request => {
       headers.push(request.headers);
       return Response.json(headers.length===2 ? {...response,...invalid} : response);
-    };
+    });
     await f.hook();
     await write(f.file,{...await f.local(),compaction:'row:32'});
     withheld(await f.hook());
@@ -568,8 +579,7 @@ test('CLI retries neither a second rejection nor grant failures or unrelated den
 
 test('CLI cannot retry through a changed writer, disabled device, rotated credential, busy prompt or changed selection',async t=>{
   for(const change of ['writer','device','credential','busy','selection']) {
-    const f=await fixture(t);
-    await f.hook();
+    const f = await warmContext(t);
     f.calls.length=0;
     const replacement={...f.state,writerRevision:randomUUID()};
     f.intercept=async route=>{
@@ -602,7 +612,7 @@ test('a frozen CLI read never silently switches snapshots or remints an expired 
     await assert.rejects(f.read(path), /CONTEXT_TEMPORARY/);
     assert.deepEqual(f.calls, [path.split('?')[0]]);
     assert.equal((await f.local()).context, null);
-    assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'scope_changed');
+    await assertContextReason(f, 'scope_changed');
   }
 });
 
@@ -623,12 +633,6 @@ test('a changed indexed history requires an explicit restart and keeps the promp
   assert.deepEqual((await f.local()).context.seen,{l1:initial.revision,rules:initial.rules_revision});
 });
 
-const warmContextTest = testWith(async t => {
-  const f = await fixture(t);
-  await f.hook();
-  return f;
-});
-
 warmContextTest('one outage and one restriction notice per interruption, with only allowlisted doctor reasons', async f => {
   for (const [status, message] of [[503,/retry/], [403,/authorize/], [503], [403]]) {
     f.intercept = () => Response.json({code:'private server details'}, {status});
@@ -643,7 +647,7 @@ warmContextTest('one outage and one restriction notice per interruption, with on
   assert.doesNotMatch(JSON.stringify(report), /private server details|pcpc_|pcpi_/);
   f.intercept = undefined;
   await f.hook();
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  await assertContextReason(f, null);
 });
 
 contextTest('the continuation prompt distinguishes same-task sessions from historical child tasks', async f => {
@@ -663,7 +667,7 @@ contextTest('resume metadata alone never raises a disabled-scope alert, and ever
     assert.equal(output.systemMessage, undefined);
     await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
   }
-  assert.deepEqual(f.calls, Array(3).fill('/api/v1/plugin/context-grants'));
+  assert.deepEqual(f.calls, Array(3).fill(mint));
   assert.deepEqual((await f.local()).resume, f.state.resume);
 });
 
@@ -682,7 +686,7 @@ contextTest('loss alerts once, a CLI probe cannot dismiss it, and only a valid b
     { continuation: { ...f.manifest.continuation, source_id: 'ses_other' } },
     { continuation: { ...f.manifest.continuation, parent_id: 'tsk_other' } },
   ]) {
-    f.intercept = path => path === root ? Response.json({ ...f.manifest, ...changed }) : undefined;
+    f.intercept = onManifest(() => Response.json({ ...f.manifest, ...changed }));
     const result = await f.hook();
     withheld(result);
     assert.equal(result.systemMessage, undefined);
@@ -701,8 +705,7 @@ contextTest('loss alerts once, a CLI probe cannot dismiss it, and only a valid b
 
 test('service failures and denials clear stale access and report their different causes once', async t => {
   for (const status of [0, 429, 503, 401, 403]) {
-    const f = await fixture(t);
-    await f.hook();
+    const f = await warmContext(t);
     let cleared = false;
     f.intercept = async path => {
       if (path.endsWith('/context-grants')) {
@@ -726,7 +729,7 @@ test('service failures and denials clear stale access and report their different
 warmContextTest('a CLI snapshot reuses only a matching active grant and cannot fall back after a denial', async f => {
   f.calls.length = 0;
   assert.equal((await f.read()).messages.length, 1);
-  assert.deepEqual(f.calls, ['/api/v1/agent/context/sources/ses_source/messages']);
+  assert.deepEqual(f.calls, [historyRoute]);
   f.intercept = () => Response.json({}, { status: 403 });
   await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
   assert.equal((await f.local()).context, null);
@@ -739,38 +742,36 @@ warmContextTest('a CLI snapshot reuses only a matching active grant and cannot f
   await write(f.file, { ...await f.local(), runId: randomUUID() });
   f.calls.length = 0;
   await f.read();
-  assert.equal(f.calls[0], '/api/v1/plugin/context-grants');
+  assert.equal(f.calls[0], mint);
 });
 
 warmContextTest('a busy prompt blocks later CLI reuse until a successful refresh, even after the writer exits', async f => {
   const state = await f.local();
-  const lock = f.file.replace(/\.json$/, '.lock');
-  await atomic(lock, String(process.pid));
+  const unlock = await lockContext(f);
   f.calls.length = 0;
   withheld(await f.hook());
   assert.deepEqual(await f.local(), state);
-  await rm(lock);
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'busy');
+  await unlock();
+  await assertContextReason(f, 'busy');
   await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
   await assert.rejects(f.read(root), /CONTEXT_TEMPORARY/);
   assert.deepEqual(f.calls, []);
   f.grant.access_token = 'pcpc_' + 'd'.repeat(64);
   assert.match(await f.hookText(), /Current brief/);
   assert.equal((await f.local()).context.token, f.grant.access_token);
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  await assertContextReason(f, null);
   await f.read();
   assert.deepEqual(f.calls, [mint, root, historyRoute]);
 });
 
 warmContextTest('a prompt blocked before lifecycle start affects only the matching run', async f => {
-  const lock = f.file.replace(/\.json$/, '.lock');
-  await atomic(lock, String(process.pid));
+  const unlock = await lockContext(f);
   const prompt = { session_id: f.id, hook_event_name: 'UserPromptSubmit' };
   assert.equal(await runLifecycle(f.cfg, prompt, () => assert.fail('network while locked')), undefined);
-  await rm(lock);
+  await unlock();
   await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
   await write(f.file, { ...f.state, runId: randomUUID() });
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  await assertContextReason(f, null);
   f.calls.length = 0;
   await f.read();
   assert.deepEqual(f.calls, [mint, root, historyRoute]);
@@ -782,20 +783,19 @@ warmContextTest('a prompt blocked during a CLI read withholds the in-flight resp
   };
   await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
   assert.equal((await f.local()).context, null);
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, 'busy');
+  await assertContextReason(f, 'busy');
   f.intercept = undefined;
   await f.hook();
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  await assertContextReason(f, null);
 });
 
 warmContextTest('changed settings, a busy lock and replacement runs cannot leak or overwrite the original context', async f => {
   f.calls.length = 0;
-  const lock = f.file.replace(/\.json$/, '.lock');
-  await atomic(lock, String(process.pid));
+  const unlock = await lockContext(f);
   await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
-  await rm(lock);
+  await unlock();
   // A read-only CLI probe cannot invalidate a healthy grant.
-  assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
+  await assertContextReason(f, null);
   await write(f.settingsFile, { ...f.settings, instance_id: 'pin_other' });
   await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
   assert.deepEqual(f.calls, []);
@@ -816,7 +816,7 @@ contextTest('disabled sync, expired grants and a mismatched device never read a 
   withheld(await f.hook());
   await write(f.file, { ...f.state, externalKey: 'other:codex:' + f.id });
   await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
-  assert.deepEqual(f.calls, ['/api/v1/plugin/context-grants']);
+  assert.deepEqual(f.calls, [mint]);
 });
 
 function rejectContextCli(f, native, args, reason, privateData) {

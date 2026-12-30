@@ -10,9 +10,12 @@ import { parseTranscript } from './lib/transcript.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
 import { diagnose } from './lib/doctor.mjs';
 import { atomic, json, locked, observations } from './lib/instance.mjs';
-import { id, interceptUpload } from './transcript-fixture.mjs';
+import { id, interceptUpload, meta } from './transcript-fixture.mjs';
 
 const otherRun = '01a26797-4086-7f02-919f-aa29fb245141';
+const message = (role, content, model) => ({ type: 'response_item', payload: { type: 'message', role, content, model } });
+const lines = rows => rows.map(row => JSON.stringify(row)).join('\n');
+
 async function fixture(t){
   const root=await temporaryDirectory(t, 'pcp-life-');
   const cfg={stateDir:join(root,'state'),codexHome:join(root,'codex'),baseUrl:'http://localhost:3000',instanceId:'pin_test',deviceId:'test',token:'pcpi_'+'a'.repeat(64)};
@@ -27,24 +30,28 @@ async function fixture(t){
   };
   async function transcript(){
     await mkdir(join(cfg.codexHome,'sessions'),{recursive:true});hook.transcript_path=join(cfg.codexHome,'sessions',`rollout-${id}.jsonl`);
-    await writeFile(hook.transcript_path,[{type:'session_meta',payload:{id}},{type:'response_item',timestamp:'2026-12-08T12:00:00Z',payload:{type:'message',role:'user',content:'Fix task names'}}].map(JSON.stringify).join('\n')+'\n');
+    const { type, payload } = message('user', 'Fix task names');
+    await writeFile(hook.transcript_path, lines([meta, {type, timestamp: '2026-12-08T12:00:00Z', payload}]) + '\n');
   }
   const file = lifecycleFile(cfg, id);
   const local = () => json(file);
-  const append = content => appendFile(hook.transcript_path, JSON.stringify({
-    type: 'response_item', payload: { type: 'message', role: 'assistant', content },
-  }) + '\n');
+  const appendRows = rows => appendFile(hook.transcript_path, lines(rows) + '\n');
+  const append = content => appendRows([message('assistant', content)]);
+  const setTitle = (thread_name, session = id) =>
+    writeFile(join(cfg.codexHome, 'session_index.jsonl'), JSON.stringify({ id: session, thread_name }));
   const run = (send = request, options) => runLifecycle(cfg, hook, send, options);
   const dispatch = (patch, send = request, options) => runLifecycle(cfg, { ...hook, ...patch }, send, options);
   const start = task_title => dispatch({ task_title });
   const end = send => dispatch({ hook_event_name: 'SessionEnd' }, send);
+  const deferEnd = () => withLifecycleLock(cfg, id, false, () => end());
   // The watcher polls by session ID alone, without the foreground hook's metadata.
   const poll = (send = request) => runLifecycle(cfg, { session_id: id }, send, { poll: true });
   const wrongSession = session_id => async (url, options) => {
     const reply = await request(url, options);
     return Response.json({ ...await reply.json(), session_id });
   };
-  return { cfg, hook, calls, request, transcript, file, local, append, run, dispatch, start, end, poll, wrongSession };
+  return { cfg, hook, calls, request, transcript, file, local, append, appendRows, setTitle,
+    run, dispatch, start, end, deferEnd, poll, wrongSession };
 }
 
 async function rolloutFixture(t, title) {
@@ -117,12 +124,17 @@ test('a transfer heartbeat cannot replace a writer or extend an unrelated lease'
   }
 });
 
+async function promptRollout(t, title) {
+  const f = await rolloutFixture(t, title);
+  f.first = await f.run();
+  await refreshContext(f.cfg, id, f.request);
+  f.hook.hook_event_name = 'UserPromptSubmit';
+  return f;
+}
+
 test('a failed prompt sync drops the grant under the lifecycle lock until a verified refresh', async t => {
-  const { cfg, hook, request, run, local } = await rolloutFixture(t, 'Recover a failed prompt');
-  await run();
-  await refreshContext(cfg,id,request);
-  hook.hook_event_name='UserPromptSubmit';
-  await appendFile(hook.transcript_path,JSON.stringify({type:'response_item',payload:{type:'message',role:'user',content:'Continue'}})+'\n');
+  const { cfg, hook, request, run, local, appendRows } = await promptRollout(t, 'Recover a failed prompt');
+  await appendRows([message('user', 'Continue')]);
   const offline=(url,opts)=>url.endsWith('/sync') ? Response.json({code:'private server details'},{status:503}) : request(url,opts);
   await assert.rejects(run(offline), error=>{
     const output=failedHook(hook,error);
@@ -141,11 +153,8 @@ test('a failed prompt sync drops the grant under the lifecycle lock until a veri
 });
 
 async function activeRollout(t) {
-  const f = await rolloutFixture(t, 'Retry active upload');
-  const { cfg, hook, request, calls } = f;
-  f.first=await f.run();
-  await refreshContext(cfg,id,request);
-  hook.hook_event_name='UserPromptSubmit';
+  const f = await promptRollout(t, 'Retry active upload');
+  const { cfg, request, calls } = f;
   const receiptFile = join(cfg.stateDir, 'receipts', id + '.json');
   f.receipt = () => json(receiptFile);
   f.replacement = async patch => ({ ...await f.local(), runId: otherRun, context: null, ...patch });
@@ -153,6 +162,12 @@ async function activeRollout(t) {
     await atomic(f.file, JSON.stringify(state));
     if (receipt) await atomic(receiptFile, JSON.stringify(receipt));
   };
+  f.assertWriter = async (writer, receipt) => {
+    assert.deepEqual(await f.local(), writer);
+    assert.deepEqual(await f.receipt(), receipt);
+  };
+  f.proofs = () => calls.filter(c => c.body.expected_ids);
+  f.starts = () => calls.filter(c => c.body.action === 'start');
   Object.assign(f, interceptUpload(request, calls));
   await f.append('Ready for verification');
   calls.length=0;
@@ -180,18 +195,18 @@ activeTest('an active poll keeps an append pending without reporting a failed sy
 });
 
 activeTest('one prompt retry checks the complete snapshot and compaction under the original start', async f => {
-  const {cfg,hook,calls,request}=f;
+  const {cfg,calls,request}=f;
   let attempts=0;
   const stamp='2026-12-08T13:15:00Z';
   const state=await f.run(f.duringProof(async()=>{
     if(++attempts!==1)return;
-    await appendFile(hook.transcript_path,JSON.stringify({type:'compacted',timestamp:stamp,payload:{message:'private-summary'}})+'\n');
+    await f.appendRows([{type:'compacted',timestamp:stamp,payload:{message:'private-summary'}}]);
     await f.append('Late message');
   }));
   assertFields(state, { runId: f.first.runId, compaction: '3:' + Date.parse(stamp) });
   assert.equal((await f.local()).compaction,state.compaction);
-  assert.equal(calls.filter(c=>c.body.action==='start').length,1);
-  assert.deepEqual(calls.flatMap(c=>c.body.expected_ids?[c.body.expected_ids.length]:[]),[2,3]);
+  assert.equal(f.starts().length,1);
+  assert.deepEqual(f.proofs().map(c => c.body.expected_ids.length), [2,3]);
   assert.ok(calls.every(c=>c.body.run_id===state.runId));
   assert.ok(!JSON.stringify(calls).includes('private-summary'));
   assert.equal((await f.receipt()).turns,3);
@@ -208,8 +223,8 @@ activeTest('a cached proof is rechecked after start and cannot follow a differen
   });
   const state=await f.run(race);
   assert.equal(state.remoteId,f.first.remoteId);
-  assert.equal(calls.filter(c=>c.body.action==='start').length,1);
-  assert.deepEqual(calls.flatMap(c=>c.body.expected_ids?[c.body.expected_ids.length]:[]),[3]);
+  assert.equal(f.starts().length,1);
+  assert.deepEqual(f.proofs().map(c => c.body.expected_ids.length), [3]);
   assert.equal((await f.receipt()).turns,3);
   calls.length=0;
   await assert.rejects(f.run(f.wrongSession('ses_changed')), /REMOTE_TRANSCRIPT_MISMATCH/);
@@ -230,8 +245,8 @@ test('repeated appends and an expired budget withhold context until a later succ
     });
     await assert.rejects(f.run(race),expired?{name:'AbortError'}:/SOURCE_CHANGED/);
     if(expired)assert.ok(calls.at(-1).body.expected_ids);
-    assert.equal(calls.filter(c=>c.body.action==='start').length,1);
-    assert.equal(calls.filter(c=>c.body.expected_ids).length,expired?1:2);
+    assert.equal(f.starts().length,1);
+    assert.equal(f.proofs().length,expired?1:2);
     assert.deepEqual(await f.receipt(),before);
     assert.equal((await f.local()).context,null);
     assert.equal((await f.local()).contextLoss.reason,'temporary');
@@ -256,7 +271,7 @@ test('a busy sync lock, a changed prefix and a server error cannot authorize an 
         await writeFile(hook.transcript_path,text.replace('Fix task names','Rewritten request with longer content'));
       });
       await assert.rejects(f.run(race),/TRANSCRIPT_PREFIX_MISMATCH/);
-      assert.equal(calls.filter(c=>c.body.expected_ids).length,1);
+      assert.equal(f.proofs().length,1);
     } else {
       let syncs=0;
       const denied=(url,opts)=>{
@@ -274,7 +289,6 @@ test('a busy sync lock, a changed prefix and a server error cannot authorize an 
 });
 
 activeTest('an append cannot carry a prompt retry into a replacement run', async f => {
-  const { calls } = f;
   const replacement = await f.replacement();
   const race = f.duringProof(async () => {
     await f.append('New writer');
@@ -282,19 +296,19 @@ activeTest('an append cannot carry a prompt retry into a replacement run', async
   });
   await assert.rejects(f.run(race),/LIFECYCLE_BINDING_CHANGED/);
   assert.deepEqual(await f.local(),replacement);
-  assert.equal(calls.filter(c=>c.body.expected_ids).length,1);
+  assert.equal(f.proofs().length,1);
 });
 
 test('replacement during a retried proof preserves the new writer, grant and receipt on success or failure', async t => {
   for(const failed of [false,true]){
     const f=await activeRollout(t);
-    const { hook, calls } = f;
+    const { calls } = f;
     const replacement = await f.replacement({ context: { access_token: 'replacement-only' }, lastError: 'NEW_WRITER' });
     const receipt={...await f.receipt(),run_id:replacement.runId};
     let proofs=0;
     const race = f.duringProof(async () => {
       if(++proofs===1){
-        await appendFile(hook.transcript_path,JSON.stringify({type:'compacted',timestamp:'2026-12-08T13:15:00Z'})+'\n');
+        await f.appendRows([{type:'compacted',timestamp:'2026-12-08T13:15:00Z'}]);
         await f.append('Retry this append');
       }else{
         await f.replaceWriter(replacement, receipt);
@@ -303,10 +317,9 @@ test('replacement during a retried proof preserves the new writer, grant and rec
     });
     await assert.rejects(f.run(race),/LIFECYCLE_BINDING_CHANGED/);
     assert.equal(proofs,2);
-    assert.equal(calls.filter(c=>c.body.action==='start').length,1);
+    assert.equal(f.starts().length,1);
     assert.ok(calls.at(-1).body.expected_ids);
-    assert.deepEqual(await f.local(),replacement);
-    assert.deepEqual(await f.receipt(),receipt);
+    await f.assertWriter(replacement, receipt);
     assert.ok(!JSON.stringify(calls).includes('replacement-only'));
   }
 });
@@ -328,8 +341,7 @@ activeTest('a credential rotation during a retried proof prevents publication an
   await assert.rejects(f.run(race),/LIFECYCLE_BINDING_CHANGED/);
   assert.equal(proofs,2);
   assert.ok(calls.at(-1).body.expected_ids);
-  assert.deepEqual(await f.local(),expected);
-  assert.deepEqual(await f.receipt(),before);
+  await f.assertWriter(expected, before);
   assert.deepEqual(await json(cfg.configFile),rotated);
 });
 
@@ -345,8 +357,7 @@ activeTest('a replacement during the retry heartbeat stops the next batch and pr
   assert.equal(calls.at(-1).body.action,'heartbeat');
   assert.equal(proofs,1);
   assert.ok(!JSON.stringify(calls).includes('Keep this local after replacement'));
-  assert.deepEqual(await f.local(),replacement);
-  assert.deepEqual(await f.receipt(),before);
+  await f.assertWriter(replacement, before);
 });
 
 test('a late Stats downgrade cannot overwrite a replacement receipt during a retry', async t => {
@@ -374,8 +385,7 @@ test('a late Stats downgrade cannot overwrite a replacement receipt during a ret
     await assert.rejects(f.run(race),/LIFECYCLE_BINDING_CHANGED/);
     assert.equal(proofs,2);
     assert.ok(calls.at(-1).url.endsWith('/session-stats'));
-    assert.deepEqual(await f.local(),replacement);
-    assert.deepEqual(await f.receipt(),receipt);
+    await f.assertWriter(replacement, receipt);
   }
 });
 
@@ -424,11 +434,10 @@ rolloutTest('forked subagents do not upload or resume from copied parent history
   const parent='01a26797-4086-7f02-919f-aa29fb245141';
   const source={subagent:{thread_spawn:{parent_thread_id:parent,depth:2}}};
   const rows=[{type:'session_meta',payload:{id,source,forked_from_id:parent,subagent_history_start_ordinal:345}},
-    {type:'response_item',payload:{type:'message',role:'user',content:'PCP-RESUME ses_parent'}}];
-  assert.deepEqual(parseTranscript(rows.map(JSON.stringify).join('\n'),id),[]);
-  rows.push({type:'event_msg',payload:{type:'task_started'}},
-    {type:'response_item',payload:{type:'message',role:'user',content:'Analyze the trace'}});
-  await writeFile(hook.transcript_path,rows.map(JSON.stringify).join('\n'));
+    message('user', 'PCP-RESUME ses_parent')];
+  assert.deepEqual(parseTranscript(lines(rows),id),[]);
+  rows.push({type:'event_msg',payload:{type:'task_started'}}, message('user', 'Analyze the trace'));
+  await writeFile(hook.transcript_path, lines(rows));
   await run();
   assertFields(calls[0].body, {
     parent_native_id: parent, resume_from: undefined, summary: 'Request: Analyze the trace',
@@ -436,9 +445,9 @@ rolloutTest('forked subagents do not upload or resume from copied parent history
   assert.equal(calls.at(-1).body.expected_ids.length,1);
   assert.ok(!JSON.stringify(calls).includes('ses_parent'));
 });
-lifecycleTest('resume precedes naming, survives retries and warns once per changed source revision', async ({ cfg, request, calls, run, dispatch, poll }) => {
+lifecycleTest('resume precedes naming, survives retries and warns once per changed source revision', async ({ cfg, request, calls, run, dispatch, poll, setTitle }) => {
   await mkdir(cfg.codexHome,{recursive:true});
-  await writeFile(join(cfg.codexHome,'session_index.jsonl'),JSON.stringify({id,thread_name:'Automatic title'}));
+  await setTitle('Automatic title');
   await run();
   assert.equal(calls.length,0);
   const prompt=`PCP-RESUME ses_source tsk_parent ${'a'.repeat(64)}`;
@@ -468,8 +477,7 @@ rolloutTest('without a writer handle the watcher catches missed Stop, then lets 
   assert.equal((await diagnose(cfg,id)).receipt,'changed_or_missing');
   await runLifecycle({...cfg,instanceId:'other'},{session_id:id},request,{poll:true});assert.equal(calls.length,0);
   const updated = await poll();
-  assert.equal(updated.status,'active');
-  assert.equal(updated.runId,started.runId);
+  assertFields(updated, { status: 'active', runId: started.runId });
   assert.equal(calls[0].body.action,'start');assert.equal(calls.at(-1).body.expected_ids.length,2);
   assert.equal((await diagnose(cfg,id)).receipt,'matches');
   calls.length=0;await poll();assert.equal(calls.length,0);
@@ -477,12 +485,10 @@ rolloutTest('without a writer handle the watcher catches missed Stop, then lets 
   assert.equal(calls.at(-1).body.action,'end');
 });
 rolloutTest('a watcher carries the latest compacted rollout marker across tail sync and the next prompt', async f => {
-  const { cfg, hook, request, calls, poll, local } = f;
-  const appendRows=rows=>appendFile(hook.transcript_path,rows.map(JSON.stringify).join('\n')+'\n');
-  const message=content=>({type:'response_item',payload:{type:'message',role:'assistant',content}});
+  const { calls, poll, local, appendRows, dispatch } = f;
   const compact={type:'compacted',timestamp:'2026-12-08T12:03:00Z',
     payload:{message:'private-summary',replacement_history:['private-history']}};
-  await appendRows(Array.from({length:20},(_,i)=>message('Step '+i)));
+  await appendRows(Array.from({length:20},(_,i)=>message('assistant','Step '+i)));
   const started=await f.start('Track compaction');
   assert.equal(started.compaction,undefined);
   calls.length=0;
@@ -494,14 +500,14 @@ rolloutTest('a watcher carries the latest compacted rollout marker across tail s
   assert.ok(!JSON.stringify(await local()).includes('private-'));
   assert.deepEqual(calls.filter(c=>c.body.messages).map(c=>c.body.messages.length),[0]);
   calls.length=0;
-  await appendRows([{type:'event_msg',payload:{type:'context_compacted'}},message('After compact')]);
+  await appendRows([{type:'event_msg',payload:{type:'context_compacted'}},message('assistant','After compact')]);
   assert.equal((await poll()).compaction,observed.compaction);
   assert.deepEqual(calls.filter(c=>c.body.messages).map(c=>c.body.messages.length),[1,0]);
   await poll();
-  const prompt={...hook,hook_event_name:'UserPromptSubmit',prompt:'Continue'};
-  assert.equal((await runLifecycle(cfg,prompt,request)).compaction,observed.compaction);
+  const prompt={hook_event_name:'UserPromptSubmit',prompt:'Continue'};
+  assert.equal((await dispatch(prompt)).compaction,observed.compaction);
   await appendRows([compact]);
-  assert.notEqual((await runLifecycle(cfg,prompt,request)).compaction,observed.compaction);
+  assert.notEqual((await dispatch(prompt)).compaction,observed.compaction);
 });
 rolloutTest('a reopened lifecycle retains the continuation preview receipt but never the old grant', async ({ file, start, end }) => {
   await start('Check preview receipt');
@@ -535,9 +541,8 @@ test('reopening a bound thread respects a retired source through retries while k
     const starts=calls.filter(c=>c.body.action==='start');
     assert.equal(starts.length,2);
     assert.ok(starts.every(c=>c.body.resume_from===(retired ? undefined : 'ses_old')));
-    assert.equal(reopened.remoteId,original.remoteId);
+    assertFields(reopened, { remoteId: original.remoteId, reopenId: undefined });
     assert.equal(reopened.resume?.source,retired ? undefined : 'ses_old');
-    assert.equal(reopened.reopenId,undefined);
     if(retired) await assert.rejects(dispatch({prompt:marker}),/FRESH_SESSION_REQUIRED/);
   }
 });
@@ -551,9 +556,9 @@ rolloutTest('reopening a known session cannot upload a transcript to a different
 });
 rolloutTest('a delayed title does not close an unknown writer; a rejected lease stops retries', async f => {
   const start=await f.run();
-  await writeFile(join(f.cfg.codexHome,'session_index.jsonl'),JSON.stringify({id,thread_name:'Fix Windows uploads'}));
+  await f.setTitle('Fix Windows uploads');
   const resumed=await f.poll();
-  assert.equal(resumed.runId,start.runId);assert.equal(resumed.status,'active');
+  assertFields(resumed, { runId: start.runId, status: 'active' });
   await appendFile(f.hook.transcript_path,'\n');
   await assert.rejects(f.poll(async () => Response.json({ code: 'SESSION_LOCKED' }, { status: 409 })));
   f.calls.length=0;
@@ -561,15 +566,15 @@ rolloutTest('a delayed title does not close an unknown writer; a rejected lease 
   await f.dispatch({hook_event_name:'Stop'});
   assert.equal(f.calls.length,0);
 });
-lifecycleTest('waits for the native thread title without publishing a prompt or directory', async ({ cfg, run, dispatch, calls, transcript }) => {
+lifecycleTest('waits for the native thread title without publishing a prompt or directory', async ({ run, dispatch, calls, transcript, setTitle }) => {
   const first = await run(), retry = await run();
   assert.equal(first.runId,retry.runId);
   assert.equal(calls.length,0);assert.equal(first.needsTitle,true);
   await transcript();
-  await writeFile(join(cfg.codexHome,'session_index.jsonl'), JSON.stringify({id:'other',thread_name:'Name another task'}));
+  await setTitle('Name another task', 'other');
   assert.ok((await dispatch({hook_event_name:'UserPromptSubmit',prompt:'Never use this'})).needsTitle);
   assert.equal(calls.length,0);
-  await writeFile(join(cfg.codexHome,'session_index.jsonl'), JSON.stringify({id,thread_name:'Repair PCP title allocation'}));
+  await setTitle('Repair PCP title allocation');
   await transcript();
   await dispatch({hook_event_name:'UserPromptSubmit'});
   assert.equal(calls[0].body.title,'Repair PCP title allocation');
@@ -584,10 +589,8 @@ lifecycleTest('the submitting agent can supply a missing title directly', async 
   assert.equal(f.calls[0].body.project_key,'git:example.test/owner/pcp');
 });
 test('records the actual assistant model per turn without changing message IDs',()=>{
-  const meta={type:'session_meta',payload:{id}};
   const turn=model=>({type:'turn_context',payload:{model}});
-  const message=(role,content,model)=>({type:'response_item',payload:{type:'message',role,content,model}});
-  const parse=rows=>parseTranscript(rows.map(r=>JSON.stringify(r)).join('\n'),id);
+  const parse=rows=>parseTranscript(lines(rows),id);
   const rows=[meta,turn('gpt-6.3-astra'),message('user','Question'),message('assistant','First'),turn('gpt-6.2-sol'),message('assistant','Second'),message('assistant','Override','explicit-model'),turn(),message('assistant','No model')];
   const result=parse(rows);
   assert.equal(parse([meta,turn('older-model'),{type:'event_msg',payload:{type:'task_started'}},message('assistant','New turn')])[0].base_model,undefined);
@@ -616,15 +619,14 @@ test('failed final upload retains closing state and retries without releasing or
   assert.equal((await local()).status,'closing');
   assert.ok(!calls.some(c=>c.body.action==='end'));
   const retried=await run(request,{poll:true,confirmWriter:async()=>false});
-  assert.equal(retried.runId,first.runId);assert.equal(retried.status,'closed');
+  assertFields(retried, { runId: first.runId, status: 'closed' });
 });
 test('SessionEnd during an upload survives the lock and forces one final proof even when the file is unchanged', async t => {
-  const { cfg, hook, request, run, file, calls, poll } = await rolloutFixture(t, 'Close a busy watcher');
-  const end={...hook,hook_event_name:'SessionEnd'};
+  const { request, run, file, calls, poll, end } = await rolloutFixture(t, 'Close a busy watcher');
   const first=await run(async(url,opts)=>{
     if(JSON.parse(opts.body).expected_ids){
       const before=await readFile(file,'utf8');
-      assert.equal(await runLifecycle(cfg,end,request),undefined);
+      assert.equal(await end(),undefined);
       assert.equal(await readFile(file,'utf8'),before);
     }
     return request(url,opts);
@@ -634,13 +636,14 @@ test('SessionEnd during an upload survives the lock and forces one final proof e
   const closed=await poll();
   assertClosed(closed, first, calls, 1);
   assert.ok(calls.every(c=>c.body.run_id===first.runId));
-  await poll();await runLifecycle(cfg,end,request);
+  await poll();
+  await end();
   assert.equal(calls.filter(c=>c.body.action==='end').length,1);
 });
 rolloutTest('late bytes during a deferred final sync keep the same run closing until a fresh proof succeeds', async f => {
-  const { cfg, request, calls, poll } = f;
+  const { request, calls, poll } = f;
   const first=await f.start('Verify late messages');
-  await withLifecycleLock(cfg, id, false, () => f.end());
+  await f.deferEnd();
   const appendDuringProof=async(url,opts)=>{
     if (JSON.parse(opts.body).expected_ids) await f.append('Final reply');
     return request(url,opts);
@@ -664,7 +667,7 @@ rolloutTest('SessionEnd never creates a run or closes a different enrollment, ow
   assert.equal(calls.length,0);
   for(const change of [{owner:{fd:'new',path:'other'}},{remoteId:'ses_other'},{runId: otherRun}]){
     await writeFile(file,JSON.stringify(first));
-    await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,end,request));
+    await f.deferEnd();
     await writeFile(file,JSON.stringify({...first,...change}));
     const poll=()=>runLifecycle(cfg,{session_id:id},request,{poll:true,confirmWriter:async()=>true});
     if (change.remoteId) {
@@ -682,7 +685,7 @@ rolloutTest('SessionEnd never creates a run or closes a different enrollment, ow
 });
 rolloutTest('a new prompt supersedes a deferred close from an earlier writer without a process handle', async f => {
   const first=await f.start('Reopen a Windows thread');
-  await withLifecycleLock(f.cfg, id, false, () => f.end());
+  await f.deferEnd();
   const active=await f.dispatch({hook_event_name:'UserPromptSubmit',prompt:'Continue'});
   assert.equal(active.runId,first.runId);
   await f.poll();
@@ -697,7 +700,7 @@ lifecycleTest('closing waits for a transcript and refuses a lease rebound to ano
   const poll={session_id:id,transcript_path:hook.transcript_path};
   await assert.rejects(runLifecycle(cfg, poll, wrongSession('ses_other'), { poll: true }), /REMOTE_TRANSCRIPT_MISMATCH/);
   const retained=await f.local();
-  assert.equal(retained.status,'closing');assert.equal(retained.remoteId,first.remoteId);
+  assertFields(retained, { status: 'closing', remoteId: first.remoteId });
   assert.ok(!calls.some(c=>c.body.action==='end'));
   const closed=await runLifecycle(cfg,poll,request,{poll:true});
   assertClosed(closed, first, calls, 1);
@@ -715,9 +718,8 @@ lifecycleTest('writer conflict stays blocked in background, separate read token 
   const huge=hookContext('UserPromptSubmit',id,{...manifest,briefs:[{description:'x'.repeat(100000)}]});assert.ok(JSON.stringify(huge).length<8500);
 });
 test('injected context is excluded from transcript upload while original user IDs stay stable',()=>{
-  const base=[{type:'session_meta',payload:{id}},{type:'response_item',payload:{type:'message',role:'user',content:'Real request'}}];
-  const text=rows=>rows.map(JSON.stringify).join('\n');
-  const original=parseTranscript(text(base),id);
-  base.push({type:'response_item',payload:{type:'message',role:'user',content:'<pcp_context>Parent history</pcp_context>'}});
-  assert.deepEqual(parseTranscript(text(base),id),original);
+  const base=[meta, message('user', 'Real request')];
+  const original=parseTranscript(lines(base),id);
+  base.push(message('user', '<pcp_context>Parent history</pcp_context>'));
+  assert.deepEqual(parseTranscript(lines(base),id),original);
 });

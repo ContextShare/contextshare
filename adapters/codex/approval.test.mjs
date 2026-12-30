@@ -19,6 +19,8 @@ const secret = 'pcpi_' + 'a'.repeat(64);
 const save = (path, data) => writeFile(path, JSON.stringify(data), { mode: 0o600 });
 const read = async path => JSON.parse(await readFile(path, 'utf8'));
 const response = (data, status = 200) => Response.json(data, { status });
+const withWeights = (question, weights) => ({ ...question,
+  options: question.options.map((option, i) => ({ ...option, confidence: weights[i] })) });
 
 async function fixture(t, baseUrl = 'https://pcp.example') {
   const root = await temporaryDirectory(t, 'pcp-approval-');
@@ -53,9 +55,10 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
   const decision = { id: randomUUID(), choice_id: 'idx', reason: 'Ranking matters.', at: new Date(now).toISOString() };
   const calls = [];
   const progress = [];
+  const receipt = join(root, 'approvals', id + '.json');
   const f = { root, state, statePath, configFile, settings, now, native, id, item, decision, ask, path, revise, revisePath, calls, progress,
     wait: ['wait', '--file', path], retry: ['wait', '--id', id], update: ['revise', '--file', revisePath],
-    receipt: join(root, 'approvals', id + '.json') };
+    receipt, sealed: receipt + '.sealed', expectedReceipt: { id, revision: 1, decision_id: decision.id } };
   f.reply = body => {
     switch (body.action) {
       case 'heartbeat': return { session_id: state.remoteId, task_id: state.taskId, external_key: state.externalKey,
@@ -80,18 +83,26 @@ async function fixture(t, baseUrl = 'https://pcp.example') {
       return override ?? response(f.reply(body));
     },
   });
-  f.poll = (patch, args = f.wait) => f.run(args, body => {
-    if (body.action === 'poll') return response({ item: { ...item, ...patch } });
-  });
+  f.onAction = (args, action, handle) => f.run(args, body => body.action === action ? handle(body) : undefined);
+  f.waitThroughPolls = (args, count) => {
+    let polls = 0;
+    return f.onAction(args, 'poll', () => ++polls <= count ? response({ item }) : undefined);
+  };
+  f.poll = (patch, args = f.wait) => f.onAction(args, 'poll', () => response({ item: { ...item, ...patch } }));
   f.clarify = (clarification, args, details) => f.poll({ state: 'clarification', clarification, ...details }, args);
-  f.loseResponse = (args, phase, message) => f.run(args, body => {
-    if (body.action === phase) {
-      f.reply(body);
-      throw new TypeError(message);
-    }
+  f.loseResponse = (args, phase, message) => f.onAction(args, phase, body => {
+    f.reply(body);
+    throw new TypeError(message);
   });
   f.actions = () => calls.map(c => c.body.action);
   f.attempts = action => calls.filter(c => c.body.action === action);
+  f.assertRepeatedRequest = (action, count) => {
+    const attempts = f.attempts(action);
+    assert.equal(attempts.length, count, action);
+    const original = attempts[0].init.body;
+    assert.ok(attempts.every(c => c.init.body === original), action);
+    return original;
+  };
   return f;
 }
 
@@ -126,17 +137,13 @@ approvalTest('only a verified open Approval stamps the original Windows prompt w
 
 approvalTest('an invalid writer heartbeat cannot keep Windows activity alive', async f => {
   const { stamp } = await windowsPrompt(f);
-  await assert.rejects(f.run(f.wait, body => {
-    if (body.action === 'heartbeat') return response({ ...f.reply(body), session_id: 'ses_wrong' });
-  }), /HEARTBEAT_MISMATCH/);
+  await assert.rejects(f.onAction(f.wait, 'heartbeat', body =>
+    response({ ...f.reply(body), session_id: 'ses_wrong' })), /HEARTBEAT_MISMATCH/);
   await assert.rejects(read(stamp), { code: 'ENOENT' });
 });
 
 approvalTest('explicit waiter heartbeats the active run without starting one, then emits the chosen option once', async f => {
-  let polls = 0;
-  const result = await f.run(f.wait, body => {
-    if (body.action === 'poll' && ++polls <= 6) return response({ item: f.item });
-  });
+  const result = await f.waitThroughPolls(f.wait, 6);
   assert.deepEqual(result, { id: f.id, revision: 1, event: 'decision', decision_id: f.decision.id,
     choice_id: 'idx', reason: f.decision.reason });
   assert.deepEqual(f.actions().filter(action => action !== 'poll'), ['heartbeat', 'create', 'heartbeat', 'consume', 'ack']);
@@ -155,9 +162,9 @@ approvalTest('explicit waiter heartbeats the active run without starting one, th
   }
   const previous = f.calls.length;
   const retry = await f.run(f.retry);
-  assert.deepEqual(retry, { event: 'reconcile', id: f.id, revision: 1, decision_id: f.decision.id });
+  assert.deepEqual(retry, { event: 'reconcile', ...f.expectedReceipt });
   assert.equal(f.calls.length, previous);
-  const persisted = JSON.stringify([await read(f.receipt), await read(f.receipt + '.sealed'), f.progress]);
+  const persisted = JSON.stringify([await read(f.receipt), await read(f.sealed), f.progress]);
   for (const value of [secret, f.ask.question.title, f.decision.reason]) assert.equal(persisted.includes(value), false);
 });
 
@@ -170,13 +177,13 @@ approvalTest('waiting links follow verification and the journal write for each o
     assert.equal(journal.phase, 'waiting');
     announced.push([f.actions().at(-1), journal.revision]);
   };
-  await assert.rejects(f.run(f.wait, body => body.action === 'create' ?
-    response({ item: { ...f.item, task_id: 'wrong' } }) : undefined), /STALE_OR_MISBOUND_REPLY/);
+  await assert.rejects(f.onAction(f.wait, 'create', () =>
+    response({ item: { ...f.item, task_id: 'wrong' } })), /STALE_OR_MISBOUND_REPLY/);
   assert.deepEqual(f.progress, []);
   const first = await f.clarify('Why?');
   assert.equal(first.event, 'clarification');
-  await assert.rejects(f.run(f.update, body => body.action === 'revise' ?
-    response({ item: { ...f.item, revision: 2 } }) : undefined), /QUESTION_CHANGED/);
+  await assert.rejects(f.onAction(f.update, 'revise', () =>
+    response({ item: { ...f.item, revision: 2 } })), /QUESTION_CHANGED/);
   assert.deepEqual(announced, [['create', 1]]);
   assert.equal((await f.run(f.update)).event, 'decision');
   assert.deepEqual(announced, [['create', 1], ['revise', 2]]);
@@ -188,14 +195,8 @@ approvalTest('a resumed wait announces only after a verified open poll', async f
   const offline = await f.poll({ state: 'offline' }, f.retry);
   assert.equal(offline.event, 'local_action_required');
   assert.deepEqual(f.progress, []);
-  let open = true;
   f.onProgress = () => assert.equal(f.actions().at(-1), 'poll');
-  const result = await f.run(f.retry, body => {
-    if (body.action === 'poll' && open) {
-      open = false;
-      return response({ item: f.item });
-    }
-  });
+  const result = await f.waitThroughPolls(f.retry, 1);
   assert.equal(result.event, 'decision');
   assert.equal(f.progress.length, 1);
   assert.equal((await f.run(f.retry)).event, 'reconcile');
@@ -239,9 +240,7 @@ approvalTest('a fresh branch pins both source fields and cannot reuse its parent
   }
   assert.deepEqual(f.actions(),[]);
   await save(f.path,{...f.ask,source_id,source_revision:2});
-  const result = await f.run(f.wait,body=>{
-    if (body.action==='create') f.item.revision_label='2.1.1';
-  });
+  const result = await f.onAction(f.wait, 'create', () => { f.item.revision_label='2.1.1'; });
   const created = f.calls.find(c=>c.body.action==='create').body;
   assertFields(created, { source_id, source_revision: 2 });
   assertFields(result, { revision: 1, revision_label: '2.1.1', choice_id: 'idx' });
@@ -266,16 +265,14 @@ test('after losing responses retries use identical request IDs, question digests
   for (const phase of ['create', 'consume', 'ack']) {
     const f = await fixture(t);
     await assert.rejects(f.loseResponse(f.wait, phase, 'Lost network response'), /NETWORK_OR_RESPONSE_FAILURE/);
-    const attempts = f.attempts(phase);
-    assert.equal(attempts.length, 3);
-    assert.ok(attempts.every(c => c.init.body === attempts[0].init.body));
+    const original = f.assertRepeatedRequest(phase, 3);
     if (phase === 'create') {
       await assert.rejects(f.run(f.retry), /RETRY_ORIGINAL_FILE/);
       assert.deepEqual(f.progress, []);
     }
     const resumed = await f.run(phase === 'create' ? f.wait : f.retry);
     assertFields(resumed, { event: 'decision', decision_id: f.decision.id }, phase);
-    assert.equal(f.attempts(phase).at(-1).init.body, attempts[0].init.body);
+    assert.equal(f.attempts(phase).at(-1).init.body, original);
     assert.equal((await f.run(f.retry)).event, 'reconcile');
   }
 });
@@ -302,7 +299,7 @@ test('sustained restart failures exhaust one budget even if a heartbeat succeeds
   const f = await fixture(t);
   const { stamp } = await windowsPrompt(f);
   const start = f.now;
-  await assert.rejects(f.run(f.wait, body => body.action === 'poll' ? response({}, 502) : undefined), /POLL_HTTP_502/);
+  await assert.rejects(f.onAction(f.wait, 'poll', () => response({}, 502)), /POLL_HTTP_502/);
   assert.ok(f.now - start >= 18_000 && f.now - start <= 25_000);
   assert.deepEqual(f.actions().filter(a => a !== 'poll'), ['heartbeat', 'create', 'heartbeat']);
   assert.equal(f.progress.length, 1);
@@ -320,8 +317,8 @@ test('recovery stops on changed authority, explicit local fallback or an offline
   for (const failure of ['BINDING_CHANGED', 'LOCAL_ACTION_REQUIRED', 'SESSION_LOCK_REQUIRED', 'offline']) {
     const f = await fixture(t);
     let polls = 0;
-    const wait = f.run(f.wait, async body => {
-      if (body.action !== 'poll' || ++polls > 4) return;
+    const wait = f.onAction(f.wait, 'poll', async () => {
+      if (++polls > 4) return;
       if (polls < 4) return response({}, 502);
       if (failure === 'offline') return response({ item: { ...f.item, state: 'offline' } });
       if (failure === 'BINDING_CHANGED') {
@@ -342,7 +339,7 @@ test('recovery cannot outlast the question or accept a heartbeat after the last 
   const until = f.now + 8_000;
   f.ask.expires_at = f.item.expires_at = new Date(until).toISOString();
   await save(f.path, f.ask);
-  await assert.rejects(f.run(f.wait, body => body.action === 'poll' ? response({}, 503) : undefined), /QUESTION_EXPIRED/);
+  await assert.rejects(f.onAction(f.wait, 'poll', () => response({}, 503)), /QUESTION_EXPIRED/);
   assert.equal(f.now, until);
 
   const late = await fixture(t);
@@ -365,44 +362,37 @@ test('recovery cannot outlast the question or accept a heartbeat after the last 
 
 approvalTest('a concurrent winner on a rejected revision remains available on the original revision', async f => {
   await f.clarify('Why?');
-  await assert.rejects(f.run(f.update, body => body.action === 'revise' ? response({}, 409) : undefined), /REVISE_HTTP_409/);
+  await assert.rejects(f.onAction(f.update, 'revise', () => response({}, 409)), /REVISE_HTTP_409/);
   const result = await f.run(f.retry);
   assertFields(result, { revision: 1, event: 'decision' });
 });
 
 approvalTest('reposting an interrupted clarification response preserves its revision and content', async f => {
   await f.clarify('Why?');
-  await assert.rejects(f.run(f.update, body => {
-    if (body.action === 'revise') {
-      f.reply(body);
-      return response({}, 503);
-    }
+  await assert.rejects(f.onAction(f.update, 'revise', body => {
+    f.reply(body);
+    return response({}, 503);
   }), /REVISE_HTTP_503/);
   assert.equal(f.progress.length, 1);
   assert.equal((await read(f.receipt)).revision, 1);
   const result = await f.run(f.update);
   assert.equal(result.revision, 2);
-  const replies = f.attempts('revise');
-  assert.equal(replies.length, 4);
-  assert.ok(replies.every(reply => reply.init.body === replies[0].init.body));
+  f.assertRepeatedRequest('revise', 4);
 });
 
 approvalTest('a recovered journal cannot emit an existing sealed answer or a foreign remote claim', async f => {
   await assert.rejects(f.poll({ state: 'claimed', decision: f.decision }), /RECONCILE_LOCALLY/);
   assert.ok(!f.actions().includes('ack'));
   const before = f.calls.length;
-  await save(f.receipt + '.sealed', { id: f.id, revision: 1, decision_id: f.decision.id });
+  await save(f.sealed, f.expectedReceipt);
   await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
   assert.equal(f.calls.length, before);
-  assert.equal((await read(f.receipt + '.sealed')).decision_id, f.decision.id);
+  assert.equal((await read(f.sealed)).decision_id, f.decision.id);
 });
 
 approvalTest('a receipt written during acknowledgement prevents delivery and repairs a lagging journal on retry', async f => {
-  const receipt = { id: f.id, revision: 1, decision_id: f.decision.id };
-  const file = f.receipt + '.sealed';
-  await assert.rejects(f.run(f.wait, async body => {
-    if (body.action === 'ack') await save(file, receipt);
-  }), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
+  const receipt = f.expectedReceipt;
+  await assert.rejects(f.onAction(f.wait, 'ack', () => save(f.sealed, receipt)), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
   const before = f.calls.length;
   const journal = await read(f.receipt);
   assert.equal(journal.phase, 'acking');
@@ -410,15 +400,14 @@ approvalTest('a receipt written during acknowledgement prevents delivery and rep
   assert.deepEqual(await f.run(f.retry), { event: 'reconcile', ...receipt });
   assert.deepEqual(await read(f.receipt), { ...journal, phase: 'sealed' });
   assert.deepEqual(await f.run(f.wait), { event: 'reconcile', ...receipt });
-  assert.deepEqual(await read(file), receipt);
+  assert.deepEqual(await read(f.sealed), receipt);
   assert.equal(f.calls.length, before);
 });
 
 approvalTest('partial or conflicting receipts and a missing final receipt stop recovery before a request', async f => {
   await f.run(f.wait);
   const before = f.calls.length;
-  const file = f.receipt + '.sealed';
-  const receipt = await read(file);
+  const receipt = await read(f.sealed);
   const journal = await read(f.receipt);
   const invalid = ['', '{"id":', 'null', JSON.stringify({ id: f.id, decision_id: f.decision.id }),
     JSON.stringify({ ...receipt, id: randomUUID() }), JSON.stringify({ ...receipt, revision: 2 }),
@@ -426,13 +415,13 @@ approvalTest('partial or conflicting receipts and a missing final receipt stop r
   for (const phase of ['acking', 'sealed']) {
     await save(f.receipt, { ...journal, phase });
     for (const raw of invalid) {
-      await writeFile(file, raw);
+      await writeFile(f.sealed, raw);
       await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
-      assert.equal(await readFile(file, 'utf8'), raw);
+      assert.equal(await readFile(f.sealed, 'utf8'), raw);
       assert.deepEqual(await read(f.receipt), { ...journal, phase });
     }
   }
-  await rm(file);
+  await rm(f.sealed);
   await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
   assert.equal(f.calls.length, before);
 });
@@ -440,18 +429,17 @@ approvalTest('partial or conflicting receipts and a missing final receipt stop r
 approvalTest('an orphaned receipt blocks both a fresh create and a retry', async f => {
   await f.run(f.wait);
   const before = f.calls.length;
-  const file = f.receipt + '.sealed';
-  const receipt = await read(file);
+  const receipt = await read(f.sealed);
   await rm(f.receipt);
   await assert.rejects(f.run(f.wait), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
   await assert.rejects(f.run(f.retry), /DELIVERY_UNCERTAIN_RECONCILE_LOCALLY/);
-  assert.deepEqual(await read(file), receipt);
+  assert.deepEqual(await read(f.sealed), receipt);
   assert.equal(f.calls.length, before);
 });
 
 approvalTest('an identical UUID on a changed question fails before transmitting another create', async f => {
-  await assert.rejects(f.run(f.wait, body => body.action === 'create' ?
-    response({ code: 'LOCAL_ACTION_REQUIRED' }, 503) : undefined), /LOCAL_ACTION_REQUIRED/);
+  await assert.rejects(f.onAction(f.wait, 'create', () =>
+    response({ code: 'LOCAL_ACTION_REQUIRED' }, 503)), /LOCAL_ACTION_REQUIRED/);
   assert.deepEqual(f.progress, []);
   await save(f.path, { ...f.ask, question: f.revise.question });
   await assert.rejects(f.run(f.wait), /REQUEST_CONTENT_CHANGED/);
@@ -463,9 +451,8 @@ approvalTest('credential rotation and historical mixed-case native identity surv
   f.state.externalKey = f.item.device_id + ':codex:' + f.item.native_id;
   await save(f.statePath, f.state);
   const rotated = 'pcpi_' + 'b'.repeat(64);
-  const result = await f.run(f.wait, async body => {
-    if (body.action === 'create') await save(f.configFile, { ...await read(f.configFile), token: rotated });
-  });
+  const result = await f.onAction(f.wait, 'create', async () =>
+    save(f.configFile, { ...await read(f.configFile), token: rotated }));
   assert.equal(result.event, 'decision');
   assert.equal(f.calls[2].init.headers.authorization, 'Bearer ' + rotated);
 });
@@ -479,9 +466,9 @@ approvalTest('replies for a different binding, question, option, revision or exp
       /STALE_OR_MISBOUND_REPLY|QUESTION_CHANGED|INCONSISTENT_DECISION/);
   }
   assert.ok(!f.actions().includes('consume'));
-  await assert.rejects(f.run(f.retry, body => body.action === 'consume' ?
-    response({ item: { ...f.item, state: 'claimed', decision: { ...f.decision, id: randomUUID() } } }) : undefined),
-  /DECISION_CHANGED/);
+  await assert.rejects(f.onAction(f.retry, 'consume', () =>
+    response({ item: { ...f.item, state: 'claimed', decision: { ...f.decision, id: randomUUID() } } })),
+    /DECISION_CHANGED/);
   assert.ok(!f.actions().includes('ack'));
 });
 
@@ -492,15 +479,12 @@ test('revoked, expired or changed writer authority cannot be reacquired by waiti
     assert.deepEqual(f.actions(), ['heartbeat']);
   }
   const f = await fixture(t);
-  await assert.rejects(f.run(f.wait, async body => {
-    if (body.action === 'poll') await save(f.statePath, { ...f.state, runId: randomUUID() });
-  }), /BINDING_CHANGED/);
+  await assert.rejects(f.onAction(f.wait, 'poll', () =>
+    save(f.statePath, { ...f.state, runId: randomUUID() })), /BINDING_CHANGED/);
   await assert.rejects(f.run(f.retry), /DIFFERENT_RUN/);
   assert.ok(!f.actions().includes('consume'));
   const expiring = await fixture(t);
-  await assert.rejects(expiring.run(expiring.wait, body => {
-    if (body.action === 'ack') expiring.now += 150000;
-  }), /QUESTION_EXPIRED/);
+  await assert.rejects(expiring.onAction(expiring.wait, 'ack', () => { expiring.now += 150000; }), /QUESTION_EXPIRED/);
 });
 
 approvalTest('local fallback, offline expiry and cancellation do not select a default', async f => {
@@ -520,9 +504,10 @@ approvalTest('only the existing local request can resume and concurrent waiters 
   let release;
   let notify;
   const started = new Promise(resolve => { notify = resolve; });
-  const pending = f.run(f.wait, async body => {
-    if (body.action === 'create') await new Promise(resolve => { release = resolve; notify(); });
-  });
+  const pending = f.onAction(f.wait, 'create', () => new Promise(resolve => {
+    release = resolve;
+    notify();
+  }));
   await started;
   try {
     await assert.rejects(f.run(f.wait), /ALREADY_WAITING/);
@@ -542,8 +527,7 @@ approvalTest('create and revise reject missing or invalid model estimates before
     [[0.5, 0.498], 'CONFIDENCE_SUM_MUST_BE_ONE'], [[0.5, 0.502], 'CONFIDENCE_SUM_MUST_BE_ONE'],
   ]) {
     for (const [path, input, args] of [[f.path, f.ask, f.wait], [f.revisePath, f.revise, f.update]]) {
-      const options = input.question.options.map((o, i) => ({ ...o, confidence: weights[i] }));
-      await save(path, { ...input, question: { ...input.question, options } });
+      await save(path, { ...input, question: withWeights(input.question, weights) });
       await assert.rejects(f.run(args), { code });
     }
   }
@@ -551,8 +535,7 @@ approvalTest('create and revise reject missing or invalid model estimates before
   await assert.rejects(read(f.receipt), { code: 'ENOENT' });
 });
 
-test('a demo pin participates in the exact reply check without allowing arbitrary file access', async t => {
-  const {question} = (await fixture(t)).ask;
+approvalTest('a demo pin participates in the exact reply check without allowing arbitrary file access', ({ ask: { question } }) => {
   const demo = {asset_id:randomUUID(), version:1, sha256:'b'.repeat(64)};
   const parse = ref => parseQuestion({...question, options:[{...question.options[0],demo:ref},question.options[1]]});
   assert.deepEqual(parse(demo).options[0].demo,demo);
@@ -564,10 +547,8 @@ test('a demo pin participates in the exact reply check without allowing arbitrar
   }
 });
 
-test('estimates retain their supplied precision and tolerate rounding only', async t => {
-  const { question } = (await fixture(t)).ask;
-  const parse = weights => parseQuestion({ ...question,
-    options: question.options.map((o, i) => ({ ...o, confidence: weights[i] })) });
+approvalTest('estimates retain their supplied precision and tolerate rounding only', ({ ask: { question } }) => {
+  const parse = weights => parseQuestion(withWeights(question, weights));
   for (const weights of [[1, 0], [0.5, 0.499], [0.5, 0.501]]) {
     assert.deepEqual(parse(weights).options.map(o => o.confidence), weights);
   }
@@ -623,7 +604,7 @@ test('the CLI bridges an explicit local waiter to a mock HTTP peer without print
   await assert.rejects(run(f.retry),
     error => {
       assert.equal(error.code, 2);
-      assert.deepEqual(JSON.parse(error.stdout), { event: 'reconcile', id: f.id, revision: 1, decision_id: f.decision.id });
+      assert.deepEqual(JSON.parse(error.stdout), { event: 'reconcile', ...f.expectedReceipt });
       return true;
     });
   assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll', 'consume', 'ack']);
@@ -665,12 +646,8 @@ approvalTest('a lost create response replays the same pins and bytes, then resum
   await assert.rejects(f.run(args),/REQUEST_CONTENT_CHANGED/);
   assert.equal(f.calls.length,count);
   await writeFile(file,html);
-  await assert.rejects(f.run(args,body=>{
-    if (body.action==='poll') return response({},403);
-  }),/POLL_HTTP_403/);
-  const creates = f.attempts('create');
-  assert.equal(creates.length,4);
-  assert.equal(new Set(creates.map(c=>c.init.body)).size,1);
+  await assert.rejects(f.onAction(args, 'poll', () => response({}, 403)), /POLL_HTTP_403/);
+  f.assertRepeatedRequest('create', 4);
   assert.equal((await read(f.receipt)).phase,'waiting');
   await rm(file);
   const result=await f.run(f.retry);

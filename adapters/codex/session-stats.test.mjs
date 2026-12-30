@@ -25,6 +25,8 @@ const snapshot = (at, total, last = usage, extra) => marker('token_count', at, {
 const text = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
 const rollout = rows => parseRollout(text(rows), id, { stats: true });
 const base = [meta, marker('task_started', 0), message('user', 1)];
+const withReplies = length => [...base, ...Array.from({ length }, (_, i) => message('assistant', i + 2))];
+const assertNoPrivateData = value => assert.ok(!JSON.stringify(value).includes('private-'));
 
 test('incremental stats preserve original ordinals, pairing and timing without reading tool outputs', () => {
   const rows = [...base, item('function_call', 2, { name: 'wait_agent', call_id: 'private-id' }),
@@ -82,7 +84,7 @@ test('skip inherited fork history, unanchored rounds, cross-turn markers and hid
   const { events } = rollout(rows);
   assert.deepEqual(events.map(row => row.kind), ['round', 'message']);
   assertFields(events[0], { state: 'cancelled', end_ms: epoch + 11 });
-  assert.ok(!JSON.stringify(events).includes('private-'));
+  assertNoPrivateData(events);
 });
 
 test('exact provider usage stays on the linked message and model snapshots are counted once', () => {
@@ -100,7 +102,7 @@ test('exact provider usage stays on the linked message and model snapshots are c
   assert.deepEqual(events[4].usage, counters);
   assert.deepEqual(events[5].usage, { input: 2, output: 1, total: 3 });
   assert.equal(events[5].duration_ms, undefined);
-  assert.ok(!JSON.stringify(events).includes('private-'));
+  assertNoPrivateData(events);
 });
 
 test('malformed values are omitted and zero measurements stay zero', () => {
@@ -134,7 +136,7 @@ test('interleaved tool calls pair by call ID and serialize only allowlisted meta
   ]);
   assert.equal(events[2].message_key, events[1].message_key);
   assert.ok(events.every(row => /^[0-9a-f]{64}$/.test(row.key)));
-  assert.ok(!JSON.stringify(events).includes('private-'));
+  assertNoPrivateData(events);
 });
 
 test('native operation markers share a call with function results and keep the explicit anchor', () => {
@@ -148,7 +150,7 @@ test('native operation markers share a call with function results and keep the e
   const tool = events.filter(row => row.kind === 'tool');
   assert.equal(tool.length, 1);
   assertFields(tool[0], { message_key: events[1].message_key, state: 'failed', end_ms: epoch + 5 });
-  assert.ok(!JSON.stringify(events).includes('private-'));
+  assertNoPrivateData(events);
 });
 
 test('timing enriches only verified tool identities and preserves all original base event keys', () => {
@@ -181,7 +183,7 @@ test('timing enriches only verified tool identities and preserves all original b
   }
   assert.equal(events[4].tool, 'other');
   assert.ok(events.every(e => !('action' in e)));
-  assert.ok(!JSON.stringify(timedEvents).includes('private-'));
+  assertNoPrivateData(timedEvents);
   assert.deepEqual(rollout(rows).timedEvents, timedEvents);
   assert.equal(parseRollout(text(rows), id).timedEvents, undefined);
 });
@@ -207,7 +209,7 @@ test('timer waits require paired returns and use recorded boundaries even when i
     [open[1].key, 'other', 'complete', epoch + 8, epoch + 10],
   ]);
   assert.ok(timers.every(e => e.duration_ms === undefined));
-  assert.ok(!JSON.stringify(timers).includes('private-'));
+  assertNoPrivateData(timers);
 });
 
 test('records measured turn TTFT and a single durable compaction point without inventing model usage', () => {
@@ -224,7 +226,7 @@ test('records measured turn TTFT and a single durable compaction point without i
   assert.ok(extra.every(e => e.round_key === events[0].key && !('usage' in e)));
   assert.deepEqual(timedEvents.filter(e => e.usage).map(e => e.usage), [counters]);
   assert.equal(new Set(timedEvents.map(e => e.key)).size, timedEvents.length);
-  assert.ok(!JSON.stringify(timedEvents).includes('private-'));
+  assertNoPrivateData(timedEvents);
   assert.deepEqual(rollout(rows).timedEvents, timedEvents);
 });
 
@@ -256,25 +258,33 @@ async function fixture(t, rows = base) {
   const settings = { instance_id: cfg.instanceId, device_id: cfg.deviceId, client_type: 'plugin',
     purpose: 'upload', session_id: null, config: { sync_enabled: true } };
   const settingsFile = join(cfg.stateDir, 'settings.json');
-  await atomic(settingsFile, JSON.stringify(settings));
+  const saveSettings = change => atomic(settingsFile, JSON.stringify({ ...settings, ...change }));
+  await saveSettings();
   await atomic(cfg.configFile, JSON.stringify({ baseUrl: cfg.baseUrl, token: cfg.token, stateDir: cfg.stateDir }));
   const hook = { session_id: id, transcript_path: join(cfg.codexHome, 'sessions', 'rollout-' + id + '.jsonl') };
   await mkdir(join(cfg.codexHome, 'sessions'), { recursive: true });
   await writeFile(hook.transcript_path, text(rows));
   const expiresAt = new Date(Date.now() + 65_000).toISOString();
-  return { ...uploadServer(cfg, hook, { expiresAt }), settings, settingsFile };
+  const f = uploadServer(cfg, hook, { expiresAt });
+  const poll = async change => {
+    const state = { ...f.lease, transcript_path: hook.transcript_path, ...change };
+    await atomic(lifecycleFile(cfg, id), JSON.stringify(state));
+    return runLifecycle(cfg, hook, f.request, { poll: true });
+  };
+  return { ...f, saveSettings, poll };
 }
 
-async function optedIn(t, rows) {
+async function optedIn(t, rows, capabilities) {
   const f = await fixture(t, rows);
   await configureStats(f.cfg, 'on');
+  Object.assign(f.server, capabilities);
   return f;
 }
 
 const statsTest = testWith(fixture);
 const optedInTest = testWith(optedIn);
 
-statsTest('local CLI consent defaults off, stays private and does not follow replacement enrollments', async ({ cfg, settingsFile, settings }) => {
+statsTest('local CLI consent defaults off, stays private and does not follow replacement enrollments', async ({ cfg, saveSettings }) => {
   const before = await readFile(cfg.configFile);
   const cli = action => main(['stats', action, '--config', cfg.configFile]);
   assert.equal(await configureStats(cfg, 'status'), false);
@@ -289,11 +299,11 @@ statsTest('local CLI consent defaults off, stays private and does not follow rep
   assert.match(consent.revision, /^[a-f0-9-]{36}$/);
   assert.equal(await configureStats({ ...cfg, baseUrl: 'https://other.invalid' }, 'status'), false);
   for (const change of [{ instance_id: 'pin_new' }, { device_id: 'other' }, { session_id: 'ses_limited' }, { purpose: 'resume' }]) {
-    await atomic(settingsFile, JSON.stringify({ ...settings, ...change }));
+    await saveSettings(change);
     assert.equal(await configureStats(cfg, 'status'), false);
   }
   await assert.rejects(cli('on'));
-  await atomic(settingsFile, JSON.stringify(settings));
+  await saveSettings();
   await cli('off');
   assert.equal(await configureStats(cfg, 'status'), false);
   await assert.rejects(cli('maybe'));
@@ -329,7 +339,7 @@ statsTest('only an opted-in, verified, v1 active writer sends events, with no ex
   assert.equal(calls.at(-2).body.expected_ids.length, 1);
   assert.deepEqual(Object.keys(batches[0]).sort(), ['events', 'fingerprint', 'native_id', 'run_id']);
   assertFields(batches[0], { fingerprint: receipt.fingerprint, native_id: id, run_id: run });
-  assert.ok(!JSON.stringify(batches[0]).includes('private-'));
+  assertNoPrivateData(batches[0]);
   for (const { body, route } of calls) {
     if (route === 'sync' && body.messages.length) assert.deepEqual(body.messages, parseTranscript(text(base), id));
   }
@@ -363,14 +373,13 @@ test('timing needs both numeric v1 capabilities and explicit enrollment opt-in',
   assertStatsRecheck(calls);
   assert.deepEqual(batches[1].events.map(e => e.action), ['agent_wait', 'turn_ttft']);
   assertFields(batches[1].events[0], { key: batches[0].events.at(-1).key, tool: 'agent' });
-  assert.ok(!JSON.stringify(batches).includes('private-'));
+  assertNoPrivateData(batches);
   await sync();
   assert.equal(batches.length, 2);
 });
 
 test('a downgraded server receives only the original v1 projection, then upgrades the same keys on replay', async t => {
-  const { server, hook, lease, batches, sync } = await optedIn(t, timedRows);
-  server.timing = 1;
+  const { server, hook, lease, batches, sync } = await optedIn(t, timedRows, { timing: 1 });
   await sync();
   assert.deepEqual(batches[0].events, rollout(timedRows).timedEvents);
   server.timing = undefined;
@@ -388,8 +397,7 @@ test('a downgraded server receives only the original v1 projection, then upgrade
 });
 
 test('a rejected cached timing capability is dropped without resending messages or losing consent', async t => {
-  const {cfg, calls, server, batches, sync} = await optedIn(t, timedRows);
-  server.timing = 1;
+  const {cfg, calls, server, batches, sync} = await optedIn(t, timedRows, { timing: 1 });
   server.respond = () => Response.json({code: 'INVALID_SESSION_STATS'}, {status: 400});
   const first = await sync();
   assertFields(first, { stats_version: 1, stats_timing_version: undefined });
@@ -406,8 +414,8 @@ test('a rejected cached timing capability is dropped without resending messages 
 });
 
 test('failed and partial uploads retry without replaying transcript or accepted events', async t => {
-  const rows = [...base, ...Array.from({ length: 204 }, (_, i) => message('assistant', i + 2))];
-  const { cfg, hook, lease, batches, calls, request, server, sync } = await optedIn(t, rows);
+  const rows = withReplies(204);
+  const { cfg, hook, batches, calls, poll, server, sync } = await optedIn(t, rows);
   server.respond = body => batches.length === 1 ? Response.json({ accepted: body.events.length })
     : Response.json({ code: 'TEMPORARY' }, { status: 503 });
   const receipt = await sync();
@@ -420,8 +428,7 @@ test('failed and partial uploads retry without replaying transcript or accepted 
   await sync();
   assert.deepEqual(batches[2], batches[1]);
   server.respond = null;
-  await atomic(lifecycleFile(cfg, id), JSON.stringify({ ...lease, transcript_path: hook.transcript_path }));
-  await runLifecycle(cfg, hook, request, { poll: true });
+  await poll();
   assert.deepEqual(batches[3], batches[1]);
   await sync();
   assert.equal(batches.length, 4);
@@ -433,8 +440,7 @@ test('failed and partial uploads retry without replaying transcript or accepted 
 });
 
 test('an opt-out during upload stops later batches and preserves sync', async t => {
-  const rows = [...base, ...Array.from({ length: 201 }, (_, i) => message('assistant', i + 2))];
-  const { cfg, batches, sync, server } = await optedIn(t, rows);
+  const { cfg, batches, sync, server } = await optedIn(t, withReplies(201));
   server.respond = async body => {
     await configureStats(cfg, 'off');
     return Response.json({ accepted: body.events.length });
@@ -463,7 +469,7 @@ optedInTest('a fresh writer verifies its own run before retrying an unchanged ro
 });
 
 statsTest('consent and settings changes recheck capabilities without resending the transcript', async f => {
-  const { cfg, settings, settingsFile, calls, sync, server } = f;
+  const { cfg, saveSettings, calls, sync, server } = f;
   await sync();
   calls.length = 0;
   server.version = undefined;
@@ -479,25 +485,22 @@ statsTest('consent and settings changes recheck capabilities without resending t
   await configureStats(cfg, 'on');
   await sync();
   assertRoutes(calls, 'sync', 'sync', 'session-stats');
-  await atomic(settingsFile, JSON.stringify({ ...settings, revision: 2 }));
+  await saveSettings({ revision: 2 });
   await sync();
   assert.equal(calls.length, 4);
   assert.deepEqual(calls.at(-1).body.messages, []);
   assert.ok(calls.at(-1).body.expected_ids);
 });
 
-statsTest('idle polling never reacquires a lease for changed consent or an old capability', async ({ cfg, lease, calls, hook, request, sync, server }) => {
+statsTest('idle polling never reacquires a lease for changed consent or an old capability', async ({ cfg, calls, poll, sync, server }) => {
   server.version = undefined;
   await sync();
   await configureStats(cfg, 'on');
   server.version = 1;
   calls.length = 0;
-  const state = { ...lease, transcript_path: hook.transcript_path };
-  await atomic(lifecycleFile(cfg, id), JSON.stringify({ ...state, expiresAt: new Date(0).toISOString() }));
-  await runLifecycle(cfg, hook, request, { poll: true });
+  await poll({ expiresAt: new Date(0).toISOString() });
   assert.deepEqual(calls, []);
-  await atomic(lifecycleFile(cfg, id), JSON.stringify(state));
-  await runLifecycle(cfg, hook, request, { poll: true });
+  await poll();
   assertStatsRecheck(calls);
 });
 
@@ -540,8 +543,7 @@ test('a verified upload parses a record once, and a complete cached retry does n
 });
 
 test('slow stats batches resume at the first unaccepted event on the next hook', async t => {
-  const rows = [...base, ...Array.from({ length: 604 }, (_, i) => message('assistant', i + 2))];
-  const { batches, sync, server, calls } = await optedIn(t, rows);
+  const { batches, sync, server, calls } = await optedIn(t, withReplies(604));
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   server.respond = body => {
@@ -560,9 +562,7 @@ test('slow stats batches resume at the first unaccepted event on the next hook',
 test('requires a verified detail capability, reuses the same IDs and downgrades without replaying messages', async t => {
   const rows = [...base, item('function_call',3,{name:'exec_command',call_id:'a',arguments:{cmd:'ls private-file'}}),
     item('function_call_output',5,{call_id:'a'}),marker('task_complete',10,{time_to_first_token_ms:1})];
-  const { batches, calls, sync, server, lease } = await optedIn(t, rows);
-  server.timing=1;
-  server.detail='1';
+  const { batches, calls, sync, server, lease } = await optedIn(t, rows, { timing: 1, detail: '1' });
   assert.equal((await sync()).stats_detail_version,undefined);
   assert.deepEqual(batches[0].events,rollout(rows).timedEvents);
   server.detail=1;
@@ -576,8 +576,7 @@ test('requires a verified detail capability, reuses the same IDs and downgrades 
   assert.equal(batches[1].events[0].key,batches[0].events[2].key);
   await sync();
   assert.equal(batches.length,2);
-  const second = await optedIn(t, rows);
-  second.server.timing=second.server.detail=1;
+  const second = await optedIn(t, rows, { timing: 1, detail: 1 });
   second.server.respond=()=>Response.json({code:'INVALID_SESSION_STATS'},{status:400});
   const fallback=await second.sync();
   assertFields(fallback, { stats_detail_version: undefined, stats_timing_version: 1 });
@@ -595,8 +594,7 @@ test('web-heavy uploads stay within both limits and resume from the last accepte
   const rows=[...base,...Array.from({length:203},(_,i)=>item('web_search_call',i+5,{
     id:'web'+i,action:{type:'search',sources},
   }))];
-  const { server, batches, sync, calls } = await optedIn(t, rows);
-  server.detail=server.timing=1;
+  const { server, batches, sync, calls } = await optedIn(t, rows, { timing: 1, detail: 1 });
   server.respond=body=>batches.length===2?Response.json({code:'RETRY'},{status:503})
     :Response.json({accepted:body.events.length});
   await sync();
