@@ -12,7 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM base AS builder
-ARG APP_VERSION=0.4.65
+ARG APP_VERSION=0.4.66
 ENV PCP_VERSION=$APP_VERSION
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -20,7 +20,7 @@ ARG PCP_COMPONENT_MODE=standalone
 RUN node scripts/component-build.mjs "$PCP_COMPONENT_MODE" && npm run build
 
 FROM base AS runner
-ARG APP_VERSION=0.4.65
+ARG APP_VERSION=0.4.66
 ARG GIT_COMMIT=""
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -34,6 +34,7 @@ LABEL org.opencontainers.image.title="personal-context-protocol" \
       org.opencontainers.image.description="Scoped AI session recording app"
 
 COPY package.json package-lock.json VERSION ./
+COPY adapters/chatgpt/contextshare-chatgpt.user.js ./adapters/chatgpt/
 COPY scripts/project-version.js scripts/runtime-check.js scripts/deploy-init.js scripts/notification-worker.js ./scripts/
 COPY drizzle/*.sql ./drizzle/
 # Fail the image build if a startup migration is absent from the runtime stage.
