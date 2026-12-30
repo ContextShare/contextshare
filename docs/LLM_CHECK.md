@@ -58,6 +58,14 @@ and prepare checks in the workspace. Never execute a local suite or build.
 
 ## Current round log
 
+- 2026-12-30 UTC · Jenkins 246 deployed 0.4.78 at `ce74b9c` after 81
+  standalone, 823 application and 573 database checks. Job 247 reached
+  Stats before publication. Jobs 248 and 249 found a Rules test typing
+  error. Rules 20 published the fix at `77f2adf`. Jenkins 250 verified
+  it with Approval `35d0274`, Artifacts `3905b51`, Search `ed0fc1d` and
+  Stats `4ef63ec`. All 54 integration checks, backup restores and browser
+  workflows passed. The healthy app and broker matched the push.
+
 - 2026-12-30 UTC · Jenkins 245 verified the 0.4.77 push at `b48fe5f`.
   All 81 standalone, 820 application and 570 database checks passed.
   The worker covered shared request handling, mixed imports, schema
