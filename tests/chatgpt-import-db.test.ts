@@ -5,6 +5,9 @@ import { jsonRequest, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
+import { historyPlan } from '../src/lib/chatgpt-history';
+import { transcriptOrder } from '../src/components/dashboard/chatgpt-message';
+import type { Message } from '../src/components/dashboard/types';
 
 const fixture = isolatedPostgres('chatgpt_import');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -40,6 +43,7 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     const data = await response.json();
     expect(response.status,data.code).toBe(status);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('X-ContextShare-ChatGPT-Order')).toBe(status===200?'following_message_ids':null);
     if (status!==200) expect(Object.keys(data).sort()).toEqual(['code','error']);
     return data;
   }
@@ -127,6 +131,9 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     const invalid = [
       '{', {...batch,conversation_id:'not-a-uuid'}, {...batch,session_id:'ses_target'},
       {...batch,task_id:'tsk_target'}, {...batch,owner:'other'}, {...batch,project_label:'  '},
+      {...batch,following_message_ids:[batch.messages[0].id]},
+      {...batch,following_message_ids:Array.from({length:21},()=>randomUUID())},
+      {...batch,messages:[{...prompt(),source_json:{chatgpt_before_ordinal:1}}]},
       {...batch,project_label:'x'.repeat(257)}, {...batch,title:'x'.repeat(201)},
       {...batch,messages:[]}, {...batch,messages:Array.from({length:21},()=>prompt())},
       ...[{...prompt(),id:'?','extra':1},{...prompt(),id:'x'},{...prompt(),role:'tool'},prompt(''),
@@ -270,6 +277,67 @@ describe.skipIf(!fixture.enabled)('Owner-only ChatGPT import (isolated PostgreSQ
     const live={...assistant,id:randomUUID(),content:'A live reply without a conversation date'};
     await send(token,{...batch,active_leaf_id:live.id,messages:[live]});
     expect((await source()).active_leaf_id).toBe(live.id);
+  });
+
+  it('displays earlier turns on incremental review without rewriting receipts, cursors or owner data',async()=>{
+    const {GET}=await import('../src/app/api/v1/sessions/[id]/review/route');
+    const {token}=await issue(), batch=conversation();
+    const messages=Array.from({length:8},(_,i)=>prompt('Turn '+(i+1)));
+    const {session_id:id}=await send(token,{...batch,messages:messages.slice(2)});
+    async function read(after=0,cursor=''):Promise<{messages:Message[];append:boolean;cursor:string}> {
+      const path='/api/v1/sessions/'+id+'/review?after='+after+'&cursor='+cursor;
+      const response=await GET(jsonRequest(path,'GET',owner),{params:{id}});
+      expect(response.status).toBe(200);
+      return response.json();
+    }
+    const first=await read();
+    expect(first.messages).toHaveLength(6);
+    const upload={...batch,messages};
+    expect((await send(token,upload)).accepted).toBe(2);
+    const newer=await read(6,first.cursor);
+    expect(newer.append).toBe(true);
+    expect(newer.messages.map(m=>m.ordinal)).toEqual([7,8]);
+    expect(newer.messages.map(m=>m.sourceJson)).toEqual([{chatgpt_before_ordinal:1},{chatgpt_before_ordinal:1}]);
+    const recording=first.messages.concat(newer.messages);
+    expect(transcriptOrder(recording).map(m=>m.content)).toEqual(messages.map(m=>m.content));
+    expect(await read(recording.at(-1)!.ordinal,newer.cursor)).toMatchObject({append:true,messages:[]});
+    expect((await send(token,upload)).accepted).toBe(0);
+    const enriched={...messages[0],model:'reported'};
+    await send(token,{...batch,messages:[enriched]});
+    const latest=await read();
+    expect(latest.messages.slice(0,6)).toEqual(first.messages);
+    expect(latest.messages[6]).toMatchObject({id:newer.messages[0].id,ordinal:7,BaseModel:'reported',
+      sourceJson:{chatgpt_before_ordinal:1}});
+    const middle=prompt('Inside'), tail=prompt('Tail');
+    await send(token,{...batch,messages:[messages[4],middle,...messages.slice(5),tail]});
+    const complete=await read();
+    expect(transcriptOrder(complete.messages).map(m=>m.ordinal)).toEqual([7,8,1,2,3,9,4,5,6,10]);
+    expect(complete.messages.at(-1)?.sourceJson).toBeNull();
+    expect((await raw`SELECT count(*)::int AS n FROM chatgpt_import_receipts WHERE session_id=${id}`)[0].n).toBe(10);
+  });
+
+  it('checks split history lookahead against the same live conversation and safely resumes',async()=>{
+    const {token}=await issue(), batch=conversation();
+    const {session_id:id}=await send(token,batch);
+    const earlier=Array.from({length:21},(_,i)=>prompt('Earlier '+i));
+    const {batches}=historyPlan(JSON.stringify({...batch,messages:[...earlier,...batch.messages]}));
+    expect(batches).toHaveLength(2);
+    for (const part of [batches[0],batches[0],batches[1],...batches]) await send(token,part);
+    const ordered=await raw`SELECT ordinal,source_json FROM messages WHERE session_id=${id} ORDER BY ordinal`;
+    expect(ordered).toHaveLength(23);
+    for (const row of ordered.slice(2)) expect(row.source_json).toEqual({chatgpt_before_ordinal:1});
+    const foreign=conversation();
+    await send(token,foreign);
+    await raw`UPDATE messages SET content='Owner edit' WHERE session_id=${id} AND ordinal=1`;
+    await raw`DELETE FROM messages WHERE session_id=${id} AND ordinal=2`;
+    const following_message_ids=[foreign.messages[0].id,...batch.messages.map(m=>m.id),randomUUID()];
+    await send(token,{...batch,messages:[prompt('No verified overlap')],following_message_ids});
+    await send(token,{...batch,messages:[prompt('Still no overlap'),...batch.messages]});
+    const end=await raw`SELECT ordinal,content,source_json FROM messages WHERE session_id=${id}
+      AND (ordinal<=2 OR ordinal>23) ORDER BY ordinal`;
+    expect(end.map(r=>[r.ordinal,r.content,r.source_json])).toEqual([
+      [1,'Owner edit',null],[24,'No verified overlap',null],[25,'Still no overlap',null],
+    ]);
   });
 
   it('shares tool categories across browser and channel imports without retaining arbitrary tool labels in Stats',async()=>{

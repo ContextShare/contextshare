@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Script, createContext } from 'node:vm';
+import { randomUUID } from 'node:crypto';
+
+const source = readFileSync(new URL('./contextshare-chatgpt.user.js',import.meta.url),'utf8');
+const adapter = new Script(source);
+const token = 'pcp_cgpt_'+'e'.repeat(64);
+const origin = 'https://chatgpt.com';
+const id = n=>'a654d321-8765-4567-9876-'+String(n).padStart(12,'0');
+const mainPath = '/c/'+id(91);
+const setup = {token,enabled:true};
+const message = (number,text,role='user')=>({id:id(number),text,role});
+const metadata = (conversation,leaf)=>({conversation_id:id(conversation),source_url:origin+'/c/'+id(conversation),active_leaf_id:id(leaf)});
+const batchCommand = 'Sync visible history (oldest first)';
+const finalTranscript = '[data-transcript-key][data-turn-response][data-local-conversation-final-assistant]';
+const assistantOwner = '[data-chatgpt-assistant-response][data-chatgpt-search-message-ids]';
+const annotation = '[data-response-annotation-conversation][data-chatgpt-selection-conversation-id]';
+const markdownTarget = '[data-selected-text-overlay-target][data-markdown-text-style]';
+const annotatedReply = finalTranscript+' '+assistantOwner+' '+annotation;
+const bodiesSelector = '[data-user-message-bubble],[data-final-response] [data-response-body]';
+const finalSelections = '[data-final-response] [data-response-body] [data-chatgpt-selection-conversation-id],'+annotatedReply+' '+markdownTarget;
+const attributes = values=>key=>values?.[key] ?? null;
+
+function element(options={}) {
+  return {
+    nodeType:1, tagName:'DIV', childNodes:[], getClientRects:()=>[{}],
+    getAttribute:()=>null, querySelector:()=>null, querySelectorAll:()=>[],
+    closest:()=>null, matches:()=>false, parentElement:{closest:()=>null}, ...options,
+  };
+}
+const textNode = text=>({nodeType:3,nodeValue:text});
+function turn(data) {
+  const root=element({
+    getAttribute:attributes({'data-message-id':data.id,'data-message-author-role':data.role,...data.attributes}),
+    getClientRects:()=>data.hidden?[]:[{}],
+  });
+  const part=element({closest:selector=>selector.startsWith('[data-message-author-role]')?root:null,
+    childNodes:data.nodes ?? [textNode(data.text)]});
+  root.querySelectorAll=selector=>{
+    if (selector==='time[datetime]') return data.times ?? [];
+    if (selector==='[data-tool-name],button[aria-label]') return data.tools ?? [];
+    return !data.unknown && selector===(data.role==='assistant'?'.markdown':'.whitespace-pre-wrap') ? [part] : [];
+  };
+  return root;
+}
+
+const tool = (attrs,hidden=false)=>element({getAttribute:attributes(attrs),getClientRects:()=>hidden?[]:[{}]});
+function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign=false,nonCode=false,
+  action='Copy code',untrusted=false,language=true,markdownCopy=false}={}) {
+  const marker='[data-code-block]:is([data-language],[data-markdown-copy])';
+  const wrapper=element({
+    matches:key=>key==='[data-chatgpt-copy-code]' || (language && key==='[data-language]'),
+    getAttribute:key=>{
+      if (key!=='data-chatgpt-copy-code') return null;
+      if (untrusted) assert.fail('read unverified copy value');
+      return text;
+    },
+    getClientRects:()=>hidden?[]:[{}],
+    querySelectorAll:key=>!nonCode && (language || markdownCopy) && key===':scope > '+marker?[block]:[],
+  });
+  const block=element({
+    matches:key=>key==='[data-code-block]' || ((language || markdownCopy) && key===marker) ||
+      (markdownCopy && key==='[data-markdown-copy]'),
+    getClientRects:()=>hidden?[]:[{}],
+    querySelectorAll:key=>key==='button[aria-label^="Copy code"]' && action.startsWith('Copy code')?[button]:
+      key==='code' && !hydrated?[source]:[],
+  });
+  const button=element({tagName:'BUTTON',getAttribute:attributes({'aria-label':action}),
+    getClientRects:()=>hiddenButton?[]:[{}],matches:key=>key.includes('button'),
+    closest:key=>key==='[data-code-block]'?(foreign?element():block):key==='[data-chatgpt-copy-code]' && hydrated?wrapper:null,
+    childNodes:[textNode('Toolbar action')],click:()=>assert.fail('copy must never be clicked'),
+  });
+  const lineBreak=text.indexOf('\n');
+  const source=element({tagName:'CODE',closest:key=>key==='[data-code-block]'?block:null,
+    childNodes:[
+      element({matches:key=>key.includes('.line-number'),childNodes:[textNode('Line 1234')]}),
+      element({style:{display:'none'},childNodes:[textNode('Hidden code label')]}),
+      element({childNodes:[textNode(lineBreak<0?text:text.slice(0,lineBreak))]}),
+      ...(lineBreak<0?[]:[element({tagName:'BR'}),textNode(text.slice(lineBreak+1))]),
+    ],
+  });
+  const editor=element({childNodes:[textNode('Partial virtualized editor with numbered rows')]});
+  block.childNodes=[textNode(language?'Language label':'Text'),button,hydrated?editor:source];
+  wrapper.childNodes=[block];
+  return hydrated?wrapper:block;
+}
+
+const historyLink = (href,date,hidden=false)=>element({
+  getAttribute:attributes({href,'data-updated-at':date}),getClientRects:()=>hidden?[]:[{}],
+});
+function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) {
+  const selections=[], bodies=[], finalReplies=[], groups=new Map();
+  const root=element({
+    clientHeight:500,scrollHeight:800,scrollTop:atEnd?300:0,getClientRects:()=>hidden?[]:[{}],
+    getBoundingClientRect:()=>({top:0,bottom:500,height:500}),
+    querySelectorAll:selector=>{
+      if (selector===finalSelections) return selections;
+      if (selector===bodiesSelector) return bodies;
+      if (selector===finalTranscript) return finalReplies;
+      if (selector==='[data-turn-key]') return Array.from(groups.values(),group=>group.turn);
+      if (selector.includes('data-is-streaming') && streaming) return [element()];
+      return [];
+    },
+  });
+  for (const data of turns) {
+    const key=data.turn ?? data.id;
+    const getClientRects=()=>data.hidden || data.mounted?.(root.scrollTop)===false?[]:[{}];
+    if (!groups.has(key)) {
+      const items=[], offset=data.offset ?? 84+groups.size*100;
+      const turn=element({getClientRects,getAttribute:attributes({'data-turn-key':String(key)}),
+        closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:null,
+        getBoundingClientRect:()=>{
+          const top=offset-root.scrollTop, height=data.height ?? 88;
+          return {top,bottom:top+height,height};
+        },
+        querySelectorAll:selector=>selector===bodiesSelector+',time[datetime],[data-tool-name],button[aria-label]'?items:[],
+      });
+      groups.set(key,{turn,items});
+    }
+    const {turn,items}=groups.get(key);
+    for (const item of data.before ?? []) {
+      items.push({...item,parentElement:turn,
+        matches:selector=>selector==='time[datetime]' && item.getAttribute('datetime')!==null,
+        closest:selector=>item.closest(selector) ?? (selector==='[data-app-action-timeline-scroll]'?root:
+          selector==='[data-turn-key]'?turn:null)});
+    }
+    const user=data.role==='user';
+    const final=(data.annotated || data.localFinal) && data.final!==false;
+    const heading=element({getAttribute:attributes({'data-conversation-role':data.role})});
+    const container=key=>key==='[data-app-action-timeline-scroll]'?root:
+      key==='[data-turn-key]'?turn:key==='[data-transcript-key]'?transcript:null;
+    const transcript=element({parentElement:turn,getClientRects,closest:container,
+      matches:key=>key===finalTranscript && final});
+    if (final) finalReplies.push(transcript);
+    const scope=element({
+      parentElement:transcript,closest:container,
+      getAttribute:attributes(data.ownerAttributes),
+      querySelector:selector=>selector===':scope > h4[data-conversation-role]'?heading:null,
+      querySelectorAll:selector=>(selector==='time[datetime]'?data.times ?? []:data.tools ?? [])
+        .map(item=>({...item,closest:key=>item.closest(key) ?? container(key)})),
+    });
+    if (data.annotated) {
+      const wrapper=element({
+        parentElement:scope,getClientRects,matches:key=>key===annotation,
+        getAttribute:attributes({'data-chatgpt-selection-conversation-id':data.conversation ?? conversation,...data.attributes}),
+        closest:key=>key===assistantOwner?scope:container(key),
+        querySelectorAll:key=>key===markdownTarget?targets:[],
+      });
+      const targets=(data.chunks ?? [data.text]).map(text=>element({
+        parentElement:wrapper,getClientRects,childNodes:[textNode(text)],matches:key=>key===markdownTarget,
+        closest:key=>key===annotation?wrapper:container(key),
+      }));
+      if (final) selections.push(...targets);
+      continue;
+    }
+    const owner=element({
+      getAttribute:attributes(user?{'data-chatgpt-search-message-ids':data.id}:{
+        'data-chatgpt-selection-message-id':data.selection ?? data.id,
+        'data-chatgpt-selection-conversation-id':conversation,
+      }),
+      closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:null,
+      getClientRects,
+    });
+    if (!user) selections.push(owner);
+    const body=element({
+      childNodes:data.nodes ?? [textNode(data.text)],parentElement:scope,
+      getAttribute:attributes({'data-response-body':data.id,...data.attributes}),
+      getClientRects,
+      closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:
+        selector==='[data-turn-key]'?turn:selector==='[data-transcript-key]'?transcript:
+        selector==='[data-chatgpt-search-message-ids]'?owner:null,
+      matches:selector=>selector===(user?'[data-user-message-bubble]':'[data-response-body]'),
+      querySelector:selector=>selector==='[data-chatgpt-selection-message-id]'?owner:null,
+      querySelectorAll:selector=>selector==='button'?(data.buttons ?? []).map(button=>({...button,
+        closest:key=>button.closest(key) ?? (key==='[data-user-message-bubble]'?body:body.closest(key))})):[],
+    });
+    items.push(body);
+    bodies.push(body);
+  }
+  return root;
+}
+
+function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},panels=[],start=1000}={}) {
+  const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
+  let counter=0, listener, records, watch, now=start;
+  const state={account:true,streaming:false,turns:[turn(message(1,'Question'))],label:null,config,
+    tab,panels,history:[],historyReads:0,navigations:[],confirmations:[],mainAttributes:{}};
+  const main=element({getAttribute:key=>state.mainAttributes[key] ?? null,
+    querySelectorAll:selector=>selector==='[data-message-author-role][data-message-id]' ?
+      state.turns : state.streaming?[element()]:[]});
+  const titleElement={firstChild:textNode('Checkout – ChatGPT')};
+  const document={
+    hidden:!visible,body:element(),
+    get title(){return titleElement.firstChild.nodeValue;},
+    set title(value){titleElement.firstChild=textNode(value);},
+    querySelector:selector=>selector==='main'?main:selector==='title'?titleElement:
+      selector==='[data-chat-title-menu]'?state.menu:
+      selector.startsWith('nav[aria-label="Breadcrumb"]')?state.breadcrumb:
+      state.label && selector.startsWith('header a[href=')?element({childNodes:[textNode(state.label)],getClientRects:()=>state.labelHidden?[]:[{}]}):null,
+    querySelectorAll:selector=>{
+      if (selector==='[data-app-action-timeline-scroll]') return state.panels;
+      if (selector==='nav[aria-label="Chat history"] a[href*="/c/"]') {
+        state.historyReads++;
+        return state.history;
+      }
+      return selector.includes('Open profile menu') && state.account?[element()]:[];
+    },
+    addEventListener:(type,fn)=>{events[type]=fn;},
+  };
+  const window={addEventListener:document.addEventListener,
+    alert:text=>alerts.push(text),confirm:text=>{state.confirmations.push(text);return answers.shift();},
+    prompt:()=>prompts.shift() ?? null};
+  window.top=frame?{}:window;
+  const location={origin:host,pathname:path,search:'',assign:url=>state.navigations.push(url)};
+  const context = createContext({
+    window,location,document,TextEncoder,URLSearchParams,Date:class extends Date {static now(){return now;}},
+    crypto:{randomUUID},
+    getComputedStyle:node=>({display:'block',visibility:'visible',opacity:'1',...node.style}),
+    MutationObserver:class {
+      constructor(fn){this.fn=fn;}
+      observe(){records=this.fn;}
+      disconnect(){records=undefined;}
+    },
+    GM_getValue:()=>{if (state.storageUnavailable) throw Error('storage unavailable');return state.config;},
+    GM_setValue:(_key,v)=>{state.config=v;}, GM_deleteValue:()=>{state.config=undefined;},
+    GM_addValueChangeListener:(_key,fn)=>{listener=fn;},
+    GM_getTab:callback=>callback(structuredClone(state.tab)),
+    GM_saveTab:(value,callback)=>{state.tab=structuredClone(value);callback?.();},
+    GM_openInTab:url=>tabs.push(url),
+    GM_registerMenuCommand:(name,fn)=>{const key=++counter;menus.set(key,{name,fn});return key;},
+    GM_unregisterMenuCommand:key=>menus.delete(key),
+    GM_xmlhttpRequest:details=>{
+      const sent={details,data:JSON.parse(details.data)};
+      requests.push(sent);
+      return {abort:()=>{sent.aborted=true;details.onabort();}};
+    },
+    setTimeout:(fn,delay)=>{const key=++counter;timers.set(key,{fn,at:now+delay});return key;},
+    clearTimeout:key=>timers.delete(key),
+    setInterval:fn=>{watch=fn;}, clearInterval:()=>{watch=undefined;},
+  });
+  adapter.runInContext(context);
+  function tick(duration=2500) {
+    const until=now+duration;
+    for (let i=0;i<100;i++) {
+      const next=[...timers].sort((a,b)=>a[1].at-b[1].at)[0];
+      if (!next || next[1].at>until) { now=until; return; }
+      now=next[1].at;timers.delete(next[0]);next[1].fn();
+    }
+    assert.fail('runaway timer');
+  }
+  function respond(status=200,index=requests.length-1,result) {
+    const {details,data}=requests[index];
+    details.onload({status,finalUrl:details.url,
+      response:result ?? {ok:true,session_id:'synthetic',accepted:data.messages.length}});
+  }
+  return {state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,
+    action:label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label).fn(),
+    render:turns=>{state.turns=turns.map(turn);records?.([{type:'childList'}]);},
+    change:()=>records?.([{type:'characterData'}]),navigate:path=>{location.pathname=path;watch?.();},
+    hide:hidden=>{document.hidden=hidden;events.visibilitychange();},
+    leave:()=>events.pagehide({persisted:true}),restore:()=>events.pageshow({persisted:true}),
+    remote:value=>{const old=state.config;state.config=value;listener('test',old,value,true);}};
+}
+
+export {
+  attributes, batchCommand, bodiesSelector, browser, codeSample, element, historyLink,
+  id, mainPath, message, metadata, origin, panel, setup, textNode, token, tool,
+};

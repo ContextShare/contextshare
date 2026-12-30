@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {describe,expect,it} from 'vitest';
 import {historyPlan} from '../src/lib/chatgpt-history';
-import {maxBatchBytes} from '../src/lib/chatgpt-contract';
+import {importSchema,maxBatchBytes} from '../src/lib/chatgpt-contract';
+import {transcriptOrder} from '../src/components/dashboard/chatgpt-message';
 
 const sample = (content='A question') => ({id:randomUUID(),role:'user',content});
 const conversation = (created_at:string) => ({conversation_id:randomUUID(),created_at,messages:[sample()]});
@@ -15,7 +16,26 @@ describe('ChatGPT history review',()=>{
     expect(result).toMatchObject({turns:24,conversations:2,skipped:0});
     expect(result.batches.map(b=>b.messages.length)).toEqual([20,2,1,1]);
     expect(result.batches.flatMap(b=>b.messages.map(m=>m.id))).toEqual([...first.messages,...last.messages].map(m=>m.id));
-    for (const batch of result.batches) expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(maxBatchBytes);
+    expect(result.batches.map(b=>b.following_message_ids)).toEqual([
+      first.messages.slice(20).map(m=>m.id),[first.messages[22].id],undefined,undefined,
+    ]);
+    for (const batch of result.batches) {
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(maxBatchBytes);
+      expect(importSchema.safeParse(batch).success).toBe(true);
+    }
+  });
+
+  it('bounds lookahead to 20 IDs and leaves a full request intact when no hints fit',()=>{
+    const chat=conversation('2024-01-01T12:00:00Z');
+    const many=Array.from({length:42},()=>sample());
+    expect(plan({...chat,messages:many}).batches[0].following_message_ids).toEqual(many.slice(20,40).map(m=>m.id));
+    const messages=[sample('文'.repeat(99000)),sample('')];
+    const room=maxBatchBytes-Buffer.byteLength(JSON.stringify({...chat,messages}));
+    messages[1].content='字'.repeat(Math.floor(room/3))+'x'.repeat(room%3);
+    const [full,next]=plan({...chat,messages:[...messages,sample()]}).batches;
+    expect(Buffer.byteLength(JSON.stringify(full))).toBe(maxBatchBytes);
+    expect(full.following_message_ids).toBeUndefined();
+    expect(next.messages).toHaveLength(1);
   });
 
   it('follows the active branch and preserves only measured fields and safe tool activity',()=>{
@@ -49,6 +69,36 @@ describe('ChatGPT history review',()=>{
     expect(()=>plan([chat,{...chat,owner_id:'other'}])).toThrow();
     expect(()=>plan({...chat,source_url:'https://other.test'})).toThrow();
     expect(()=>plan({...chat,messages:[sample('x'.repeat(100001))]})).toThrow();
+    const id=randomUUID();
+    for (const following_message_ids of [[],['bad'],[chat.messages[0].id],[id,id],Array.from({length:21},()=>randomUUID())]) {
+      expect(()=>plan({...chat,following_message_ids})).toThrow();
+    }
     expect(()=>plan([])).toThrow();
+  });
+});
+
+describe('ChatGPT Dashboard message order',()=>{
+  const row=(ordinal:number,before?:unknown,provider='chatgpt')=>({
+    ordinal,id:String(ordinal),role:'user',content:String(ordinal),provider,
+    sourceJson:before===undefined ? null : {chatgpt_before_ordinal:before},
+  });
+  it('places repeated prepends and interior runs stably without changing the cursor or row identities',()=>{
+    const rows=[row(1),row(2),row(3,1),row(4,1),row(5,2),row(6,3),row(7,3),row(8)];
+    const display=transcriptOrder(rows);
+    expect(display.map(m=>m.ordinal)).toEqual([6,7,3,4,1,5,2,8]);
+    expect(rows.map(m=>m.ordinal)).toEqual([1,2,3,4,5,6,7,8]);
+    expect(display[0]).toBe(rows[5]);
+    expect(transcriptOrder(rows.slice(0,4)).map(m=>m.ordinal)).toEqual([3,4,1,2]);
+  });
+  it('ignores missing, foreign, malformed, self and forward references',()=>{
+    const rows=[row(1),row(2,1,'local'),row(3,2),row(4,'1'),row(5,5),row(6,7),row(7,6.5),row(9,8)];
+    expect(transcriptOrder(rows)).toBe(rows);
+  });
+  it('handles a long chain of repeated history imports without using the call stack',()=>{
+    const rows=Array.from({length:15000},(_,i)=>row(i+1,i || undefined));
+    const result=transcriptOrder(rows);
+    expect(result).toHaveLength(rows.length);
+    expect(result[0]).toBe(rows.at(-1));
+    expect(result.at(-1)).toBe(rows[0]);
   });
 });
