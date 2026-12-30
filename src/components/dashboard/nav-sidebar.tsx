@@ -7,7 +7,7 @@ import { useLights, PresenceLight } from '@/components/presence';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ChevronRight, Folder, FolderPlus, Inbox, MessageSquare, Pencil, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { activityGroups } from '@/lib/activity-groups';
+import { activityGroups, sessionsByTopic } from '@/lib/activity-groups';
 import { sessionActivityLight } from '@/lib/presence';
 import { Session, Topic } from './types';
 import { SessionSearch } from '@features/search/input';
@@ -98,11 +98,8 @@ export function NavSidebar({
   const activeTopics = useMemo(() => topics.filter((t) => !t.archived), [topics]);
   const archivedTopics = useMemo(() => topics.filter((t) => t.archived), [topics]);
 
-  const byTopic = useMemo(() => {
-    const map = new Map<string, Session[]>();
-    for (const s of visibleSessions) map.set(s.topic_id ?? UNCATEGORIZED, [...(map.get(s.topic_id ?? UNCATEGORIZED) || []), s]);
-    return map;
-  }, [visibleSessions]);
+  const byTopic = useMemo(() => archivedTopics.length ? sessionsByTopic(visibleSessions) : null,
+    [archivedTopics.length, visibleSessions]);
   const activeSessions = useMemo(() => visibleSessions.filter((s) => !s.archived), [visibleSessions]);
   const archivedSessions = useMemo(() => visibleSessions.filter((s) => s.archived), [visibleSessions]);
   const groups = activityGroups([...activeTopics, { id: UNCATEGORIZED, title: 'Uncategorized' }], activeSessions,
@@ -298,7 +295,7 @@ export function NavSidebar({
                   <Folder size={15} className="shrink-0 opacity-50" />
                   <span className="min-w-0 flex-1 truncate line-through">{t.title}</span>
                 </button>
-                {isOpen && <div className="ml-3 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-slate-800">{visibleSessions.filter(s => s.topic_id === t.id).map(renderSession)}</div>}
+                {isOpen && <div className="ml-3 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-slate-800">{byTopic?.get(t.id)?.map(renderSession)}</div>}
               </div>
             );
           })}

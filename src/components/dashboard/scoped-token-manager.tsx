@@ -5,6 +5,7 @@ import { ChevronRight, Folder, Globe, Inbox, KeyRound, Loader2, MessageSquare, P
 import { IconButton } from '@/components/icon-button';
 import { Modal } from '@/components/modal';
 import { watchAccount } from '@/components/account-snapshot';
+import { sessionsByTopic } from '@/lib/activity-groups';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 
@@ -111,16 +112,8 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
     return owner.close;
   }, []);
 
-  const activeSessions = useMemo(() => sessions.filter((s) => s.archived !== true), [sessions]);
-  const byFolder = useMemo(() => {
-    const map = new Map<string, SessionNode[]>();
-    for (const s of activeSessions) {
-      const key = s.topic_id ?? '__none__';
-      map.set(key, [...(map.get(key) || []), s]);
-    }
-    return map;
-  }, [activeSessions]);
-  const uncategorized = byFolder.get('__none__') || [];
+  const byFolder = useMemo(() => sessionsByTopic(sessions.filter(s => s.archived !== true)), [sessions]);
+  const uncategorized = byFolder.get(null) ?? [];
 
   function selectScope(next: Scope) {
     setScope(next);
