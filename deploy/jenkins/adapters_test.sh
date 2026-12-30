@@ -18,7 +18,7 @@ for dir in adapters/*/; do
   if [[ -f "$dir/package.json" ]] || compgen -G "$dir*.test.mjs" >/dev/null || [[ -d "$dir/test" && -n "$(ls "$dir"/test/*.test.js 2>/dev/null)" ]]; then
     echo "--- $name (node --test)"
     modules=()
-    if [[ $name == openclaw ]]; then
+    if [[ $name == openclaw || $name == session-import ]]; then
       modules+=(-v "$PWD/adapters/codex/lib:/codex/lib:ro")
     fi
     if [[ $name == opencode ]]; then
