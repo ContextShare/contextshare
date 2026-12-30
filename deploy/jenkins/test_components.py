@@ -33,21 +33,25 @@ class Publication(unittest.TestCase):
                                           components.contracts[name]["contract"], "https://github.com/ContextShare/" + name)
 
     def test_packages_require_the_host_that_supplies_their_shared_modules(self):
-        for name, previous, core, current in (
-            ("contextrules", "0.4.10", 69, "0.4.11"),
-            ("contextrules", "0.4.11", 74, "0.4.12"),
-            ("contextstats", "0.6.5", 69, "0.6.6"),
-            ("contextartifacts", "0.3.6", 69, "0.3.7"),
-            ("contextsearch", "0.2.0", 52, "0.2.1"),
+        for name, previous, core, current, minimum in (
+            ("contextrules", "0.4.10", 69, "0.4.11", 74),
+            ("contextrules", "0.4.11", 74, "0.4.12", 75),
+            ("contextstats", "0.6.5", 69, "0.6.6", 75),
+            ("contextartifacts", "0.3.6", 69, "0.3.7", 75),
+            ("contextsearch", "0.2.0", 52, "0.2.1", 75),
+            ("contextapproval", "0.2.10", 69, "0.2.11", 78),
+            ("contextartifacts", "0.3.8", 75, "0.3.9", 78),
+            ("contextrules", "0.4.13", 75, "0.4.14", 78),
+            ("contextsearch", "0.2.1", 75, "0.2.2", 78),
+            ("contextstats", "0.6.6", 75, "0.6.7", 78),
         ):
             with self.subTest(name=name, version=current):
                 old = f">=0.4.{core} <0.5.0"
-                new = ">=0.4.74 <0.5.0" if current == "0.4.11" else ">=0.4.75 <0.5.0"
+                new = f">=0.4.{minimum} <0.5.0"
                 self.inspect(package(name=name, version=previous, host=old), name=name)
                 self.inspect(package(name=name, version=current, host=new), name=name)
                 with self.assertRaisesRegex(ValueError, "contract"):
                     self.inspect(package(name=name, version=current, host=old), name=name)
-        self.inspect(package(version="0.2.10"))
 
     def test_expected_dynamic_route_and_library(self):
         _, pin, files = self.inspect(package())
