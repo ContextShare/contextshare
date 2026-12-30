@@ -55,3 +55,11 @@ integration checks. Job 264 verified Approval `4070509`, Artifacts
 `1c17276`, Rules `9fc7f17`, Search `bbed43c` and Stats `0a6c3c5`.
 All six consumers use CDK `89e5515`. The healthy app and broker matched
 the push. PostgreSQL was healthy.
+
+## 0.4.85 · December 30, 2026
+
+Push `9d0def7` started Jenkins 265. All 81 standalone, 865 application
+and 578 database checks passed. Jenkins verified the shared routes,
+account forms, ChatGPT source controls, keyboard sorting, nested history
+dialogs and phone workflows. The app and broker reported the pushed
+revision and all three services were healthy.
