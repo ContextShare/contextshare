@@ -38,3 +38,8 @@ export async function approvalFolders(_tx: LifecycleTx, _actor: Owner,
   _query: ApprovalFolderQuery): Promise<ApprovalFolderData | null> {
   return null;
 }
+
+export async function pinApprovalFolder(_tx: LifecycleTx, _actor: Owner, _approval: string,
+  _project: string): Promise<ApprovalFolderData | null> {
+  return null;
+}

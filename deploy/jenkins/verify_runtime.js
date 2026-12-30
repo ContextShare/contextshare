@@ -28,7 +28,16 @@ async function runtimeDatabaseReady(sql, version) {
         ('065_rule_evidence','rule_evidence_v1'),('066_markdown_conditional_rules','markdown_conditional_rules_v1'),
         ('067_task_grouping','task_grouping_v1'),('068_chatgpt_import','chatgpt_import_v1'),
         ('069_approval_branch_numbers','approval_branch_numbers_v1'),
-        ('070_approval_html_previews','approval_html_previews_v1'))) = 20
+        ('070_approval_html_previews','approval_html_previews_v1'),
+        ('071_approval_preview_projects','approval_preview_projects_v1'))) = 21
+      AND to_regclass('public.approval_preview_projects') IS NOT NULL
+      AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
+        WHERE c.conrelid=to_regclass('public.approval_preview_projects')
+          AND c.contype='p' AND a.attname='approval_id')
+      AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
+        WHERE c.conrelid=to_regclass('public.approval_preview_projects') AND c.contype='f'
+          AND c.confrelid=to_regclass('public.approval_questions') AND c.confdeltype='c' AND c.convalidated)
       AND to_regclass('public.approval_html_previews') IS NOT NULL
       AND to_regclass('public.approval_branch_numbers') IS NOT NULL
       AND to_regclass('public.chatgpt_import_tokens') IS NOT NULL
@@ -71,6 +80,8 @@ async function runtimeDatabaseReady(sql, version) {
           ('approval_html_previews','approval_id'),('approval_html_previews','revision'),
           ('approval_html_previews','option_id'),('approval_html_previews','asset_id'),
           ('approval_html_previews','sha256'),('approval_html_previews','html'),
+          ('approval_preview_projects','approval_id'),('approval_preview_projects','project_id'),
+          ('approval_preview_projects','legacy_unowned'),('approval_preview_projects','created_at'),
           ('task_assets','written_bytes'),('rule_bodies','body'),('rule_nodes','repository'),
           ('rule_revisions','paths'),('rule_revisions','applicability'),
           ('rule_source_scans','files'),('rule_condition_checks','evidence'),('rule_application_reports','evidence'),
@@ -132,11 +143,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 070.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 071.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 070.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 071.');
   process.exitCode = 1;
 });

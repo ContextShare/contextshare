@@ -707,7 +707,7 @@ async function applySchema() {
     for (const name of ['057_remembered_devices', '058_recovery_login', '059_oidc_provider', '060_service_diagnostics', '061_device_maintenance', '062_task_rule_decisions',
       '063_context_retrievals', '064_notification_subscribers', '065_rule_evidence',
       '066_markdown_conditional_rules', '067_task_grouping', '068_chatgpt_import', '069_approval_branch_numbers',
-      '070_approval_html_previews']) {
+      '070_approval_html_previews', '071_approval_preview_projects']) {
       const [installed] = await tx.execute(sql`SELECT 1 FROM schema_migrations WHERE version=${name}`);
       if (!installed) await tx.execute(sql.raw(await readFile(join(process.cwd(), 'drizzle', name + '.sql'), 'utf8')));
     }

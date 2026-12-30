@@ -47,6 +47,7 @@ export type ApprovalFolderQuery = {approval?:string; project?:string; task?:stri
 export type ApprovalFolder = {
   id:string; title:string; task_id:string; task_title:string; project_id:string | null;
   project_name:string | null; file_count:number;
+  pin_project?: {id:string; name:string};
 };
 export type ApprovalFolderData = {
   folder:ApprovalFolder;
