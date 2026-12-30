@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.2
+// @version      1.1.3
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -61,7 +61,7 @@
     '[data-is-streaming="true"]', '.result-streaming', '[aria-busy="true"]',
   ].join(',');
   const menus = [];
-  const received = new Map(), lastLeaf = new Map();
+  const received = new Map(), lastLeaf = new Map(), historyIds = new Set();
   // Remember IDs, never transcript text, even when a single-page navigation
   // replaces the old elements with copies before rendering the new chat.
   const bindings = new Map();
@@ -77,38 +77,53 @@
     return {id:path[2].toLowerCase(), group:path[1]};
   }
 
+  const temporary = ()=>new URLSearchParams(location.search).has('temporary-chat');
+  const draft = ()=>/^\/(?:g\/[a-zA-Z0-9_-]+(?:\/project)?\/?)?$/.test(location.pathname);
   function chat() {
-    if (suspended || document.hidden || location.origin !== 'https://chatgpt.com' ||
-        new URLSearchParams(location.search).has('temporary-chat')) return;
+    if (suspended || document.hidden || location.origin !== 'https://chatgpt.com' || temporary()) return;
     return routeOf(location.pathname);
   }
 
-  function bindTurns(route) {
+  function remember(owners,item,owner) {
+    if (item && !owners.has(item)) owners.set(item,owner);
+  }
+
+  function bindTurns(route,collecting=false) {
     if (suspended || document.hidden) return;
     // A new conversation can render before the browser title changes.
     // Identify the old text node without reading an excluded page's title.
-    const heading = document.querySelector('title')?.firstChild;
-    if (heading && !titleOwners.has(heading)) titleOwners.set(heading,route?.id);
-    const menu = document.querySelector(titleMenu)?.firstChild;
-    if (menu && !titleOwners.has(menu)) titleOwners.set(menu,route?.id);
-    const project = document.querySelector(breadcrumb);
-    if (project && !projectOwners.has(project)) projectOwners.set(project,route?.group);
+    remember(titleOwners,document.querySelector('title')?.firstChild,route?.id);
+    remember(titleOwners,document.querySelector(titleMenu)?.firstChild,route?.id);
+    remember(projectOwners,document.querySelector(breadcrumb),route?.group);
     // A new conversation can get its URL after its first turn mounts.
     // Shared and temporary chats must never inherit that exception.
-    if (!route && /^\/(?:g\/[a-zA-Z0-9_-]+(?:\/project)?\/?)?$/.test(location.pathname) &&
-        !new URLSearchParams(location.search).has('temporary-chat')) return;
+    if (!route && draft() && !temporary()) return;
     if (!route) {
       // A shared or temporary view can remain mounted across a client-side
       // transition. Its IDs must never acquire the next route's ownership.
       for (const panel of document.querySelectorAll(timeline)) {
-        for (const {id} of entries(panel,true)) if (uuid.test(id) && !bindings.has(id)) bindings.set(id,undefined);
+        for (const {id} of entries(panel,true)) if (uuid.test(id)) remember(bindings,id,undefined);
       }
     }
     const {main,modern} = pane(route);
-    if (!main) return;
-    for (const {id} of entries(main,modern)) {
-      if (uuid.test(id) && !bindings.has(id)) bindings.set(id,route?.id);
+    if (!main) return {};
+    const mounted = [], ids = new Set();
+    for (const entry of entries(main,modern,route)) {
+      const {element,id,role} = entry;
+      if (!uuid.test(id)) continue;
+      remember(bindings,id,route?.id);
+      if (!route || bindings.get(id)!==route.id || (!collecting && !batch) ||
+          !['user','assistant'].includes(role) || ids.has(id) || !shown(element)) continue;
+      if (batch && !moving) historyIds.add(route.id+'/'+id);
+      if (!collecting) continue;
+      const selector = role==='user' ? '.whitespace-pre-wrap' : '.markdown';
+      const parts = modern ? [element] : Array.from(element.querySelectorAll(selector)).filter(part=>
+        part.closest(roles)===element && !part.parentElement.closest(selector) && shown(part));
+      if (!parts.length) continue;
+      ids.add(id);
+      mounted.push({...entry,parts});
     }
+    return {main,modern,mounted};
   }
 
   function rendered(element) {
@@ -117,6 +132,8 @@
   }
 
   const shown = element=>rendered(element) && !element.closest(omitted);
+  const only = items=>items?.length===1 ? items[0] : undefined;
+  const signedIn = ()=>Array.from(document.querySelectorAll(profile)).some(rendered);
 
   function pane(route) {
     const panels = Array.from(document.querySelectorAll(timeline));
@@ -131,10 +148,10 @@
           ?.getAttribute('data-chatgpt-selection-conversation-id')?.toLowerCase());
       return ids.length && ids.every(id=>id===route?.id);
     });
-    return {main:matches.length===1 ? matches[0] : undefined,modern:true};
+    return {main:only(matches),modern:true};
   }
 
-  function* entries(main,modern) {
+  function* entries(main,modern,route) {
     if (!modern) {
       for (const element of main.querySelectorAll(roles)) {
         const role = element.getAttribute('data-message-author-role');
@@ -160,27 +177,25 @@
         yield {element,scope,id,role,owner,turn};
       } else if (role==='assistant' && element.matches('[data-response-body]')) {
         const id = element.getAttribute('data-response-body')?.toLowerCase();
-        const owner = element.querySelector('[data-chatgpt-selection-message-id]');
-        if (!shown(owner) || owner.getAttribute('data-chatgpt-selection-message-id')?.toLowerCase()!==id) continue;
+        let owner = element.querySelector('[data-chatgpt-selection-message-id]');
+        if (owner) {
+          if (!shown(owner) || owner.getAttribute('data-chatgpt-selection-message-id')?.toLowerCase()!==id) continue;
+        } else {
+          // Some final bodies omit the selection message ID. The body alone
+          // supplies the ID. A search list only corroborates that exact UUID.
+          const group = element.closest('[data-chatgpt-search-message-ids]');
+          const ids = group?.getAttribute('data-chatgpt-search-message-ids')?.trim().toLowerCase().split(' ');
+          if (ids?.length!==3 || new Set(ids).size!==3 || !ids.every(value=>uuid.test(value)) || ids[0]!==id ||
+              group.closest('[data-turn-key]')!==turn || group.parentElement?.closest('[data-chatgpt-search-message-ids]') ||
+              only(group.querySelectorAll('[data-response-body]'))!==element) continue;
+          owner = only(Array.from(element.querySelectorAll(selection)).filter(shown));
+          if (owner?.closest(timeline)!==main || owner.closest('[data-turn-key]')!==turn ||
+              owner.closest('[data-transcript-key]')!==transcript ||
+              (route && owner.getAttribute('data-chatgpt-selection-conversation-id')?.toLowerCase()!==route.id)) continue;
+        }
         yield {element,scope,id,role,owner,turn};
       }
     }
-  }
-
-  function visibleEntries(main,modern,route) {
-    const messages = [], ids = new Set();
-    for (const entry of entries(main,modern)) {
-      const {element,id,role} = entry;
-      if (!['user','assistant'].includes(role) || !uuid.test(id) || ids.has(id) || !shown(element)) continue;
-      if (bindings.get(id)!==route.id) continue;
-      const selector = role==='user' ? '.whitespace-pre-wrap' : '.markdown';
-      const parts = modern ? [element] : Array.from(element.querySelectorAll(selector)).filter(part=>
-        part.closest(roles)===element && !part.parentElement.closest(selector) && shown(part));
-      if (!parts.length) continue;
-      ids.add(id);
-      messages.push({...entry,parts});
-    }
-    return messages;
   }
 
   const codeBlock = '[data-code-block]:is([data-language],[data-markdown-copy])';
@@ -436,15 +451,20 @@
     return result;
   }
 
-  function waitForHistory(message) {
+  function stopSync(message) {
+    stopped = current;
     status = message;
-    if (!batch) return;
+    endBatch(message);
+  }
+
+  function waitForHistory(message,retryOrdinary=false) {
+    status = !batch && retryOrdinary ? message+' Reload this conversation if it stays incomplete.' : message;
+    if (!batch) return retryOrdinary ? queue(1500) : undefined;
     waitingSince ??= Date.now();
     if (Date.now()-waitingSince<30000) return queue();
     // A subsequent render must not immediately send the same partial page via
     // ordinary sync. A manual retry or a different chat can resume collection.
-    stopped = current;
-    endBatch('History sync stopped in this chat. '+message+
+    stopSync('History sync stopped in this chat. '+message+
       ' Check that earlier messages are loaded and prompts are expanded, then retry or use a ChatGPT export.');
     window.alert(status);
   }
@@ -552,50 +572,46 @@
   }
 
   // A final assistant transcript can first contain an annotated text preview.
-  // Its search IDs can repeat or disagree. Wait for the normal response body
-  // and matching selection ID, even if a previous snapshot was acknowledged.
-  function incompleteReply(main,messages) {
-    const ready = new Map();
+  // Its search IDs can repeat or disagree. Wait for a verified response body
+  // even if a previous snapshot was acknowledged.
+  function missingContent(main,modern,messages) {
+    const ready = new Set(), verified = new Set();
     for (const entry of messages) {
-      if (entry.role==='assistant') ready.set(entry.element.closest('[data-transcript-key]'),entry);
+      verified.add(entry.element);
+      if (entry.role!=='assistant') continue;
+      const text = messageText(entry);
+      if (text===undefined) return 'Waiting for a complete code block with a visible Copy code control.';
+      if (modern && text) ready.add(entry.element.closest('[data-transcript-key]'));
     }
+    const candidates = modern ? bodies : '[data-message-author-role="user"]';
+    if (Array.from(main.querySelectorAll(candidates)).some(element=>
+        (modern ? element.closest(timeline)===main && (batch || element.matches('[data-user-message-bubble]')) :
+          batch || !element.getAttribute('data-message-id')) && shown(element) && !verified.has(element))) {
+      return 'Waiting for a unique message ID for each visible prompt and reply.';
+    }
+    if (!modern) return;
     for (const transcript of main.querySelectorAll(finalTranscript)) {
       if (transcript.closest(timeline)!==main || (!shown(transcript) &&
           !Array.from(transcript.querySelectorAll(markdownTarget)).some(shown))) continue;
-      const reply = ready.get(transcript);
-      if (!reply || !messageText(reply)) return true;
+      if (!ready.has(transcript)) return 'Waiting for ChatGPT to finish loading a final assistant reply.';
     }
-    return false;
   }
 
-  function collect(route) {
+  function collect(route,{main,modern,mounted}) {
     // Require a visible account control and a normal conversation. Do not read
     // authentication state, provider APIs, browser storage or other chats.
-    if (!Array.from(document.querySelectorAll(profile)).some(rendered)) {
-      status = 'Waiting for a signed-in ChatGPT conversation.';
-      return;
-    }
-    const {main,modern} = pane(route);
+    if (!signedIn()) return waitForHistory('Waiting for a signed-in ChatGPT conversation.');
     if (!main || (walk && !modern)) return waitForHistory('Waiting for the open ChatGPT conversation to render.');
     if (Array.from(main.querySelectorAll(streaming)).some(rendered) ||
         (modern && Array.from(document.querySelectorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"]')).some(rendered))) {
       status = 'Waiting for the current reply to finish.';
       // The last change can be CSS only, outside the mutation filter.
-      queue();
-      return;
+      return queue();
     }
-    const mounted = visibleEntries(main,modern,route);
+    const message = missingContent(main,modern,mounted);
+    if (message) return waitForHistory(message,true);
     let messages = batch && modern ? historyWindow(main,mounted) : mounted;
     if (!messages) return;
-    const missingCode = mounted.some(entry=>entry.role==='assistant' && messageText(entry)===undefined);
-    if (missingCode || (modern && incompleteReply(main,mounted))) {
-      const message = missingCode ? 'Waiting for a complete code block with a visible Copy code control.' :
-        'Waiting for ChatGPT to finish loading a final assistant reply.';
-      if (batch) return waitForHistory(message);
-      status = message+' Reload this conversation if it stays incomplete.';
-      queue(1500);
-      return;
-    }
     const body = {...header(route,main),messages:[]};
     if (!messages.length) return waitForHistory('Waiting for readable conversation messages.');
     let incomplete = false;
@@ -641,9 +657,7 @@
       if (!content) continue;
       if (content.length > 100000 || /[\x00\ud800-\udfff]/u.test(content)) {
         if (body.messages.length) break;
-        status = 'ChatGPT sync stopped at a message outside the supported text limits.';
-        stopped = route.id;
-        return;
+        return stopSync('ChatGPT sync stopped at a message outside the supported text limits.');
       }
       if (entry.turn && !turns.has(entry.turn)) turns.set(entry.turn,turnDetails(main,entry.turn));
       body.messages.push({id,role,content,...metadata(entry,turns.get(entry.turn)?.get(entry.element))});
@@ -653,11 +667,7 @@
           if (fits()) break;
         }
         body.messages.pop();
-        if (!body.messages.length) {
-          status = 'ChatGPT sync stopped at a message over the import size limit.';
-          stopped = route.id;
-          return;
-        }
+        if (!body.messages.length) return stopSync('ChatGPT sync stopped at a message over the import size limit.');
         break;
       }
       if (body.messages.length === 20) break;
@@ -685,6 +695,7 @@
   // configuration revision across full navigations. Never persist the transcript.
   function endBatch(message) {
     if (!batch) return;
+    historyIds.clear();
     batch = settledAt = walk = waitingSince = undefined;
     moving = false;
     if (tab?.contextShareHistory) {
@@ -696,6 +707,7 @@
 
   function openNext(job) {
     const from = location.pathname;
+    historyIds.clear();
     walk = waitingSince = undefined;
     // Give each acknowledged transition a new deadline. A large sidebar can
     // take hours to traverse even when every individual chat responds quickly.
@@ -711,13 +723,10 @@
     GM_getTab(saved=>{
       if (batch!==job || !sameConfiguration()) return;
       if (saved.contextShareHistory?.revision!==job.revision || saved.contextShareHistory.paths[0]!==job.paths[0]) {
-        endBatch('History sync stopped because Tampermonkey could not save this tab’s queue.');
-        return;
+        return endBatch('History sync stopped because Tampermonkey could not save this tab’s queue.');
       }
-      if (suspended || document.hidden || location.pathname!==from ||
-          !routeOf(job.paths[0]) || !Array.from(document.querySelectorAll(profile)).some(rendered)) {
-        endBatch('History sync stopped because the active ChatGPT page changed.');
-        return;
+      if (suspended || document.hidden || location.pathname!==from || !routeOf(job.paths[0]) || !signedIn()) {
+        return endBatch('History sync stopped because the active ChatGPT page changed.');
       }
       location.assign('https://chatgpt.com'+job.paths[0]);
     });
@@ -733,8 +742,7 @@
     if (job.scroll!==true || !sameConfiguration() || !config?.enabled || !config.revision || job.revision!==config.revision ||
         !Number.isSafeInteger(job.until) || job.until<Date.now() || !Array.isArray(job.paths) || !job.paths.length ||
         !job.paths.every(path=>typeof path==='string' && routeOf(path)) ||
-        routeOf(job.paths[0]).id!==routeOf(location.pathname)?.id ||
-        new URLSearchParams(location.search).has('temporary-chat')) return;
+        routeOf(job.paths[0]).id!==routeOf(location.pathname)?.id || temporary()) return;
     batch = job;
     moving = false;
     queue();
@@ -742,11 +750,8 @@
 
   function startBatch() {
     if (!sameConfiguration() || !config?.enabled || batch || document.hidden || suspended) return;
-    if (!tab || !Array.from(document.querySelectorAll(profile)).some(rendered) ||
-        new URLSearchParams(location.search).has('temporary-chat') ||
-        (!chat() && !/^\/(?:g\/[a-zA-Z0-9_-]+(?:\/project)?\/?)?$/.test(location.pathname))) {
-      window.alert('History sync needs Tampermonkey tab access and a normal signed-in ChatGPT page.');
-      return;
+    if (!tab || !signedIn() || temporary() || (!chat() && !draft())) {
+      return window.alert('History sync needs Tampermonkey tab access and a normal signed-in ChatGPT page.');
     }
     const chats = new Map();
     // Visit the regular history position before a duplicate in a pinned group.
@@ -765,10 +770,7 @@
         if (route.group?.startsWith('g-p-') && !routeOf(previous.path).group) previous.path = path;
       }
     }
-    if (!chats.size) {
-      window.alert('History sync found no visible conversation links. Open the ChatGPT history sidebar and try again.');
-      return;
-    }
+    if (!chats.size) return window.alert('History sync found no visible conversation links. Open the ChatGPT history sidebar and try again.');
     const rows = Array.from(chats.values());
     const dated = rows.every(row=>row.date);
     if (dated) rows.sort((a,b)=>a.date.localeCompare(b.date));
@@ -783,8 +785,7 @@
   function advanceBatch() {
     if (!batch || moving || !sameConfiguration()) return;
     if (batch.until<Date.now() || chat()?.id!==routeOf(batch.paths[0]).id) {
-      endBatch('History sync stopped because the chat changed or the batch expired.');
-      return;
+      return endBatch('History sync stopped because the chat changed or the batch expired.');
     }
     if (walk?.next) return scrollHistory();
     if (walk?.phase!=='finish') {
@@ -792,6 +793,14 @@
       settledAt ??= now+1800;
       if (now<settledAt) return queue(settledAt-now);
       if (walk?.anchor) return returnHome('finish');
+    }
+    // Virtualization can remove the middle after probing without changing Home.
+    if (Array.from(historyIds).some(key=>!received.has(key))) {
+      if (walk && !walk.rechecked) {
+        walk.rechecked = true;
+        return returnHome('deliver');
+      }
+      return waitForHistory('Waiting for previously visible messages to return and sync.');
     }
     const paths = batch.paths.slice(1);
     if (paths.length) openNext({...batch,paths});
@@ -827,12 +836,10 @@
     if (!config?.enabled || !route || route.id !== current) { navigate(); return; }
     if (moving || request || stopped === current || (batch && !sameConfiguration())) return;
     status = 'No new visible messages.';
-    bindTurns(route);
-    const next = collect(route);
+    const next = collect(route,bindTurns(route,true));
     if (!next) {
       pending = undefined;
-      if (stopped===current) endBatch(status);
-      else if (next===null) advanceBatch();
+      if (next===null) advanceBatch();
       else settledAt = undefined;
       return;
     }
@@ -841,8 +848,7 @@
     if (pending !== next) {
       pending = next;
       status = 'Waiting for the visible messages to settle.';
-      queue(1800);
-      return;
+      return queue(1800);
     }
     if (!sameConfiguration()) return;
     pending = undefined;
@@ -869,9 +875,7 @@
         save({...config,enabled:false});
         status = 'Sync paused because the import token was rejected. Configure a new token.';
       } else if (response?.status >= 400 && response.status < 500 && ![408,429].includes(response.status)) {
-        stopped = route.id;
-        status = 'ContextShare rejected this conversation ('+response.status+'). Check access and message history before retrying.';
-        endBatch(status);
+        stopSync('ContextShare rejected this conversation ('+response.status+'). Check access and message history before retrying.');
       } else {
         retryAt = Date.now()+Math.min(300000,5000*2**failures++);
         status = 'ChatGPT sync could not confirm delivery. Retrying while this conversation is open.';
@@ -898,10 +902,7 @@
     if (value === null) return;
     const token = value.trim();
     if (!token) { GM_openInTab(settings,{active:true}); return; }
-    if (!tokenFormat.test(token)) {
-      window.alert('ContextShare could not enable ChatGPT sync because this is not an import-only token.');
-      return;
-    }
+    if (!tokenFormat.test(token)) return window.alert('ContextShare could not enable ChatGPT sync because this is not an import-only token.');
     if (!window.confirm('Sync visible user and assistant messages, including earlier turns in signed-in ChatGPT conversations you open, to pcp.trance-0.com? This includes the title, project, chat link, visible branch and available model, time, usage and tool activity. Administrators can read imports. Redaction can miss secrets. Tampermonkey stores the token. Pause or disconnect here at any time.')) return;
     save({token,enabled:true});
   }
@@ -966,7 +967,7 @@
     menu('Cancel history sync',()=>endBatch('History sync cancelled. Normal sync remains enabled.'));
     status = 'Waiting for a normal conversation tab.';
     observer = new MutationObserver(changes=>{
-      navigate(changes.some(change=>
+      navigate(Boolean(batch) || changes.some(change=>
         (change.type==='childList' && !change.target?.closest?.(roles)) ||
         change.attributeName==='data-message-id' || change.attributeName==='data-message-author-role'));
       if (current && stopped !== current) queue();
@@ -990,7 +991,7 @@
   document.addEventListener('scroll',event=>{
     if (current && event.target?.matches?.(timeline)) queue();
   },true);
-  window.addEventListener('pagehide',()=>{suspended=true;abort();current=batch=walk=waitingSince=undefined;moving=false;});
+  window.addEventListener('pagehide',()=>{suspended=true;abort();historyIds.clear();current=batch=walk=waitingSince=undefined;moving=false;});
   window.addEventListener('pageshow',()=>{suspended=false;resume();});
   reset(savedConfiguration());
   if (typeof GM_getTab==='function' && typeof GM_saveTab==='function') GM_getTab(restoreBatch);

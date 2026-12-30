@@ -10,6 +10,12 @@ that prompt. If a new prompt interrupts the request, the next answer
 doesn't inherit its tools. A result can supply the call ID even if the
 original invocation omitted it. Repeated calls remain separate.
 
+**Review import** prepares the message batches locally. After you
+confirm, a long conversation may need an extra order check before the
+first upload. ContextShare compares up to 64 message IDs at a time with
+your existing private conversation. The check returns only matching
+positions in the list you supplied. It creates no sessions or messages.
+
 For ongoing sync, install the Tampermonkey script. It copies the rendered
 user messages and final assistant replies from signed-in conversations
 you open, including earlier messages on the page. It never reads ChatGPT
@@ -58,8 +64,10 @@ switching accounts or opening a conversation you want to keep out of PCP.
    bottom, then returns to the top before uploading. If older turns appear,
    it repeats the check. During import it expands **Show more** on long user
    prompts and waits for the final reply and confirmation of each batch.
-   It checks the beginning again before leaving the chat. If a section stays
-   unreadable for 30 seconds, sync stops for this chat. Check the page and
+   Version 1.1.3 checks the beginning again and verifies that the server
+   acknowledged every message ID seen during the walk. If a message
+   disappeared, it revisits the conversation before advancing. If a section
+   stays unreadable for 30 seconds, sync stops for this chat. Check the page and
    retry the history command. **Cancel history sync** leaves ordinary sync
    enabled. **Pause sync** stops both.
 
@@ -112,12 +120,16 @@ identify the original recording order. For example, two earlier turns can
 appear as #7 and #8 above #1 through #6. Edits and deletions are preserved.
 
 When earlier turns appear after browser sync, the script can reference
-the next visible message already confirmed by the server. For split file
-uploads, **Import history** can include up to 20 following message IDs
-when space permits. If the server cannot verify a following message, the
-new turns stay in recording order. Retrying a stopped import checks the
-same IDs and adds only missing turns. It leaves previously saved positions
-intact.
+the next visible message already confirmed by the server. For files and
+pasted JSON, **Import history** can find that message many batches ahead.
+Each upload still contains at most 20 messages and 20 following IDs.
+A batch may split to fit the order information within 500 KiB. The
+progress count reflects any extra batches.
+
+The server rechecks each reference during upload. If no following
+message can be verified, the new turns stay in recording order. Retrying
+a stopped import checks the same IDs and adds only missing turns. It
+leaves previously saved positions intact.
 
 On first import, a matching [folder mapping](components/rules.md#group-new-tasks)
 takes precedence. Other named folders get a private parent task with the
