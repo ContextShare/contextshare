@@ -38,9 +38,10 @@ function toTranscript(messages: Message[], title: string, mode: 'wild' | 'strict
     ? messages.map((m) => ({ ...m, content: redactSecrets(m.content).text }))
     : messages;
   // Escape double quotes so the title attribute stays well-formed.
-  const titleAttr = title.replace(/"/g, '&quot;');
+  const heading = mode === 'wild' ? redactSecrets(title).text : title;
+  const titleAttr = heading.replace(/"/g, '&quot;');
   return [
-    `# ${title}`,
+    `# ${heading}`,
     '',
     `<PCP_TRANSCRIPT v=${TRANSCRIPT_VERSION} mode=${mode} title="${titleAttr}">`,
     messagesToTranscript(exported),

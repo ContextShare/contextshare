@@ -102,7 +102,9 @@ export function markMatches(ranges: Range[], index: number) {
 // Reveal the text range itself, even when its container is taller than a page.
 export function revealMatch(range: Range, panel: HTMLElement | null) {
   const popup = panel?.getBoundingClientRect();
-  const top = Math.min((popup?.bottom ?? 72) + 8, window.innerHeight * 0.65);
+  const inset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0;
+  const bottom = window.innerHeight - inset;
+  const top = Math.min((popup?.bottom ?? 72) + 8, bottom * 0.65);
   for (let el = range.startContainer.parentElement; el && el !== document.body; el = el.parentElement) {
     const style = getComputedStyle(el);
     const rect = range.getBoundingClientRect();
@@ -115,7 +117,7 @@ export function revealMatch(range: Range, panel: HTMLElement | null) {
         (rect.left < box.left || rect.right > box.right)) el.scrollLeft += rect.left - box.left - 12;
   }
   const rect = range.getBoundingClientRect();
-  if (rect.top < top || rect.bottom > window.innerHeight) {
-    window.scrollBy({top: rect.top - (window.innerHeight + top) / 2, behavior: 'instant'});
+  if (rect.top < top || rect.bottom > bottom) {
+    window.scrollBy({top: rect.top - (bottom + top) / 2, behavior: 'instant'});
   }
 }

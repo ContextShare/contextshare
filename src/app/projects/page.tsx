@@ -17,6 +17,7 @@ import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns
 import { splitBranches, isDescendant, siblingKey } from '@/components/tasks/board/forest';
 import type { CreateProjectInput, DropZone, RowContext, ViewMode } from '@/components/tasks/board/types';
 import { TaskDetailDrawer } from '@/components/tasks/detail/task-detail-drawer';
+import { CreatedTaskNotice, useTaskCreation } from '@/components/tasks/create-task-modal';
 
 const PAGE_SIZE = 30;
 
@@ -171,29 +172,21 @@ export default function ProjectsPage() {
     }
   }
 
-  async function addTask(title: string, opts: { topicId?: string | null; parentId?: string | null }) {
-    const body: Record<string, unknown> = { title };
-    if (opts.parentId) body.parent_id = opts.parentId;
-    else if (opts.topicId) body.topic_id = opts.topicId;
-    await mutate('/api/v1/tasks', 'POST', body, 'Unable to create task');
-  }
+  const { creation, dialog } = useTaskCreation(task => {
+    const parent = task.parent_id;
+    if (parent) setCollapsed(current => ({ ...current, [parent]: false }));
+    void load(sort, dir);
+  }, board);
 
   function addTaskUnderSelection() {
-    if (selection?.kind === 'task') {
-      const title = window.prompt('Subtask title');
-      if (title === null) return;
-      void addTask(title, { parentId: selection.id });
+    if (!selection || selection.id === null) return creation.open({ kind: 'root' });
+    const rows = selection.kind === 'task' ? board?.tasks : board?.categories;
+    const target = rows?.find(row => row.id === selection.id);
+    if (!target) {
+      setError('Unable to create a task on the board. The selected destination is no longer available.');
       return;
     }
-    if (selection?.kind === 'category') {
-      const title = window.prompt(`Task title${selection.id ? '' : ' (unassigned)'}`);
-      if (title === null) return;
-      void addTask(title, selection.id ? { topicId: selection.id } : {});
-      return;
-    }
-    const title = window.prompt('Task title');
-    if (title === null) return;
-    void addTask(title, {});
+    creation.open({ kind: selection.kind, id: target.id, title: target.title });
   }
 
   function addCategory() {
@@ -343,6 +336,7 @@ export default function ProjectsPage() {
                     onViewChange={handleViewChange}
                     onSortChange={handleSortChange}
                   />
+                  {creation.created && !creation.created.parent_id && <CreatedTaskNotice task={creation.created} />}
                   {tasks.length === 0 ? (
                     <p className="text-sm text-slate-500 dark:text-slate-400">No tasks yet.</p>
                   ) : (
@@ -416,6 +410,7 @@ export default function ProjectsPage() {
       {selection?.kind === 'task' && (
         <TaskDetailDrawer
           id={selection.id}
+          creation={creation}
           onClose={() => setSelection(null)}
           onDeleted={() => {
             setSelection(null);
@@ -424,6 +419,7 @@ export default function ProjectsPage() {
         />
       )}
       </div>
+      {board && dialog}
     </main>
   );
 }

@@ -174,7 +174,7 @@ export function NotificationBell() {
     <span className="sr-only" id="pcp-unread-count">{count === undefined ? 'Unread count unavailable' : unreadText(count)}</span>
     {open && <section id="pcp-inbox" aria-label="Notification inbox"
       onClick={event => { if ((event.target as Element).closest('a')) setOpen(false); }}
-      className="absolute inset-x-2 top-full z-30 mt-2 max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white text-slate-950 shadow-xl sm:left-auto sm:right-0 sm:w-96 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+      className="absolute inset-x-2 top-full z-30 mt-2 max-h-[calc(100dvh-5.5rem-var(--pcp-nav-bottom))] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white text-slate-950 shadow-xl sm:left-auto sm:right-0 sm:w-96 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
       {api ? <InboxItems inbox={inbox} compact /> :
         <p role="alert" className={muted + ' p-3'}>Session changed. Reload the page to check your inbox.</p>}
       <Link href="/settings#notifications" className={link + ' sticky bottom-0 flex items-center gap-2 border-t border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900'}>

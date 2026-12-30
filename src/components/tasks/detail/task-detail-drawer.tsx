@@ -5,6 +5,7 @@ import { ExternalLink, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLights } from '@/components/presence';
 import { TaskDetailView } from './task-detail-view';
+import type { TaskCreation } from '../create-task-modal';
 
 const DEFAULT_WIDTH = 480;
 const MIN_WIDTH = 320;
@@ -12,7 +13,7 @@ const MAX_WIDTH = 720;
 const WIDTH_STORAGE_KEY = 'pcp_projects_detail_w';
 
 /** Resizable task detail pane used beside the projects board. */
-export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClose: () => void; onDeleted?: () => void }) {
+export function TaskDetailDrawer({ id, creation, onClose, onDeleted }: { id: string; creation: TaskCreation; onClose: () => void; onDeleted?: () => void }) {
   const presence = useLights().tasks[id];
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const widthRef = useRef(DEFAULT_WIDTH);
@@ -126,7 +127,7 @@ export function TaskDetailDrawer({ id, onClose, onDeleted }: { id: string; onClo
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-        <TaskDetailView key={id} id={id} hideNavigation onDeleted={onDeleted} />
+        <TaskDetailView key={id} id={id} creation={creation} hideNavigation onDeleted={onDeleted} />
       </div>
     </aside>
   );

@@ -1,5 +1,6 @@
 'use client';
 
+import { ChatGPTImportSettings } from '@/components/chatgpt-import-settings';
 import { NotificationSettingsPanel } from '@/components/notification-settings';
 import { SmtpSettingsPanel } from '@/components/notifications/smtp-settings';
 import { ComponentSettingsPanel } from '@/components/component-settings';
@@ -83,6 +84,7 @@ export default function SettingsPage() {
             if (user.is_admin && user.method==='break_glass' && page === 'admin-token') return <RecoverySettings />;
             if (personal) {
               if (page === 'notifications') return <NotificationSettingsPanel />;
+              if (page === 'chatgpt-import') return <ChatGPTImportSettings />;
               if (page === 'installed-plugins') return <PluginInstances />;
               if (page === 'credentials') return <CredentialsSettings allowGlobal={user.is_admin} />;
             }

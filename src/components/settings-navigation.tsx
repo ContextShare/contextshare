@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Palette, Shield, Timer, Server, Activity, Bell, ChevronDown, KeyRound, LayoutGrid, Plug,
-  FolderGit2, Mail, Settings2, SlidersHorizontal, type LucideIcon,
+  FolderGit2, Mail, MessageSquarePlus, Settings2, SlidersHorizontal, type LucideIcon,
 } from 'lucide-react';
 import { components } from './component-navigation';
 import type { ComponentId } from '@/lib/component-contract';
@@ -19,6 +19,7 @@ function sections(personal: boolean, admin: boolean, recovery: boolean): Group[]
       ...personal ? [
         {key: 'notifications', label: 'Notifications', icon: Bell},
         {key: 'installed-plugins', label: 'Connections', icon: Plug},
+        {key: 'chatgpt-import', label: 'ChatGPT import', icon: MessageSquarePlus},
       ] : [],
     ]},
     ...components.length && !recovery ? [{ label: 'Component Settings', items: [

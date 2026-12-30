@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback } from 'react';
-import { VersionHistory } from '@cdk/history';
+import { HistoryPopup } from '@cdk/history';
 import { useTaskHistoryHeaders } from './use-task-history-headers';
 
 type Change = { id:string; actor:string; created_at:string; previous:string|null; saved:string|null };
@@ -46,7 +46,7 @@ export function TaskDescriptionHistory({taskId,stored,disabled,onEdit,onRestore}
     return descriptionSnapshots(page,!before,stored);
   },[taskId,stored,headers]);
 
-  return <VersionHistory<Snapshot> title="Task description history" historyKey={taskId}
+  return <HistoryPopup<Snapshot> title="Task description history" historyKey={taskId} dateTime={item=>item.created_at}
     loadPage={loadPage} getId={item=>item.id} isCurrent={item=>item.current}
     empty="No description edits recorded." disabled={disabled}
     summary={item=><>
@@ -54,7 +54,7 @@ export function TaskDescriptionHistory({taskId,stored,disabled,onEdit,onRestore}
       <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>
       <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">{item.actor}</span>
     </>}
-    preview={item=><pre tabIndex={0} className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-100 p-2 font-sans [overflow-wrap:anywhere] dark:bg-slate-800">
+    preview={item=><pre tabIndex={0} className="whitespace-pre-wrap rounded-lg bg-slate-100 p-2 font-sans [overflow-wrap:anywhere] dark:bg-slate-800">
       {item.text || 'No description.'}
     </pre>}
     onEdit={onEdit && (item=>{headers(); onEdit(item.text);})}
@@ -63,6 +63,6 @@ export function TaskDescriptionHistory({taskId,stored,disabled,onEdit,onRestore}
     onRestore={onRestore && (item=>{headers(); return onRestore(item.text);})}
     canRestore={item=>!item.readOnly && stored!==item.text && item.text.length<=4000}
     restoreLabel={()=>'Restore this description'}
-    confirmRestore="Restore just this description? This creates a new history entry. The current text stays in history."
+    confirmRestore="Apply this description as a new version? All earlier versions will stay available."
   />;
 }

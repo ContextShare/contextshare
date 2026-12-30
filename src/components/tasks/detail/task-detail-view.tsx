@@ -5,7 +5,7 @@ import { useLights, useLiveRefresh, PresenceLight } from '@/components/presence'
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, Plus, Trash2 } from 'lucide-react';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -13,10 +13,12 @@ import { progressLabel } from '@/lib/task-types';
 import type { TaskDetail } from '@/lib/task-types';
 import { SessionsTable } from './sessions-table';
 import { CopyTaskId } from '../copy-task-id';
+import { CreatedTaskNotice, useTaskCreation, type TaskCreation } from '../create-task-modal';
 import { ResourcesPanel, type ResourceInput } from './resources-panel';
 import { LinkSessionPanel } from './link-session-panel';
 import { ProjectPicker } from './project-picker';
 import { TaskDescription } from './task-description';
+import { TaskBriefHistory } from './task-brief-history';
 import { TaskVersionHistory } from './task-version-history';
 import { TaskComponents } from './task-components';
 import { TaskHistoryAccess } from '@features/approval/bridges';
@@ -27,9 +29,13 @@ import { fromDateInputValue, toDateInputValue } from './format';
  * Rendered both as a standalone page and inside the board's side panel; `onBack`
  * / `onDeleted` let the host decide how to leave or react to a deletion.
  */
-export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }: { id: string; onBack?: () => void; onDeleted?: () => void; hideNavigation?: boolean }) {
+export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted, hideNavigation = false }: {
+  id: string; creation?: TaskCreation; onBack?: () => void; onDeleted?: () => void; hideNavigation?: boolean;
+}) {
   const lights = useLights();
   const router = useRouter();
+  const standalone = useTaskCreation();
+  const creation = boardCreation ?? standalone.creation;
 
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [error, setError] = useState('');
@@ -42,7 +48,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
   const [turnsDraft, setTurnsDraft] = useState('');
 
   const request = useRef(0);
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal?: AbortSignal, keepError = false) => {
     const current = signal ? request.current : ++request.current;
     try {
       const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
@@ -55,7 +61,7 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
         return;
       }
       setDetail(data as TaskDetail);
-      if (!signal) setError('');
+      if (!signal && !keepError) setError('');
       return true;
     } catch (err) {
       if (signal || current !== request.current) return;
@@ -64,6 +70,11 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
   }, [id]);
 
   useLiveRefresh('tasks', detail?.task.id === id && !busy, load);
+
+  const child = creation.created?.parent_id === id ? creation.created : undefined;
+  useEffect(() => {
+    if (child) void load(undefined, true);
+  }, [child, load]);
 
   useEffect(() => {
     let cancelled = false;
@@ -270,10 +281,17 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
                 ) : (
                   <h1 className="cursor-text break-words text-2xl font-semibold" title="Click to rename" onClick={() => { setTitleDraft(task.title); setEditingTitle(true); }}><PresenceLight task state={lights.tasks[task.id]} />{task.title}</h1>
                 )}
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {task.topic_title ? <>In {task.topic_title} · </> : <>Unassigned · </>}
-                  {task.subtask_count} subtask{task.subtask_count === 1 ? '' : 's'}
-                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span>{task.topic_title ? <>In {task.topic_title} · </> : <>Unassigned · </>}
+                    {task.subtask_count} subtask{task.subtask_count === 1 ? '' : 's'}</span>
+                  {task.id === id && <button type="button" aria-haspopup="dialog"
+                    className="inline-flex min-h-10 items-center gap-1 font-medium text-sky-800 hover:underline dark:text-sky-300"
+                    onClick={() => creation.open({kind: 'task', id, title: task.title})}>
+                    <Plus size={14} aria-hidden /> Add subtask
+                  </button>}
+                </div>
+                {child && <CreatedTaskNotice task={child} />}
+                {task.id === id && standalone.dialog}
               </div>
               <button
                 type="button"
@@ -333,6 +351,8 @@ export function TaskDetailView({ id, onBack, onDeleted, hideNavigation = false }
               </label>
               <TaskDescription key={task.id} id={task.id} stored={task.description ?? ''} onSave={saveDescription}
                 owned={task.id===id && detail.viewer_is_owner} onDraftChange={setDescriptionDraft} />
+              {task.id===id && detail.viewer_is_owner && <TaskBriefHistory key={'brief-'+id} taskId={id}
+                disabled={busy || editingTitle || descriptionDraft} />}
             </div>
             {task.id===id && <TaskVersionHistory key={id} taskId={id} updatedAt={task.updated_at}
               disabled={busy || editingTitle || descriptionDraft} onSaved={async ()=>{

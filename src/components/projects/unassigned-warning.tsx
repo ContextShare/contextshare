@@ -19,7 +19,7 @@ export function UnassignedWarning({tasks}: {tasks: TaskItem[]}) {
   }, [count]);
   if (hidden) return null;
   return <div role="status" aria-live="polite"
-    className={'pointer-events-none fixed bottom-4 right-4 z-30 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 shadow-lg transition-opacity duration-200 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100 ' +
+    className={'pointer-events-none fixed bottom-[calc(1rem+var(--pcp-nav-bottom))] right-4 z-30 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 shadow-lg transition-opacity duration-200 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100 ' +
       (fading ? 'opacity-0' : 'opacity-100')}>
     <TriangleAlert size={16} aria-hidden className="shrink-0" />
     <span>{count} {count === 1 ? 'task has' : 'tasks have'} no project.{' '}

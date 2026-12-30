@@ -11,7 +11,7 @@ not depend on an Approval service. The [published build](../deployment-jenkins.m
 implementations from each repository. Core owns authentication, migrations
 and the integration interfaces. The standalone adapters grant no feature
 access and supply no optional UI. The browser uses [component preferences](index.md) to
-expose the enabled tools in one dropdown.
+show enabled tools in the header, the phone bar and the page switcher.
 
 ## Core notifications
 

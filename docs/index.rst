@@ -21,6 +21,7 @@
    deployment-vercel-neon
    deployment-jenkins
    adapter-install
+   chatgpt-import
    approval-adapter
    plugin-feature-matrix
    plans/agent-plugin-migration
@@ -32,9 +33,12 @@
    :caption: API Reference
 
    protocol
+   protocol-manager
+   protocol-recording
    projects
    task-context
    session-lifecycle
+   releases/codex-0.4.31
    releases/codex-0.4.30
    releases/codex-0.4.29
    releases/codex-0.4.28
@@ -56,6 +60,7 @@
    export-format
    logging
    migrations
+   instruction-import
 
 .. toctree::
    :maxdepth: 2

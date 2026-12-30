@@ -18,7 +18,9 @@ for the shared [UI library](https://github.com/ContextShare/contextsharecdk).
 The [published application](docs/deployment-jenkins.md) adds five separately
 maintained packages with their own pages, routes and workers.
 
-In the published application, open **Components** to the left of search for [Approvals](docs/components/approval.md),
+Select the ContextShare icon to open the taskboard when signed in. The header
+shows shortcuts as space permits. Open the grid button (**All** on phones)
+for recent pages, [Approvals](docs/components/approval.md),
 [Stats](docs/components/stats.md), [Search](docs/scoped-search.md),
 [Artifacts](docs/components/artifacts.md) and [Conditional Rules](docs/components/rules.md).
 In Conditional Rules, select a project to see **New task defaults**.
@@ -33,6 +35,11 @@ dashboard and full workspace for project tags, task names and session
 content. Try `project:pcp task:"Fix login" device:laptop timeout`. When editing private
 notes in Artifacts, find searches only the open page.
 See [search deployment](docs/deployment-docker-compose.md).
+
+Try the sample project on the home page. To bring in browser conversations,
+see [ChatGPT import](docs/chatgpt-import.md). To compare designs with a
+reviewer, [attach a small HTML page](docs/approval-adapter.md#attach-an-html-preview)
+to each approval option. Each version stays in its private approval folder.
 
 Global sync tokens need **Manage projects** for project/task registration.
 Version 0.4.4 fixes the token form permission being discarded by API validation;

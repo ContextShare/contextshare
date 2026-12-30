@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
+import { FolderOpen, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
 import { button, control, panel, primary, quiet } from '@cdk/styles';
 import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { DEVICE_KINDS, deviceKindFromId, MAX_DEFINITION_REMOTES } from '@/lib/project-identity';
 import { useComponentEnabled } from '@/lib/use-component-settings';
+import { approvalFolderLink } from '@/lib/artifact-preview';
 import { KIND_LABEL, projectRulesHref, type ProjectDetail, type Workspace } from './types';
 import { projectScope } from './assignment-options';
 
@@ -30,6 +31,8 @@ function formatIssue(issue: {path?: (number|string)[]; message?: string}) {
 export function DefinitionEditor({ detail, user, reload }: Props) {
   const {project,revision} = detail;
   const rules = useComponentEnabled('contextrules');
+  const artifacts = useComponentEnabled('contextartifacts');
+  const approval = useComponentEnabled('contextapproval');
   const prompt = rules && projectRulesHref(project, user);
   const [editing, edit] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -64,6 +67,11 @@ export function DefinitionEditor({ detail, user, reload }: Props) {
         {...(editing && {target:'_blank',rel:'noopener noreferrer'})}>
         <ScrollText aria-hidden size={16} /> Task rules
       </Link>}
+      {approval && artifacts && !project.archived && project.owner_user_id === user.user_id &&
+        <Link className={button} href={approvalFolderLink({project:project.id})} prefetch={false}
+          {...(editing && {target:'_blank',rel:'noopener noreferrer'})}>
+          <FolderOpen aria-hidden size={16} /> Approval previews
+        </Link>}
       {saved && <span role="status" className="text-emerald-700 dark:text-emerald-300">Project saved.</span>}
     </div>
     {editing && <DefinitionForm detail={detail} reload={reload} close={close} />}

@@ -82,6 +82,7 @@ export function BoardToolbar(props: {
           <button
             className="inline-flex items-center gap-1.5 rounded-md bg-slate-950 px-3 py-1.5 text-sm font-medium text-white hover:-translate-y-0.5 hover:bg-slate-800 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
             onClick={props.onAddTask}
+            aria-haspopup="dialog"
             type="button"
           >
             <Plus size={14} /> Add task

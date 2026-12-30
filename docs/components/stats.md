@@ -132,7 +132,7 @@ The API exposes no handles, writer bindings, source keys or text.
 
 ## Task forest
 
-Open **Components → Stats**. The forest shows all your tasks, including
+Open **Stats** from the header or **All** on a phone. The forest shows all your tasks, including
 completed work, above the [session report](#personal-analytics). Its scope
 is independent of the session date selector. **Session analytics** jumps
 directly to the charts and comparison table.
@@ -242,7 +242,7 @@ branch. See [component APIs](../protocol-components.md#personal-stats).
 
 ## Personal analytics
 
-Choose **Components → Stats** for a private report at `/stats`. Profile
+Choose **Stats** for a private report at `/stats`. Profile
 keeps account controls and basic session counts. The report covers every owned,
 unarchived personal session active within the last 7, 30 or 90 days.
 Each session contributes its complete measurements. Group and linked

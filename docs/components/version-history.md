@@ -4,12 +4,31 @@ Use history to inspect the state that was saved, make an edited copy or
 restore an earlier version. Each accepted change adds a revision. Existing
 records stay available.
 
+Use the history icon at the lower right of a task, description, document
+or rule. The viewer opens over a half-opacity backdrop that follows your
+theme. Start with the newest version. Scroll down for older versions or
+up for newer ones. Use the arrows or jump to a mark on the timeline.
+Hover over a mark or focus it to see its date and time at the lower left.
+More versions load as you reach the end of each page.
+
+Choose **Cancel** at the top right to leave without changes. To reuse an
+older version, choose **Apply** at the lower left and confirm. A restore
+copies the selected content to a new version. A rule first opens for
+review as a draft. Saving a draft and publishing it are separate actions.
+
 | Where | What a restore changes | What stays in place |
 | --- | --- | --- |
 | Artifacts → task file → Document history | The file's text, after confirmation | Name, ownership, earlier versions and message attachments |
 | Conditional Rules → History | A new editable draft, after a rationale and explicit save | Published instructions until separately published |
 | Task → Task version history | Title, description, priority, expected turns, due date and completion as reviewed | Ownership, access, project, parent, links and sessions |
 | Task → Task description history | Just the description | All other task fields |
+| Task → Task brief history | The published goal, constraints, acceptance criteria and available sources | Earlier publications and the task description |
+
+Approvals use a **Revision** selector above the question. Each revision
+shows its option cards, examples, comments and clarification requests.
+Branching from revision 2 starts 2.1. Continuing that branch gives 2.2.
+Branching again from 2.1 starts 2.1.1. A branch requires a new decision.
+See [Approvals](approval.md) for the revision and preview controls.
 
 ## Save a development document in both locations
 
@@ -41,9 +60,11 @@ Rules control instruction delivery.
 ## Implementation and recovery
 
 Core, Artifacts and Conditional Rules pin ContextShare CDK in `lib/`.
-`VersionHistory` in `lib/ui/history.tsx` loads one page at a time, opens
-previews on demand and cancels reads when the view closes. Feed it a
-stable resource key, an authenticated reader and explicit action handlers.
+`HistoryPopup` in `lib/ui/history.tsx` combines a history button with a
+modal viewer. For separate placement, use `HistoryButton` and
+`HistoryDialog`. The viewer loads one page at a time, opens previews on
+demand and cancels reads when it closes. Supply a stable resource key,
+an authenticated reader and explicit action handlers.
 `pageHistory` in `lib/ui/revisions.ts` is available for local immutable
 lists. The three services use their own server cursors.
 

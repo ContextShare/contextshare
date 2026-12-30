@@ -37,24 +37,27 @@ worker, but it is maintained in the core repository.
 
 ## Optional components
 
-In a full installation, open **Components** to the left of search on desktop or tap its grid icon
-on a phone. **Approvals** is first. Signed-in owners can answer questions,
+The desktop header shows as many page shortcuts as fit. On a phone, use
+the bottom bar for **Sessions**, **Projects**, **Approvals** and **Rules**
+when enabled. Open the grid button (**All** on a phone) for recent pages,
+the remaining tools and **Settings**. Selecting the ContextShare icon
+while signed in opens the taskboard.
+
+In **Approvals**, signed-in owners can answer questions,
 review prior decisions and follow **Latest message** to the linked session.
 **Stats** opens the task forest and personal analytics. For a timeline open a session and choose
 **Session stats** at the bottom. **Search** opens the query form and results.
 **Artifacts** opens the file explorer. **Conditional Rules**
 shows project instructions, path matches and the inherited prompt for each task.
 
-All five appear together in the dropdown, including components you turn off.
-If the server disables every component, the dropdown disappears and page find
-still works. Use **Settings → Component Settings →
+The page switcher shows which components are off. Turning off a tool removes
+its shortcut and its recent entry. Use **Settings → Component Settings →
 Overview** to change your account defaults. A component disabled by the
 server cannot be turned on from Settings. Turning off Search hides the full
 search workspace and suggestions while keeping page find and the local
 session title filter. Turning off Artifacts hides attachment previews. Both preserve
 recording and existing data. Stats uploads also require device consent.
 
-**Sessions** and **Projects** stay on the right, inside **Menu** on phones.
 Open the account menu and choose **Settings → Connections** to manage devices.
 **Source code** is in the single-line site footer.
 The Settings sidebar lists application preferences, registered components

@@ -5,10 +5,22 @@ import Link from 'next/link';
 import { RotateCw } from 'lucide-react';
 import { BulkTable } from '@cdk/bulk-table';
 import { button, control, link, panel, quiet } from '@cdk/styles';
+import { approvalFolderLink } from '@/lib/artifact-preview';
 import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { KIND_LABEL, projectRulesHref, type ProjectSummary } from './types';
 import { projectScope } from './assignment-options';
+
+export function ProjectApprovalLink({project, user}: {project:ProjectSummary; user:SignedInUser}) {
+  const approval = useComponentEnabled('contextapproval');
+  const artifacts = useComponentEnabled('contextartifacts');
+  if (!approval || !artifacts || user.method !== 'oidc' || !project.editable ||
+      project.archived || project.owner_user_id !== user.user_id) return null;
+  return <Link className={link+' inline-flex min-h-10 items-center'} prefetch={false}
+    href={approvalFolderLink({project:project.id})} aria-label={'Approval previews for '+project.display_name}>
+    Approval previews
+  </Link>;
+}
 
 export function ProjectDefinitions({user}: {user: SignedInUser}) {
   const rules = useComponentEnabled('contextrules');
@@ -83,6 +95,7 @@ export function ProjectDefinitions({user}: {user: SignedInUser}) {
               <div className="flex flex-wrap items-center justify-end gap-x-4">
                 {prompt && <Link className={link+' inline-flex min-h-10 items-center'} href={prompt}
                   prefetch={false} aria-label={'Rules for '+row.display_name}>Rules</Link>}
+                <ProjectApprovalLink project={row} user={user} />
                 <Link className={link+' inline-flex min-h-10 items-center'} href={href+(editable ? '#definition' : '')}
                   aria-label={(editable ? 'Edit ' : 'View ')+row.display_name}>{editable ? 'Edit' : 'View'}</Link>
               </div>

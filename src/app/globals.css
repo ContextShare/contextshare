@@ -6,6 +6,24 @@
   color-scheme: light;
   accent-color: rgb(var(--pcp-primary-700));
   --pcp-footer-height: 2.75rem;
+  --pcp-nav-bottom: 0px;
+}
+
+@media (max-width: 767.98px) {
+  :root:has(.pcp-page-switcher) {
+    --pcp-nav-bottom: calc(3.5rem + env(safe-area-inset-bottom));
+    scroll-padding-bottom: var(--pcp-nav-bottom);
+  }
+  body {
+    padding-bottom: var(--pcp-nav-bottom);
+  }
+  .pcp-page-switcher {
+    height: var(--pcp-nav-bottom);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .pcp-page {
+    --pcp-footer-height: calc(2.75rem + var(--pcp-nav-bottom));
+  }
 }
 
 .pcp-page > main.min-h-screen {

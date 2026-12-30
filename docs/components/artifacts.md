@@ -1,6 +1,6 @@
 # Artifacts
 
-Open **Components → Artifacts** or go to `/artifacts`. Keep project files in
+Open **Artifacts** from the header or **All** on a phone, or go to `/artifacts`. Keep project files in
 Git and sync them to your remote. Use **Task files** for short private text
 that belongs to one task. Existing message attachments stay in their
 original store. Only a file you select with **Import document** enters the
@@ -58,17 +58,47 @@ Downloads of HTML source end in `.html.txt` to avoid running code locally.
 An [approval](approval.md#compare-sample-interfaces) opens a read-only
 snapshot using `task_id`, `file_id`, `version`, `sha256` and `approval_id`.
 The browser reads that one revision directly. A moved session or invalid
-digest makes the snapshot unavailable. Use **Open task folder** to edit
-the latest version. A saved change leaves older previews intact.
+digest makes the snapshot unavailable. For an editable task file, use
+**Open task folder** to edit the latest version. A saved change leaves
+older previews intact.
+
+### Approval previews
+
+Choose **Approval previews** in Artifacts to browse questions with uploaded
+HTML pages. Use the same control on a project or in a task folder to limit
+the list. You can also choose **Approval folder** on a question, including
+one in history. The folder is named `approval/<approval UUID>/` under the
+project recorded on the waiting session. An unassigned session uses its
+task. No message attachment is required.
+
+Open a file such as `revision-2-bounded.html` to review the page or inspect
+its source. The filename uses the numeric revision and option ID. The row
+also shows the branch label, such as 1.1. **Open approval** returns to the
+question. The [Codex plugin](../approval-adapter.md#attach-an-html-preview)
+can attach another page to a new revision. Reusing an old pin leaves one
+copy in the folder.
+
+The service stores these read-only pages separately from editable task
+files. They use the same isolated viewer. They never create a Git commit,
+public URL or file on the project checkout. Access requires the owner’s
+browser session, the original task and session binding, continued ownership
+of any assigned project, and both Approval and Artifacts enabled. Moving
+the session or archiving the project hides the folder. Permanently deleting
+the session removes the saved pages with the question.
 
 ### Document history
 
-Open a saved file or choose **Open editor** from its preview. Expand
-**Document history** to see the newest revisions first. Open a revision
-to read its text and verify its SHA-256 digest. **Edit version** loads
-a local draft. **Restore version** requires confirmation and appends a new
-version. Each restore counts against the task limits. Save or discard
-a draft before loading a different version.
+Use the history button at the lower right of a file row, live preview or
+editor to open **Document history**. Scroll up for newer versions and down
+for older ones, or use the navigation buttons. Check the selected version’s
+text, time and SHA-256 digest. **Cancel** closes history without changing
+the file. In the editor, **Edit version** loads a local draft.
+
+Choose **Apply** and then **Confirm apply** to copy the displayed version
+into a new save. Earlier versions and pinned previews stay intact. Each save
+counts against the task limits. Save or discard current edits first. If the
+file changed in another tab, reload it and review the new version before
+applying an older one.
 
 For an existing file, the first available revision is the version recorded
 at migration 056. Earlier bytes without a reliable reference cannot be
@@ -95,6 +125,14 @@ All requests require the current owner’s browser session, required group
 membership and enabled Artifacts settings. Writes also require the current
 `X-PCP-CSRF` header and JSON. Agent and emergency tokens are rejected.
 Responses are private and uncached.
+
+`GET /api/v1/artifacts/approvals?approval_folder=all` lists up to 20 private
+folders per page. Add `page=N` and either `project_id` or `task_id` to narrow
+the list. Use `?approval_folder=<approval UUID>` alone for one folder and
+its saved pins. Folder responses contain metadata only. Read a page with
+the pinned task endpoint below, including `version=1`, `sha256` and
+`approval_id`. Editing, downloading and restoring these pages through the
+task file API are unavailable.
 
 | Path under `/api/v1/artifacts/tasks` | Operation |
 | --- | --- |

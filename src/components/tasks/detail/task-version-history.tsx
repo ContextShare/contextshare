@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { VersionHistory } from '@cdk/history';
+import { HistoryConflictError, HistoryPopup } from '@cdk/history';
 import { button, control, primary, quiet } from '@cdk/styles';
 import { useTaskHistoryHeaders } from './use-task-history-headers';
 import { taskRevisionSchema } from '@/lib/task-validations';
@@ -37,11 +37,10 @@ function Preview({current,target,changesOnly=false}:{
   </dl>;
 }
 
-function TaskVersionEditor({item,editing,close,save,refresh}:{
+function TaskVersionEditor({item,close,save,refresh}:{
   item:Review;
-  editing:boolean;
   close:()=>void;
-  save:(revision:string,draft?:TaskRevisionFields)=>Promise<boolean>;
+  save:(revision:string,draft:TaskRevisionFields)=>Promise<boolean>;
   refresh:()=>Promise<TaskRevisionPage>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -67,7 +66,7 @@ function TaskVersionEditor({item,editing,close,save,refresh}:{
     setBusy(true);
     setError('');
     try {
-      if (!await save(review.revision,editing ? draft : undefined)) setStale(true);
+      if (!await save(review.revision,draft)) setStale(true);
     } catch {
       setError('Task history could not confirm the save. Check your access and reload the latest task before retrying.');
     } finally { setBusy(false); }
@@ -90,9 +89,9 @@ function TaskVersionEditor({item,editing,close,save,refresh}:{
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl space-y-4 overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-50"
     onKeyDown={event=>event.stopPropagation()}
     onCancel={event=>{event.preventDefault(); if (!busy) close();}}>
-    <h2 id={label} className="text-lg font-semibold">{editing ? 'Edit task version' : 'Restore task version'}</h2>
+    <h2 id={label} className="text-lg font-semibold">Edit task version</h2>
     <p className={quiet}>Based on <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time> · {item.actor}</p>
-    {editing && <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
+    <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
       <label className={field+' sm:col-span-2'}>Title
         <input className={control} value={draft.title} required maxLength={200}
           onChange={e=>setDraft({...draft,title:e.target.value})}/>
@@ -123,7 +122,7 @@ function TaskVersionEditor({item,editing,close,save,refresh}:{
         <input type="checkbox" checked={draft.completed} onChange={e=>setDraft({...draft,completed:e.target.checked})}/>
         Completed
       </label>
-    </fieldset>}
+    </fieldset>
     <section aria-label="Review task changes" className="space-y-2 rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
       <h3 className="font-semibold">Review changes</h3>
       <Preview current={review.current} target={draft} changesOnly/>
@@ -134,7 +133,7 @@ function TaskVersionEditor({item,editing,close,save,refresh}:{
     <div className="flex flex-wrap gap-2">
       {stale ? <button type="button" className={primary} disabled={busy} onClick={()=>void updateReview()}>Review latest task</button> :
         <button type="button" className={primary} disabled={busy || !valid} onClick={()=>void submit()}>
-          {editing ? 'Save new task version' : 'Confirm task restore'}
+          Save new task version
         </button>}
       <button type="button" className={button} disabled={busy} onClick={close}>Cancel</button>
     </div>
@@ -142,7 +141,7 @@ function TaskVersionEditor({item,editing,close,save,refresh}:{
 }
 
 export function TaskVersionHistory({taskId,updatedAt,disabled,onSaved}:Props) {
-  const [editor,setEditor] = useState<{item:Review;editing:boolean}>();
+  const [editor,setEditor] = useState<Review>();
   const headers = useTaskHistoryHeaders();
   const endpoint = '/api/v1/tasks/'+encodeURIComponent(taskId)+'/versions';
   async function read(before:string|null,signal?:AbortSignal):Promise<TaskRevisionPage> {
@@ -154,8 +153,21 @@ export function TaskVersionHistory({taskId,updatedAt,disabled,onSaved}:Props) {
     headers();
     return data;
   }
+  async function save(item:Review,expected_revision:string,draft?:TaskRevisionFields) {
+    if (disabled || item.read_only) throw Error();
+    const response = await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
+      headers:{...headers(),'Content-Type':'application/json'},
+      body:JSON.stringify({confirm:true,version_id:item.id,expected_revision,draft}),
+    });
+    headers();
+    if (response.status===409) return false;
+    if (!response.ok || !(await response.json()).success) throw Error();
+    setEditor(undefined);
+    await onSaved();
+    return true;
+  }
   return <>
-    <VersionHistory<Review> title="Task version history" historyKey={taskId+'/'+updatedAt}
+    <HistoryPopup<Review> dateTime={item=>item.created_at} title="Task version history" historyKey={taskId+'/'+updatedAt}
       disabled={disabled || !!editor} getId={item=>item.id} isCurrent={item=>item.latest}
       loadPage={async (before,signal)=>{
         const {items,current,revision,next,read_only} = await read(before,signal);
@@ -172,23 +184,17 @@ export function TaskVersionHistory({taskId,updatedAt,disabled,onSaved}:Props) {
           <p className={warning}>Edit this version to fit the current task field limits before saving.</p>}
       </>}
       canEdit={item=>!item.read_only}
-      onEdit={item=>{headers(); setEditor({item,editing:true});}} editLabel={()=>'Edit task version'}
+      onEdit={item=>{headers(); setEditor(item);}} editLabel={()=>'Edit task version'}
       canRestore={item=>!item.read_only && !!changedTaskFields(item.current,item.saved).length && taskRevisionSchema.safeParse(item.saved).success}
-      onRestore={item=>{headers(); setEditor({item,editing:false});}} restoreLabel={()=>'Restore task version'}
+      restoreLabel={()=>'Restore task version'}
+      confirmRestore="Apply the saved task fields as a new version? All versions, project links, ownership and placement will be kept."
+      onRestore={async item=>{
+        if (!await save(item,item.revision)) {
+          throw new HistoryConflictError('The task changed while you were reviewing it. Reopen history to see the latest version.');
+        }
+      }}
     />
-    {editor && <TaskVersionEditor {...editor} close={()=>setEditor(undefined)} refresh={()=>read(null)}
-      save={async (expected_revision,draft)=>{
-        if (disabled) throw Error();
-        const response = await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
-          headers:{...headers(),'Content-Type':'application/json'},
-          body:JSON.stringify({confirm:true,version_id:editor.item.id,expected_revision,draft}),
-        });
-        headers();
-        if (response.status===409) return false;
-        if (!response.ok || !(await response.json()).success) throw Error();
-        setEditor(undefined);
-        await onSaved();
-        return true;
-      }}/>}
+    {editor && <TaskVersionEditor item={editor} close={()=>setEditor(undefined)} refresh={()=>read(null)}
+      save={(revision,draft)=>save(editor,revision,draft)} />}
   </>;
 }

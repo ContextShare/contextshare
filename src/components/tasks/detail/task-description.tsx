@@ -50,7 +50,12 @@ export function TaskDescription({id,owned,stored,onSave,onDraftChange}: Props) {
   const Toggle = expanded ? ChevronUp : ChevronDown;
 
   useEffect(() => { onDraftChange?.(!!draft || saving); },[draft,saving,onDraftChange]);
-  useEffect(() => { if (fromHistory) input.current?.focus(); },[fromHistory]);
+  useEffect(() => {
+    if (!fromHistory) return;
+    // The editor stays inert until the history dialog closes and releases focus.
+    const frame = requestAnimationFrame(() => input.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  },[fromHistory]);
 
   // A refresh may confirm a write whose response was lost. Never silently
   // replace a draft's original text with a newer background read.

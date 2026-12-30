@@ -7,6 +7,10 @@ conditional rules. See [task-centric agent collaboration](plans/task-centric-col
 for the task and session model.
 The guide below describes the current implementation.
 
+The home page has a sample project you can edit without changing your
+account. Open a feature directly, or start with [task handoff](task-context.md),
+[conditional rules](components/rules.md) or [browser import](chatgpt-import.md).
+
 The ContextShare Codex plugin checks whether the connected account can use
 [Approvals](approval-adapter.md) before asking a question. The model
 receives this guidance even before a new chat has a title. Restart Codex
@@ -32,7 +36,9 @@ The [AstrBot relay](broker.md) preserves group speaker IDs in recalled
 history. Historical private context can be backfilled into its linked PCP session
 for OpenClaw recall across the owner's connected channels.
 
-Open **Components** to the left of search for [Approvals](components/approval.md),
+Select the ContextShare icon to open the taskboard when signed in. The header
+shows shortcuts as space permits. Open the grid button (**All** on phones)
+for recent pages, [Approvals](components/approval.md),
 [Stats](components/stats.md), [Search](scoped-search.md),
 [Artifacts](components/artifacts.md) and [Conditional Rules](components/rules.md).
 The Stats forest puts unfinished branches above their roots, completed
@@ -258,9 +264,9 @@ Plugin archives are published from version tags through GitHub Releases. Server
 changes deploy from `main` through the existing Jenkins pipeline. See the
 [Codex 0.4.14 release guide](releases/codex-0.4.14.md) for installation and limitations.
 
-Open **Components → Approvals** to review a [waiting request](approval-adapter.md).
+Open **Approvals** to review a [waiting request](approval-adapter.md).
 **Approve all recommended** previews the eligible choices in the current filter.
-Confirm the list to apply them. Open **Components → Stats** for the task forest.
+Confirm the list to apply them. Open **Stats** for the task forest.
 Tap a point to see recorded rounds and the latest session signal.
 On phones, longer sessions extend farther within each generation.
 Under **Session analytics** compare personal sessions, then choose **View timeline** to [inspect actions](components/stats.md)
@@ -293,7 +299,8 @@ click **Save device**. The next outdated check-in creates one alert per instance
 and release, shared across subscribed devices. Publishing a GitHub tag alone
 does not change the version advertised by the server.
 
-Core 0.4.62 recommends [ContextShare for Codex 0.4.29](releases/codex-0.4.29.md).
+Core 0.4.66 supports [ContextShare for Codex 0.4.31](releases/codex-0.4.31.md).
+Settings lists the verified release available for installation.
 After installing it, review the five hooks on each device. The first main
 prompt after a newer compatible release is recommended tells the agent to
 notify you and ask for approval. Downloads and installation require your
@@ -306,7 +313,8 @@ when the server recommends 0.4.5.
 
 ## Approval inbox
 
-Open **Approvals** after signing in. Search by question, task or device,
-review one decision, or preview eligible defaults. Check **History** for
-acknowledgments. See the [board guide](components/approval.md#open-the-pilot)
+Open **Approvals** after signing in. Review one decision or preview
+eligible recommendations. Use **Revision** to see past options, comments
+and pinned examples. Check **History** for acknowledgments. See the
+[board guide](components/approval.md#open-the-pilot)
 and [Codex command](approval-adapter.md).

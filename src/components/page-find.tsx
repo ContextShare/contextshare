@@ -153,7 +153,7 @@ export function PageFind({localOnly}: {localOnly: boolean}) {
       <Search className="pointer-events-none absolute left-2 text-slate-500 dark:text-slate-400" size={15} aria-hidden />
       <input ref={input} type="text" role="combobox" aria-haspopup="dialog" aria-expanded={open}
         aria-label="Find on page" aria-controls={open ? id : undefined} aria-describedby={id + '-instructions'}
-        placeholder={localOnly ? 'Find on page' : 'Find on page or search PCP'} autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="next"
+        placeholder={localOnly ? 'Find on page' : 'Find or search'} autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="next"
         maxLength={500} value={value}
         onChange={event => {
           const next = event.target.value;
@@ -171,7 +171,7 @@ export function PageFind({localOnly}: {localOnly: boolean}) {
       <span className="sr-only" id={id + '-instructions'}>Enter finds the next match. Shift and Enter find the previous match. Escape closes find.</span>
     </div>
     {open && <div id={id} ref={panel} role="dialog" aria-label="Find results"
-      className="absolute inset-x-2 top-full z-20 mt-1 max-h-[min(45dvh,25rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white text-slate-950 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:inset-x-auto sm:left-0 sm:w-[22rem]">
+      className="absolute inset-x-2 top-full z-20 mt-1 max-h-[min(45dvh,25rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white text-slate-950 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:inset-x-auto sm:left-0 sm:w-[22rem] md:left-auto md:right-0">
       <div className="sticky top-0 flex items-center justify-between gap-1 bg-white px-3 py-1.5 dark:bg-slate-900">
         <div className="min-w-0">
           <h3 className="text-xs font-semibold">On this page</h3>

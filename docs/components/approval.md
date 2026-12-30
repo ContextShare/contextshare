@@ -2,6 +2,7 @@
 
 **In-process pilot in core 0.4.31.** See the [service structure](service-structure.md)
 and [API contract](../protocol-connections.md#approval-decisions).
+Choose **Approvals** in the desktop header or the bottom bar on a phone.
 An agent already running locally can ask a developer to resolve a blocker
 from PCP on another device. A decision answers that question only. It does
 not start jobs, grant shell access or bypass a local permission prompt.
@@ -22,12 +23,27 @@ a row to see more detail. Close the preview to return to the same choice.
 Only submitting the decision sends an answer. Earlier revisions keep their
 own previews. A batch review shows the recommended design inline.
 
-For a new question, save a synthetic JSON example or an
-[isolated HTML page](artifacts.md#preview-a-design) in the writer’s own task. Include an optional `demo` object on each option
-with its `asset_id` (UUID), `version` (1–1024) and `sha256` (lowercase hex).
+To send a small HTML mockup with a question, save the page beside the
+[Codex request](../approval-adapter.md#attach-an-html-preview) and add
+`--preview bounded=bounded.html` to the wait or revise command. Replace
+`bounded` with the option ID. Use fictional data and self-contained CSS.
+Keep each UTF-8 page within 16 KiB, all pages within 40 KiB and the full
+encoded request within 64 KiB. Both Approval and Artifacts must be enabled.
+
+Choose **Approval folder** to see all uploaded pages for that question
+under [Artifacts → Approval previews](artifacts.md#approval-previews).
+The folder follows the project recorded on the waiting session, or its
+task if there is no project. Each new page stays attached to its revision.
+To keep the same design on a later revision, retain that option’s `demo`
+pin and omit its `--preview` flag. A fresh approval needs its own upload.
+
+You can also save a synthetic JSON example or an
+[isolated HTML page](artifacts.md#preview-a-design) in the writer’s own
+task. To use the file on an option, include a `demo` object with its
+`asset_id` (UUID), `version` (1–1024) and `sha256` (lowercase hex).
 Use the exact saved revision. The Artifacts web session must still be able
-to read it when the reviewer opens the preview. No file contents enter the
-approval record. Older clients can continue sending ordinary options.
+to read it when the reviewer opens the preview. Only the pin enters the
+question, its history and the plugin response. Text-only options need no pin.
 
 Three fictional samples show a [coverage table](../examples/rules-coverage.json),
 [session timeline](../examples/rules-activity.json) and [scope board](../examples/rules-scopes.json).
@@ -56,11 +72,29 @@ Example: **Where should the new search fallback run?**
 | A. Bounded PostgreSQL query (recommended) | Works with existing storage and no extra service | Limited ranking and recall | 55% |
 | B. PostgreSQL full-text index | Better keyword ranking | Additional migration, disk use and maintenance | 45% |
 
-Actions: **Submit choice**, **Ask for clarification**, **Decide locally**.
-Clarification sends a follow-up to the same agent, not a decision. Keep the
-discussion on the question, display its response, and require a new revision
-if the options, evidence, scope or recommendation change. Show offline,
-waiting for agent, answered, consumed and expired states distinctly.
+Use **Submit choice** to answer or **Decide locally** to close remote review.
+**Ask for clarification** sends a question to the waiting agent. The agent
+replies with a new revision for review.
+
+## Review a revision or start a branch
+
+Open **Revision** at the top of the question to select an earlier prompt.
+Each revision shows its original options, estimates, recommendation and
+pinned demos. The related clarification questions and agent replies appear
+together. A decision and its reason stay on the revision you answered.
+Switching revisions clears any unsent choice or comment.
+
+On an open question, choose **Branch from revision** and describe what to
+change. The agent receives the selected prompt while the current question
+waits for a new revision. You can only submit a choice on the latest open
+revision. A branch from 2 starts at 2.1. A clarification on 2.1 continues
+to 2.2. Branching from 2.1 again starts 2.1.1.
+
+Once the agent acknowledges a decision, open the question in **History**
+and choose the revision to revisit. Expand **Branch from revision** and
+send the copied request to the agent. The agent must submit a new question
+in the same task for a fresh review. A cancelled, expired or locally closed
+request works the same way. No earlier choice grants permission on a branch.
 
 ## Inbox and entropy
 
@@ -118,7 +152,7 @@ and a client without remote support. Local decisions remain available on outage.
 ## Open the pilot
 
 [Start a wait in Codex](../approval-adapter.md) from the existing thread.
-Sign in with Casdoor and open **Components → Approvals** on desktop or phone. Use `/approvals?id=<UUID>`
+Sign in with Casdoor and open **Approvals** on desktop or phone. Use `/approvals?id=<UUID>`
 for a direct link. **Inbox** groups current questions and delivery status.
 Saving an answer immediately selects the next open question. The header
 history icon opens decisions ordered by the time the owner answered.

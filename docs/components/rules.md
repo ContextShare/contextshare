@@ -1,32 +1,31 @@
 # Conditional Rules
 
-Open **Components → Conditional Rules → Project library**, or choose
+Open **Rules → Project library**, or choose
 **Rules** beside a project in **Settings → Projects → Project definitions**.
 On a phone, tap the project name to switch projects.
 
-## Find a missing instruction
+## Write a conditional rule
 
-Open **Project coverage** and use **Needs review** to find inaccessible
-sources, unchecked projects and files that differ from the saved scan.
-**No files found** means a review completed without a matching instruction.
-**Device only** identifies maintenance projects. The status reflects the
-last reviewed snapshot. Refreshing this page reads the saved result.
+Open **Project library**, choose a project and select **New rule**.
+For example, create a rule for changes to a shopping cart.
 
-Select a project to see **Instruction files**, including nested paths,
-file conditions and the pinned source. Open a file to inspect its text.
-Git citations include the repository, commit, blob, line range and content
-digest. A submodule keeps its own commit and the parent commit. A workspace
-snapshot can have a checkout base and a digest without a published commit.
+| Field | Example |
+| --- | --- |
+| Rule title | Check the shopping cart |
+| Applies when | When a task changes how the cart totals an order. |
+| Action (Markdown) | Run the cart tests and include any failing examples in the report. |
+| Path conditions | `src/cart/**` |
+| Rationale | Changes to rounding can affect the order total. |
 
-For earlier local, checkout and Copilot imports, the library verifies
-the first revision’s import ID, repository path, owner and content digest
-before displaying a citation. Each draft shows its own source digest.
-A later edit keeps the original citation. Earlier revisions remain intact.
+Every rule needs at least one condition and a Markdown action. File
+patterns are optional. Save a draft, review it and publish it. Agents
+assess the condition for the current task, follow the action if it applies
+and report what happened. The service never executes a Markdown action.
 
-Under **Drafts & preview**, expand a Git reference and use **Copy to draft**
-to review the exact text and scope. The server copies the source citation.
-A repeat cannot overwrite a previous copy. The original Git file stays
-read-only. Publish only the instructions you want agents to evaluate.
+The editor, previews, search and delivery use authored rules. Migration
+066 preserves historical instruction snapshots privately and creates
+inactive drafts for eligible reviewed instructions. Check the condition
+and action under **Drafts & preview** before publishing.
 
 ## Set a PCP global rule
 
@@ -34,15 +33,43 @@ Open **PCP global → New global rule**. Describe when it applies, write the
 instruction and give a reason. Review the draft before publishing. A global
 condition belongs to your account and is offered before project conditions,
 including on eligible tasks with no linked project. File checks and task
-sharing still apply. **Task prompts** groups matching publications under
-**PCP global**, **Project** and **Task**. Retiring a rule preserves history.
+sharing still apply. The **Task prompts** view groups matching publications
+under **PCP global**, **Project** and **Task**. Retiring a rule preserves
+history. Open **PCP global → Activity** for usage and Markdown downloads.
+
+## Group new tasks
+
+Under **PCP global → Task grouping**, choose a published global rule
+without path restrictions. Map labels such as `General mathematics`
+and `General life` to open top-level tasks in your account. Under
+**Unlabeled tasks**, choose one default parent or **Leave ungrouped**.
+Choose **Save task grouping** to confirm the mappings.
+
+| New session | How the server chooses a parent |
+| --- | --- |
+| Enrolled agent outside a project | Match a prefix such as `[General mathematics] Check a proof` or `General mathematics: Check a proof`. |
+| Private web session | Match the selected category to a parent in that category. If no category was selected, check the title prefix. |
+| ChatGPT import | Match the visible project label. A conversation outside any project is unlabeled. A project with an unreadable label stays ungrouped. |
+
+The server ignores case and outer whitespace. Only an unlabeled session
+can use the default. An explicit unknown label stays ungrouped. A new
+child task and its session inherit the parent's category. Existing tasks,
+manual board choices, project assignments and continuations stay in place.
+Turning off delivery or replacing the selected publication pauses grouping.
+A pending edit leaves the active revision in effect.
+
+Before registration, an agent may see a short list of account labels in
+its naming prompt. The agent chooses a prefix for a clear match. The
+server never classifies conversation text. Grouped tasks follow normal
+[history access checks](../task-context.md#grouping-new-tasks), including
+authorized discovery of parent and sibling tasks.
 
 ## Verify a session
 
 Open **Session history** on the dashboard or find a task or session in
 **Session activity**. Filter by project and scope. **Current rules** checks
 the current brief and revision. Expand a row to read the reported facts,
-timestamps and source. Use **No condition check** or **No application report**
+timestamps and scope. Use **No condition check** or **No application report**
 to find gaps. **Timeline** keeps earlier revisions visible while you retain
 access to that task, session and rule scope.
 
@@ -61,15 +88,24 @@ keep their recorded decisions and receipts without inferred outcomes.
 
 ## Check rule use
 
-**All project rules** lists published project and task instructions. Each
-row shows one sentence, the condition, any file patterns and the latest
-recorded action. Select **New task defaults** to see what a new task can
-inherit. Pick a linked task for its own decisions and exceptions.
+**All project rules** lists published project and task rules in pages
+of 10, 25 or 50. Choose **New task defaults** to inspect project-wide
+rules. The task and session lists show current positive decisions by
+default. **Show all tasks** and **Show all sessions** reveal eligible
+entries without a decision. **Drafts & preview** includes linked tasks
+so you can write the first rule for one.
+
+Use **Export Markdown** for all pages in the current selection, or the
+download button on one row for just that rule. Each entry includes the
+condition, any file patterns, full Markdown action and statistics.
+**Triggered** counts positive task decisions across revisions. **Applied**
+counts distinct task and session pairs that reported applying the rule.
+The file lists each such pair once. A read alone contributes no application.
 
 | Sort | Measure |
 | --- | --- |
 | Most read | Confirmations that the plugin included the rule in a prompt or returned it through a read command |
-| Most selected | Positive task decisions shared by eligible sessions |
+| Most triggered | Positive task decisions shared by eligible sessions |
 | Most recent | Latest decision, check, confirmed read or application report |
 | Most helpful votes | Explicit positive ratings for this rule |
 | Most repeated text | Bytes of the same rule body after its first confirmed read in that task and session |
@@ -80,9 +116,9 @@ add no reads. Previous versions of the plugin could record decisions
 without confirming prompt contents. A missing vote leaves the usefulness
 unknown. A rating on the whole response leaves individual rules unrated.
 
-Open **Properties** for the full text and revision history. Use **Drafts &
-preview** for project prompts, source details, unpublished rules and path
-matching. A draft leaves the previous publication in effect.
+Open **Properties** for the full text. Use the history button to compare
+versions. Use **Drafts & preview** for project prompts, unpublished rules
+and path matching. A draft leaves the previous publication in effect.
 
 ## Check a new task
 
@@ -95,20 +131,26 @@ decisions. File conditions are checked against **Path preview**.
 Use the same selector to inspect an open or completed task linked to this
 project. You can see its decisions, inherited additions, matching files
 and session exceptions. Selecting a task leaves the assignment unchanged.
-Use **Task prompts** to browse the full tree or link a different project.
+Use **Task prompts** to browse the tree or link a different project.
 
-**Manual preview** includes Git references and matching instructions
-before decisions. Copying this text can include skipped rules. Drafts,
-retired rules and paths that did not match stay out of the copy.
+**Manual preview** includes matching published actions even if the
+decision is pending or skipped. Copying this text includes those actions.
+Drafts, retired rules and actions outside the selected paths stay out of
+the copy.
 
 ## Decide which rules apply
 
-Every project prompt and task rule needs an **Applies when** condition.
-For example, use “When the task changes database migrations.” The agent
-compares this condition with the task and records **Apply** or **Skip**.
-Publishing makes the condition available for review. The agent receives
-the instruction body only after an apply decision and any file checks.
-The owner can inspect all candidate instructions in the preview.
+Every rule, including a project prompt, needs an **Applies when**
+condition of up to 1,000 characters and a Markdown action of up to 64 KiB.
+For example, use “When the task changes database migrations” and “Run the
+upgrade tests and report whether existing records survive the upgrade.”
+
+Publishing makes the condition available for review when delivery is on.
+The agent compares it with the task and records **Apply** or **Skip** via
+`POST /api/v1/plugin/rules`. A refreshed context grant supplies the action
+only after a positive decision and any required path checks. The agent
+then follows the action and reports the result. The owner can inspect all
+candidate actions in the preview.
 
 Eligible sessions on the same task share each choice. A new revision,
 an edited owner brief or a changed task scope requires a fresh assessment.
@@ -121,17 +163,16 @@ and reason, then approve. The exception expires within 24 hours. Choose
 **Revoke exception** to restore the task decision earlier. A session move
 withdraws the exception. File restrictions always apply.
 
-## Review a repository
+## Check file conditions
 
-Filter by project name or by the current or registered Git repository.
-Select a project and open **Drafts & preview** to inspect each source, commit, content digest, revision
-and match reason. **Path preview** checks the path names you enter. It
-never opens or uploads those files. Hover, focus or tap the help button
-beside the selector to compare the three modes.
+Filter the library by project name or ID. Open **Drafts & preview** to
+inspect each rule, revision and match reason. **Path preview** checks
+the path names you enter. It never opens or uploads those files. Hover,
+focus or tap the help button beside the selector to compare the modes.
 
 - **No changed files** includes rules without file conditions.
 - **Specific files** accepts up to 256 exact paths relative to the
-  repository root, one per line. Enter `docs/setup.md` to match a
+  project root, one per line. Enter `docs/setup.md` to match a
   `docs/**` condition. Enter the file path even when testing a wildcard
   rule.
 - **Files unknown** leaves conditional rules unresolved. If a rule needs
@@ -141,52 +182,52 @@ Choose **Preview selection** after a change to recompute matching rules
 without saving or publishing anything. All required text must fit the
 resolution budget.
 
-After previewing **Specific files**, choose **Path diff** to see only
-instructions those paths add compared with **No changed files**. Text
-that has no path restriction stays out of the diff, even if a
-matching path rule repeats it. The comparison uses the same resolution
-and never fetches a Git diff. Hover or focus either view button for a
-description. **Full prompt** (or **All rules** in the project library)
-restores the full view. Copy actions include all matching Rules in either view.
+After previewing **Specific files**, choose **Path changes** to see the
+instructions those files add compared with **No changed files**. Text
+that already applies to every file stays out of this view. **Full prompt**
+or **All rules** restores the full view. Copy actions include all matching
+rules in either view.
 
-The task preview orders PCP global rules, shared defaults, project rules, matching directory
-rules, then task additions from the policy root to the selected leaf.
-The combined preview appends the task briefs. Identical text appears
-once even if more than one source matches. Matching a path grants no
-access to a repository.
+The task preview orders PCP global rules, project rules, matching path
+rules and task rules from the policy root to the selected task. The
+combined preview appends the task briefs. Identical text appears once even
+if several conditions match. A path match grants no access to files.
 
 ## Add or revise instructions
 
-In the project view, save a draft for the project. In a linked task,
-save a draft for that task and its descendants. Include a condition, rationale and
-optionally exact paths or directory patterns ending in `/**`. Saving a
-draft keeps any published revision in effect. Review and publish to
-offer the condition to agents, retire to withdraw, or use history to copy an older version
-into a new draft. Reload after a concurrent change. **History** shows ten
-revisions per page with a separate label for the active publication.
-Edit the current version or restore an older one as a draft. Review the
-title, Markdown, applicability and path conditions and supply a new rationale. Git mirrors
-and inherited rows remain read-only.
+Choose **Drafts & preview → Add project prompt** for instructions shared
+across a project. Use **Preview project rules with draft** to check the
+prompt alongside the other matching rules. Each account can have one
+prompt per project. For a separate instruction choose **New project rule**.
+Select a linked task and choose **New task rule** to cover that task and
+its eligible descendants. A rule can have up to 16 exact paths or directory
+patterns ending in `/**`.
+
+Saving a draft keeps the published revision in effect. Review and publish
+the draft to offer its condition to agents. Retire it to withdraw the rule.
+Reload after a concurrent change. **Save before switching tabs.** For
+privacy, hiding the Rules tab closes the editor and clears unsaved changes.
+Saved revisions remain available.
+
+## Version history
+
+Open **History** to browse revisions, loaded ten at a time. The active
+publication has its own label. Edit the latest revision or choose **Older
+version → Apply → Confirm apply**. Restoring saves the earlier condition,
+action, title and path restrictions in a new draft. Review and publish it
+to replace the active version. Inherited rules can be edited in their
+original scope.
 
 The history request to `GET /api/v1/rules/library` includes `project_id`,
 `rule_id` and the current `task_id` for task rules. The response includes
 `latest`, `revisions` and an exclusive `next` cursor for `before`. The
-optional `limit` accepts 1 to 64 revisions and defaults to 64. Older
-revisions remain accessible through paging.
+optional `limit` accepts 1 to 64 revisions and defaults to 64.
 
-Draft rows show the first 12 characters of the content’s SHA-256 digest.
-Use this to distinguish alternate versions with the same title. Expand a
-row for the full digest and text. **Edit draft** shows the revision you
-started from and its rationale. For an imported draft, the first
-revision’s rationale records the source path and base commit. Enter a
-new rationale for your edits.
-
-**Save before switching tabs.** For privacy, hiding the Rules tab closes
-the editor and clears unsaved changes. Saved revisions remain available.
+## Link a project
 
 The nearest project bindings take precedence. Adding a private Rules
 link at a child can replace inherited project choices. Unlinking that
-entry restores the applicable ancestor links. A repository restriction
+entry restores the applicable ancestor links. A project restriction
 in the effective sharing policy still applies. Private links leave board
 metadata and connection permissions unchanged.
 
@@ -202,26 +243,22 @@ enabled account, a current writer and an authorized context grant.
 
 Expand a branch and select **This task’s prompt** to inspect the parent’s
 own instructions. Select a child to see the instructions it inherits. The
-tree includes completed tasks and every owned task, even when a branch
-contains more than 40 items. Filtering by title or task ID keeps the parent
-path visible.
+tree shows open and completed tasks with current positive decisions. It
+skips hidden ancestors. Choose **Show all tasks** to see the full hierarchy
+and link a task for the first time. Filter by title or task ID to narrow it.
 
 Expand **Task sources** to see the sources in order, starting
 at the authorized root and ending with the selected task. For a task with
 multiple linked projects, choose one to inspect its matching instructions.
 
-**Manual preview** separates shared and repository Git instructions,
-project additions, matching path rules, task additions and each task brief
-into labeled, color-coded sections. Hover, focus or tap a section label to
-see where it came from. Depending on the source, details include the
-registered repository, current name, source file and commit, active
-revision, matched path or task ancestry. When several sources contribute
-identical rules, one label opens all their details. **Copy prompt** keeps
-the original text and blank lines exactly, omitting the visual labels and
-tooltips. **Copy Rules only** keeps the matching instructions in the same
-order and leaves out the task descriptions and briefs. It works in the full
-view and in Path diff. A blocked preview may still show authorized task
-text separately, with both copy actions unavailable.
+**Manual preview** separates global rules, project rules, matching path
+rules, task rules and each task brief into labeled sections. Hover, focus
+or tap a label to inspect the scope, active revision, matching path or task
+ancestry. One label covers all conditions that contribute identical text.
+**Copy prompt** preserves the original text and blank lines and omits the
+labels. **Copy Rules only** leaves out the task descriptions and briefs.
+Both work in **Full prompt** and **Path changes**. A blocked preview may
+still show authorized task text with both copy actions unavailable.
 
 The full preview is for manual review. Automatic history starts with L1
 for the current task. Choose **How agents load context** to check what L2
@@ -261,9 +298,9 @@ owner and ancestry model as task briefs. It does not replay a session.
   scope. A configured connection can be inactive or revoked. A policy with
   sharing disabled or a different owner yields no prompt. Cycles, paths longer than 32 tasks and invalid
   publications also withhold the prompt.
-- A repository launch binding identifies where new work can start. It
-  restricts matching to the pinned Git identity. Titles and local paths
-  cannot identify a project.
+- A project launch binding identifies where new work can start. It
+  limits project matching to the registered identity. Neither a task title
+  nor a local path establishes an assignment.
 
 The actual adapter can shorten the text, add device-specific commands or
 include separately authorized continuation context. Private system
@@ -281,9 +318,11 @@ project or connection settings.
 
 | Request | Response |
 | --- | --- |
-| `/api/v1/rules/tasks` | Owned task IDs, visible parent IDs, titles and completion flags. An unavailable parent has a null ID. |
-| `/api/v1/rules/tasks?project_id=…` | The project ID and owned tasks with a direct or inherited link in scope. Each row includes only the ID, title and completion flag. An unavailable project yields an empty list. |
-| `/api/v1/rules/tasks?task_id=…` | Selected task ID, effective scope, ordered source labels and complete task text. A restricted policy exposes only its revision and whether it has a repository binding. |
+| `/api/v1/rules/tasks` | Owned tasks with a current positive decision, including ID, nearest visible parent ID, title and completion flag. |
+| `/api/v1/rules/tasks?all=1` | All owned tasks. An unavailable parent has a null ID. |
+| `/api/v1/rules/tasks?include_task_id=…` | The default list plus one eligible task for direct navigation or authoring. |
+| `/api/v1/rules/tasks?project_id=…` | Tasks with a current positive decision in that project and an effective project link. Add `all=1` or `include_task_id=…` to widen the list within the same scope. An unavailable project yields an empty list. |
+| `/api/v1/rules/tasks?task_id=…` | Selected task ID, effective scope, ordered source labels and complete task text. A restricted policy exposes only its revision and whether it has a project binding. |
 | A disabled branch or invalid hierarchy | A successful response with an empty source list, a null prompt and the corresponding scope. |
 | Missing or inaccessible task | The same 404 response. |
 | Unauthenticated or non-personal access | 401 or 403. |
@@ -304,116 +343,100 @@ inaccessible still returns 404. The header grants no permissions. Leave
 it out of project-only requests, URLs, logs and persistent storage.
 
 Open **Path and budget example** to run `POST /api/v1/rules/preview` with
-the fixed checkout paths and byte budget. It explains matching, omissions
+the sample project paths and byte budget. It explains matching, omissions
 and required instructions without mixing the sample with your account’s
-task text. See the [component catalog](index.md) and
-[repository instruction roadmap](../plans/minimal-core-roadmap.md#migrating-repository-instructions).
+task text. See the [component catalog](index.md).
 
-## Import reviewed repository instructions
+## Read statistics and export Markdown
 
-The operator runs `node scripts/import-rules.mjs --plan` inside the
-runtime with private JSON on standard input. Inspect the counts and
-fingerprint, then send the same bytes with `--apply FINGERPRINT`.
-A second plan should show no new revisions. The command never opens a
-checkout or runs anything from Markdown. Keep private bundles out of
-source control, shell arguments and Jenkins logs.
+Use `GET /api/v1/rules/library` with the same personal session. Statistics
+include only events within the current authorized scope. Moving a session
+or removing a project link can change which reports are visible.
 
-The bundle names an `ownerTask` and an array of `repositories`. Each
-project supplies a normalized `git:host/owner/repository` key in
-`repository`, its full `commit`, optional `linkOwnerTask` and `rules`.
-Each rule supplies `path`, `kind` (git or shared), `repository`,
-`commit`, Git `blob` object ID, `digest` (SHA-256 of original UTF-8
-bytes), `text` and `paths`. Shared submodules carry their own pinned
-repository and commit. A changed source requires its prior `expected`
-revision and digest. Source removal, uncommitted edits and branch
-switches are never inferred from a missing file.
-
-For an existing project, set `complete: true` only after inspecting the
-entire default branch and pinned submodules. Include an empty `rules` array
-for a verified empty repository. A nested submodule source has its project
-`path`, relative `sourcePath` and a directory restriction like
-`external/tools/**`. A deliberately shared root guide may apply project-wide.
-The importer checks the blob and digest against the original bytes.
-An unchanged file can keep an earlier pin as the checked branch head advances.
-
-Use the top-level `scans` array to report inaccessible registrations with
-`projectId`, canonical `repository`, `status: "unavailable"` and `files: []`.
-For a reviewed name-based workspace use `status: "workspace"`, its registered
-`workspaces` IDs and a list of `workspaceId`, `path` and `digest` entries.
-Stage the cited workspace drafts first. Check that the follow-up plan has
-zero `scansChanged` as well as zero `revisionsToAdd`.
-
-Review exact sources, exclude secrets, executable hooks, unrelated
-templates and lookalike documentation before import. The recognizer is
-a secondary check. An existing alias conflict, changed identity, stale
-plan or changed owner blocks the transaction. For a renamed GitHub repository, verify the old and new API names
-return the same numeric repository ID and current name. Only then supply
-`registration` with the existing canonical `key` and string `githubId`.
-The operator provides this evidence. The importer does not access GitHub.
-It rejects a missing old registration or an occupied new identity.
-No alias, project metadata or launch policy is rewritten. First imports
-register missing canonical Git projects for that owner. Existing project metadata
-and Git files stay intact. Recheck a docs path, a migration path, both
-together, and an unrelated project before enabling delivery.
-
-Agent delivery starts disabled. A single-account rollout uses the
-[account selector](../protocol-components.md) in the private deployment
-environment. The library shows the effective setting for the signed-in
-account. Set `PCP_RULES_DELIVERY=false` and redeploy to stop future
-delivery without changing any drafts, publications or task links.
-
-When enabled, published additions from the authorized scope supply
-conditions for task decisions. Git mirrors remain available for comparison. A client
-can use `--path docs/setup.md` on its context command to resolve a
-condition. Use repository-relative names only. Shell and proxy logs can
-record command arguments or request parameters. No source file is opened.
-
-## Stage reviewed files as inactive drafts
-
-Use this operator command for reviewed local or checkout instructions
-that should remain private drafts. Verify a current database backup
-first. Run inside the PCP runtime with delivery disabled
-(`PCP_RULES_DELIVERY=false`). Supply a private UTF-8 JSON bundle on
-standard input to `node scripts/import-rule-drafts.mjs --plan`. The
-command returns a fingerprint, repository and draft counts, proposed
-revision count, unchanged count and whether the plan was applied.
-Keep source files, the bundle and database credentials out of logs,
-command arguments and version control.
-
-The bundle contains `ownerTask` and a `drafts` array. The task identifies
-the owner. Each draft has the following fields.
-
-| Field | Required value |
+| Query | Result |
 | --- | --- |
-| `repository` | Exact registered canonical Git key. The owner must already have a Git or shared mirror in that project. |
-| `origin`, `path` | `local` or `checkout` for a root or nested `AGENTS.md`. Use `copilot` for `.github/copilot-instructions.md` or `.github/instructions/copilot.instructions.md`. Use repository-relative paths up to 400 characters. |
-| `commit` | Full lowercase 40-digit hexadecimal Git commit. For a local edit this identifies only the base checkout. |
-| `text`, `digest` | Original UTF-8 text up to 64 KiB and its lowercase SHA-256 hex digest. Preserve line endings and any byte order mark. |
-| `condition` | Required prose describing applicability in 1 to 1,000 characters. |
-| `paths` | Up to 16 exact paths or directory conditions such as `docs/**`. An empty array adds no file restriction. |
+| `?activity=summary&project_id=…` | Published rules, usage counts, total rows and the next offset. Set `limit` to 10, 25 or 50 and `offset` to the starting row. |
+| `?activity=history&project_id=…&rule_id=…` | Events for one rule with a `before` cursor for the next page. |
+| `?activity=sessions` | Eligible sessions with current positive decisions. Add `all=1` to include the remaining eligible sessions. |
+| `?activity=export&project_id=…` | One Markdown attachment with all published rules in scope, including rules on later pages. |
+| `?activity=export&project_id=…&rule_id=…` | One published rule. Add `revision` to require that active version. A stale revision returns 409. |
 
-For a registered checkout or a project without a Git remote, supply
-`origin: "workspace"`, the exact project key and its matching `workspaceId`.
-This form checks the registration instead of requiring an existing Git
-mirror. Omit `commit` when the file has no Git base. A moved registration
-invalidates the reviewed plan. No local directory is added to its citation.
+For summaries and downloads, use `defaults=1` for project-wide rules or
+`task_id=…` to select a linked task and its inherited rules. Omit both for
+the whole project. The global project ID is `pcp:global`. Each exported rule
+has a statistics table and, when there are application reports, a table
+of task and session titles and IDs. Treat downloaded files as private.
 
-Review the exact files and repository identity independently. The
-command validates supplied bytes and metadata without reading Git or
-opening the checkout. Each bundle can contain up to 512 drafts and
-16 MiB of JSON. A batch that would exceed the 256-rule limit on any
-branch is rejected.
+## Configure grouping through the library
 
-Review the counts and send the same bundle to
-`node scripts/import-rule-drafts.mjs --apply FINGERPRINT`. A changed rule
-revision invalidates the plan. Review changes before planning again.
-An error rolls back the whole batch. Verify that a fresh plan reports
-`revisionsToAdd` of zero, then inspect each draft in **Project library**.
+Migration 067 stores owner-specific labels, eligible parent IDs and the
+selected global revision. `GET /api/v1/rules/library?grouping=1` returns
+the mappings, their version, current candidate publications and available
+parents. The parent must be open, top-level, owned by the account and free
+of conflicting project or sharing assignments. A web session with a
+category can only join a parent in that same category.
 
-Each source path and content digest creates an independent project
-draft. A repeat checks the original revision and keeps subsequent
-edits, publications and retirements intact. A changed digest creates
-a separate draft. The same bytes at the same path with different
-provenance or conditions stop the import for review. The importer
-leaves project registrations, task links, mirrors and effective prompts
-unchanged. Publication remains a separate owner decision.
+To replace the mappings, send JSON to `PUT /api/v1/rules/library` with
+the personal session and its CSRF header. Supply the version from the last
+read, using `null` for the first save. Replace the example identifiers with
+the publication and parent returned by the library.
+
+```json
+{
+  "action": "setGrouping",
+  "projectId": "pcp:global",
+  "taskId": null,
+  "version": null,
+  "rule": { "id": "11111111-1111-4111-8111-111111111111", "revision": 2 },
+  "groups": [
+    { "label": "General life", "parentId": "tsk_example", "isDefault": true }
+  ]
+}
+```
+
+Use up to 128 unique labels and at most one default. To disable grouping,
+send `"rule": null` and `"groups": []` with the current version. The host
+only uses these explicit mappings while the component and delivery are on.
+It never interprets Markdown as configuration.
+
+The response to `POST /api/v1/plugin/check-in` can include
+`"task_grouping": {"version": 1, "labels": ["Course notes"]}` for
+enabled account upload devices. The field contains only eligible label
+names. Each suggestion starts with a letter or number and may contain
+Unicode letters, marks, numbers, single spaces, periods, underscores and
+hyphens. The limit is 64 UTF-16 code units per name and 2,048 for the
+JSON list. The host omits suspected secrets. Other saved labels remain
+available for direct matching.
+
+Codex and the shared Claude Code and OpenCode hooks use these suggestions
+only for new task naming. They require a fresh check-in from the current
+connection with sync on and an unexpired credential. Missing or stale
+settings leave the ordinary naming prompt in place. Registration always
+rechecks the current mappings. A matching title never records an Apply
+decision or proves the agent carried out an action.
+
+Migration 068 keeps ChatGPT import tokens, conversation links and message
+receipts private. An account owner creates or revokes an import token
+through `/api/v1/chatgpt-import`. A token permits message batches at
+`POST /api/v1/agent/chatgpt` only. The first import can supply a
+`project_label` for grouping. If a project exists but its label is hidden,
+invalid or redacted, send `"project_label_unavailable": true` instead.
+This prevents default grouping while preserving sync. Omit both fields
+for a conversation outside a project. The endpoint rejects batches with
+both fields. Subsequent imports use the same private conversation link and cannot target an arbitrary task or session. Receipt
+digests protect against changed retries and preserve local message edits
+or deletions. Import access grants no Rules administration privileges.
+
+## Migrate reviewed Markdown
+
+Migration 066 preserves the old instruction records. It converts eligible
+reviewed `AGENT.md` and `AGENTS.md` snapshots into unpublished project
+drafts with an explicit condition, including file restrictions for nested
+instructions. It checks the owner, project, current snapshot and content
+digest. A matching existing copy keeps its edits and publication state.
+For an eligible imported draft with a legacy placeholder condition the
+migration adds a revision. Review converted drafts before publishing.
+Historical snapshots themselves stay out of the editor, search, previews,
+exports and agent delivery.
+
+Operators migrating additional files can use the [instruction import guide](../instruction-import.md).
