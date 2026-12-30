@@ -259,7 +259,7 @@ function asString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export async function taskDetail(actor: UiActor, id: string, includeVersions = false): Promise<TaskDetail | null> {
+export async function taskDetail(actor: UiActor, id: string): Promise<TaskDetail | null> {
   const [row] = await db.select().from(tasks).where(and(eq(tasks.id, id),visibleTasksFilter(actor))).limit(1);
   if (!row) return null;
 
@@ -325,27 +325,6 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
     };
   });
 
-  // Access through one linked session does not grant access to historical snapshots.
-  const versionRows = !includeVersions || (!actor.isAdmin && row.ownerUserId !== actor.userId) ? [] : await db.select().from(taskVersions)
-    .where(and(eq(taskVersions.taskId, id), actor.isAdmin ? undefined : sql`(
-      ${taskVersions.changedFieldsJson}->'session_id' IS NULL OR
-      ${taskVersions.changedFieldsJson} #>> '{session_id,after}' IN (
-        ${db.select({id:sessions.id}).from(sessions).where(visibleSessionsFilter(actor))}
-      )
-    )`))
-    .orderBy(desc(taskVersions.createdAt), desc(taskVersions.id));
-  const versions: TaskVersion[] = versionRows.map((version) => ({
-    id: version.id,
-    task_id: version.taskId,
-    action: version.action,
-    actor: version.actor,
-    changed_fields: (version.changedFieldsJson ?? {}) as TaskVersion['changed_fields'],
-    before_snapshot: (version.beforeSnapshotJson ?? null) as TaskVersion['before_snapshot'],
-    after_snapshot: (version.afterSnapshotJson ?? null) as TaskVersion['after_snapshot'],
-    reverted_version_id: version.revertedVersionId,
-    created_at: version.createdAt.toISOString(),
-  }));
-
   const resourceRows = await db.select().from(taskResources).where(eq(taskResources.taskId, id)).orderBy(desc(taskResources.createdAt));
   const resources = resourceRows.map((r) => ({
     id: r.id,
@@ -357,5 +336,32 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
   }));
 
   const viewer_is_owner = actor.kind === 'user' && actor.userId === row.ownerUserId;
-  return { viewer_is_owner, task, categories, projects: projectResult.list, sessions: sessionsOut, resources, ...(includeVersions ? {versions} : {}) };
+  return { viewer_is_owner, task, categories, projects: projectResult.list, sessions: sessionsOut, resources };
+}
+
+/** Compatibility history uses one visibility-checked read, without loading the task tree. */
+export async function taskVersionList(actor: UiActor, id: string): Promise<TaskVersion[] | null> {
+  // Access through one linked session does not grant access to historical snapshots.
+  const allowed = actor.isAdmin ? undefined : and(eq(tasks.ownerUserId, actor.userId), sql`(
+      ${taskVersions.changedFieldsJson}->'session_id' IS NULL OR
+      ${taskVersions.changedFieldsJson} #>> '{session_id,after}' IN (
+        ${db.select({id:sessions.id}).from(sessions).where(visibleSessionsFilter(actor))}
+      )
+    )`);
+  const rows = await db.select({ version: taskVersions }).from(tasks)
+    .leftJoin(taskVersions, and(eq(taskVersions.taskId, tasks.id), allowed))
+    .where(and(eq(tasks.id, id), visibleTasksFilter(actor)))
+    .orderBy(desc(taskVersions.createdAt), desc(taskVersions.id));
+  if (!rows.length) return null;
+  return rows.flatMap(({ version }) => version ? [{
+    id: version.id,
+    task_id: version.taskId,
+    action: version.action,
+    actor: version.actor,
+    changed_fields: (version.changedFieldsJson ?? {}) as TaskVersion['changed_fields'],
+    before_snapshot: (version.beforeSnapshotJson ?? null) as TaskVersion['before_snapshot'],
+    after_snapshot: (version.afterSnapshotJson ?? null) as TaskVersion['after_snapshot'],
+    reverted_version_id: version.revertedVersionId,
+    created_at: version.createdAt.toISOString(),
+  }] : []);
 }

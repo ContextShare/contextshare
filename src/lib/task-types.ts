@@ -120,7 +120,6 @@ export interface TaskDetail {
   projects: TaskProjectRef[];
   sessions: TaskSession[];
   resources: TaskResource[];
-  versions?: TaskVersion[];
 }
 
 const UNASSIGNED = '￿';
