@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { appendFile, mkdir, open, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, observations } from './lib/instance.mjs';
 import { metadata } from './lib/lifecycle.mjs';
 import { RolloutGrew, scan } from './lib/rollout-reader.mjs';
@@ -37,8 +37,9 @@ async function fixture(t) {
   return { ...uploadServer(cfg, hook, { expiresAt, timing: 1, strictSync: true }), file, receipt };
 }
 
-test('mixed prompt parts exclude injected context before deriving IDs, telemetry and task summaries', async t => {
-  const { cfg, hook, file, calls, sync } = await fixture(t);
+const streamTest = testWith(fixture);
+
+streamTest('mixed prompt parts exclude injected context before deriving IDs, telemetry and task summaries', async ({ cfg, hook, file, calls, sync }) => {
   const input = text => ({ type: 'input_text', text });
   const context = input('  <pcp_context>private-injection</pcp_context>');
   const visible = input('Measure the project');
@@ -100,8 +101,8 @@ test('compaction markers are local, independent of Stats and ignore inherited fo
   }
 });
 
-test('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint and opted-in Stats', async t => {
-  const { cfg, hook, file, receipt, calls, lease, sync } = await fixture(t);
+streamTest('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint and opted-in Stats', async f => {
+  const { cfg, hook, file, receipt, calls, lease, sync } = f;
   const secret = 'pcpi_' + 'a'.repeat(64);
   const prompt = 'Measure this run ' + secret;
   const answer = '𠀀 and café';
@@ -187,8 +188,8 @@ test('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint a
   assert.equal(await receiptMatches(cfg, hook, lease.remoteId), false);
 });
 
-test('a legacy raw fingerprint needs a fresh remote proof without replaying matching content', async t => {
-  const {cfg,hook,file,receipt,calls,lease,sync}=await fixture(t);
+streamTest('a legacy raw fingerprint needs a fresh remote proof without replaying matching content', async f => {
+  const { cfg, hook, file, receipt, calls, lease, sync } = f;
   await writeFile(file,lines([meta,message('user','Existing request')]));
   const {projection,...legacy}=await sync();
   assert.equal(projection,2);
@@ -204,8 +205,8 @@ test('a legacy raw fingerprint needs a fresh remote proof without replaying matc
   assert.equal(calls.length,1);
 });
 
-test('receipt retry respects consent and identity, then an expired snapshot must replay its messages', async t => {
-  const { cfg, hook, file, receipt, calls, lease, request, sync } = await fixture(t);
+streamTest('receipt retry respects consent and identity, then an expired snapshot must replay its messages', async f => {
+  const { cfg, hook, file, receipt, calls, lease, request, sync } = f;
   const text = lines([meta, record('event_msg', 0, { type: 'task_started' }), message('user', 'First')]);
   await writeFile(file, text);
   const initial = await sync();
@@ -234,8 +235,8 @@ test('receipt retry respects consent and identity, then an expired snapshot must
   assert.deepEqual(calls[1].body, batch);
 });
 
-test('a changed source during verification is queued again without confirming or publishing Stats', async t => {
-  const { cfg, hook, file, receipt, calls, lease, duringProof } = await fixture(t);
+streamTest('a changed source during verification is queued again without confirming or publishing Stats', async f => {
+  const { cfg, hook, file, receipt, calls, lease, duringProof } = f;
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'Before')]));
   const race = duringProof(() => writeFile(file, lines([meta, message('user', 'During')])));
@@ -247,8 +248,7 @@ test('a changed source during verification is queued again without confirming or
   await assert.rejects(read(receipt), { code: 'ENOENT' });
 });
 
-test('a hook deadline stops initial, prefix and replay scans at the current record', async t => {
-  const { cfg, hook, file, calls } = await fixture(t);
+streamTest('a hook deadline stops initial, prefix and replay scans at the current record', async ({ cfg, hook, file, calls }) => {
   await writeFile(file, lines([meta]));
   const path = await realpath(file);
   const prefix = { ...await scan(path), file: path };
@@ -269,8 +269,8 @@ test('a hook deadline stops initial, prefix and replay scans at the current reco
   assert.equal(calls.length, 0);
 });
 
-test('a deadline after remote verification preserves the last receipt until the watcher completes', async t => {
-  const { cfg, hook, file, receipt, calls, lease, duringProof, sync } = await fixture(t);
+streamTest('a deadline after remote verification preserves the last receipt until the watcher completes', async f => {
+  const { cfg, hook, file, receipt, calls, lease, duringProof, sync } = f;
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'First')]));
   const before = await sync();
@@ -289,8 +289,7 @@ test('a deadline after remote verification preserves the last receipt until the 
   assert.equal(await receiptMatches(cfg, hook, lease.remoteId), true);
 });
 
-test('Stats preserves a newer receipt even when the local run is unchanged', async t => {
-  const { cfg, hook, file, receipt, lease, afterReply, calls } = await fixture(t);
+streamTest('Stats preserves a newer receipt even when the local run is unchanged', async ({ cfg, hook, file, receipt, lease, afterReply, calls }) => {
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'First')]));
   let newer;
@@ -307,8 +306,7 @@ test('Stats preserves a newer receipt even when the local run is unchanged', asy
   assert.deepEqual(await read(receipt), newer);
 });
 
-test('growth during a scan can only retry the original bytes in the same file',async t=>{
-  const {cfg,hook,file,calls,receipt}=await fixture(t);
+streamTest('growth during a scan can only retry the original bytes in the same file', async ({ cfg, hook, file, calls, receipt }) => {
   const full=lines([meta,message('user','Café 𠀀'),message('assistant','Final bytes')]);
   const partial=full.slice(0,-4);
   await writeFile(file,partial);
@@ -334,8 +332,8 @@ test('growth during a scan can only retry the original bytes in the same file',a
   await assert.rejects(read(receipt),{code:'ENOENT'});
 });
 
-test('a growing active rollout retries just the proved prefix and still verifies all rows', async t => {
-  const { cfg, hook, file, receipt, calls, lease, request, sync, duringProof, sizes } = await fixture(t);
+streamTest('a growing active rollout retries just the proved prefix and still verifies all rows', async f => {
+  const { cfg, hook, file, receipt, calls, lease, request, sync, duringProof, sizes } = f;
   const rows = [meta, ...Array.from({length: 41}, (_, n) => message('user', 'Step ' + n, n))];
   await writeFile(file, lines(rows));
   const race = duringProof(() => appendFile(file, '\n' + lines([message('assistant', 'Next')])));
@@ -355,8 +353,8 @@ test('a growing active rollout retries just the proved prefix and still verifies
   assert.deepEqual(sizes(), [20, 20, 2, 0]);
 });
 
-test('a changed prefix or writer requires full replay and a missing remote row gets one repair', async t => {
-  const { cfg, hook, file, calls, lease, request, sync, duringProof, sizes } = await fixture(t);
+streamTest('a changed prefix or writer requires full replay and a missing remote row gets one repair', async f => {
+  const { cfg, hook, file, calls, lease, request, sync, duringProof, sizes } = f;
   const rows = [meta, ...Array(20).fill(message('user', 'Old'))];
   await writeFile(file, lines(rows));
   await sync();
@@ -381,8 +379,8 @@ test('a changed prefix or writer requires full replay and a missing remote row g
   assert.deepEqual(sizes(), [20, 2, 0]);
 });
 
-test('a proof for a different remote session cannot unlock presence or optional Stats', async t => {
-  const { cfg, hook, file, calls, lease, afterReply, receipt } = await fixture(t);
+streamTest('a proof for a different remote session cannot unlock presence or optional Stats', async f => {
+  const { cfg, hook, file, calls, lease, afterReply, receipt } = f;
   await configureStats(cfg, 'on');
   await writeFile(file, lines([meta, message('user', 'My thread')]));
   const wrong = afterReply(async (_, reply) => Response.json({ ...await reply.json(), session_id: 'ses_unrelated' }));
@@ -391,8 +389,7 @@ test('a proof for a different remote session cannot unlock presence or optional 
   assert.ok(calls.every(c => c.route !== 'session-stats'));
 });
 
-test('legacy records before the header respect fork privacy and retain their ordinals', async t => {
-  const { file, sync, calls } = await fixture(t);
+streamTest('legacy records before the header respect fork privacy and retain their ordinals', async ({ file, sync, calls }) => {
   const rows = [message('user', 'inherited'), { type: 'session_meta', payload: {
     id, forked_from_id: parent, source: {subagent: {thread_spawn: {parent_thread_id: parent}}},
   }}, record('event_msg', 2, {type:'turn_started'}), message('user', 'permitted')];
@@ -402,8 +399,8 @@ test('legacy records before the header respect fork privacy and retain their ord
   assert.equal(parseRollout(lines(rows), id, {stats:true}).events.at(-1).sequence, 3);
 });
 
-test('partial and invalid lines cannot publish earlier batches or replace a verified receipt', async t => {
-  const { cfg, hook, file, receipt, calls, lease, sync, sizes } = await fixture(t);
+streamTest('partial and invalid lines cannot publish earlier batches or replace a verified receipt', async f => {
+  const { cfg, hook, file, receipt, calls, lease, sync, sizes } = f;
   const prefix = lines([meta, ...Array(21).fill(message('user', 'Repeat'))]) + '\n';
   const end = JSON.stringify(message('assistant', 'Finished'));
   const invalid = error => error instanceof SyntaxError || error.message === 'TRANSCRIPT_INVALID_JSON';
@@ -438,8 +435,7 @@ test('partial and invalid lines cannot publish earlier batches or replace a veri
   assert.equal((await observations(cfg)).sync_pending, 1);
 });
 
-test('record, visible count and retained UTF-8 limits fail before any upload', async t => {
-  const { cfg, file, receipt, calls, sync } = await fixture(t);
+streamTest('record, visible count and retained UTF-8 limits fail before any upload', async ({ cfg, file, receipt, calls, sync }) => {
   const head = Buffer.from(lines([meta]) + '\n');
   const chunk = Buffer.alloc(MiB, 120);
   const prefix = Buffer.from(lines([message('user', 'Visible')]) +

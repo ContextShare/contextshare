@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { main } from './bin/pcp-instance.mjs';
 import { configureStats } from './lib/stats-sync.mjs';
 import { maxStatsEvents, sessionEventCollector, sessionEvents, timedEvents } from './lib/session-stats.mjs';
@@ -279,8 +279,10 @@ async function optedIn(t, rows) {
   return f;
 }
 
-test('local CLI consent defaults off, stays private and does not follow replacement enrollments', async t => {
-  const { cfg, settingsFile, settings } = await fixture(t);
+const statsTest = testWith(fixture);
+const optedInTest = testWith(optedIn);
+
+statsTest('local CLI consent defaults off, stays private and does not follow replacement enrollments', async ({ cfg, settingsFile, settings }) => {
   const before = await readFile(cfg.configFile);
   const cli = action => main(['stats', action, '--config', cfg.configFile]);
   assert.equal(await configureStats(cfg, 'status'), false);
@@ -306,8 +308,8 @@ test('local CLI consent defaults off, stays private and does not follow replacem
   assert.deepEqual(await readFile(cfg.configFile), before);
 });
 
-test('only an opted-in, verified, v1 active writer sends events, with no extra transcript fields', async t => {
-  const { cfg, hook, lease, server, batches, calls, sync, request } = await fixture(t);
+statsTest('only an opted-in, verified, v1 active writer sends events, with no extra transcript fields', async f => {
+  const { cfg, hook, lease, server, batches, calls, sync, request } = f;
   await sync();
   assert.equal(batches.length, 0);
   await configureStats(cfg, 'on');
@@ -456,8 +458,7 @@ test('an opt-out during upload stops later batches and preserves sync', async t 
   assert.equal((await observations(cfg)).sync_pending, 0);
 });
 
-test('a fresh writer verifies its own run before retrying an unchanged rollout', async t => {
-  const { cfg, calls, server, lease, sync } = await optedIn(t);
+optedInTest('a fresh writer verifies its own run before retrying an unchanged rollout', async ({ cfg, calls, server, lease, sync }) => {
   server.respond = () => Response.json({ code: 'STATS_UNVERIFIED' }, { status: 409 });
   const first = await sync();
   assert.equal(first.run_id, run);
@@ -475,8 +476,8 @@ test('a fresh writer verifies its own run before retrying an unchanged rollout',
   assert.equal(calls.length, 2);
 });
 
-test('consent and settings changes recheck capabilities without resending the transcript', async t => {
-  const { cfg, settings, settingsFile, calls, sync, server } = await fixture(t);
+statsTest('consent and settings changes recheck capabilities without resending the transcript', async f => {
+  const { cfg, settings, settingsFile, calls, sync, server } = f;
   await sync();
   calls.length = 0;
   server.version = undefined;
@@ -499,8 +500,7 @@ test('consent and settings changes recheck capabilities without resending the tr
   assert.ok(calls.at(-1).body.expected_ids);
 });
 
-test('idle polling never reacquires a lease for changed consent or an old capability', async t => {
-  const { cfg, lease, calls, hook, request, sync, server } = await fixture(t);
+statsTest('idle polling never reacquires a lease for changed consent or an old capability', async ({ cfg, lease, calls, hook, request, sync, server }) => {
   server.version = undefined;
   await sync();
   await configureStats(cfg, 'on');
@@ -515,8 +515,7 @@ test('idle polling never reacquires a lease for changed consent or an old capabi
   assertStatsRecheck(calls);
 });
 
-test('a failed optional recheck leaves the verified transcript available', async t => {
-  const { cfg, lease, hook, sync, calls } = await fixture(t);
+statsTest('a failed optional recheck leaves the verified transcript available', async ({ cfg, lease, hook, sync, calls }) => {
   const receipt = await sync();
   await configureStats(cfg, 'on');
   assert.deepEqual(await syncTranscript(cfg, hook, async () => { throw Error('offline'); }, lease), receipt);
@@ -526,8 +525,7 @@ test('a failed optional recheck leaves the verified transcript available', async
   assertRoutes(calls, 'sync', 'session-stats');
 });
 
-test('a server-side opt-out drops just the capability and checks again after a delay', async t => {
-  const { cfg, sync, calls, server } = await optedIn(t);
+optedInTest('a server-side opt-out drops just the capability and checks again after a delay', async ({ cfg, sync, calls, server }) => {
   server.respond = () => Response.json({ code: 'STATS_DISABLED' }, { status: 409 });
   const receipt = await sync();
   assert.equal(receipt.stats_version, undefined);
