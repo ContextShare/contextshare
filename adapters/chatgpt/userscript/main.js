@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.7
+// @version      1.1.8
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -364,8 +364,19 @@
     return Array.from(element.querySelectorAll('button')).find(button=>
       button.closest('[data-user-message-bubble]')===element &&
       button.closest('[data-turn-key]')===turn && button.closest(timeline)===element.closest(timeline) &&
-      !button.closest('a,[role="link"],form,[form],[formaction],pre,code,[contenteditable="true"],[role="dialog"],[data-reasoning],[data-tool-name],.sr-only') &&
+      !button.closest('a,[role="link"],form,[form],[formaction],pre,code,[contenteditable="true"],[role="dialog"],'+
+        '[data-reasoning],[data-tool-name],.sr-only,[data-code-block],'+copyCode+','+codeUI) &&
       rendered(button) && button.innerText?.trim()==='Show more');
+  }
+
+  // A panel can briefly unmount while its source becomes visible. Remember
+  // the number of blocks, never their text, so prose alone cannot be accepted.
+  function missingBlocks(entry) {
+    const count = entry.codeCount ?? 0;
+    const preview = previews.get(entry.id);
+    if (count<(preview?.blocks ?? 0)) return true;
+    if (entry.text===undefined) previews.set(entry.id,{...preview,blocks:count});
+    return false;
   }
 
   // A final assistant transcript can first contain an annotated text preview.
@@ -378,15 +389,12 @@
       if (entry.role!=='assistant') continue;
       const text = messageText(entry);
       if (batch && !modern && text==='') return 'Waiting for the complete assistant reply.';
-      // Switching views can temporarily unmount the whole block. Do not
-      // acknowledge the surrounding prose or renumber a later source button.
-      if ((entry.codeCount ?? 0)<(previews.get(entry.id)?.blocks ?? 0)) {
+      if (missingBlocks(entry)) {
         return 'Waiting for the complete code or math block to return.';
       }
       if (text===undefined) {
         // CSS can hide the source without marking the preview inert. Keep the
         // same count guard, without granting permission to switch views.
-        previews.set(entry.id,{blocks:entry.codeCount});
         if (!entry.preview) return 'Waiting for a complete code block with a visible Copy code control. For math, choose Show source.';
         if (batch?.showSource!==true || !entry.preview.button) {
           return 'Choose Show source on the rendered math block to continue syncing this conversation.';
@@ -421,7 +429,6 @@
     if (message) return waitForHistory(message,true);
     let messages = batch && modern ? historyWindow(main,mounted) : mounted;
     if (!messages) return;
-    const body = {...header(route,main),messages:[]};
     if (!messages.length) return waitForHistory('Waiting for readable conversation messages.');
     let incomplete = false;
     for (const [index,entry] of messages.entries()) {
@@ -438,18 +445,24 @@
       }
       if (entry.role!=='user' || received.has(route.id+'/'+entry.id)) continue;
       const more = expandControl(entry);
-      const length = messageText(entry).length;
+      const length = messageText(entry)?.length ?? 0;
+      const preview = previews.get(entry.id);
+      if ((more || entry.clipped) && preview?.length===undefined) {
+        previews.set(entry.id,{length,clipped:entry.clipped,blocks:Math.max(preview?.blocks ?? 0,entry.codeCount ?? 0)});
+      }
+      const missing = missingBlocks(entry);
       if (!more) {
+        if (missing || entry.text===undefined) {
+          return waitForHistory('Show the complete code or math source in the prompt before syncing.',true);
+        }
         // Show more can disappear before the longer text arrives. An unchanged
         // length is safe only if a measured CSS limit has actually lifted.
-        const preview = previews.get(entry.id);
-        if (!length || (preview && (entry.clipped || length<preview.length ||
+        if (!length || entry.clipped || (preview && (length<preview.length ||
             (length===preview.length && !preview.clipped)))) {
           return waitForHistory('Waiting for the complete prompt text.',true);
         }
         continue;
       }
-      remember(previews,entry.id,{length,clipped:entry.clipped});
       // An acknowledged ID cannot later be overwritten with the full prompt.
       // Only the explicitly confirmed history command can expand the control.
       if (batch) {
@@ -466,6 +479,7 @@
       if (!messages.length) return;
       break;
     }
+    const body = {...header(route,main,mounted),messages:[]};
     // The visible tail of a virtualized viewport can be an older turn.
     // Only report the active branch when its end is actually available.
     const tail = messages.at(-1);
@@ -483,8 +497,8 @@
       if (id===next) break;
       const changedLeaf = leaf===id && lastLeaf.get(route.id)!==id;
       if (received.has(route.id+'/'+id) && !changedLeaf) continue;
-      const content = redact(messageText(entry));
-      if (!content) continue;
+      const content = importText(entry);
+      if (!content || entry.clipped) continue;
       if (!validMessageContent(content)) {
         if (body.messages.length) break;
         return stopSync('ChatGPT sync stopped at a message outside the supported text limits.');

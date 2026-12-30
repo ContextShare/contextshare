@@ -1,7 +1,8 @@
   const codeBlock = '[data-code-block]:is([data-language],[data-markdown-copy])';
   const copyCode = '[data-chatgpt-copy-code]';
   const copyButton = 'button[aria-label^="Copy code"]';
-  const codeUI = '.line-number,.line-numbers-rows,[data-line-number],.cm-gutters,.cm-editor,.monaco-editor';
+  const editor = '.cm-editor,.monaco-editor';
+  const codeUI = '.line-number,.line-numbers-rows,[data-line-number],.cm-gutters,'+editor;
 
   // Only the native math preview in a verified final response can switch views.
   // Inspect the toolbar and visible preview, never the inactive source contents.
@@ -35,30 +36,36 @@
       if (!shown(node)) return;
       const wrapper = node.matches(copyCode);
       const blocks = wrapper ? Array.from(node.querySelectorAll(':scope > '+codeBlock)).filter(shown) : [node];
-      if (!blocks.length) return;
+      const assistant = mode==='assistant';
+      if (assistant && !blocks.length) return;
       entry.codeCount = (entry.codeCount ?? 0)+1;
+      if (blocks.length!==1 || !blocks[0].matches(codeBlock)) {
+        incomplete = true;
+        return;
+      }
       const block = blocks[0];
-      if (!wrapper && block.matches('[data-code-block][data-language][data-markdown-copy]') &&
+      if (assistant && !wrapper && block.matches('[data-code-block][data-language][data-markdown-copy]') &&
           block.children[1]?.matches('[inert]')) {
         entry.preview ??= {key:entry.id+'/source/'+entry.codeCount,button:sourceControl(block,entry)};
         incomplete = true;
         return;
       }
-      const verified = Array.from(block.querySelectorAll(copyButton)).some(button=>
+      const verified = !assistant || Array.from(block.querySelectorAll(copyButton)).some(button=>
         rendered(button) && !button.disabled && button.getAttribute('aria-disabled')!=='true' &&
         button.closest('[data-code-block]')===block && button.closest(copyCode)===(wrapper?node:null) &&
         !button.closest('code,a,form,[role="dialog"],[contenteditable="true"],[data-reasoning],.sr-only,'+codeUI));
-      if (blocks.length!==1 || !block.matches(codeBlock) || !verified ||
-          (wrapper && !node.matches('[data-language]') && !block.matches('[data-markdown-copy]'))) {
+      if (!verified || (assistant && wrapper && !node.matches('[data-language]') && !block.matches('[data-markdown-copy]'))) {
         incomplete = true;
         return;
       }
       newline();
       const start = text.length;
       firstCodeStart ??= start;
-      if (wrapper) {
+      if (assistant && wrapper) {
         text += node.getAttribute('data-chatgpt-copy-code') ?? '';
       } else {
+        // A prompt must expose its actual text. Never switch its panels or
+        // use a copy attribute, hidden source or virtualized editor viewport.
         const sources = Array.from(block.querySelectorAll('code')).filter(source=>
           shown(source) && source.closest('[data-code-block]')===block && !source.closest(codeUI));
         if (sources.length===1) walk(sources[0],true);
@@ -76,12 +83,17 @@
           style.contentVisibility === 'hidden') return;
       if (mode==='user' && (style.overflowY==='hidden' || style.overflowY==='clip' || Number(style.webkitLineClamp)>0) &&
           node.clientHeight>0 && node.scrollHeight>node.clientHeight+1) entry.clipped = true;
-      if (mode==='assistant' && !raw && (node.matches(copyCode) || node.matches('[data-code-block]'))) {
+      if (mode==='user' && node.matches(editor)) {
+        if (!raw) entry.codeCount = (entry.codeCount ?? 0)+1;
+        incomplete = true;
+        return;
+      }
+      if ((mode==='assistant' || mode==='user') && !raw && (node.matches(copyCode) || node.matches('[data-code-block]'))) {
         // The panel can mount before ChatGPT adds its language or copy marker.
         appendCode(node);
         return;
       }
-      if (mode==='assistant' && node.matches(codeUI)) return;
+      if ((mode==='assistant' || mode==='user') && node.matches(codeUI)) return;
       const block = !raw && /^(block|list-item|table-row|flex|grid|pre)/.test(style.display);
       if (block) newline();
       for (const child of node.childNodes) {
@@ -104,6 +116,10 @@
       entry.text = parts.includes(undefined) ? undefined : parts.filter(Boolean).join('\n\n');
     }
     return entry.text;
+  }
+
+  function importText(entry) {
+    return entry.redacted ??= redact(messageText(entry) ?? '');
   }
 
   function redact(value) {
@@ -151,17 +167,38 @@
     if (ms!==undefined) return new Date(ms).toISOString();
   }
 
-  function header(route,main) {
+  const promptTitles = new WeakSet();
+  const titleKey = value=>value.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+
+  function conversationTitle(route,mounted) {
+    const heading = document.querySelector('title')?.firstChild;
+    const menu = document.querySelector(titleMenu);
+    const explicit = rendered(menu) && titleOwners.get(menu.firstChild)===route.id && label(textOf(menu,'menu'),200);
+    const page = heading && titleOwners.get(heading)===route.id &&
+      label(document.title.trim().replace(/\s+[-–—]\s+ChatGPT$/i,''),200);
+    if (!explicit && !page) return;
+    const prompt = mounted.find(entry=>entry.role==='user');
+    const opening = prompt && titleKey(importText(prompt));
+    function safeTitle(node,title) {
+      if (!title || promptTitles.has(node)) return;
+      const key = titleKey(title);
+      if (key===opening) promptTitles.add(node);
+      else if (key!=='chatgpt' && key!=='new chat') return title;
+    }
+    // Check the page even when the menu wins. Either can outlive the opening
+    // prompt or the other title. Retain only a weak reference to the node.
+    const fallback = safeTitle(heading,page);
+    return explicit ? safeTitle(menu.firstChild,explicit) : fallback;
+  }
+
+  function header(route,main,mounted) {
     const result = {conversation_id:route.id,source_url:'https://chatgpt.com/c/'+route.id};
     const created = instant(main.getAttribute('data-conversation-created-at'));
     const updated = instant(main.getAttribute('data-conversation-updated-at'));
     if (created) result.created_at = created;
     if (updated && (!created || updated>=created)) result.updated_at = updated;
-    const heading = document.querySelector('title')?.firstChild;
-    const menu = document.querySelector(titleMenu);
-    const title = (rendered(menu) && titleOwners.get(menu.firstChild)===route.id && label(textOf(menu,'menu'),200)) ||
-      (heading && titleOwners.get(heading)===route.id && label(document.title.replace(/\s+[-–—]\s+ChatGPT$/i,''),200));
-    if (title && title!=='ChatGPT') result.title = title;
+    const title = conversationTitle(route,mounted);
+    if (title) result.title = title;
     if (route.group?.startsWith('g-p-')) {
       const project = projectId.exec(route.group)?.[0];
       if (project) result.project_id = project.toLowerCase();
@@ -327,8 +364,8 @@
       // potentially different measurement from a later render.
       for (const name of receipt.fields) delete additions[name];
       if (!Object.keys(additions).length) continue;
-      const content = redact(messageText(entry));
-      if (!content || !validMessageContent(content)) continue;
+      const content = importText(entry);
+      if (!content || entry.clipped || !validMessageContent(content)) continue;
       const json = JSON.stringify({...body,messages:[{id,role,content,...additions}]});
       if (bytes.encode(json).length<=maxBody) return json;
     }

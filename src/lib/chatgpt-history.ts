@@ -7,6 +7,7 @@ type Tool = NonNullable<Turn['tool_calls']>[number];
 type Fields = Record<string, unknown>;
 const fields = (value: unknown): Fields => value && typeof value === 'object' ? value as Fields : {};
 const text = (value: unknown) => typeof value === 'string' ? value : '';
+const titleKey = (value: unknown) => text(value).normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
 function id(value: unknown) {
   const parsed = uuid.safeParse(value);
   return parsed.success ? parsed.data : undefined;
@@ -132,7 +133,14 @@ export function historyPlan(source: string) {
     const {messages, ...header} = data;
     const title = text(header.title).replace(/[\x00-\x1f\x7f]/g,' ').trim();
     const label = text(header.project_label);
-    if (title) header.title = redact(title).slice(0,200).replace(/[\ud800-\udbff]$/,'');
+    if (title) {
+      // The browser can use the opening prompt as a temporary page title.
+      // Compare the whole string before truncating it for task lists.
+      const key = titleKey(title).replace(/ [-–—] chatgpt$/,'');
+      const prompt = messages.find(message=>fields(message).role==='user');
+      if (key==='chatgpt' || key==='new chat' || key===titleKey(fields(prompt).content)) delete header.title;
+      else header.title = redact(title).slice(0,200).replace(/[\ud800-\udbff]$/,'');
+    }
     if (label && redact(label) !== label) delete header.project_label;
     const chunks: Batch[] = [];
     for (let i=0; i<messages.length; i+=maxBatchMessages) {

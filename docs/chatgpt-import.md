@@ -96,6 +96,12 @@ token counts and timing measurements. Missing measurements stay empty.
 The model selected for a new prompt
 does not identify the model that wrote an earlier reply.
 
+The signed-in history importer and userscript 1.1.8 omit generic titles such as
+**New chat** and titles that repeat the first visible user message.
+When no usable title is available, a new import uses **ChatGPT conversation**.
+This keeps the opening prompt in the transcript and out of the task list.
+Existing task names and folder assignments stay unchanged.
+
 Ordinary sync leaves your scroll position and the current view alone.
 If **Status** asks you to expand a prompt or a rendered math block, choose
 **Show more** or **Show source** yourself, or use the history command.
@@ -126,6 +132,12 @@ or its source is hidden. If the panel disappears while loading, the script
 remembers the block count and waits for it to return before sending the
 reply. This keeps the surrounding text and formula together. Ordinary sync
 leaves **Show source** to you.
+
+Version 1.1.8 also waits when a prompt is clipped, even if **Show more**
+has not appeared. If a code or math panel in your prompt hides the source
+or shows only part of an editor, reveal the complete text before retrying.
+History sync can switch math panels in final replies only. It leaves code
+and math controls in your prompts alone.
 
 The script skips hidden alternatives,
 secondary panes, thinking summaries, shared and temporary conversations,
