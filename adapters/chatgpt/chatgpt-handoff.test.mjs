@@ -25,6 +25,14 @@ function assertPendingTab(app,delay,expected=other) {
   assert.deepEqual(app.state.tab,expected);
 }
 
+function changeTabDuringRead(app,replace) {
+  const job=structuredClone(app.state.tab.contextShareHistory);
+  const latest={unrelated:{updated:true}};
+  if (replace) job.transfer=(job.transfer?.startsWith('0')?'1':'0').repeat(32);
+  app.state.tab={...latest,contextShareHistory:job};
+  return replace?structuredClone(app.state.tab):latest;
+}
+
 function assertRecoveredChat(app,chat,delay,tab=other) {
   assert.deepEqual(app.alerts,[navigationError]);
   assert.deepEqual(app.state.tab,tab);
@@ -127,6 +135,20 @@ test('departure recovery never overwrites a replacement job even if storage fail
     if (silent) assert.match(app.alerts.at(-1),storageError);
     else assert.deepEqual(app.alerts,[navigationError]);
     assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  }
+});
+
+test('blocked and cancelled departures recheck ownership after a delayed cleanup read',()=>{
+  for (const cancelled of [false,true]) for (const replace of [false,true]) {
+    const app=startDeparture({read:[{},{},{},{delay:500,repeat:10}]});
+    if (cancelled) app.action('Cancel history sync');
+    else app.tick(30000);
+    const expected=changeTabDuringRead(app,replace);
+    app.tick(15000);
+    assert.deepEqual(app.state.tab,expected);
+    assert.deepEqual(app.alerts,cancelled?[]:[navigationError]);
+    assert.deepEqual(app.state.navigations,[origin+mainPath]);
+    assert.deepEqual(app.requests,[]);
   }
 });
 
@@ -257,13 +279,37 @@ test('a stale arrival snapshot cannot consume a newer job or roll back unrelated
 test('a cancelled or timed-out readback never erases a replacement or newer tab fields',()=>{
   for (const delay of [500,12000]) for (const replace of [false,true]) {
     const app=startDeparture({read:[{},{},{delay}]});
-    const job=structuredClone(app.state.tab.contextShareHistory);
-    const latest={unrelated:{updated:true}};
-    if (replace) job.transfer=job.transfer.replace(/^./,c=>c==='0'?'1':'0');
-    app.state.tab={...latest,contextShareHistory:job};
+    const expected=changeTabDuringRead(app,replace);
     app.action('Cancel history sync');
-    assertPendingTab(app,15000,replace?{...latest,contextShareHistory:job}:latest);
+    assertPendingTab(app,15000,expected);
     if (delay>10000) app.assertStatus(storageError);
+  }
+});
+
+test('failed saves and removals recheck ownership without releasing ordinary sync',()=>{
+  for (const outgoing of [false,true]) for (const replace of [false,true]) {
+    const delayed={delay:500,repeat:10};
+    const app=outgoing?startDeparture({read:[{},{},delayed],save:[{silent:true}]}):
+      browser({config,tab:arriving,tabIO:{read:[{},{},{},delayed],save:[{discard:true}]}});
+    if (outgoing) app.tick(10000);
+    const expected=changeTabDuringRead(app,replace);
+    assertPendingTab(app,15000,expected);
+    app.assertStatus(storageError);
+  }
+});
+
+test('both cleanup reads share one deadline and ignore repeated callbacks',()=>{
+  for (const failedSave of [false,true]) {
+    const cleanup=[{delay:5000,repeat:10},{delay:5500}];
+    const app=failedSave?startDeparture({read:[{},{},...cleanup],save:[{silent:true}]}):
+      startDeparture({read:[{},{},{},...cleanup]});
+    app.tick(failedSave?10000:30000);
+    const expected=structuredClone(app.state.tab);
+    app.tick(15000);
+    assert.deepEqual(app.state.tab,expected);
+    assert.deepEqual(app.state.navigations,failedSave?[]:[origin+mainPath]);
+    assert.deepEqual(app.requests,[]);
+    app.assertStatus(storageError);
   }
 });
 

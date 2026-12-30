@@ -33,7 +33,7 @@ function element(options={}) {
     closest:()=>null, matches:()=>false, parentElement:{closest:()=>null}, ...options,
   };
 }
-const textNode = text=>({nodeType:3,nodeValue:text});
+const textNode = text=>({nodeType:3,nodeValue:text,get length(){return this.nodeValue?.length ?? 0;}});
 function turn(data) {
   const root=element({
     getAttribute:attributes({'data-message-id':data.id,'data-message-author-role':data.role,...data.attributes}),

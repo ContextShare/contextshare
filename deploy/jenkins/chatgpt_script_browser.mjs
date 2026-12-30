@@ -206,6 +206,38 @@ async function verifyInterruptedBranch(page,leaf) {
   handoff(recovered,[path(2)]);
 }
 
+async function verifyStalledHistory(page,source,queue,accepted,expected) {
+  await openChat(page,source,1,{tab:queue,accepted});
+  const reply = page.locator('[data-response-body]');
+  await reply.evaluate(body=>{
+    body.dataset.isStreaming = 'true';
+    body.querySelector('span').firstChild.data = 'Lake';
+  });
+  await page.clock.runFor(20000);
+  await reply.evaluate(body=>{ body.querySelector('span').firstChild.data += ' 1'; });
+  await page.clock.runFor(20000);
+  assert.deepEqual(await page.evaluate(()=>window.fixture.alerts),[]);
+  await page.clock.runFor(12000);
+  await reply.evaluate(body=>{
+    body.querySelector('span').firstChild.data += ' is blue.';
+    delete body.dataset.isStreaming;
+  });
+  await page.clock.runFor(4000);
+  const paused = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(paused.posts,[]);
+  assert.deepEqual(paused.routes,[]);
+  assert.deepEqual(paused.saved,[{}]);
+  assert.equal(paused.alerts.length,1);
+  assert.match(paused.alerts[0],/Chat 1 of 2.*paused.*current reply.*Retry paused history sync/);
+  assert.doesNotMatch(paused.alerts[0],/Lake|pcp_cgpt_/);
+  await page.evaluate(()=>window.command('Retry paused history sync'));
+  await page.clock.runFor(20000);
+  const resumed = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(resumed.posts,expected);
+  assert.deepEqual(resumed.alerts,paused.alerts);
+  handoff(resumed,[path(2)]);
+}
+
 async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
   // A later branch update for an already saved reply still requires a receipt.
   // Reuse the successful pass as the exact expected transcript and metadata.
@@ -325,6 +357,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.deepEqual([...start.alerts,...older.alerts,...newer.alerts],[]);
     assert.ok([...start.posts,...older.posts].every(post=>post.valid));
     await verifyPausedHistory(page,source,next,accepted,older.posts);
+    await verifyStalledHistory(page,source,next,accepted,older.posts);
     await verifyDelayedSidebar(page,source);
     await verifyLateLayout(page,source,automatic.posts);
     assert.deepEqual(context.pages(),[page]);

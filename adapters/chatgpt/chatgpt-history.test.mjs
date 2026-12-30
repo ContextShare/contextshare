@@ -9,6 +9,64 @@ import {
 
 const retry = 'Retry paused history sync';
 
+function streamingPair(text) {
+  const turns=messagePair();
+  turns[1].nodes=[
+    element({childNodes:[{nodeType:3,length:text.length,get nodeValue(){assert.fail('read streaming text');}}]}),
+    element({getClientRects:()=>[],childNodes:[{nodeType:3,get length(){assert.fail('counted hidden content');}}]}),
+    element({closest:key=>key.includes('[data-reasoning]')?element():null,
+      childNodes:[{nodeType:3,get length(){assert.fail('counted reasoning');}}]}),
+  ];
+  return turns;
+}
+
+test('a stuck busy indicator pauses history without losing the current chat or the rest of the queue',()=>{
+  const app=browser({history:true});
+  app.state.streaming=true;
+  for (const text of ['Partial','Part','Partial']) {
+    app.render(streamingPair(text));
+    assertNoUploadOrNavigation(app,9500);
+    assert.deepEqual(app.alerts,[]);
+  }
+  assertNoUploadOrNavigation(app,2500);
+  assert.equal(app.alerts.length,1);
+  assert.match(app.alerts[0],/Chat 1 of 2.*History sync paused.*current reply.*Retry paused history sync/);
+  assert.doesNotMatch(app.alerts[0],/Partial/);
+  assertNoQueuedNavigation(app);
+  app.state.streaming=false;
+  app.render(messagePair(1,'Question','Finished'));
+  assertNoUploadOrNavigation(app,4000);
+  app.action(retry);app.tick();
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Question','Finished']);
+  assertHistoryAdvance(app);
+});
+
+test('a growing assistant reply can stream for longer than the history stall timeout',()=>{
+  const busy=text=>panel(id(91),streamingPair(text),{streaming:true});
+  const app=historyPage(busy('A'));
+  for (const text of ['A longer','A longer reply']) {
+    assertNoUploadOrNavigation(app,20000);
+    app.remountPanels([busy(text)]);
+  }
+  // The last growth is observed one poll after the remount. Finish just before the stall deadline.
+  assertNoUploadOrNavigation(app,30000);
+  assert.deepEqual(app.alerts,[]);
+  app.remountPanels([singleScreen(messagePair(1,'Question','A longer reply.'))]);app.tick(3500);
+  assert.equal(app.requests[0].data.messages.at(-1).content,'A longer reply.');
+  assertHistoryAdvance(app);
+});
+
+test('ordinary sync keeps waiting through a long unchanged stream and resumes without a new mutation',()=>{
+  const app=browser();
+  app.state.streaming=true;
+  app.render(messagePair());
+  assertNoUploadOrNavigation(app,40000);
+  assert.deepEqual(app.alerts,[]);
+  app.state.streaming=false;app.tick(3000);
+  assert.equal(app.requests.length,1);
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Question','Answer']);
+});
+
 test('a rejected history chunk needs explicit retry on the same chat and preserves earlier receipts',()=>{
   for (const [status,code,reason] of [
     [409,'MESSAGE_CONFLICT',/conflicts with the original/],[409,'SESSION_LOCKED',/registered writer/],
