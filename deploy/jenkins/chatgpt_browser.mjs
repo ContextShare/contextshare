@@ -6,7 +6,7 @@ import { assembleUserscript } from './chatgpt-userscript/assemble.mjs';
 import { verifyChatgptUserscript } from './chatgpt_script_browser.mjs';
 import { chromium } from 'playwright-core';
 import {
-  host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, expectResponse,
+  host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, expectResponse, failCheck,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/';
@@ -45,7 +45,7 @@ try {
   browser = await chromium.launch({headless:true});
   phase = 'assembled userscript on an isolated synthetic page';
   await verifyChatgptUserscript(browser, source);
-  console.log('Verified offline userscript page load, sidebar scan, ordered handoff and duplicate receipts in one tab.');
+  console.log('Verified offline userscript page load, lazy sidebar scan, asynchronous tab handoff, retry and duplicate receipts.');
   for (const width of sizes) {
     phase = 'personal Settings on '+width+'px';
     const page = await signedPage(browser, errors, { session, csrf }, {
@@ -154,8 +154,7 @@ try {
   // Keep responses and browser arguments out of CI logs.
   const line = error.stack?.match(/chatgpt_script_browser\.mjs:(\d+):/);
   const where = line ? ' at userscript check line '+line[1] : '';
-  console.error('ChatGPT import verification failed during '+phase+where+' ('+error.name+').');
-  process.exitCode = 1;
+  failCheck('ChatGPT import verification', phase+where, error.name);
 } finally {
   await browser?.close();
   for (const id of tokenIds) {

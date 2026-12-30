@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, role, button,
-  fitsHorizontally, dismissWithEscape,
+  fitsHorizontally, dismissWithEscape, failCheck,
 } from './browser_fixture.mjs';
 
 // Only use the disposable database, loopback app and browser cookies created by approval_test.sh.
@@ -760,8 +760,4 @@ async function main() {
   console.log('Verified owner-only task forest, project filtering, graph layout, shared context, refresh and mobile navigation.');
 }
 
-// Avoid serializing browser request state, credentials, SQL or test content.
-main().catch(() => {
-  console.error('Task forest verification failed during ' + phase + '.');
-  process.exitCode = 1;
-});
+main().catch(() => failCheck('Task forest verification', phase));

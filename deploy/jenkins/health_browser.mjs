@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, signedPage, hash, role, button, text, expectResponse, assertFields,
+  host, browserScenario, signedPage, hash, role, button, text, expectResponse, assertFields, failCheck,
 } from './browser_fixture.mjs';
 
 const owner = process.env.PCP_UI_SESSION;
@@ -182,8 +182,4 @@ async function main() {
   console.log('Verified advisory session status, private outcomes, comparison, conflicts, clearing and in-dialog session edits.');
 }
 
-main().catch(error => {
-  // Exclude browser trace details, credentials and private response bodies.
-  console.error('Session health check failed during ' + phase + ' (' + error.name + (error.code ? ', ' + error.code : '') + ').');
-  process.exitCode = 1;
-});
+main().catch(error => failCheck('Session health check', phase, error.name, error.code));

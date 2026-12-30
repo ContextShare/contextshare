@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, waitForResponse, role, randomSecret as token,
-  assertFields, fitsHorizontally, accountRequest,
+  assertFields, fitsHorizontally, accountRequest, failCheck,
 } from './browser_fixture.mjs';
 
 const api = host+'/api/v1/task-bridges';
@@ -221,7 +221,4 @@ async function cleanup(sql) {
 
 browserScenario({ seed, verify, cleanup }).then(() => {
   console.log('Verified individual desktop and phone history decisions, strict direction, stale revisions, disabled revocation and withdrawal.');
-}).catch(error => {
-  console.error('Task history verification failed during '+phase+' ('+error.name+').');
-  process.exitCode = 1;
-});
+}).catch(error => failCheck('Task history verification', phase, error.name));

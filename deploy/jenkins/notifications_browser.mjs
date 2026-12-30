@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, signIn, fitsScreen, primaryNav as nav, settingsNav,
   role, button, region, text, randomSecret as random, hash,
-  waitForTexts, assertAbsent, approvalWriter, fitsHorizontally, dismissWithEscape,
+  waitForTexts, assertAbsent, approvalWriter, fitsHorizontally, dismissWithEscape, failCheck,
 } from './browser_fixture.mjs';
 
 const issuer = 'https://notifications.example.test';
@@ -534,8 +534,4 @@ async function cleanup(sql) {
 
 browserScenario({ healthTimeout: 5000, seed, verify, cleanup }).then(() => {
   console.log('Verified subscription inheritance, in-app and named Bark and email destinations, admin-only SMTP, grouped and scoped deliveries, read receipts and account isolation without sending.');
-}).catch(error => {
-  // Browser errors can include form contents or session cookies.
-  console.error('Notification browser verification failed during ' + phase + ' (' + error.name + ').');
-  process.exitCode = 1;
-});
+}).catch(error => failCheck('Notification browser verification', phase, error.name));

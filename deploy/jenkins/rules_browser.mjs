@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, expectResponse, role, button, hash, help,
-  waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest,
+  waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest, failCheck,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -925,8 +925,4 @@ async function main() {
   console.log('Verified private Rules, per-account delivery, conditional Markdown, export, pagination, grouping, draft lifecycle, project links, full prompt copies, hidden tabs, keyboard and mobile.');
 }
 
-main().catch(error => {
-  // Never serialize Playwright request state, fixture credentials or a database URL.
-  console.error('Rules browser verification failed during ' + phase + ' (' + error.name + (error.code ? ', ' + error.code : '') + ').');
-  process.exitCode = 1;
-});
+main().catch(error => failCheck('Rules browser verification', phase, error.name, error.code));

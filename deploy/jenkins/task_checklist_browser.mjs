@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse,
+  host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse, failCheck,
   role, button, region, help, waitForTexts, assertAbsent, assertFields, fitsHorizontally,
 } from './browser_fixture.mjs';
 
@@ -680,7 +680,4 @@ async function main() {
   console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
 }
 
-main().catch(error => {
-  console.error('Task checklist verification failed during '+phase+' ('+error.name+').');
-  process.exitCode = 1;
-});
+main().catch(error => failCheck('Task checklist verification', phase, error.name));

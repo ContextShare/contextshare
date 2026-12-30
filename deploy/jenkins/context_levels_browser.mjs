@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { host, api, fixtureDatabase, privateRead, hash, randomSecret, assertFields, accountRequest, reviewerIdentity } from './browser_fixture.mjs';
+import {
+  host, api, fixtureDatabase, privateRead, hash, randomSecret, assertFields, accountRequest, reviewerIdentity, failCheck,
+} from './browser_fixture.mjs';
 
 // Run from the verified release archive in the job-private Chromium container.
 // The existing synthetic reviewer is the only account with Rules delivery on.
@@ -324,7 +326,4 @@ async function main() {
   }
 }
 
-main().catch(error=>{
-  console.error('Packaged context verification failed during '+phase+' ('+error.name+').');
-  process.exitCode=1;
-});
+main().catch(error => failCheck('Packaged context verification', phase, error.name));

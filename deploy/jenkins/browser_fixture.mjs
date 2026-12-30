@@ -56,6 +56,15 @@ export async function browserScenario({ healthTimeout = 7000, notices, seed, che
   } finally { await sql.end({ timeout: 3 }); }
 }
 
+// Keep request URLs, credentials, SQL and form contents out of Jenkins logs.
+// Each suite passes only the diagnostic fields it already discloses.
+export function failCheck(suite, phase, ...diagnostics) {
+  const [name, code] = diagnostics;
+  const detail = diagnostics.length ? ' (' + name + (code ? ', ' + code : '') + ')' : '';
+  console.error(suite + ' failed during ' + phase + detail + '.');
+  process.exitCode = 1;
+}
+
 export const randomSecret = () => randomBytes(32).toString('hex');
 export const hash = value => createHash('sha256').update(value).digest('hex');
 
