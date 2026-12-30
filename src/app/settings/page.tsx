@@ -19,9 +19,9 @@ import { SiteNav } from '@/components/site-nav';
 import { ErrorBanner, FormHeading } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { type SignedInUser, csrfCookie, BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { useFormChange } from '@/components/use-form-change';
+import { jsonMutation } from '@/lib/client-request';
+import { type SignedInUser, csrfCookie, BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser } from '@/lib/client-auth';
 import { SettingsLayout } from '@/components/settings-navigation';
 import { readPanelWidth, sessionSidebar, taskDetails } from '@/components/use-panel-width';
 import { ScopedTokenManager } from '@/components/dashboard/scoped-token-manager';
@@ -172,8 +172,11 @@ function RecoverySettings() {
   const [newToken, setNewToken] = useState('');
   const [confirmToken, setConfirmToken] = useState('');
   const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const { busy: loading, error, setError, submit } = useFormChange('/api/v1/auth/token', {
+    consequence: 'Unable to update admin token', moduleProcess: 'admin settings / custom token update request',
+    jsonEndpoint: 'admin token endpoint', rejectionCause: 'token was not accepted',
+    failureDetail: 'browser could not reach /api/v1/auth/token or parse its response',
+  });
 
   async function updateToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -187,29 +190,8 @@ function RecoverySettings() {
       return;
     }
 
-    setLoading(true);
-    setError('');
     setStatus('');
-    try {
-      const response = await fetch('/api/v1/auth/token', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...uiAuthHeaders(),
-        },
-        body: JSON.stringify({ new_token: candidate }),
-      });
-      const data = await readJsonResponse(response, {
-        consequence: 'Unable to update admin token',
-        moduleProcess: 'admin settings / custom token update request',
-        fallbackCause: 'admin token endpoint did not return JSON',
-      });
-
-      if (!response.ok || data.error) {
-        setError(data.error || 'Unable to update admin token: admin settings / custom token update request - token was not accepted');
-        return;
-      }
-
+    await submit(() => jsonMutation('PATCH', { new_token: candidate }), () => {
       // Only a browser that is itself using the break-glass token switches to
       // the new value; Casdoor sessions are unaffected.
       const usingBreakGlass = Boolean(breakGlassToken());
@@ -219,15 +201,7 @@ function RecoverySettings() {
       setStatus(usingBreakGlass
         ? 'Break-glass admin token updated. This browser now uses the new token.'
         : 'Break-glass admin token updated. It only works while PCP_BREAK_GLASS_ADMIN_LOGIN=1.');
-    } catch (err) {
-      setError(diagnosticMessage({
-        consequence: 'Unable to update admin token',
-        moduleProcess: 'admin settings / custom token update request',
-        cause: `browser could not reach /api/v1/auth/token or parse its response; ${errorCause(err)}`,
-      }));
-    } finally {
-      setLoading(false);
-    }
+    });
   }
 
   return (

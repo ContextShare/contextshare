@@ -3,8 +3,15 @@
 import { useState } from 'react';
 import { Check, Upload } from 'lucide-react';
 import { ContextHelp } from '@/components/context-help';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { useFormChange } from '@/components/use-form-change';
+import { jsonMutation } from '@/lib/client-request';
+
+type ImportResult = {
+  imported?: { messages: number; compactions: number };
+  skipped?: number;
+  notice?: string;
+  hint?: string;
+};
 
 interface ImportPanelProps {
   sessionId: string;
@@ -19,27 +26,19 @@ interface ImportPanelProps {
  */
 export function ImportPanel({ sessionId, onImported }: ImportPanelProps) {
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const [result, setResult] = useState('');
+  const { busy, error, submit } = useFormChange<ImportResult>(`/api/v1/sessions/${sessionId}/import`, {
+    consequence: 'Unable to import', moduleProcess: 'session import / paste request',
+    jsonEndpoint: null, networkEndpoint: 'import',
+    rejected: 'Unable to import: session import / request - the server did not accept the paste.',
+    responseError: ({ error, hint }) => error && hint ? `${error} — ${hint}` : error,
+  });
 
-  async function submit() {
+  async function importText() {
     const payload = text.trim();
     if (!payload) return;
-    setBusy(true);
-    setError('');
     setResult('');
-    try {
-      const res = await fetch(`/api/v1/sessions/${sessionId}/import`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
-        body: JSON.stringify({ payload }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        setError(data.error ? `${data.error}${data.hint ? ` — ${data.hint}` : ''}` : 'Unable to import: session import / request - the server did not accept the paste.');
-        return;
-      }
+    await submit(() => jsonMutation('POST', { payload }), data => {
       const imported = data.imported || { messages: 0, compactions: 0 };
       const parts: string[] = [];
       if (imported.messages) parts.push(`${imported.messages} message(s)`);
@@ -48,15 +47,7 @@ export function ImportPanel({ sessionId, onImported }: ImportPanelProps) {
       setResult(data.notice || (parts.length ? `Imported ${parts.join('; ')}.` : 'Nothing new to import.'));
       setText('');
       onImported();
-    } catch (err) {
-      setError(diagnosticMessage({
-        consequence: 'Unable to import',
-        moduleProcess: 'session import / paste request',
-        cause: `browser could not reach the import endpoint; ${errorCause(err)}`,
-      }));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
@@ -80,7 +71,7 @@ export function ImportPanel({ sessionId, onImported }: ImportPanelProps) {
           help="Paste a PCP_TRANSCRIPT Markdown block, a plain transcript, agent JSON, a JSON object with a messages array or a PCP_COMPACT summary. The import skips messages already in this session." />
         <button
           className="inline-flex items-center gap-2 rounded-md bg-sky-700 px-4 py-2 text-sm font-medium text-white hover:bg-sky-800 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
-          onClick={submit}
+          onClick={importText}
           disabled={busy || !text.trim()}
           type="button"
         >

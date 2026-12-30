@@ -29,8 +29,8 @@ export function requestContext(consequence: string, moduleProcess: string, rejec
     read<T extends object = object>(response: Response, endpoint = 'endpoint'): Promise<T & { error?: string }> {
       return readJsonResponse(response, { ...context, fallbackCause: `${endpoint} did not return JSON` });
     },
-    failed(err: unknown, unreachable?: string) {
-      const cause = unreachable ? `browser could not reach the ${unreachable} endpoint; ${errorCause(err)}` : errorCause(err);
+    failed(err: unknown, unreachable?: string, detail = unreachable && `browser could not reach the ${unreachable} endpoint`) {
+      const cause = detail ? `${detail}; ${errorCause(err)}` : errorCause(err);
       return diagnosticMessage({ ...context, cause });
     },
   };
@@ -43,26 +43,36 @@ export type ChangeOptions = {
   rejected?: string;
 };
 
+export type ChangeAction<T extends object> = ChangeOptions & {
+  consequence: string;
+  moduleProcess: string;
+  rejectionCause?: string;
+  failureDetail?: string;
+  responseError?: (data: Partial<T> & { error?: string }) => string | undefined;
+  signal?: AbortSignal;
+};
+
 export async function submitChange<T extends object = object>(
-  action: ChangeOptions & { consequence: string; moduleProcess: string },
+  action: ChangeAction<T>,
   send: () => Promise<Response>,
   setError: (message: string) => void,
   onSuccess: (data: T) => void | Promise<unknown>,
 ) {
-  const context = requestContext(action.consequence, action.moduleProcess);
+  const context = requestContext(action.consequence, action.moduleProcess, action.rejectionCause);
   try {
     const res = await send();
     const data: T & { error?: string } = action.jsonEndpoint === null
       ? await res.json().catch(() => ({}))
       : await context.read<T>(res, action.jsonEndpoint);
+    if (action.signal?.aborted) return false;
     if (!res.ok || data.error) {
-      setError(data.error || action.rejected || context.rejected);
+      setError(action.responseError?.(data) || data.error || action.rejected || context.rejected);
       return false;
     }
     await onSuccess(data);
     return true;
   } catch (err) {
-    setError(context.failed(err, action.networkEndpoint));
+    if (!action.signal?.aborted) setError(context.failed(err, action.networkEndpoint, action.failureDetail));
     return false;
   }
 }

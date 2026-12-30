@@ -9,7 +9,7 @@ import { RememberDevice } from '@/components/profile/remember-device';
 import { SiteNav } from '@/components/site-nav';
 import { ErrorBanner, FormHeading } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
-import { readJsonResponse } from '@/lib/http';
+import { useFormChange } from '@/components/use-form-change';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { loginErrorMessage } from '@/lib/oidc-config';
 import { BREAK_GLASS_STORAGE_KEY, fetchSignedInUser } from '@/lib/client-auth';
@@ -27,9 +27,16 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [token, setToken] = useState('');
-  const [error, setError] = useState('');
   const [errorDocsUrl, setErrorDocsUrl] = useState('');
-  const [loading, setLoading] = useState(false);
+  const { busy: loading, error, setError, submit } = useFormChange<{ docs_url?: string }>('/api/v1/auth/check', {
+    consequence: 'Unable to log in', moduleProcess: 'user authentication / admin token check request',
+    jsonEndpoint: 'auth check endpoint', rejectionCause: 'token was not accepted',
+    failureDetail: 'browser could not reach /api/v1/auth/check or parse its response',
+    responseError(data) {
+      setErrorDocsUrl(data.docs_url || '');
+      return data.error;
+    },
+  });
   const [setup, setSetup] = useState<SetupStatus['state'] | null>(null);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
@@ -76,43 +83,15 @@ function LoginForm() {
   async function submitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const candidate = token.trim();
+    setErrorDocsUrl('');
     if (!candidate) {
       setError('Unable to log in: user authentication / admin token form - admin token is required');
-      setErrorDocsUrl('');
       return;
     }
-
-    setLoading(true);
-    setError('');
-    setErrorDocsUrl('');
-    try {
-      const response = await fetch('/api/v1/auth/check', {
-        headers: { Authorization: `Bearer ${candidate}` },
-      });
-      const data = await readJsonResponse(response, {
-        consequence: 'Unable to log in',
-        moduleProcess: 'user authentication / admin token check request',
-        fallbackCause: 'auth check endpoint did not return JSON',
-      });
-
-      if (!response.ok || data.error) {
-        setError(data.error || 'Unable to log in: user authentication / admin token check request - token was not accepted');
-        setErrorDocsUrl(data.docs_url || '');
-        return;
-      }
-
+    await submit(() => ({ headers: { Authorization: `Bearer ${candidate}` } }), () => {
       localStorage.setItem(BREAK_GLASS_STORAGE_KEY, candidate);
       router.replace(safeNext);
-    } catch (err) {
-      setError(diagnosticMessage({
-        consequence: 'Unable to log in',
-        moduleProcess: 'user authentication / admin token check request',
-        cause: `browser could not reach /api/v1/auth/check or parse its response; ${errorCause(err)}`,
-      }));
-      setErrorDocsUrl('');
-    } finally {
-      setLoading(false);
-    }
+    });
   }
 
   if (!setup || !authConfig || signedIn === null || destination) {

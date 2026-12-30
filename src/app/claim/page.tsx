@@ -7,22 +7,26 @@ import { ArrowRight, Link2 } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
 import { ErrorBanner, FormHeading } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
-import { readJsonResponse } from '@/lib/http';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { useFormChange } from '@/components/use-form-change';
+import { jsonMutation } from '@/lib/client-request';
+import { fetchSignedInUser, SignedInUser } from '@/lib/client-auth';
 
 // The code is kept in sessionStorage (not in the login `next` URL) while the
 // user signs in, so it never reaches server-side login state.
 const PENDING_KEY = 'pcp_pending_claim';
+type Claim = { session_id: string; principal: string };
 
 function ClaimForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState<SignedInUser | null>(null);
   const [code, setCode] = useState('');
-  const [error, setError] = useState('');
-  const [result, setResult] = useState<{ session_id: string; principal: string } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<Claim | null>(null);
+  const { busy: loading, error, submit } = useFormChange<Claim>('/api/v1/claims/redeem', {
+    consequence: 'Unable to redeem claim code', moduleProcess: 'identity claims / claim redemption request',
+    jsonEndpoint: 'claim endpoint', rejectionCause: 'code was not accepted',
+    failureDetail: 'browser could not reach /api/v1/claims/redeem',
+  });
 
   useEffect(() => {
     const fromUrl = searchParams.get('code') || '';
@@ -44,36 +48,12 @@ function ClaimForm() {
     });
   }, [router, searchParams]);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  async function redeem(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setLoading(true);
-    setError('');
-    try {
-      const response = await fetch('/api/v1/claims/redeem', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
-        body: JSON.stringify({ code }),
-      });
-      const data = await readJsonResponse(response, {
-        consequence: 'Unable to redeem claim code',
-        moduleProcess: 'identity claims / claim redemption request',
-        fallbackCause: 'claim endpoint did not return JSON',
-      });
-      if (!response.ok || data.error) {
-        setError(data.error || 'Unable to redeem claim code: identity claims / claim redemption request - code was not accepted');
-        return;
-      }
+    await submit(() => jsonMutation('POST', { code }), data => {
       setResult({ session_id: data.session_id, principal: data.principal });
       setCode('');
-    } catch (err) {
-      setError(diagnosticMessage({
-        consequence: 'Unable to redeem claim code',
-        moduleProcess: 'identity claims / claim redemption request',
-        cause: `browser could not reach /api/v1/claims/redeem; ${errorCause(err)}`,
-      }));
-    } finally {
-      setLoading(false);
-    }
+    });
   }
 
   if (!user) {
@@ -81,7 +61,7 @@ function ClaimForm() {
   }
 
   return (
-    <form className="w-full rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={submit}>
+    <form className="w-full rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={redeem}>
       <FormHeading icon={Link2} label="Link an identity" title="Claim a chat session" />
       <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
         Signed in as <strong>{user.display_name}</strong>. Redeeming a claim code links that chat identity to this account and gives
