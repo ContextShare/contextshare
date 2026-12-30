@@ -333,8 +333,11 @@ async function check(phone) {
   const sorted = files.locator('th[aria-sort]');
   assert.equal(await sorted.getAttribute('aria-label'), 'Added');
   assert.equal(await sorted.getAttribute('aria-sort'), 'descending');
-  await page.getByLabel('Sort files').selectOption('name');
+  const order = role(page,'combobox','Sort files');
+  if (phone) await order.selectOption('name');
+  else await role(files,'button','Sort by name').press('Enter');
   await files.getByRole('button',{name:/pixel-01.png/}).waitFor();
+  assert.equal(await order.inputValue(), 'name');
   assert.equal(await sorted.getAttribute('aria-label'), 'Name');
   assert.equal(await sorted.getAttribute('aria-sort'), 'ascending');
   const search = page.getByLabel('Find a file or session');

@@ -440,6 +440,14 @@ async function checkSessionException(page,sql) {
   console.log('Verified separate task selection, temporary exception, condition evidence and immutable report.');
 }
 
+async function checkPromptModes(page, interaction) {
+  const guidance = ['Compare with No changed files', 'Copy still includes the full text'];
+  const diff = button(page, 'Path changes');
+  await help(page, button(page, 'About prompt views'), guidance, interaction);
+  assert.equal(await diff.getAttribute('aria-pressed'), 'false');
+  if (interaction === 'focus') await help(page, diff, guidance, 'hover');
+}
+
 async function linkedPrompt(page, original, sql) {
   phase = 'private task link and exact root-to-leaf prompt copy';
   await promptFor(page, 'root').click();
@@ -472,9 +480,13 @@ async function linkedPrompt(page, original, sql) {
   await read(other,null,404,library+'?activity=export&project_id='+project);
   phase = 'rule activity filters and history';
   const activity=role(page,'region','Rule activity');
-  await role(activity,'combobox','Sort rules').selectOption('cost');
+  const sortRules = role(activity,'combobox','Sort rules');
+  await button(activity,'Sort by triggered').press('Enter');
+  await activity.locator('th[aria-label="Triggered"][aria-sort="descending"]').waitFor();
+  assert.equal(await sortRules.inputValue(), 'applies');
+  await sortRules.selectOption('cost');
   await activity.getByText('0 B repeated',{exact:true}).first().waitFor();
-  await role(activity,'combobox','Sort rules').selectOption('useful');
+  await sortRules.selectOption('useful');
   await activity.getByText('1/1 helpful',{exact:true}).waitFor();
   await button(activity,'History for '+title('addition')).press('Enter');
   const log=role(activity,'region','Access history');
@@ -528,7 +540,7 @@ async function linkedPrompt(page, original, sql) {
   console.log('Verified separate Rules copy, task history preview and on-demand retrieval guidance.');
   phase = 'path changes tooltips, additions and complete prompt copy';
   const diff = button(page, 'Path changes');
-  await help(page, diff, ['Compare with No changed files', 'Copy still includes the full text'], 'hover');
+  await checkPromptModes(page, 'focus');
   await diff.click();
   assert.equal(await diff.getAttribute('aria-pressed'), 'true');
   const additions = previewFor(page, 'Instructions added by selected paths');
@@ -847,6 +859,10 @@ async function verify(browser, sql) {
   await help(phone, button(phone, 'About path preview'), ['Specific files', 'docs/setup.md'], 'tap');
   await expand(phone, 'default');
   await distinguishDrafts(phone);
+  await paths(phone, 'files');
+  await checkPromptModes(phone, 'tap');
+  await paths(phone, 'defaults');
+  await button(phone, 'Path changes').waitFor({state:'detached'});
   phase = 'phone draft editing';
   await fitsScreen(phone);
   await button(instructions(phone), 'New project rule').tap();
