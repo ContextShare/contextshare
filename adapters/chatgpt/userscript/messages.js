@@ -121,6 +121,12 @@
       .replace(/^([ \t]*(?:Cookie|Set-Cookie|Authorization)[ \t]*:).*$/gim,'$1 [credential removed]');
   }
 
+  function validMessageContent(content) {
+    // UTF-16 length is a lower bound. Check the full UTF-8 JSON body after
+    // adding metadata, escaping and any other messages in the batch.
+    return content.length<=maxBody && !/[\x00\ud800-\udfff]/u.test(content);
+  }
+
   function label(value,limit) {
     const clean = redact(value?.trim() ?? '');
     if (clean && clean.length <= limit && !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(clean)) return clean;
@@ -321,7 +327,7 @@
       for (const name of receipt.fields) delete additions[name];
       if (!Object.keys(additions).length) continue;
       const content = redact(messageText(entry));
-      if (!content || content.length>100000) continue;
+      if (!content || !validMessageContent(content)) continue;
       const json = JSON.stringify({...body,messages:[{id,role,content,...additions}]});
       if (bytes.encode(json).length<=maxBody) return json;
     }

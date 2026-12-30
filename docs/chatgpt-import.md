@@ -151,6 +151,12 @@ Each upload still contains at most 20 messages and 20 following IDs.
 A batch may split to fit the order information within 500 KiB. The
 progress count reflects any extra batches.
 
+Version 1.1.6 and the signed-in importer keep long replies intact, including
+replies over 100,000 characters. Each complete request must fit in 500 KiB
+of UTF-8 JSON, including escapes and metadata. If one turn cannot fit with
+the information needed to keep its place, the import stops before sending
+that turn. A retry keeps the same message ID.
+
 The server rechecks each reference during upload. If no following
 message can be verified, the new turns stay in recording order. Retrying
 a stopped import checks the same IDs and adds only missing turns. It

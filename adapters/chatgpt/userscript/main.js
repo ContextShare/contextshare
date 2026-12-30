@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.5
+// @version      1.1.6
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -476,7 +476,7 @@
       if (received.has(route.id+'/'+id) && !changedLeaf) continue;
       const content = redact(messageText(entry));
       if (!content) continue;
-      if (content.length > 100000 || /[\x00\ud800-\udfff]/u.test(content)) {
+      if (!validMessageContent(content)) {
         if (body.messages.length) break;
         return stopSync('ChatGPT sync stopped at a message outside the supported text limits.');
       }
@@ -485,8 +485,11 @@
       if (leaf===id) body.active_leaf_id = id;
       if (!fits()) {
         if (next && body.messages.length===1) {
-          delete body.following_message_ids;
+          // The URL follows from the conversation ID. Losing the next ID
+          // would append this older message after its acknowledged successor.
+          delete body.source_url;
           if (fits()) break;
+          return stopSync('ChatGPT sync stopped because the earlier message and its ordering information exceed the 500 KiB import limit.');
         }
         body.messages.pop();
         delete body.active_leaf_id;
