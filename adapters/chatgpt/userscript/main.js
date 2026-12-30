@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.6
+// @version      1.1.7
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -32,6 +32,7 @@
   const bytes = new TextEncoder();
   const maxBody = 500 * 1024;
   const roles = '[data-message-author-role][data-message-id]';
+  const legacyBodies = '[data-message-author-role="user"],[data-message-author-role="assistant"]';
   const timeline = '[data-app-action-timeline-scroll]';
   const selection = '[data-chatgpt-selection-conversation-id]';
   const responseBody = '[data-final-response] [data-response-body]';
@@ -110,7 +111,7 @@
     const {main,modern} = pane(route);
     if (!main) return {};
     const mounted = [], ids = new Set();
-    const tracking = batch && !moving && modern;
+    const tracking = batch && !moving;
     for (const entry of entries(main,modern,route)) {
       const {element,id,role} = entry;
       if (!uuid.test(id)) continue;
@@ -126,7 +127,7 @@
       ids.add(id);
       mounted.push({...entry,parts});
     }
-    if (tracking) trackMissingIds(main,mounted);
+    if (tracking) trackMissingIds(main,modern,mounted);
     return {main,modern,mounted};
   }
 
@@ -139,11 +140,12 @@
 
   // A turn may appear only while an upload is in flight, before all of its
   // IDs are available. Remember how many bodies need verification, never text.
-  function trackMissingIds(main,mounted) {
+  function trackMissingIds(main,modern,mounted) {
     const verified = new Set(mounted.map(entry=>entry.element));
     const replies = new Set(), counts = new Map();
     function count(element,role,valid) {
-      const key = element.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.trim();
+      const key = modern ? element.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.trim() :
+        element.closest('[data-testid^="conversation-turn-"]')?.getAttribute('data-testid') ?? 'legacy';
       if (!key) return;
       const slot = role+'/'+(uuid.test(key) ? key.toLowerCase() : key);
       const item = counts.get(slot) ?? {total:0,verified:0};
@@ -151,13 +153,17 @@
       if (valid) item.verified++;
       counts.set(slot,item);
     }
-    for (const body of main.querySelectorAll(bodies)) {
-      if (body.closest(timeline)!==main || !shown(body)) continue;
+    for (const body of main.querySelectorAll(modern ? bodies : legacyBodies)) {
+      if ((modern && body.closest(timeline)!==main) || !shown(body)) continue;
+      if (!modern) {
+        count(body,body.getAttribute('data-message-author-role'),verified.has(body));
+        continue;
+      }
       const user = body.matches('[data-user-message-bubble]');
       if (!user) replies.add(body.closest('[data-transcript-key]'));
       count(body,user?'user':'assistant',verified.has(body));
     }
-    for (const transcript of visibleFinals(main)) {
+    if (modern) for (const transcript of visibleFinals(main)) {
       if (!replies.has(transcript)) count(transcript,'assistant',false);
     }
     for (const [slot,{total,verified}] of counts) {
@@ -371,21 +377,24 @@
       verified.add(entry.element);
       if (entry.role!=='assistant') continue;
       const text = messageText(entry);
+      if (batch && !modern && text==='') return 'Waiting for the complete assistant reply.';
       // Switching views can temporarily unmount the whole block. Do not
       // acknowledge the surrounding prose or renumber a later source button.
       if ((entry.codeCount ?? 0)<(previews.get(entry.id)?.blocks ?? 0)) {
-        return 'Waiting for the complete math block to return after Show source.';
+        return 'Waiting for the complete code or math block to return.';
       }
-      if (entry.preview) previews.set(entry.id,{blocks:entry.codeCount});
       if (text===undefined) {
-        if (!entry.preview) return 'Waiting for a complete code block with a visible Copy code control.';
+        // CSS can hide the source without marking the preview inert. Keep the
+        // same count guard, without granting permission to switch views.
+        previews.set(entry.id,{blocks:entry.codeCount});
+        if (!entry.preview) return 'Waiting for a complete code block with a visible Copy code control. For math, choose Show source.';
         if (batch?.showSource!==true || !entry.preview.button) {
           return 'Choose Show source on the rendered math block to continue syncing this conversation.';
         }
       }
       if (modern && (text || entry.preview)) ready.add(entry.element.closest('[data-transcript-key]'));
     }
-    const candidates = modern ? bodies : '[data-message-author-role="user"]';
+    const candidates = modern ? bodies : legacyBodies;
     if (Array.from(main.querySelectorAll(candidates)).some(element=>
         (modern ? element.closest(timeline)===main && (batch || element.matches('[data-user-message-bubble]')) :
           batch || !element.getAttribute('data-message-id')) && shown(element) && !verified.has(element))) {

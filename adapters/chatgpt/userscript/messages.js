@@ -48,7 +48,7 @@
         rendered(button) && !button.disabled && button.getAttribute('aria-disabled')!=='true' &&
         button.closest('[data-code-block]')===block && button.closest(copyCode)===(wrapper?node:null) &&
         !button.closest('code,a,form,[role="dialog"],[contenteditable="true"],[data-reasoning],.sr-only,'+codeUI));
-      if (blocks.length!==1 || !verified ||
+      if (blocks.length!==1 || !block.matches(codeBlock) || !verified ||
           (wrapper && !node.matches('[data-language]') && !block.matches('[data-markdown-copy]'))) {
         incomplete = true;
         return;
@@ -77,7 +77,8 @@
       if (mode==='user' && (style.overflowY==='hidden' || style.overflowY==='clip' || Number(style.webkitLineClamp)>0) &&
           node.clientHeight>0 && node.scrollHeight>node.clientHeight+1) entry.clipped = true;
       if (mode==='assistant' && !raw && (node.matches(copyCode) || node.matches('[data-code-block]'))) {
-        if (node.matches(copyCode) || node.matches(codeBlock)) appendCode(node);
+        // The panel can mount before ChatGPT adds its language or copy marker.
+        appendCode(node);
         return;
       }
       if (mode==='assistant' && node.matches(codeUI)) return;

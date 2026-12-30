@@ -68,8 +68,9 @@ switching accounts or opening a conversation you want to keep out of PCP.
    The script checks the beginning again and verifies that the server
    acknowledged every message ID seen during the walk. If a prompt or
    reply disappeared before its ID was readable, the script revisits
-   that turn before advancing. If a section
-   stays unreadable for 30 seconds, sync stops for this chat. Check the page and
+   that turn before advancing. Version 1.1.7 also waits for a readable reply
+   and its message ID on older conversation layouts. If a section stays
+   unreadable for 30 seconds, sync stops for this chat. Check the page and
    retry the history command. **Cancel history sync** leaves ordinary sync
    enabled. **Pause sync** stops both.
 
@@ -100,8 +101,10 @@ If **Status** asks you to expand a prompt or a rendered math block, choose
 **Show more** or **Show source** yourself, or use the history command.
 The script waits for missing prompt text to appear or
 for the page to lift a visible height limit on text it already loaded.
-The visible branch tip is sent with the message it identifies, so an
-interrupted upload cannot point to a reply still waiting to be sent.
+Both the script and **Import history** send the selected branch tip only
+with its message. An interrupted upload cannot point to a reply still
+waiting to be sent. If an export ends on a hidden or tool-only node,
+the importer leaves the branch tip unset.
 
 ChatGPT may render a temporary preview before a final
 reply has its own message ID. The script waits for that ID and checks
@@ -117,6 +120,12 @@ Starting in version 1.1.5, a newly confirmed history sync can choose
 It waits for the source to appear on screen. It never clicks **Copy code**,
 reads the clipboard or imports text from an inactive panel. If the control
 is unavailable, open the source yourself and retry.
+
+Version 1.1.7 also waits when a visible code or math block is still loading
+or its source is hidden. If the panel disappears while loading, the script
+remembers the block count and waits for it to return before sending the
+reply. This keeps the surrounding text and formula together. Ordinary sync
+leaves **Show source** to you.
 
 The script skips hidden alternatives,
 secondary panes, thinking summaries, shared and temporary conversations,
