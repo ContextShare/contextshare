@@ -5,6 +5,11 @@ For a one-time import, sign in to ContextShare and open
 visible conversations or an official ChatGPT `conversations.json` file in
 chronological order.
 
+For an exported conversation, tool activity belongs to the answer for
+that prompt. If a new prompt interrupts the request, the next answer
+doesn't inherit its tools. A result can supply the call ID even if the
+original invocation omitted it. Repeated calls remain separate.
+
 For ongoing sync, install the Tampermonkey script. It copies the rendered
 user messages and final assistant replies from signed-in conversations
 you open, including earlier messages on the page. It never reads ChatGPT

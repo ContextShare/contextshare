@@ -49,17 +49,26 @@ function fromArchive(row: Fields): Batch | undefined {
     const m = fields(node.message), author = fields(m.author), meta = fields(m.metadata), body = fields(m.content);
     const role = author.role;
     if (meta.is_visually_hidden_from_conversation || m.channel === 'analysis') continue;
+    // An interrupted request can have tools but no answer. A new prompt,
+    // including one without exportable text, starts a separate turn.
+    if (role === 'user') calls.length = 0;
     const recipient = text(m.recipient);
     if (role === 'tool' || (role === 'assistant' && recipient && recipient !== 'all')) {
       const name = role === 'tool' ? text(author.name) : recipient;
-      const cid = text(meta.tool_call_id ?? meta.call_id);
-      let tool = calls.find(c => cid ? c.id === cid : c.name === name && c.state === 'running' && role === 'tool');
+      const rawId = text(meta.tool_call_id ?? meta.call_id);
+      const cid = /^[a-zA-Z0-9_.:-]{1,128}$/.test(rawId) && clean(rawId) === rawId ? rawId : undefined;
+      let tool = cid ? calls.find(c => c.id === cid) : undefined;
+      // Some archives first report the call ID on the result. Pair it with
+      // one outstanding invocation, never a completed call or a different ID.
+      if (!tool && role === 'tool') {
+        tool = calls.find(c => c.name === name && c.state === 'running' && (!cid || !c.id));
+      }
       if (!tool && /^[a-zA-Z0-9_.:+ /-]{1,100}$/.test(name) && clean(name) === name) {
         tool = {name};
-        if (/^[a-zA-Z0-9_.:-]{1,128}$/.test(cid) && clean(cid) === cid) tool.id = cid;
         calls.push(tool);
       }
       if (tool) {
+        if (cid) tool.id = cid;
         const at = epoch(m.create_time);
         if (at) tool[role === 'tool' ? 'end_ms' : 'start_ms'] = Date.parse(at);
         tool.state = m.status === 'failed' ? 'failed' : role !== 'tool' ? 'running'
