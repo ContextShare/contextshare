@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { getPrivateJson, sendPrivateJson } from '@/lib/client-request';
 import { DEFAULT_EXPIRATION, EXPIRATION_CHOICES } from '@/lib/token-expiration';
 import { ScopedTokenManager } from './dashboard/scoped-token-manager';
 import { SettingHelp } from './setting-row';
@@ -28,10 +29,9 @@ function useAdminList<T>(endpoint: string, key: string) {
   useEffect(() => {
     const controller = new AbortController();
     setBusy(true);
-    fetch(endpoint, { headers: uiAuthHeaders(), cache: 'no-store', signal: controller.signal, redirect: 'error' })
-      .then(async response => {
-        if (!response.ok) throw new Error();
-        const values = (await response.json())[key];
+    getPrivateJson<Record<string, unknown>>(endpoint, uiAuthHeaders(), controller.signal)
+      .then(data => {
+        const values = data[key];
         if (!Array.isArray(values)) throw new Error();
         if (!controller.signal.aborted) setItems(values);
       })
@@ -49,10 +49,7 @@ function useAdminList<T>(endpoint: string, key: string) {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(endpoint, {
-        method, headers: { ...uiAuthHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), cache: 'no-store', redirect: 'error',
-      });
+      const response = await sendPrivateJson(endpoint, method, body, uiAuthHeaders());
       if (response.ok) success?.(await response.json());
       else setError(response.status === 409 ? 'The identity changed. Review the updated list before unlinking.' :
         'Could not apply this change. Check your permissions and input.');

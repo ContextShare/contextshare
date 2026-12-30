@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { samePersonalSession, uiAuthHeaders } from '@/lib/client-auth';
+import { getPrivateJson, sendPrivateJson } from '@/lib/client-request';
 import { recoveryContribution, SAMPLE_COUNT, type Interaction } from './recovery-entropy';
 
 type Overview = { active: { revision: string; expires_at: string } | null; can_manage: boolean };
@@ -9,11 +10,6 @@ type Mode = 'summary' | 'generate' | 'revoke';
 const endpoint = '/api/v1/profile/recovery';
 const button = 'rounded-md border border-slate-300 px-3 py-2 font-medium disabled:opacity-50 dark:border-slate-600';
 const primary = 'rounded-md bg-sky-700 px-3 py-2 font-medium text-white disabled:opacity-50 dark:bg-sky-300 dark:text-slate-950';
-
-function sameBrowser(headers: Record<string, string>) {
-  const current = uiAuthHeaders();
-  return !current.Authorization && !!headers['X-PCP-CSRF'] && current['X-PCP-CSRF'] === headers['X-PCP-CSRF'];
-}
 
 export function RecoverySettings() {
   const session = useRef<Record<string, string>>({});
@@ -51,19 +47,16 @@ export function RecoverySettings() {
       show('summary');
       setError('This sign-in changed. Refresh to load the current account’s recovery settings.');
     };
-    const check = () => { if (!sameBrowser(headers)) clear(); };
+    const csrf = headers['X-PCP-CSRF'];
+    const check = () => { if (!samePersonalSession(csrf)) clear(); };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) setAttempt(value => value + 1); };
     const timer = window.setInterval(check, 1000);
     window.addEventListener('pagehide', clear);
     window.addEventListener('pageshow', restore);
     window.addEventListener('storage', check);
     document.addEventListener('visibilitychange', check);
-    void fetch(endpoint, { headers, cache: 'no-store', redirect: 'error', signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error();
-        const data: Overview = await response.json();
-        if (!controller.signal.aborted && sameBrowser(headers)) setState(data);
-      })
+    void getPrivateJson<Overview>(endpoint, headers, controller.signal)
+      .then(data => { if (!controller.signal.aborted && samePersonalSession(csrf)) setState(data); })
       .catch(() => {
         if (!controller.signal.aborted) setError('Recovery settings are unavailable. Reload your profile to check your sign-in.');
       });
@@ -97,6 +90,7 @@ export function RecoverySettings() {
   async function submit() {
     if (busy || !state?.can_manage || mode === 'summary') return;
     const headers = session.current;
+    const sameAttempt = () => samePersonalSession(headers['X-PCP-CSRF']) && session.current === headers;
     setBusy(true);
     setError('');
     try {
@@ -104,13 +98,10 @@ export function RecoverySettings() {
       const body = mode === 'generate'
         ? { action: mode, revision, days, contribution: await recoveryContribution(samples.current) }
         : { action: mode, revision };
-      if (!sameBrowser(headers) || session.current !== headers) return;
-      const response = await fetch(endpoint, {
-        method: 'POST', cache: 'no-store', redirect: 'error',
-        headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      });
+      if (!sameAttempt()) return;
+      const response = await sendPrivateJson(endpoint, 'POST', body, headers);
       const data: Overview & { token?: string } = await response.json();
-      if (!sameBrowser(headers) || session.current !== headers) return;
+      if (!sameAttempt()) return;
       if (!response.ok) {
         show('summary');
         if (response.status === 403) setState({ ...state, can_manage: false });

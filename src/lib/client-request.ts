@@ -2,9 +2,23 @@ import { uiAuthHeaders } from './client-auth';
 import { readJsonResponse } from './http';
 import { diagnosticMessage, errorCause } from './logging';
 
-/** Only for JSON writes. Bodyless requests and account snapshots supply their own headers. */
-export function jsonMutation(method: 'POST' | 'PATCH' | 'DELETE', body: unknown) {
-  return { method, headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) };
+type JsonMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/** Only for JSON writes. Pass the checked headers when a change is bound to an account snapshot. */
+export function jsonMutation(method: JsonMethod, body: unknown, headers = uiAuthHeaders()) {
+  return { method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) };
+}
+
+const privateOptions = { cache: 'no-store', redirect: 'error' } as const;
+
+export async function getPrivateJson<T>(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, { ...privateOptions, headers, signal });
+  if (!response.ok) throw new Error(`Could not load private data. The server returned HTTP ${response.status}.`);
+  return response.json();
+}
+
+export function sendPrivateJson(url: string, method: JsonMethod, body: object, headers: Record<string, string>) {
+  return fetch(url, { ...privateOptions, ...jsonMutation(method, body, headers) });
 }
 
 /** Keep response parsing and error messages consistent without taking over the caller's status or cancellation checks. */
@@ -23,7 +37,7 @@ export function requestContext(consequence: string, moduleProcess: string, rejec
 }
 
 export type ChangeOptions = {
-  /** Only legacy catalog actions accept empty or malformed responses. */
+  /** A null endpoint preserves actions that accept empty or malformed responses. */
   jsonEndpoint?: string | null;
   networkEndpoint?: string;
   rejected?: string;

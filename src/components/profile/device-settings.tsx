@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Monitor, RotateCw } from 'lucide-react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { samePersonalSession, uiAuthHeaders } from '@/lib/client-auth';
+import { getPrivateJson, sendPrivateJson } from '@/lib/client-request';
 import { RENEWED, type DeviceRenewal } from './device-activity';
 import { RememberDevice } from './remember-device';
 
@@ -38,12 +39,10 @@ export function DeviceSettings({ userId }: { userId: string }) {
     setSelected('');
     setError('');
     setData(null);
-    const valid = () => !controller.signal.aborted && sameSession(csrf);
+    const valid = () => !controller.signal.aborted && samePersonalSession(csrf);
     async function load() {
       if (!valid()) throw new Error();
-      const response = await fetch(url, { headers, signal: controller.signal, cache: 'no-store', redirect: 'error' });
-      if (!response.ok) throw new Error();
-      const result: DeviceList = await response.json();
+      const result = await getPrivateJson<DeviceList>(url, headers, controller.signal);
       if (result.user_id !== userId || !result.devices.some(row => row.device_id === result.current_device_id)) throw new Error();
       if (valid()) setData(result);
     }
@@ -75,14 +74,12 @@ export function DeviceSettings({ userId }: { userId: string }) {
     setError('');
     setNotice('');
     try {
-      if (!sameSession(csrf)) throw new Error();
-      const response = await fetch(url, {
-        method: 'POST', cache: 'no-store', redirect: 'error',
-        headers: { ...uiAuthHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'revoke', current_device_id: data.current_device_id, device_id: device.device_id }),
-      });
+      if (!samePersonalSession(csrf)) throw new Error();
+      const response = await sendPrivateJson(url, 'POST', {
+        action: 'revoke', current_device_id: data.current_device_id, device_id: device.device_id,
+      }, uiAuthHeaders());
       if (!response.ok || (await response.json()).revoked !== device.device_id ||
-          csrf !== currentAuth.current || !sameSession(csrf)) throw new Error();
+          csrf !== currentAuth.current || !samePersonalSession(csrf)) throw new Error();
       setNotice(`Signed out ${device.label}.`);
       setSelected('');
       setData(previous => previous && { ...previous, devices: previous.devices.filter(row => row.device_id !== device.device_id) });
@@ -134,7 +131,7 @@ export function DeviceSettings({ userId }: { userId: string }) {
           {here && <details>
             <summary className="cursor-pointer text-sky-700 hover:underline dark:text-sky-300">Change sign-in duration</summary>
             <form className="mt-3" action="/auth/login" method="post" onSubmit={e => {
-              if (!sameSession(currentAuth.current)) { e.preventDefault(); setError('Your sign-in changed. Refresh the device list.'); }
+              if (!samePersonalSession(currentAuth.current)) { e.preventDefault(); setError('Your sign-in changed. Refresh the device list.'); }
             }}>
               <input type="hidden" name="next" value="/profile" />
               <RememberDevice initialHours={row.remember_hours} />
@@ -145,9 +142,4 @@ export function DeviceSettings({ userId }: { userId: string }) {
       })}
     </div>}
   </section>;
-}
-
-function sameSession(csrf: string) {
-  const headers = uiAuthHeaders();
-  return !!csrf && !headers.Authorization && csrf === headers['X-PCP-CSRF'];
 }

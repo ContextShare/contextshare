@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { samePersonalSession, uiAuthHeaders } from '@/lib/client-auth';
+import { getPrivateJson, sendPrivateJson } from '@/lib/client-request';
 
 type Admin = {
   clientId: string; requiredGroup: string; adminGroup: string; redirectUri: string;
@@ -40,12 +41,9 @@ export function ProviderSettings({ admin }: { admin: boolean }) {
       setMode('view');
     };
     window.addEventListener('pagehide', clear);
-    void fetch(endpoint, { headers: headers.current, redirect: 'error', cache: 'no-store', signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error();
-        const data: Settings = await response.json();
-        if (!controller.signal.aborted) setSettings(data);
-      }).catch(() => {
+    void getPrivateJson<Settings>(endpoint, headers.current, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setSettings(data); })
+      .catch(() => {
         if (!controller.signal.aborted) setError('Unable to load the identity provider. Reload your profile to try again.');
       });
     return () => {
@@ -61,7 +59,7 @@ export function ProviderSettings({ admin }: { admin: boolean }) {
     const value = secret.current?.value;
     if (secret.current) secret.current.value = '';
     const auth = uiAuthHeaders();
-    if (auth.Authorization || !auth['X-PCP-CSRF'] || auth['X-PCP-CSRF'] !== headers.current['X-PCP-CSRF']) {
+    if (!samePersonalSession(headers.current['X-PCP-CSRF'], auth)) {
       setError('Your sign-in changed. Reload your profile to edit the current account.');
       return;
     }
@@ -73,11 +71,7 @@ export function ProviderSettings({ admin }: { admin: boolean }) {
         clientId: data.get('clientId'), requiredGroup: data.get('requiredGroup'), adminGroup: data.get('adminGroup'),
         clientSecret: value || undefined,
       };
-      const response = await fetch(endpoint, {
-        method: 'POST', cache: 'no-store', redirect: 'error',
-        headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...next, revision: settings.revision }),
-      });
+      const response = await sendPrivateJson(endpoint, 'POST', { ...next, revision: settings.revision }, auth);
       const result = await response.json();
       if (!response.ok) {
         setError(errors[result.code] || 'Unable to verify the provider. Check the connection and sign in again.');

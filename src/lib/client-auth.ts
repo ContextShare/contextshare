@@ -43,6 +43,11 @@ export function sameUiAccount(first: Record<string, string>, next = uiAuthHeader
   return first.Authorization === next.Authorization && first['X-PCP-CSRF'] === next['X-PCP-CSRF'];
 }
 
+/** Personal settings require the original CSRF cookie and no current break-glass token. */
+export function samePersonalSession(csrf: string, current = uiAuthHeaders()) {
+  return !!csrf && !current.Authorization && csrf === current['X-PCP-CSRF'];
+}
+
 /** Capture a reader without exposing credentials as a cache key or component prop. */
 export function browserSession() {
   try {
