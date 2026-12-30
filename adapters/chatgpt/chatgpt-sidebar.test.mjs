@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assertNoUploadOrNavigation, batchCommand, browser, element, historyLink, id, mainPath, origin, setup,
+  assertHistoryAdvance, assertNoUploadOrNavigation, batchCommand, browser, element, historyLink, id, mainPath, origin, setup,
 } from './chatgpt-fixture.mjs';
 
 const command = 'Sync all sidebar history (oldest first)';
@@ -46,8 +46,8 @@ function sidebarPage({rows=links(3,2,1),standard=false,active='/',height=700,top
   return {app,view,panel};
 }
 
-function assertNoDiscoveryHandoff(app) {
-  assertNoUploadOrNavigation(app);
+function assertNoDiscoveryHandoff(app,after) {
+  assertNoUploadOrNavigation(app,after);
   assert.deepEqual(app.state.confirmations,[]);
   assert.deepEqual(app.state.tab,{});
 }
@@ -74,8 +74,7 @@ test('a late final page resets the quiet interval even when pinned duplicates le
   assertNoDiscoveryHandoff(app);
   view.rows.push(regular[610]);
   assert.equal(view.rows.length,624);
-  app.tick(19000);
-  assertNoDiscoveryHandoff(app);
+  assertNoDiscoveryHandoff(app,19000);
   app.tick(2500);
   assert.equal(panel.scrollTop,300);
   assert.equal(app.state.confirmations.length,1);
@@ -134,15 +133,12 @@ test('the scan pauses ordinary sync and uses the existing receipt gate after con
   app.action('Sync this chat now');
   app.action(batchCommand);
   app.change();
-  app.tick(19000);
-  assertNoDiscoveryHandoff(app);
+  assertNoDiscoveryHandoff(app,19000);
   app.tick(5500);
   assert.equal(app.requests.length,1);
   assert.equal(app.state.confirmations.length,1);
   assert.deepEqual(app.state.navigations,[]);
-  app.acknowledgeDuplicate(0);
-  app.tick(3000);
-  assert.deepEqual(app.state.navigations,[origin+path(50)]);
+  assertHistoryAdvance(app,{duplicate:0});
   assert.equal(app.state.tab.contextShareHistory.total,2);
 });
 
@@ -190,8 +186,7 @@ test('eligibility, visibility, configuration and sidebar changes invalidate an o
     if (change==='replaced') {panel.isConnected=false;view.panels=[element({clientHeight:400})];}
     if (change==='scrolled') panel.scrollTop=55;
     if (change==='ambiguous') view.panels.push(element({clientHeight:400}));
-    app.tick(30000);
-    assertNoDiscoveryHandoff(app);
+    assertNoDiscoveryHandoff(app,30000);
     if (change==='scrolled') assert.equal(panel.scrollTop,55);
     if (['replaced','ambiguous','closed'].includes(change)) assert.equal(panel.scrollTop,300);
   }
@@ -206,8 +201,7 @@ test('history discovery requires a signed-in eligible page and one visible sideb
     if (change==='shared') app.navigate('/share/'+id(1));
     if (change==='temporary') app.location.search='?temporary-chat=true';
     app.action(command);
-    app.tick(24000);
-    assertNoDiscoveryHandoff(app);
+    assertNoDiscoveryHandoff(app,24000);
     assert.match(app.alerts.at(-1),/sidebar|signed-in/);
     assert.equal(view.reads,0);
     assert.deepEqual(view.moves,[]);
@@ -226,8 +220,7 @@ test('the entire bottom wait restarts after slow loading and tolerates a removed
       panel.scrollHeight-=50;
       panel.scrollTop=250;
     }
-    app.tick(19000);
-    assertNoDiscoveryHandoff(app);
+    assertNoDiscoveryHandoff(app,19000);
     app.tick(2000);
     assert.equal(app.state.confirmations.length,1);
   }

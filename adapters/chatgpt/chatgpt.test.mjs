@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
+  assertHistoryAdvance, assertNoQueuedNavigation, messagePair,
   attributes, bodiesSelector, browser, codeSample, confirmHistory, element, id, mainPath, message,
   metadata, origin, panel, setup, textNode, token, tool,
 } from './chatgpt-fixture.mjs';
@@ -217,7 +218,7 @@ test('untitled conversations never use a generic label or the opening prompt as 
   for (const title of ['New Chat','  NEW   CHAT — ChatGPT  ','chatgpt','Private Cafe\u0301 notes – ChatGPT']) {
     const app=browser();
     app.document.title=title;
-    app.render([message(1,opening),message(2,'Answer','assistant')]);app.tick();
+    app.render(messagePair(1,opening));app.tick();
     assert.equal(app.requests[0].data.title,undefined);
     assert.equal(app.requests[0].data.messages[0].content,opening);
     app.respond();
@@ -231,9 +232,7 @@ test('untitled conversations never use a generic label or the opening prompt as 
 test('the displayed conversation title takes priority while prompts and folders stay separate',()=>{
   const project='g-p-'+'f'.repeat(32), opening='Sensitive question';
   for (const title of ['New chat',opening,'Meeting notes']) {
-    const app=browser({path:'/g/'+project+mainPath,panels:[panel(id(91),[
-      message(1,opening),message(2,'Answer','assistant'),
-    ])]});
+    const app=browser({path:'/g/'+project+mainPath,panels:[panel(id(91),messagePair(1,opening))]});
     const node=textNode(title);
     app.document.title=opening+' - ChatGPT';
     app.state.menu=element({firstChild:node,childNodes:[node]});
@@ -247,7 +246,7 @@ test('the displayed conversation title takes priority while prompts and folders 
     assert.equal(app.state.historyReads,0);
     app.respond();
     app.state.menu=undefined;
-    app.remountPanels([panel(id(91),[message(3,'Another question'),message(4,'Reply','assistant')])]);
+    app.remountPanels([panel(id(91),messagePair(3,'Another question','Reply'))]);
     app.tick();
     assert.equal(app.requests[1].data.title,undefined);
   }
@@ -301,7 +300,7 @@ test('the final send rechecks storage and a late rejection cannot undo a disconn
 
 test('initial account, panel and message visibility can settle without a DOM mutation',()=>{
   for (const missing of ['account','panel','turn']) {
-    const main=panel(id(91),[message(1,'Question'),message(2,'Answer','assistant')]);
+    const main=panel(id(91),messagePair());
     if (missing==='panel') main.clientHeight=0;
     const app=browser({panels:missing==='panel'?[main]:[]});
     if (missing==='account') app.state.account=false;
@@ -441,8 +440,7 @@ test('a rejected metadata update requires fresh confirmation even for a previous
   app.action('Retry paused history sync');app.tick(5000);await flushDigests();
   assert.deepEqual(app.state.navigations,[]);
   assert.deepEqual(app.requests[2].data.messages,app.requests[1].data.messages);
-  app.acknowledgeDuplicate(2);app.tick(3000);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app,{duplicate:2});
 });
 
 async function pendingMetadata() {
@@ -472,10 +470,8 @@ test('a metadata retry needs its own receipt after a failure, timeout or aborted
     assert.equal(app.requests[2].details.data,app.requests[1].details.data);
     app.acknowledgeDuplicate(1);
     app.tick(5000);
-    assert.deepEqual(app.state.navigations,[]);
-    assert.deepEqual(app.state.tab,{});
-    app.acknowledgeDuplicate(2);app.tick(3000);
-    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    assertNoQueuedNavigation(app);
+    assertHistoryAdvance(app,{duplicate:2});
   }
 });
 
@@ -497,8 +493,7 @@ test('a repeated metadata upload cannot lose fields, change values, or replay ed
     app.tick(3000);await flushDigests();
     assert.equal(app.requests.length,3);
     assert.equal(app.requests[2].details.data,app.requests[1].details.data);
-    app.acknowledgeDuplicate(2);app.tick(3000);
-    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    assertHistoryAdvance(app,{duplicate:2});
   }
 });
 
@@ -514,8 +509,7 @@ test('missing metadata pauses history and only the previously attempted addition
   app.action('Retry paused history sync');
   app.tick();await flushDigests();
   assert.equal(app.requests[2].details.data,app.requests[1].details.data);
-  app.acknowledgeDuplicate(2);app.tick(3000);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app,{duplicate:2});
 });
 
 test('manual sync preserves a pending metadata retry even if unrelated fields appear',async()=>{
@@ -528,8 +522,7 @@ test('manual sync preserves a pending metadata retry even if unrelated fields ap
   assert.equal(app.requests[2].details.data,app.requests[1].details.data);
   app.acknowledgeDuplicate(1);app.tick(3000);
   assert.deepEqual(app.state.navigations,[]);
-  app.acknowledgeDuplicate(2);app.tick(3000);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app,{duplicate:2});
 });
 
 test('a previously verified metadata retry cannot outlive the chat deadline',async()=>{
@@ -541,8 +534,7 @@ test('a previously verified metadata retry cannot outlive the chat deadline',asy
   app.tick(5000);await flushDigests();
   assert.match(app.alerts.at(-1),/30-minute deadline/);
   assert.equal(app.requests.length,2);
-  assert.deepEqual(app.state.navigations,[]);
-  assert.deepEqual(app.state.tab,{});
+  assertNoQueuedNavigation(app);
 });
 
 test('the complete JSON request can fill 500 KiB and late metadata must fit too',async()=>{
@@ -801,7 +793,7 @@ for (const [shape,second] of [['distinct search IDs',id(41)],['a repeated respon
 }
 
 test('a visible prompt must have one verified ID before ordinary sync can send its answer',()=>{
-  const turns=[{...message(1,'Prompt'),turn:1},{...message(2,'Answer','assistant'),turn:1}];
+  const turns=messagePair(1,'Prompt','Answer',{turn:1});
   const legacy=browser();
   legacy.render([{role:'user',text:'Waiting'},turns[1]]);legacy.tick(5000);
   assert.deepEqual(legacy.requests,[]);
@@ -874,7 +866,7 @@ test('activity outside a transcript stays with its own visible reply and exclude
 });
 
 test('ambiguous, mismatched, hidden and streaming panes cannot fall back to unrelated messages',()=>{
-  const turns=[message(1,'Question'),message(2,'Answer','assistant')];
+  const turns=messagePair();
   for (const panels of [
     [panel(id(42),turns)], [panel(id(91),turns,{hidden:true})],
     [panel(id(91),turns),panel(id(91),turns)], [panel(id(91),turns,{streaming:true})],
@@ -886,13 +878,13 @@ test('ambiguous, mismatched, hidden and streaming panes cannot fall back to unre
 });
 
 test('an empty final response never claims an active branch or submits a blank assistant message',()=>{
-  const app=browser({panels:[panel(id(91),[message(1,'Question'),message(2,'','assistant')])]});
+  const app=browser({panels:[panel(id(91),messagePair(1,'Question',''))]});
   app.tick();
   assert.deepEqual(app.requests[0].data.messages,[{id:id(1),role:'user',content:'Question'}]);
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
   app.respond();app.tick();
   assert.equal(app.requests.length,1);
-  app.remountPanels([panel(id(91),[message(1,'Question'),message(2,'Final','assistant')])]);app.tick();
+  app.remountPanels([panel(id(91),messagePair(1,'Question','Final'))]);app.tick();
   assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:'Final'}]);
   assert.equal(app.requests[1].data.active_leaf_id,id(2));
 });
@@ -906,7 +898,7 @@ test('modern turns retained after a temporary or shared view stay excluded',()=>
 });
 
 test('only a confirmed visible tail updates the active branch, including a return to a known branch',()=>{
-  const turns=[message(1,'Question'),message(2,'Answer','assistant')];
+  const turns=messagePair();
   const app=browser({panels:[panel(id(91),turns,{atEnd:false})]});
   app.tick();
   assert.equal(app.requests[0].data.active_leaf_id,undefined);

@@ -12,6 +12,9 @@ const id = n=>'a654d321-8765-4567-9876-'+String(n).padStart(12,'0');
 const mainPath = '/c/'+id(91);
 const setup = {token,enabled:true};
 const message = (number,text,role='user')=>({id:id(number),text,role});
+function messagePair(first=1,prompt='Question',answer='Answer',layout={}) {
+  return [{...message(first,prompt),...layout},{...message(first+1,answer,'assistant'),...layout}];
+}
 const metadata = (conversation,leaf)=>({conversation_id:id(conversation),source_url:origin+'/c/'+id(conversation),active_leaf_id:id(leaf)});
 const batchCommand = 'Sync visible history (oldest first)';
 const finalTranscript = '[data-transcript-key][data-turn-response][data-local-conversation-final-assistant]';
@@ -237,7 +240,8 @@ function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) 
   return root;
 }
 
-function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},tabIO={},panels=[],start=1000,subtle}={}) {
+function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},tabIO={},
+  panels=[],start=1000,subtle,history=false}={}) {
   const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
   let counter=0, listener, records, watch, now=start;
   const state={account:true,streaming:false,turns:[turn(message(1,'Question'))],label:null,config,
@@ -337,7 +341,7 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
   }
   const action=label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label).fn();
   const change=()=>records?.([{type:'characterData'}]);
-  return {state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,action,change,
+  const app={state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,action,change,
     acknowledgeDuplicate:index=>respond(200,index,{ok:true,session_id:'synthetic',accepted:0}),
     assertStatus:pattern=>{action('Status');assert.match(alerts.at(-1),pattern);},
     render:turns=>{state.turns=turns.map(turn);records?.([{type:'childList'}]);},
@@ -347,6 +351,8 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     hide:hidden=>{document.hidden=hidden;events.visibilitychange();},
     leave:()=>events.pagehide({persisted:true}),restore:()=>events.pageshow({persisted:true}),
     remote:value=>{const old=state.config;state.config=value;listener('test',old,value,true);}};
+  if (history) confirmHistory(app);
+  return app;
 }
 
 function singleScreen(turns) {
@@ -362,17 +368,29 @@ function confirmHistory(app,links=[historyLink('/c/'+id(50)),historyLink(mainPat
 }
 
 function historyPage(...panels) {
-  const app=browser({panels});
-  confirmHistory(app);
-  return app;
+  return browser({panels,history:true});
 }
 
-function assertNoUploadOrNavigation(app) {
+function assertNoUploadOrNavigation(app,after) {
+  if (after!==undefined) app.tick(after);
   assert.deepEqual(app.requests,[]);
   assert.deepEqual(app.state.navigations,[]);
 }
 
+function assertNoQueuedNavigation(app,tab={}) {
+  assert.deepEqual(app.state.navigations,[]);
+  assert.deepEqual(app.state.tab,tab);
+}
+
+function assertHistoryAdvance(app,{delay=3000,duplicate}={}) {
+  if (duplicate===undefined) app.respond();
+  else app.acknowledgeDuplicate(duplicate);
+  app.tick(delay);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+}
+
 export {
+  assertHistoryAdvance, assertNoQueuedNavigation, messagePair,
   assertNoUploadOrNavigation, attributes, batchCommand, bodiesSelector, browser, codeSample, confirmHistory,
   element, historyLink, historyPage, id, mainPath, mathSample, message, metadata, origin, panel, setup,
   singleScreen, textNode, token, tool,

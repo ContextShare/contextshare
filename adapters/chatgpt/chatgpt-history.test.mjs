@@ -2,14 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
+  assertHistoryAdvance, assertNoQueuedNavigation, messagePair,
   assertNoUploadOrNavigation, attributes, batchCommand, bodiesSelector, browser, codeSample, confirmHistory,
   element, historyLink, historyPage, id, mainPath, mathSample, message, origin, panel, setup, singleScreen, textNode, token,
 } from './chatgpt-fixture.mjs';
-
-function assertNoQueuedNavigation(app) {
-  assert.deepEqual(app.state.navigations,[]);
-  assert.deepEqual(app.state.tab,{});
-}
 
 const retry = 'Retry paused history sync';
 
@@ -33,8 +29,7 @@ test('a rejected history chunk needs explicit retry on the same chat and preserv
     assert.deepEqual(app.requests[2].data,app.requests[1].data);
     assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(21),id(22)]);
     assertNoQueuedNavigation(app);
-    app.acknowledgeDuplicate(2);app.tick(3000);
-    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    assertHistoryAdvance(app,{duplicate:2});
     assert.equal(app.state.tab.contextShareHistory.total,2);
   }
 });
@@ -48,8 +43,7 @@ test('retry retains the obligation to verify a turn which disappeared during a p
   assertNoQueuedNavigation(app);
   app.render([prompt,message(2,'Finished','assistant')]);app.tick();
   assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(2)]);
-  app.respond();app.tick(3000);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app);
 });
 
 test('retry cannot skip or truncate an oversized history message',()=>{
@@ -64,8 +58,8 @@ test('retry cannot skip or truncate an oversized history message',()=>{
 
 test('a stale retry command cannot revive a cancelled, expired or ineligible history queue',()=>{
   for (const reason of ['cancel','changed','expired','sign-out','rotated','401','pagehide','temporary']) {
-    const app=browser();
-    confirmHistory(app);app.tick();
+    const app=browser({history:true});
+    app.tick();
     const restart=[...app.menus.values()].find(item=>item.name==='ContextShare · '+retry).fn;
     app.respond(reason==='401'?401:409);
     if (reason==='cancel') app.action('Cancel history sync');
@@ -100,7 +94,7 @@ test('a final transcript remounting during acknowledgement prevents premature hi
 
 test('confirmed history pauses on an ambiguous prompt before scrolling and remains cancellable',()=>{
   for (const cancel of [false,true]) {
-    const turns=[{...message(1,'Prompt'),turn:1},{...message(2,'Answer','assistant'),turn:1}];
+    const turns=messagePair(1,'Prompt','Answer',{turn:1});
     const main=panel(id(91),[{...turns[0],searchIds:id(1)+' '+id(3)},turns[1]]);
     const app=historyPage(main);app.tick(4000);
     assert.equal(main.scrollTop,300);
@@ -115,7 +109,7 @@ test('confirmed history pauses on an ambiguous prompt before scrolling and remai
 });
 
 test('history waits for a readable legacy prompt and reply with verified IDs',()=>{
-  const prompt=message(1,'Prompt'), reply=message(2,'Answer','assistant');
+  const [prompt,reply]=messagePair(1,'Prompt');
   for (const partial of [
     [{role:'user',text:'Waiting'},reply],
     [prompt,{role:'assistant',text:'Waiting'}],
@@ -125,12 +119,11 @@ test('history waits for a readable legacy prompt and reply with verified IDs',()
   ]) {
     const app=browser();
     app.render(partial);
-    confirmHistory(app);app.tick(4000);
-    assertNoUploadOrNavigation(app);
+    confirmHistory(app);
+    assertNoUploadOrNavigation(app,4000);
     app.render([prompt,reply,{role:'assistant',hidden:true,text:'Hidden'}]);app.tick(3000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
-    app.respond();app.tick(3000);
-    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    assertHistoryAdvance(app);
   }
 });
 
@@ -145,8 +138,7 @@ test('a legacy reply seen without its ID during upload must return before histor
   assertNoQueuedNavigation(app);
   app.render([prompt,message(2,'Answer','assistant')]);app.tick(3000);
   assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:'Answer'}]);
-  app.respond();app.tick(3000);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app);
 });
 
 for (const [shape,second] of [['distinct search IDs',id(3)],['a repeated response ID',id(2)]]) {
@@ -160,8 +152,7 @@ for (const [shape,second] of [['distinct search IDs',id(3)],['a repeated respons
       {id:id(1),role:'user',content:'Question'},{id:id(2),role:'assistant',content:'Final [credential removed]'},
     ]);
     assert.deepEqual(app.state.navigations,[]);
-    app.respond();app.tick(3000);
-    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    assertHistoryAdvance(app);
   });
 }
 
@@ -182,9 +173,8 @@ function assertMissingTurnTimeout(app) {
 
 test('history requires a receipt for a middle turn seen during the probe or only while uploading',()=>{
   function layout(middle) {
-    const turns=[1,...(middle?[2]:[]),3].flatMap(turn=>[
-      {...message(turn*2-1,'Prompt '+turn),turn},{...message(turn*2,'Answer '+turn,'assistant'),turn},
-    ]);
+    const turns=[1,...(middle?[2]:[]),3].flatMap(turn=>
+      messagePair(turn*2-1,'Prompt '+turn,'Answer '+turn,{turn}));
     return singleScreen(turns);
   }
   for (const scenario of ['probe','upload','missing']) {
@@ -212,11 +202,9 @@ test('history requires a receipt for a middle turn seen during the probe or only
 test('an unverified body that vanishes during upload must return in its own turn and role',()=>{
   function layout(extra) {
     return singleScreen([
-      {...message(1,'First'),turn:1},
-      {...message(2,'Reply','assistant'),turn:1},
+      ...messagePair(1,'First','Reply',{turn:1}),
       ...(extra?[{turn:1,...extra}]:[]),
-      {...message(5,'Last'),turn:2},
-      {...message(6,'Final','assistant'),turn:2},
+      ...messagePair(5,'Last','Final',{turn:2}),
     ]);
   }
   const prompt=message(3,'Another prompt'), reply=message(4,'Another reply','assistant');
@@ -278,13 +266,20 @@ test('ordinary sync never moves a chat or sends a collapsed prompt as its perman
   assert.equal(main.scrollTop,300);
 });
 
-function mathPage(samples,confirm=true,options={}) {
+function mathPage(samples,history=true,options={}) {
   const nodes=[textNode('Before'),...samples.map(sample=>sample.block),textNode('After')];
   const main=singleScreen([{...message(2,'','assistant'),nodes,localFinal:true}]);
   for (const {block} of samples) block.parentElement=main.querySelectorAll(bodiesSelector)[0];
-  const app=browser({panels:[main],...options});
-  if (confirm) confirmHistory(app);
-  return app;
+  return browser({panels:[main],history,...options});
+}
+
+function assertBlockedSource(sample,{pause=false}={}) {
+  const app=mathPage([sample]);
+  app.tick(pause?35000:4000);
+  assert.equal(sample.clicks,0);
+  assertNoUploadOrNavigation(app);
+  if (pause) assert.match(app.alerts.at(-1),/History sync paused.*Show source/);
+  else app.assertStatus(/Choose Show source/);
 }
 
 test('confirmed history reveals each native math or code preview once and waits for the visible source',()=>{
@@ -310,9 +305,8 @@ test('confirmed history reveals each native math or code preview once and waits 
   assertNoUploadOrNavigation(app);
   b.reveal();app.tick(4000);
   assert.equal(app.requests[0].data.messages[0].content,'Before\n  x^2\ny + z\nWrapped\nAfter');
-  app.respond();app.tick(4000);
+  assertHistoryAdvance(app,{delay:4000});
   assert.deepEqual([a.clicks,b.clicks],[1,1]);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
 test('the native Show source icon can use a single text-only screen reader label',()=>{
@@ -346,11 +340,7 @@ test('an accessible source label cannot hide extra or interactive toolbar conten
   ]) {
     const sample=mathSample('unread',{accessible:true,editable:null});
     change(sample.flagged[0],sample);
-    const app=mathPage([sample]);
-    app.tick(4000);
-    assert.equal(sample.clicks,0);
-    assertNoUploadOrNavigation(app);
-    app.assertStatus(/Choose Show source/);
+    assertBlockedSource(sample);
   }
 });
 
@@ -376,8 +366,7 @@ test('a hidden source or unfinished math panel cannot leave only the surrounding
     const matches=sample.block.matches;
     if (!marked) sample.block.matches=key=>key==='[data-code-block]';
     const app=mathPage([sample],history);
-    app.tick(3500);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,3500);
     const body=app.state.panels[0].querySelectorAll(bodiesSelector)[0];
     body.childNodes.splice(1,1);
     app.change();app.tick(4500);
@@ -449,11 +438,7 @@ test('an unsafe, hidden or unrecognized source toolbar blocks history without cl
   ]) {
     const sample=mathSample('hidden');
     change(sample);
-    const app=mathPage([sample]);
-    app.tick(35000);
-    assert.equal(sample.clicks,0);
-    assertNoUploadOrNavigation(app);
-    assert.match(app.alerts.at(-1),/History sync paused.*Show source/);
+    assertBlockedSource(sample,{pause:true});
   }
 });
 
@@ -467,13 +452,7 @@ test('hidden or ambiguous code previews and editable controls wait for manual in
       else sample.preview.querySelectorAll=()=>[sample.marker,element()];
       return sample;
     }),
-  ]) {
-    const app=mathPage([sample]);
-    app.tick(4000);
-    assert.equal(sample.clicks,0);
-    assertNoUploadOrNavigation(app);
-    app.assertStatus(/Choose Show source/);
-  }
+  ]) assertBlockedSource(sample);
 });
 
 function promptPage(node,buttons,history) {
@@ -481,9 +460,7 @@ function promptPage(node,buttons,history) {
     {...message(1),turn:1,nodes:[node],buttons},
     {...message(2,'Answer','assistant'),turn:1},
   ]);
-  const app=browser({panels:[main]});
-  if (history) confirmHistory(app);
-  return app;
+  return browser({panels:[main],history});
 }
 
 test('removing Show more before the expanded text arrives cannot commit the preview',()=>{
@@ -497,8 +474,7 @@ test('removing Show more before the expanded text arrives cannot commit the prev
     app.tick(3000);
     assert.equal(clicks,history?1:0);
     if (!history) { more.innerText='Show less';app.change(); }
-    app.tick(4500);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,4500);
     prompt.nodeValue+=' complete';
     app.change();app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
@@ -517,8 +493,7 @@ test('a fully mounted prompt becomes readable when its CSS height limit is lifte
   box.clientHeight=box.scrollHeight;
   app.tick(4000);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
-  app.respond();app.tick(4000);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app,{delay:4000});
 });
 
 test('a clipped first render waits even before a Show more control exists',()=>{
@@ -527,8 +502,7 @@ test('a clipped first render waits even before a Show more control exists',()=>{
   ]) {
     const box=element({style,clientHeight:80,scrollHeight:900,childNodes:[textNode('Preview')]});
     const app=promptPage(box,[],history);
-    app.tick(4500);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,4500);
     app.assertStatus(/complete prompt text/);
     box.childNodes.push(textNode(' and remaining text'));
     box.clientHeight=box.scrollHeight;
@@ -545,8 +519,7 @@ test('a prompt containing a math or code preview waits for visible source even w
     const nested=element({tagName:'BUTTON',innerText:'Show more',click:()=>assert.fail('nested panel control'),
       closest:key=>key.includes('[data-code-block]')?sample.block:null});
     const app=promptPage(box,[nested],history);
-    app.tick(4000);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,4000);
     app.assertStatus(/code or math source/);
     box.childNodes.splice(1,1);app.change();app.tick(3000);
     assertNoUploadOrNavigation(app);
@@ -564,8 +537,7 @@ test('a prompt cannot use an editor viewport or an unverified copy attribute as 
   ]) {
     const box=element({childNodes:[textNode('Before'),partial,textNode('After')]});
     const app=promptPage(box,[],history);
-    app.tick(4000);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,4000);
     box.childNodes[1]=codeSample('  line 1\nline 2');
     app.change();app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Before\n  line 1\nline 2\nAfter','Answer']);
@@ -573,7 +545,7 @@ test('a prompt cannot use an editor viewport or an unverified copy attribute as 
 });
 
 test('confirmed history omits a page title echoing the opening prompt for a New chat link',()=>{
-  const app=browser({panels:[singleScreen([message(1,'Private question'),message(2,'Reply','assistant')])]});
+  const app=browser({panels:[singleScreen(messagePair(1,'Private question','Reply'))]});
   app.document.title='Private question — ChatGPT';
   confirmHistory(app,[{...historyLink(mainPath),innerText:'New chat'}]);
   app.tick(4000);
@@ -587,8 +559,7 @@ test('an empty visible prompt blocks its answer until the text arrives',()=>{
   for (const history of [false,true]) {
     const prompt=textNode('  ');
     const app=promptPage(prompt,[],history);
-    app.tick(4500);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,4500);
     prompt.nodeValue='Loaded';
     app.change();app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Loaded','Answer']);
@@ -610,8 +581,8 @@ test('confirmed history follows overlapping turns from the top and expands only 
       {...unsafe,closest:key=>key.includes('code')?element():null},
       {...unsafe,getClientRects:()=>[]},{...unsafe,innerText:'Show more results'},more]},
     {...message(2,'A','assistant'),...first,buttons:[unsafe]},
-    {...message(3,'B'),...middle},{...message(4,'C','assistant'),...middle},
-    {...message(5,'D'),...pinned},{...message(6,'E','assistant'),...pinned},
+    ...messagePair(3,'B','C',middle),
+    ...messagePair(5,'D','E',pinned),
   ]);
   main.scrollHeight=20488;
   Object.defineProperty(main,'scrollTop',{get:()=>position,set:value=>{
@@ -638,8 +609,7 @@ test('confirmed history follows overlapping turns from the top and expands only 
   assert.deepEqual(app.requests[1].data.messages.map(m=>m.content),['B','C','D','E']);
   assert.equal(app.requests[1].data.active_leaf_id,id(6));
   assert.deepEqual(app.state.navigations,[]);
-  app.respond();app.tick(3600);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assertHistoryAdvance(app,{delay:3600});
   assert.equal(resets,5);
   assert.equal(clicks,1);
 });
@@ -649,8 +619,8 @@ test('confirmed history rechecks the beginning when older turns mount while stil
   const older={turn:1,offset:40,mounted:()=>loaded};
   const later={turn:2,offset:148};
   const main=singleScreen([
-    {...message(1,'Earlier prompt'),...older},{...message(2,'Earlier reply','assistant'),...older},
-    {...message(3,'Later prompt'),...later},{...message(4,'Later reply','assistant'),...later},
+    ...messagePair(1,'Earlier prompt','Earlier reply',older),
+    ...messagePair(3,'Later prompt','Later reply',later),
   ]);
   const app=browser({panels:[main]});
   confirmHistory(app,[historyLink(mainPath)]);app.tick(400);
@@ -669,8 +639,7 @@ function delayedHistory({first,home=(_,start)=>start,forward=(_,start)=>start,mo
   let visits=0, moves=0, position=84, jitter=0;
   const turns=Array.from({length:11},(_,index)=>{
     const row={turn:id(100+index),mounted:()=>index>=first && mounted(index,visits,moves)};
-    return [{...row,...message(2*index+1,'Question '+index)},
-      {...row,...message(2*index+2,'Answer '+index,'assistant')}];
+    return messagePair(2*index+1,'Question '+index,'Answer '+index,row);
   });
   const main=panel(id(91),turns.flat());
   Object.defineProperties(main,{
@@ -717,9 +686,8 @@ test('history exposes five, then ten, then eleven turns before the first upload 
   assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(22)]);
   assert.equal(app.requests[2].data.active_leaf_id,id(22));
   assert.deepEqual(app.state.navigations,[]);
-  app.respond();app.tick(4000);
+  assertHistoryAdvance(app,{delay:4000});
   assert.equal(app.visits(),5);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
 function acknowledgeOrder(app) {
@@ -740,16 +708,13 @@ test('a prepend found after delivery is anchored to the acknowledged beginning b
   assert.equal(app.visits(),4);
   assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(1),id(2)]);
   assert.deepEqual(app.requests[2].data.following_message_ids,[id(3)]);
-  app.respond();app.tick(5500);
+  assertHistoryAdvance(app,{delay:5500});
   assert.equal(app.requests.length,3);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
 test('history retries the complete long reply and waits for its receipt before navigating',()=>{
   const prompt='字'.repeat(103562), reply='文'.repeat(103562);
-  const app=historyPage(singleScreen([
-    {...message(1,prompt),turn:1},{...message(2,reply,'assistant'),turn:1},
-  ]));
+  const app=historyPage(singleScreen(messagePair(1,prompt,reply,{turn:1})));
   app.tick(3000);
   assert.deepEqual(app.requests[0].data.messages,[{id:id(1),role:'user',content:prompt}]);
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
@@ -762,9 +727,8 @@ test('history retries the complete long reply and waits for its receipt before n
   app.tick(1);
   assert.equal(app.requests[2].details.data,app.requests[1].details.data);
   assert.deepEqual(app.state.navigations,[]);
-  app.acknowledgeDuplicate(2);app.tick(3000);
+  assertHistoryAdvance(app,{duplicate:2});
   assert.equal(app.requests.length,3);
-  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
 test('a near-limit prepend can omit the URL but must keep its acknowledged successor',()=>{
@@ -835,9 +799,7 @@ test('a growing transcript can displace both the original beginning and the over
 });
 
 test('remounting the same verified Home does not restart collection on every render',()=>{
-  function mount() {
-    return singleScreen([message(1,'Question'),message(2,'Answer','assistant')]);
-  }
+  const mount=()=>singleScreen(messagePair());
   const app=browser({panels:[mount()]});
   confirmHistory(app,[historyLink(mainPath)]);
   for (let render=0;render<7;render++) {

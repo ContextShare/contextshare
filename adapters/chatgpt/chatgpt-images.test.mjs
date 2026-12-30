@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertNoUploadOrNavigation, attributes, bodiesSelector, browser, element, historyPage, id,
-  message, origin, panel, singleScreen, textNode,
+  message, messagePair, origin, panel, singleScreen, textNode,
 } from './chatgpt-fixture.mjs';
 
 // An accepted image-only prompt has a screen-reader heading and attachment
@@ -62,13 +62,13 @@ function imagePage(count=1,earlier=[],bubble) {
 test('verified image-only prompts send only a count and keep the response in order until acknowledged',()=>{
   for (const history of [false,true]) for (const count of [1,2,100]) {
     const {main}=imagePage(count);
-    const previous=panel(id(92),[message(1,'Old prompt'),message(2,'Old answer','assistant')],{hidden:true});
+    const previous=panel(id(92),messagePair(1,'Old prompt','Old answer'),{hidden:true});
     if (count===2) {
       previous.getClientRects=()=>[{width:0,height:0}];
       previous.clientHeight=previous.scrollHeight=0;
     }
     previous.querySelectorAll=()=>assert.fail('inspected the hidden previous chat');
-    const app=history?historyPage(previous,main):browser({panels:[previous,main]});
+    const app=browser({panels:[previous,main],history});
     app.tick(6000);
     assert.equal(app.requests.length,1);
     assert.deepEqual(app.requests[0].data.messages,[
@@ -147,16 +147,15 @@ test('ambiguous image prompts cannot send a placeholder or silently skip to the 
   ]) {
     const page=imagePage();
     change(page);
-    const app=history?historyPage(page.main):browser({panels:[page.main]});
-    app.tick(6500);
-    assertNoUploadOrNavigation(app);
+    const app=browser({panels:[page.main],history});
+    assertNoUploadOrNavigation(app,6500);
   }
 });
 
 test('a group loading one thumbnail at a time submits only the settled count, including retries',()=>{
   for (const history of [false,true]) {
     const {main}=imagePage(0);
-    const app=history?historyPage(main):browser({panels:[main]});
+    const app=browser({panels:[main],history});
     app.tick(1600);
     app.remountPanels([imagePage(1).main]);app.tick(3600);
     assertNoUploadOrNavigation(app);
@@ -174,7 +173,7 @@ test('a group loading one thumbnail at a time submits only the settled count, in
 });
 
 test('an image prompt must return with its own ID before history can advance after a remount',()=>{
-  const earlier=[{...message(3,'Earlier prompt'),turn:id(3)},{...message(4,'Earlier reply','assistant'),turn:id(3)}];
+  const earlier=messagePair(3,'Earlier prompt','Earlier reply',{turn:id(3)});
   const {main}=imagePage(1,earlier);
   const app=historyPage(main);app.tick(6000);
   assert.equal(app.requests.length,1);
@@ -193,12 +192,11 @@ test('an image prompt must return with its own ID before history can advance aft
 test('a text bubble arriving while the image prompt settles supersedes the placeholder',()=>{
   for (const history of [false,true]) {
     const {main}=imagePage();
-    const app=history?historyPage(main):browser({panels:[main]});app.tick(1200);
-    assertNoUploadOrNavigation(app);
+    const app=browser({panels:[main],history});
+    assertNoUploadOrNavigation(app,1200);
     const prompt=textNode('');
     app.remountPanels([imagePage(1,[],prompt).main]);
-    app.tick(4000);
-    assertNoUploadOrNavigation(app);
+    assertNoUploadOrNavigation(app,4000);
     prompt.nodeValue='Actual user text';app.change();app.tick(4500);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Actual user text','Answer']);
   }

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  browser, confirmHistory, historyLink, id, mainPath, message, origin, setup, token,
+  assertNoQueuedNavigation, browser, confirmHistory, historyLink, id, mainPath, message, messagePair, origin, setup, token,
 } from './chatgpt-fixture.mjs';
 
 const config={...setup,revision:'active'};
-const turns=[message(1,'Private question '+token),message(2,'Private reply','assistant')];
+const turns=messagePair(1,'Private question '+token,'Private reply');
 const one='1 message confirmed in this chat.';
 const two='2 messages confirmed in this chat.';
 const completed='History sync finished for 2 chats. '+two;
@@ -137,8 +137,7 @@ test('a branch change cannot replace the receipt for an interrupted or rejected 
     app.acknowledgeDuplicate(1);
     app.tick(40000);
     assert.equal(app.requests.length,3);
-    assert.deepEqual(app.state.tab,{});
-    assert.deepEqual(app.state.navigations,[]);
+    assertNoQueuedNavigation(app);
     app.assertStatus(/History sync paused.*unconfirmed message update.*2 messages confirmed in this chat/);
     app.render([turns[0]]);
     app.action('Retry paused history sync');
@@ -163,8 +162,7 @@ test('a completed history count survives harmless renders on the same chat and a
   app.tick();
   assertSummary(app,completed);
   assert.equal(app.requests.length,1);
-  assert.deepEqual(app.state.tab,{});
-  assert.deepEqual(app.state.navigations,[]);
+  assertNoQueuedNavigation(app);
   confirmHistory(app,[historyLink(mainPath)]);
   app.tick();
   assertSummary(app,'Chat 1 of 1. Syncing visible messages.');
