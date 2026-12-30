@@ -1,6 +1,7 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '../private-json';
 import { z } from 'zod';
-import { boundedText } from '../bounded-body';
+import { boundedJson } from '../bounded-body';
 import { LifecycleError } from '../session-writer-lock';
 import { authenticateUi } from '../ui-auth';
 import { CSRF_HEADER, SESSION_COOKIE, sha256Hex } from '../web-session';
@@ -12,8 +13,6 @@ const update = z.object({
   outcome: z.enum(sessionOutcomes).nullable(),
 }).strict();
 const validId = (id: string) => id.length > 0 && id.length <= 256 && !id.includes('\0');
-const reply = (body: unknown, status = 200) => NextResponse.json(body,
-  {status, headers:{'Cache-Control':'private, no-store'}});
 const failure = (code: string, status: number) => reply({
   code, error: `Unable to access session health: owner review / request - ${code}`,
 }, status);
@@ -35,7 +34,7 @@ export async function healthRequest(request: NextRequest, id?: string) {
     }
     if (!validId(id) || query.size) return failure('INVALID_HEALTH_QUERY', 400);
     if (request.method === 'PUT') {
-      const body = update.safeParse(await boundedText(request, 1024).then(JSON.parse).catch(()=>null));
+      const body = update.safeParse(await boundedJson(request, 1024));
       if (!body.success) return failure('INVALID_HEALTH_UPDATE', 400);
       return reply(await decideHealth(browser, id, body.data));
     }

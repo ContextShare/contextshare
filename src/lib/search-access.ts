@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from './component-settings';
 import { db } from './db';
+import { privateResponse } from './private-json';
 import { authenticateUi, authErrorResponse, type UiActor } from './ui-auth';
 import { SESSION_COOKIE, sha256Hex } from './web-session';
 
@@ -43,7 +44,6 @@ export function searchEndpoint(run: (request: NextRequest, actor: UiActor, enhan
     } catch {
       response = NextResponse.json({code: 'SEARCH_UNAVAILABLE', error: 'Search is unavailable. Try again later.'}, {status: 503});
     }
-    response.headers.set('Cache-Control', 'private, no-store');
-    return response;
+    return privateResponse(response);
   };
 }
