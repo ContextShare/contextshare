@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectFragments, renderHtml } from './render-html';
 import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
+import { saveAssignmentBatches } from '../src/components/projects/assignment-review';
 import { ProjectSettings } from '../src/components/projects/project-settings';
-import { ProjectApprovalLink } from '../src/components/projects/project-definitions';
+import { copyProjectIds, ProjectApprovalLink } from '../src/components/projects/project-definitions';
 import { DefinitionEditor } from '../src/components/projects/definition-editor';
 import * as componentSettings from '../src/lib/use-component-settings';
 import { projectRulesHref, type ProjectSummary } from '../src/components/projects/types';
@@ -23,6 +24,48 @@ function row(id:string, project_ids:string[], parent_id:string|null=null): TaskI
     session_count:0, current_turns:0, progress:null};
 }
 
+describe('Project assignment review', () => {
+  const rows = ['a','b','c','d'].map(id => ({id}));
+
+  it('counts verified sessions across batches while keeping skipped rows', async () => {
+    const result = await saveAssignmentBatches(rows, {
+      kind:'sessions', batchSize:2,
+      async save([first, second]) { return {assigned:[first.id], skipped:[second.id]}; },
+    }, () => true);
+    expect(result).toEqual({failedIds:['b','d'], message:'2 assigned, 2 skipped. Review the remaining sessions.'});
+  });
+
+  it('stops on a rejected task and reports skipped, rejected and unattempted rows', async () => {
+    const save = vi.fn().mockResolvedValueOnce({assigned:['a'], skipped:[]})
+      .mockResolvedValueOnce({assigned:[], skipped:['b']}).mockResolvedValueOnce('Save rejected.');
+    const result = await saveAssignmentBatches(rows, {kind:'tasks', batchSize:1, save}, () => true);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(result).toEqual({
+      failedIds:['b','c','d'], message:'1 assigned. 1 changed or unavailable. Review the remaining tasks. Save rejected.',
+    });
+  });
+
+  it.each([
+    {assigned:['c'], skipped:[]},
+    {assigned:['c','d'], skipped:['c']},
+    {assigned:['c','a'], skipped:[]},
+  ])('rejects an entire malformed session batch without losing earlier successes', async invalid => {
+    const save = vi.fn().mockResolvedValueOnce({assigned:['a','b'], skipped:[]}).mockResolvedValueOnce(invalid);
+    expect(await saveAssignmentBatches(rows, {kind:'sessions', batchSize:2, save}, () => true)).toEqual({
+      failedIds:['c','d'], message:'2 assigned. Could not verify the last batch. Review the refreshed sessions before retrying.',
+    });
+  });
+
+  it('does not submit another batch or publish a result when a review becomes inactive', async () => {
+    let active = true;
+    const save = vi.fn(async () => { active = false; return {assigned:['a'], skipped:[]}; });
+    const options = {kind:'tasks' as const, batchSize:1, save};
+    expect(await saveAssignmentBatches(rows, options, () => active)).toBeUndefined();
+    expect(await saveAssignmentBatches(rows, options, () => active)).toBeUndefined();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Project settings', () => {
   const user: SignedInUser = {user_id:'owner', display_name:'Owner', picture_url:null, is_admin:false,
     method:'oidc', session_expires_at:null, server_time:'2026-12-01'};
@@ -42,6 +85,28 @@ describe('Project settings', () => {
     const html=renderHtml(ProjectSettings, {user});
     expectFragments(html, 'Project definitions', 'Unassigned sessions', 'Search unassigned tasks');
     expect(html).not.toContain('Search unassigned sessions');
+  });
+
+  it('rejects every selected project without copying IDs from a stale account', async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal('navigator', {clipboard:{writeText}});
+    const result = await copyProjectIds([{id:'second'}, {id:'first'}], () => false);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      failedIds:['second','first'], keepSelection:true, message:expect.stringContaining('sign-in changed'),
+    });
+  });
+
+  it('only confirms a copy if the project review is still current when the clipboard finishes', async () => {
+    let current = true;
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { current = false; });
+    vi.stubGlobal('navigator', {clipboard:{writeText}});
+    const rows = [{id:'second'}, {id:'first'}];
+    expect(await copyProjectIds(rows, () => current)).toEqual({keepSelection:true, message:'Copied 2 project IDs.'});
+    expect(writeText).toHaveBeenCalledWith('second\nfirst');
+    expect(await copyProjectIds(rows, () => current)).toMatchObject({
+      failedIds:['second','first'], message:expect.stringContaining('sign-in changed'),
+    });
   });
 
   it('links only active owned projects to private approval folders from settings and project detail', () => {
