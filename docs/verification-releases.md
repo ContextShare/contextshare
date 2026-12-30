@@ -136,3 +136,12 @@ verified that switching branches after an interrupted update pauses
 history sync until a matching receipt arrives. The browser workflows
 and backup restore passed. The healthy app and broker matched the push.
 PostgreSQL was healthy. The public installer served version 1.1.15.
+
+## 0.4.94 · December 30, 2026
+
+Push `c5f41ee` started Jenkins 277. All 81 standalone, 873 application,
+578 database and 133 ChatGPT adapter checks passed. Offline Chromium
+verified automatic sync when the account control or transcript appears
+after a layout change. The browser workflows and backup restore passed.
+The healthy app and broker matched the push. PostgreSQL was healthy.
+The public installer served version 1.1.16.

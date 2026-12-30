@@ -108,6 +108,14 @@ arrival it clears that saved list before any upload. If the check fails
 or takes 10 seconds, sync stops in this tab. Save any draft, reload the
 page and check **Status** before starting history sync again.
 
+In version 1.1.17, if the next chat fails to open, the script tells you
+and stops the history run. It allows 30 seconds for a page change and
+stops immediately if the browser rejects the navigation. It clears only
+the matching queue. Normal sync can continue in the open chat once the
+script verifies tab storage. If the new chat opens in a hidden tab,
+you’ll see the interruption when you return. Keep the tab visible and
+restart history sync. Previously confirmed messages stay in place.
+
 ### Resume a paused chat
 
 Version 1.1.12 pauses on an unreadable section after 30 seconds, an
