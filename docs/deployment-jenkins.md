@@ -23,9 +23,10 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
-Core 0.4.69 uses ContextShare CDK 0.4.3, Conditional Rules 0.4.9,
-Approval 0.2.7, Stats 0.6.4 and Artifacts 0.3.5. Publish the pinned library and
-compatible component packages before the core rollout. The restored
+Core 0.4.74 uses ContextShare CDK 0.4.6. Deploy it with Conditional
+Rules 0.4.10 before publishing Rules 0.4.11, which imports the shared
+help and task ancestry modules. Jenkins checks the minimum host version
+for each package before compiling. The restored
 database must include migrations 066 through 074 for Markdown rules,
 owner-defined task parents, browser imports, branch labels, private
 HTML previews, project links, source history, folder grouping and approval policies.

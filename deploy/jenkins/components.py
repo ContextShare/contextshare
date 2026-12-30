@@ -59,9 +59,11 @@ def inspect_archive(name, data, commit, files, contract, repository):
             contents[entry.name] = package.extractfile(entry).read()
     meta = json.loads(contents['package/component.json'])
     npm = json.loads(contents['package/package.json'])
-    # These four hosts use the shared 0.4.3 tables or versioned account policies.
-    minimum = {'contextsearch': 52, 'contextrules': 69, 'contextapproval': 69,
-               'contextartifacts': 69, 'contextstats': 69}[name]
+    # Rules 0.4.11 uses the shared task path and CDK help. Allow the previous
+    # published package during rollout, with its original host contract.
+    minimum = 52 if name == 'contextsearch' else 69
+    if name == 'contextrules' and meta['version'] not in ('0.4.9', '0.4.10'):
+        minimum = 74
     require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'
