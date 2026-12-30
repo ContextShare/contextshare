@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildInstructionMarkdown,
+  buildLinkInstructionMarkdown,
   buildTranscriptDocument,
   escapeTranscriptContent,
   messagesToTranscript,
   transcriptExampleText,
 } from '../src/lib/agent-markdown';
-import { buildMinimalInstruction } from '../src/lib/agent-protocol';
+import { buildAgentInstruction, buildMinimalInstruction } from '../src/lib/agent-protocol';
 import { parseIngestPayload, parseTranscript } from '../src/lib/ingest';
 import { exchange } from './transcript';
 
@@ -79,10 +80,24 @@ describe('transcript read-back document', () => {
 
 describe('recording-URL instruction document', () => {
   const doc = buildInstructionMarkdown({
-    base: 'https://pcp.example.com',
+    base: 'https://pcp.example.com///',
     sessionId: 'ses_1',
     mode: 'wild',
     existingMessageCount: 3,
+  });
+
+  it('keeps the exact transcript examples for recording, temporary links and token prompts', () => {
+    const link = buildLinkInstructionMarkdown({
+      base: null, sessionId: 'ses_2', code: 'temporary', title: 'My task', mode: 'exact', existingMessageCount: 0,
+    });
+    const prompt = buildAgentInstruction('/r/ses_2', 'token', 'exact');
+    const body = '### @user\n\nfirst user message\n\n### @assistant\n\nfirst assistant reply\n</PCP_TRANSCRIPT>';
+    expect(doc).toContain(`<PCP_TRANSCRIPT v=1 title="Short specific title of this conversation">\n${body}\nEOF`);
+    expect(link).toContain(`<PCP_TRANSCRIPT v=1 title="Short specific title">\n${body}\nEOF`);
+    expect(prompt).toContain(`<PCP_TRANSCRIPT v=1 mode=strict title="Short specific title of this conversation">\n${body}\nRoles:`);
+    expect(link).toContain('curl -H "Authorization: Bearer temporary" "/r/ses_2/transcript"');
+    expect(link).toContain('curl -X POST "/api/v1/agent/sessions/ses_2/ingest" \\\n  -H "Authorization: Bearer temporary"');
+    expect(link).toContain(transcriptExampleText('exact'));
   });
 
   it('is self-contained: consent framing, routes, transcript format, limits', () => {
