@@ -884,7 +884,7 @@ test('lost overlap or failed expansion stops the queue with guidance instead of 
 
 function syncedChat(options) {
   const app=browser(options);
-  app.tick();
+  app.tick(options.path?.startsWith('/g/g-p-')?6000:2500);
   app.respond();
   app.tick();
   return app;

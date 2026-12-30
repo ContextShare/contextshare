@@ -7,22 +7,25 @@ const revision = id(7);
 
 // The first sidebar row is deliberately oldest, so reversing the DOM would
 // visit the wrong chat. Both the sidebar and the older transcript overflow.
-function documentFor(n) {
+function documentFor(n,alternate) {
   const prompt = id(n+2), reply = id(n+4);
   const image = '<img width="32" height="32" alt="Private thumbnail" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">';
   const body = n===1
     ? `<div><button aria-haspopup="dialog" aria-label="Private thumbnail">${image}</button></div>`
     : '<div data-user-message-bubble>Describe the fictional lake.</div>';
+  const links = `<a href="${path(1)}" data-updated-at="2026-01-01T00:00:00Z">First</a>
+    <a href="${path(2)}" data-updated-at="2026-02-01T00:00:00Z">Last</a>`;
+  const sidebar = alternate
+    ? `<nav><div class="pb-[var(--sidebar-footer-height)] overflow-x-hidden"><section>${links}</section></div></nav>`
+    : `<nav aria-label="Chat history">${links}</nav>`;
   return `<!doctype html><title>Lake ${n} – ChatGPT</title>
     <style>
-      h4{margin:0} nav{height:40px;overflow-y:auto} nav a{display:block;height:40px}
+      h4{margin:0} nav[aria-label],.overflow-x-hidden{height:40px;overflow-y:auto;overflow-x:hidden}
+      nav a{display:block;height:40px}
       .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
     </style>
     <button data-testid="accounts-profile-button">Fixture account</button>
-    <nav aria-label="Chat history">
-      <a href="${path(1)}" data-updated-at="2026-01-01T00:00:00Z">First</a>
-      <a href="${path(2)}" data-updated-at="2026-02-01T00:00:00Z">Last</a>
-    </nav>
+    ${sidebar}
     <main data-app-action-timeline-scroll style="height:160px;overflow:auto">
       <section data-turn-key="${prompt}" style="min-height:${n===1?320:0}px">
         <div data-transcript-key="prompt">
@@ -39,25 +42,33 @@ function documentFor(n) {
     </main>`;
 }
 
-async function openChat(page,source,n,tab={},accepted=[]) {
+async function openChat(page,source,n,{tab={},accepted=[],alternate=false}={}) {
   await page.goto('about:blank');
-  await page.setContent(documentFor(n));
+  await page.setContent(documentFor(n,alternate));
   await page.evaluate(({origin,pathname,revision,tab,accepted})=>{
     const token = 'pcp_cgpt_'+'0'.repeat(64);
     const menus = new Map(), seen = new Set(accepted);
     const main = document.querySelector('main');
     main.scrollTop = main.scrollHeight;
-    const log = window.fixture = {initialTop:main.scrollTop,posts:[],saved:[],routes:[],confirmations:[],alerts:[]};
+    const log = window.fixture = {initialTop:main.scrollTop,posts:[],saved:[],routes:[],confirmations:[],alerts:[],tabEvents:[]};
     Object.assign(window,{
-      syntheticLocation:{origin,pathname,search:'',assign:url=>log.routes.push(url)},
+      syntheticLocation:{origin,pathname,search:'',assign:url=>{ log.tabEvents.push('navigate'); log.routes.push(url); }},
       command:name=>menus.get('ContextShare · '+name)(),
       alert:text=>log.alerts.push(text),
       confirm:text=>{ log.confirmations.push(text); return window.approveHistory===true; },
       GM_getValue:key=>key==='contextshare-chatgpt-1' ? {token,revision,enabled:true} : undefined,
       GM_addValueChangeListener:()=>{},
       GM_registerMenuCommand:(label,action)=>{ menus.set(label,action); return label; },
-      GM_getTab:callback=>callback(structuredClone(tab)),
-      GM_saveTab:value=>{ tab=structuredClone(value); log.saved.push(tab); },
+      // A read started before the save callback must see the previous value.
+      GM_getTab:callback=>{
+        const snapshot = structuredClone(tab);
+        setTimeout(()=>{ log.tabEvents.push('read'); callback(snapshot); },20);
+      },
+      GM_saveTab:(value,callback)=>{
+        const snapshot = structuredClone(value);
+        log.saved.push(snapshot);
+        setTimeout(()=>{ tab=snapshot; log.tabEvents.push('saved'); callback?.(); },80);
+      },
       GM_xmlhttpRequest:request=>{
         const valid = request.url==='https://pcp.trance-0.com/api/v1/agent/chatgpt' &&
           request.method==='POST' && request.anonymous && request.headers.Authorization==='Bearer '+token;
@@ -82,23 +93,63 @@ async function openChat(page,source,n,tab={},accepted=[]) {
   await page.addScriptTag({content:'((location)=>{\n'+source+'\n})(window.syntheticLocation);'});
 }
 
-function handoff(log,paths) {
+function handoff(log,paths,total=2) {
   assert.deepEqual(log.routes,[origin+paths[0]]);
+  const initial = paths.length===total;
+  assert.deepEqual(log.tabEvents,initial ? ['read','saved','read','navigate'] :
+    ['read','saved','read','saved','read','navigate']);
   const saved = log.saved.at(-1);
   const until = saved.contextShareHistory.until;
   assert.ok(Number.isSafeInteger(until));
   // Check every write, including consumption on arrival. A token, transcript
   // or other additional field in any intermediate queue must fail the check.
-  const expected = {contextShareHistory:{paths,total:2,revision,scroll:true,showSource:true,showCodeSource:true,until}};
-  assert.deepEqual(log.saved,paths.length===2?[expected]:[{},expected]);
+  const expected = {contextShareHistory:{paths,total,revision,scroll:true,showSource:true,showCodeSource:true,until}};
+  assert.deepEqual(log.saved,initial?[expected]:[{},expected]);
   return saved;
+}
+
+const startScan = page=>page.evaluate(()=>{
+  window.approveHistory = true;
+  window.command('Sync all sidebar history (oldest first)');
+});
+
+async function verifyDelayedSidebar(page,source) {
+  await openChat(page,source,2,{alternate:true});
+  await page.clock.runFor(100);
+  await startScan(page);
+  await page.clock.runFor(10000);
+  const panel = page.locator('nav > div');
+  const atBottom = ()=>panel.evaluate(el=>el.scrollTop>0 && el.scrollTop+el.clientHeight===el.scrollHeight);
+  assert.ok(await atBottom());
+  await panel.locator('section').evaluate((section,path)=>{
+    const late = document.createElement('a');
+    late.setAttribute('href',path);
+    late.dataset.updatedAt = '2025-12-01T00:00:00Z';
+    late.textContent = 'Earlier chat';
+    section.append(late);
+  },path(8));
+  // The row has been visible for 20 seconds, but the new bottom has not.
+  await page.clock.runFor(20500);
+  assert.ok(await atBottom());
+  const waiting = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(waiting.confirmations,[]);
+  assert.deepEqual(waiting.saved,[]);
+  assert.deepEqual(waiting.routes,[]);
+  await page.clock.runFor(4000);
+  const done = await page.evaluate(()=>window.fixture);
+  assert.equal(done.confirmations.length,1);
+  assert.match(done.confirmations[0],/3 discovered sidebar chats in this tab, by oldest update first/);
+  assert.equal(await panel.evaluate(el=>el.scrollTop),0);
+  assert.deepEqual(done.alerts,[]);
+  assert.deepEqual(done.posts,[]);
+  handoff(done,[path(8),path(1),path(2)],3);
 }
 
 async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
   // A later branch update for an already saved reply still requires a receipt.
   // Reuse the successful pass as the exact expected transcript and metadata.
   for (const cancel of [true,false]) {
-    await openChat(page,source,1,queue,accepted);
+    await openChat(page,source,1,{tab:queue,accepted});
     await page.evaluate(()=>{ window.holdLeaf = true; });
     await page.clock.runFor(20000);
     await page.evaluate(()=>window.finishLeaf(409));
@@ -168,10 +219,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.match(canceled.confirmations[0],/2 visible history chats in this tab, by oldest update first/);
     assert.deepEqual(canceled.saved,[]);
     assert.deepEqual(canceled.routes,[]);
-    await page.evaluate(()=>{
-      window.approveHistory = true;
-      window.command('Sync all sidebar history (oldest first)');
-    });
+    await startScan(page);
     await page.clock.runFor(5000);
     assert.ok(await page.evaluate(()=>document.querySelector('nav').scrollTop>0 && window.fixture.confirmations.length===1));
     await page.clock.runFor(22000);
@@ -181,7 +229,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.deepEqual(start.posts,automatic.posts);
     const next = handoff(start,[path(1),path(2)]);
     const accepted = sent.messages.map(m=>m.id);
-    await openChat(page,source,1,next,accepted);
+    await openChat(page,source,1,{tab:next,accepted});
     await page.clock.runFor(20000);
     const older = await page.evaluate(()=>window.fixture);
     assert.ok(older.initialTop>0);
@@ -193,16 +241,18 @@ export async function verifyChatgptUserscript(browser,source) {
     ]);
     assert.equal(older.posts[1].body.active_leaf_id,id(5));
     const last = handoff(older,[path(2)]);
-    await openChat(page,source,2,last,[...accepted,id(3),id(5)]);
+    await openChat(page,source,2,{tab:last,accepted:[...accepted,id(3),id(5)]});
     await page.clock.runFor(10000);
     await page.evaluate(()=>window.command('Status'));
     const newer = await page.evaluate(()=>window.fixture);
     assert.deepEqual(newer.saved,[{}]);
+    assert.deepEqual(newer.tabEvents,['read','saved','read']);
     assert.deepEqual(newer.routes,[]);
     assert.deepEqual(newer.posts,[{body:sent,valid:true,accepted:0,top:0}]);
     assert.deepEqual([...start.alerts,...older.alerts,...newer.alerts],['ContextShare · History sync finished for 2 chats.']);
     assert.ok([...start.posts,...older.posts].every(post=>post.valid));
     await verifyPausedHistory(page,source,next,accepted,older.posts);
+    await verifyDelayedSidebar(page,source);
     assert.deepEqual(context.pages(),[page]);
     assert.deepEqual(errors,[]);
   } finally {

@@ -237,7 +237,7 @@ function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) 
   return root;
 }
 
-function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},panels=[],start=1000,subtle}={}) {
+function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},tabIO={},panels=[],start=1000,subtle}={}) {
   const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
   let counter=0, listener, records, watch, now=start;
   const state={account:true,streaming:false,turns:[turn(message(1,'Question'))],label:null,config,
@@ -272,6 +272,28 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     prompt:()=>prompts.shift() ?? null};
   window.top=frame?{}:window;
   const location={origin:host,pathname:path,search:'',assign:url=>state.navigations.push(url)};
+  function schedule(fn,delay) {
+    const key=++counter;
+    timers.set(key,{fn,at:now+delay});
+    return key;
+  }
+  // Clone on the extension boundary. A read issued before the write callback
+  // can still observe the previous value. Existing fixtures use immediate I/O.
+  const operations={read:0,save:0};
+  function tabOperation(type,callback,value) {
+    const step=tabIO[type]?.[operations[type]++] ?? {};
+    if (step.error) throw Error('synthetic storage error');
+    const snapshot=structuredClone(type==='save'?value:state.tab);
+    function finish() {
+      step.edit?.(snapshot);
+      if (type==='save' && !step.discard) state.tab=snapshot;
+      const respond=()=>callback?.(type==='read'?structuredClone(snapshot):undefined);
+      if (!step.silent) respond();
+      if (step.repeat) schedule(respond,step.repeat);
+    }
+    if (step.delay) schedule(finish,step.delay);
+    else finish();
+  }
   const context = createContext({
     window,location,document,TextEncoder,URLSearchParams,Date:class extends Date {static now(){return now;}},
     crypto:{randomUUID,subtle},
@@ -284,8 +306,8 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     GM_getValue:()=>{if (state.storageUnavailable) throw Error('storage unavailable');return state.config;},
     GM_setValue:(_key,v)=>{state.config=v;}, GM_deleteValue:()=>{state.config=undefined;},
     GM_addValueChangeListener:(_key,fn)=>{listener=fn;},
-    GM_getTab:callback=>callback(structuredClone(state.tab)),
-    GM_saveTab:(value,callback)=>{state.tab=structuredClone(value);callback?.();},
+    GM_getTab:tabIO && (callback=>tabOperation('read',callback)),
+    GM_saveTab:tabIO && ((value,callback)=>tabOperation('save',callback,value)),
     GM_openInTab:url=>tabs.push(url),
     GM_registerMenuCommand:(name,fn)=>{const key=++counter;menus.set(key,{name,fn});return key;},
     GM_unregisterMenuCommand:key=>menus.delete(key),
@@ -294,7 +316,7 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
       requests.push(sent);
       return {abort:()=>{sent.aborted=true;details.onabort();}};
     },
-    setTimeout:(fn,delay)=>{const key=++counter;timers.set(key,{fn,at:now+delay});return key;},
+    setTimeout:schedule,
     clearTimeout:key=>timers.delete(key),
     setInterval:fn=>{watch=fn;}, clearInterval:()=>{watch=undefined;},
   });

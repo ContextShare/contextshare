@@ -522,7 +522,7 @@ test('modern ChatGPT imports the matching main pane, final response and breadcru
   assert.equal(app.requests.length,1);
   app.navigate('/g/g-p-'+id(33)+'-another/c/'+id(93));app.tick();
   assert.equal(app.requests.length,1);
-  app.remountPanels([panel(id(93),[message(30,'New','assistant')])]);app.tick();
+  app.remountPanels([panel(id(93),[message(30,'New','assistant')])]);app.tick(6000);
   assert.equal(app.requests[1].data.project_id,'g-p-'+id(33));
   assert.equal(app.requests[1].data.project_label_unavailable,true);
   assert.equal(app.requests[1].data.title,undefined);
