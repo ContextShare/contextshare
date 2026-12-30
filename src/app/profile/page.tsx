@@ -8,7 +8,8 @@ import { RecoverySettings } from '@/components/profile/recovery-settings';
 import { ProviderSettings } from '@/components/profile/provider-settings';
 import { Avatar } from '@/components/account-menu';
 import { AccountDates, ProfileOverview } from '@/components/profile-stats';
-import { fetchSignedInUser, type SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { watchAccount } from '@/components/account-snapshot';
+import { fetchSignedInUser, type SignedInUser } from '@/lib/client-auth';
 import type { ProfileStats } from '@/lib/profile-stats';
 
 type ProfileData = { account_url: string | null; stats: ProfileStats | null };
@@ -20,22 +21,15 @@ export default function Profile() {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    const controller = new AbortController();
-    const auth = uiAuthHeaders();
     function reset() {
       setFailed(false);
       setProfile(null);
       setUser(null);
     }
-    function current() {
-      if (controller.signal.aborted) return false;
-      const next = uiAuthHeaders();
-      if (next.Authorization === auth.Authorization && next['X-PCP-CSRF'] === auth['X-PCP-CSRF']) return true;
-      controller.abort();
+    const { headers, signal, current, close } = watchAccount(() => {
       reset();
       setAttempt(value => value + 1);
-      return false;
-    }
+    });
     async function load() {
       reset();
       const signedIn = await fetchSignedInUser();
@@ -44,7 +38,7 @@ export default function Profile() {
       setUser(signedIn);
       if (signedIn.method === 'break_glass') return;
       const response = await fetch('/api/v1/profile', {
-        headers: auth, cache: 'no-store', redirect: 'error', signal: controller.signal,
+        headers, cache: 'no-store', redirect: 'error', signal,
       });
       if (!current()) return;
       if (response.status === 401) return router.replace('/login?next=/profile');
@@ -54,15 +48,10 @@ export default function Profile() {
     }
     void load().catch(() => { if (current()) setFailed(true); });
     const timer = window.setInterval(current, 2000);
-    window.addEventListener('storage', current);
-    window.addEventListener('pageshow', current);
-    document.addEventListener('visibilitychange', current);
+    document.addEventListener('visibilitychange', current, { signal });
     return () => {
-      controller.abort();
+      close();
       window.clearInterval(timer);
-      window.removeEventListener('storage', current);
-      window.removeEventListener('pageshow', current);
-      document.removeEventListener('visibilitychange', current);
     };
   }, [router, attempt]);
   return <main><SiteNav /><div className="mx-auto max-w-4xl px-4 py-8 sm:px-8">
