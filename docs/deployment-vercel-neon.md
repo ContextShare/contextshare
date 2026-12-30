@@ -164,6 +164,9 @@ Then deploy core 0.4.75 with CDK 0.4.7 before publishing the
 For Rules 0.4.18, deploy core 0.4.83 with CDK 0.4.10 first. The shared
 cursor pager is part of the host build. Rules 0.4.17 remains compatible
 during the upgrade.
+Deploy core 0.4.84 with CDK 0.4.11 before upgrading the
+[sorting and search components](deployment-jenkins.md#controller-source-and-private-env).
+The earlier packages continue to work while the host rolls out.
 For core 0.4.69 and later, verify [migrations 066–070](migrations.md#core-0466),
 [project links for approval previews](migrations.md#core-0468),
 [history, folder and policy records](migrations.md#core-0469) and

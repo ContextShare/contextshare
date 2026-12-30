@@ -33,3 +33,14 @@ reviewed commits. Jenkins 257 and 258 each passed 54 integration checks.
 Job 258 verified Approval `c80552a`, Rules `47c9573`, Stats `55302f9`,
 Artifacts `d5dc5bf` and Search `8074945`. The healthy app and broker
 matched the push. PostgreSQL was healthy.
+
+## 0.4.83 · December 30, 2026
+
+Push `2fb0e38` started Jenkins 259. All 81 standalone, 846 application
+and 578 database checks passed. The worker verified the browser workflows,
+import ordering, version history and backup restore. Approval 20,
+Artifacts 15, Rules 23, Search 9 and Stats 21 published their packages.
+Jenkins 260 and 261 each passed 54 integration checks. Job 261 verified
+Approval `6edaa3b`, Artifacts `614378f`, Rules `a808870`, Search `bcc4830`
+and Stats `a018e20`. The healthy app and broker matched the push.
+PostgreSQL was healthy.
