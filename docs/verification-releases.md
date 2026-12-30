@@ -118,3 +118,12 @@ Chromium verified delayed tab storage, a late sidebar row, retry and
 duplicate receipts. Browser workflows and backup restore passed. The
 app and broker matched the push and PostgreSQL was healthy. The public
 installer served version 1.1.13.
+
+## 0.4.92 · December 30, 2026
+
+Push `91f20d4` started Jenkins 275. All 81 standalone, 872 application,
+578 database and 123 ChatGPT adapter checks passed. Offline Chromium
+verified distinct receipt counts across retries and the final chat count
+after a page update. The browser workflows and backup restore passed.
+The healthy app and broker matched the push. PostgreSQL was healthy.
+The public installer served version 1.1.14.

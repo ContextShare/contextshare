@@ -113,6 +113,12 @@ again and keeps earlier receipts. It waits for every missing message
 and a fresh receipt for any rejected update before opening the next chat.
 It never truncates a message or replaces a conflicting saved turn.
 
+In version 1.1.15, an interrupted branch or metadata update needs its
+own confirmation. A receipt for an earlier copy or a different branch
+cannot finish that chat. If **Status** reports an unconfirmed update,
+return to the original branch, wait for the same details to appear and
+choose **Retry paused history sync**. The original deadline still applies.
+
 Refreshing, changing chats, changing the connection or reaching the
 deadline ends the queue. Start history sync again to continue. Repeated
 message IDs are safe. If the token was rejected, configure a new import
@@ -206,6 +212,9 @@ metadata field names, expiry and a fingerprint of the redacted text in
 memory for this check. The role and fingerprint must still match. To
 pick up information that appears later or completes a partial usage
 report or tool list, choose **Sync this chat now** after the page loads.
+During a history run, a retry can finish beyond the one-minute window
+only for an update already attempted. The script compares a fingerprint
+of that update in memory and sends only the same fields and values.
 
 When an import fills a gap, Dashboard shows the newly found turns before
 the next verified message in the same conversation. Message numbers still
