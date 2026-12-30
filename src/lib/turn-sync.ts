@@ -4,7 +4,7 @@ import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
 import { db } from './db';
 import { attachments, events, messages, sessions, syncedTurns } from './schema';
 import { createId } from './auth';
-import type { AppendInput } from './recording-store';
+import { messageValues, type AppendInput } from './message-input';
 import type { ActiveGrant } from './turn-grants';
 
 /**
@@ -60,16 +60,8 @@ export async function appendTurn(
         sessionId: session.id,
         topicId: session.topicId,
         ordinal,
-        role: message.role,
-        content: message.content,
-        contentType: 'markdown',
-        provider: message.provider || 'unknown',
-        BaseModel: message.base_model || 'unknown',
-        providerTimestamp: message.provider_timestamp ? new Date(message.provider_timestamp) : null,
-        observedAt: now,
-        sourceJson: null,
+        ...messageValues(message, now),
         metadataJson: { external_key: externalKey },
-        createdAt: now,
       });
       ordinal += 1;
     }

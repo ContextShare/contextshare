@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db';
 import { importReceipts, events, mergeTasks, messages, messageSyncKeys, projects, sessions, syncConflicts } from './schema';
 import { createId } from './auth';
+import { messageValues, type MessageInput } from './message-input';
 import { decideFieldWrite, planMessageMerge, readClock, type ClockMap, type ConflictRecord } from './sync-policy';
 
 /**
@@ -157,14 +158,7 @@ export async function applyProjectFields(
   });
 }
 
-export interface MergeMessage {
-  external_id: string;
-  role: 'user' | 'assistant' | 'system' | 'tool' | 'correction';
-  content: string;
-  provider?: string;
-  base_model?: string;
-  provider_timestamp?: string | null;
-}
+export type MergeMessage = MessageInput & { external_id: string };
 
 /** Append-only multi-machine message merge, idempotent by message id. */
 export async function mergeSessionMessages(sessionId: string, incoming: MergeMessage[], device: string, actor: string, now = new Date(), transaction?: Tx) {
@@ -210,10 +204,9 @@ export async function mergeSessionMessages(sessionId: string, incoming: MergeMes
     const firstOrdinal = ordinal;
     for (const m of plan.append) {
       await tx.insert(messages).values({
-        id: createId('msg'), sessionId: session.id, topicId: session.topicId, ordinal, role: m.role, content: m.content, contentType: 'markdown',
-        provider: m.provider || 'unknown', BaseModel: m.base_model || 'unknown',
-        providerTimestamp: m.provider_timestamp ? new Date(m.provider_timestamp) : null,
-        observedAt: now, sourceJson: null, metadataJson: { merged_from_device: device }, createdAt: now, externalMessageId: m.external_id,
+        id: createId('msg'), sessionId: session.id, topicId: session.topicId, ordinal,
+        ...messageValues(m, now),
+        metadataJson: { merged_from_device: device }, externalMessageId: m.external_id,
       });
       ordinal += 1;
     }

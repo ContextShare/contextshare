@@ -25,17 +25,12 @@ import { createId } from './auth';
 import { normalizeTitle } from './naming';
 import { uniqueSessionTitle } from './session-store';
 import type { NormalizedCompact } from './ingest';
+import { messageValues, type AppendInput } from './message-input';
 
 /** The transaction handle drizzle passes to `db.transaction(async (tx) => ...)`. */
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export interface AppendInput {
-  role: 'user' | 'assistant' | 'system' | 'tool' | 'correction';
-  content: string;
-  provider?: string;
-  base_model?: string;
-  provider_timestamp?: string;
-}
+export type { AppendInput };
 
 export type StoreFailureCode = 'NOT_FOUND' | 'SESSION_ARCHIVED' | 'SESSION_LOCKED' | 'FORBIDDEN';
 
@@ -148,16 +143,8 @@ export async function appendMessagesToSession(params: {
         sessionId,
         topicId: session.topicId,
         ordinal: currentOrdinal,
-        role: msg.role,
-        content: msg.content,
-        contentType: 'markdown',
-        provider: msg.provider || 'unknown',
-        BaseModel: msg.base_model || 'unknown',
-        providerTimestamp: msg.provider_timestamp ? new Date(msg.provider_timestamp) : null,
-        observedAt: now,
-        sourceJson: null,
+        ...messageValues(msg, now),
         metadataJson: {},
-        createdAt: now,
       });
       insertedRows.push({ id: messageId, ordinal: currentOrdinal });
     }

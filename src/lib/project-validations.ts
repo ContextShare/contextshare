@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { messageInputSchema } from './message-input';
 import { taskSchedule } from './task-validations';
 import { CANONICAL_KEY_PATTERN, DEVICE_KINDS, MAX_DEFINITION_REMOTES, MAX_REMOTES, uniqueRemotes, normalizeDirectory, normalizeRemote, workspacePath } from './project-identity';
 
@@ -143,10 +144,7 @@ export const mergeMessagesSchema = z.object({
   agent_name: z.string().max(100).optional(),
   messages: z.array(z.object({
     external_id: z.string().min(1).max(200).refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'external_id must not contain control characters'),
-    role: z.enum(['user', 'assistant', 'system', 'tool', 'correction']),
-    content: z.string().min(1).max(100_000),
-    provider: z.string().max(100).optional(),
-    base_model: z.string().max(100).optional(),
+    ...messageInputSchema.shape,
     provider_timestamp: pluginTime.optional(),
   })).min(1).max(50),
 });

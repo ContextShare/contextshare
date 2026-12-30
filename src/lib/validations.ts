@@ -1,16 +1,10 @@
 import { mediaInputSchema } from './media';
 import { z } from 'zod';
 import { MAX_CONTENT_CHARS, MAX_MESSAGES_PER_REQUEST } from './agent-protocol';
+import { messageInputSchema } from './message-input';
 import { EXPIRATION_CHOICES } from './token-expiration';
 
-// Message schemas
-export const messageInputSchema = z.object({
-  role: z.enum(['user', 'assistant', 'system', 'tool', 'correction']),
-  content: z.string().min(1).max(MAX_CONTENT_CHARS),
-  provider: z.string().max(100).optional(),
-  base_model: z.string().max(100).optional(),
-  provider_timestamp: z.string().datetime().optional(),
-});
+export { messageInputSchema };
 
 export const appendMessagesSchema = z.object({
   messages: z.array(messageInputSchema).min(1).max(MAX_MESSAGES_PER_REQUEST),
