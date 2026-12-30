@@ -1,17 +1,18 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import { eq } from 'drizzle-orm';
+import { addLink, readLinks, removeLink } from '@/lib/link-route';
+import { sessionTopicId } from '@/lib/session-store';
 import { managerRequest } from '@/lib/manager-route';
-import { createSessionLink, deleteSessionLink, listSessionLinks, sessionTopicId } from '@/lib/link-store';
-import { createSessionLinkSchema } from '@/lib/validations';
-import type { ResolvedScopedToken } from '@/lib/scoped-token';
+import { sessions } from '@/lib/schema';
+import { coversSession, type ResolvedScopedToken } from '@/lib/scoped-token';
 
 export const dynamic = 'force-dynamic';
 
 interface Params { id: string; }
 
-function tokenCovers(tok: ResolvedScopedToken, topicId: string | null): boolean {
-  if (tok.scope === 'global') return true;
-  if (tok.scope === 'folder') return topicId === tok.folderId;
-  return tok.scope === 'session' && topicId != null && tok.sessionId != null;
+function visibleSessions(token: ResolvedScopedToken) {
+  if (token.scope === 'global') return undefined;
+  return token.scope === 'folder' ? eq(sessions.topicId, token.folderId ?? '') : eq(sessions.id, token.sessionId ?? '');
 }
 
 /** List links for a session the scoped token can read. */
@@ -24,12 +25,10 @@ export async function GET(request: NextRequest, { params }: { params: Params }) 
     if (topicId === undefined) {
       return NextResponse.json({ error: 'Unable to list links: session link administration / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
     }
-    if (!tokenCovers(tok, topicId)) {
+    if (!coversSession(tok, params.id, topicId)) {
       return NextResponse.json({ error: 'Unable to list links: scoped token permissions / scope check - session outside token scope', code: 'FORBIDDEN' }, { status: 403 });
     }
-
-    const links = await listSessionLinks(params.id);
-    return NextResponse.json({ links });
+    return readLinks(params.id, visibleSessions(tok));
   });
 }
 
@@ -39,28 +38,16 @@ export async function POST(request: NextRequest, { params }: { params: Params })
     permission: 'create_sessions', consequence: 'Unable to create link',
     operation: 'create link transaction', cause: 'internal error occurred',
     logCause: 'session lookup, scope check, or link insert failed',
-  }, async tok => {
-    const body = await request.json().catch(() => ({}));
-    const validation = createSessionLinkSchema.safeParse(body);
-    if (!validation.success) {
-      return NextResponse.json({ error: 'Unable to create link: session link administration / request validation - invalid request body', code: 'VALIDATION_ERROR', details: validation.error.errors }, { status: 400 });
-    }
-    if (validation.data.to_session_id === params.id) {
-      return NextResponse.json({ error: 'Unable to create link: session link administration / target validation - cannot link a session to itself', code: 'VALIDATION_ERROR' }, { status: 400 });
-    }
-
-    const fromTopic = await sessionTopicId(params.id);
-    const toTopic = await sessionTopicId(validation.data.to_session_id);
-    if (fromTopic === undefined || toTopic === undefined) {
+  }, tok => addLink(request, params.id, async target => {
+    const [from, to] = await Promise.all([sessionTopicId(params.id), sessionTopicId(target)]);
+    if (from === undefined || to === undefined) {
       return NextResponse.json({ error: 'Unable to create link: session link administration / session lookup - one or both sessions not found', code: 'NOT_FOUND' }, { status: 404 });
     }
-    if (!tokenCovers(tok, fromTopic) || !tokenCovers(tok, toTopic)) {
+    if (!coversSession(tok, params.id, from) || !coversSession(tok, target, to)) {
       return NextResponse.json({ error: 'Unable to create link: scoped token permissions / scope check - one or both sessions outside token scope', code: 'FORBIDDEN' }, { status: 403 });
     }
-
-    const result = await createSessionLink(params.id, validation.data.to_session_id, validation.data.label);
-    return NextResponse.json({ success: true, ...result });
-  });
+    return null;
+  }));
 }
 
 /** Remove a link by id. */
@@ -68,14 +55,5 @@ export async function DELETE(request: NextRequest, { params }: { params: Params 
   return managerRequest(request, {
     permission: 'create_sessions', consequence: 'Unable to delete link',
     operation: 'permanent link deletion', cause: 'link delete failed',
-  }, async () => {
-    const body = await request.json().catch(() => ({}));
-    const linkId = typeof body.link_id === 'string' ? body.link_id.trim() : '';
-    if (!linkId) {
-      return NextResponse.json({ error: 'Unable to delete link: session link administration / link_id validation - link_id is required', code: 'VALIDATION_ERROR' }, { status: 400 });
-    }
-
-    await deleteSessionLink(linkId);
-    return NextResponse.json({ success: true, id: linkId, deleted: true });
-  });
+  }, tok => removeLink(request, params.id, visibleSessions(tok)));
 }

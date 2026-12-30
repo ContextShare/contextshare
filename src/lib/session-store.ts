@@ -5,6 +5,12 @@ import { DEFAULT_SESSION_TITLE, generateUniqueTitle } from './naming';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+/** An unfiled session returns null. Only a missing session returns undefined. */
+export async function sessionTopicId(id: string) {
+  const [row] = await db.select({ topicId: sessions.topicId }).from(sessions).where(eq(sessions.id, id));
+  return row?.topicId;
+}
+
 /** Only after the caller verifies public visibility or a scoped session token.
  * Keep private message metadata out of both transcript responses. */
 export function transcriptMessages(sessionId: string) {

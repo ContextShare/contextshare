@@ -1,58 +1,42 @@
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray, or, type SQL } from 'drizzle-orm';
 import { db } from './db';
 import { sessionLinks, sessions } from './schema';
 import { createId } from './auth';
 
-/** Reusable session-link helpers shared by the admin and manager link routes. */
+const { sessionA, sessionB } = sessionLinks;
 
-export async function listSessionLinks(sessionId: string) {
-  const rows = await db
-    .select()
-    .from(sessionLinks)
-    .where(or(eq(sessionLinks.sessionA, sessionId), eq(sessionLinks.sessionB, sessionId)));
-
-  const otherIds = rows.map((r) => (r.sessionA === sessionId ? r.sessionB : r.sessionA));
-  const linked = otherIds.length
-    ? await db.select({ id: sessions.id, title: sessions.title }).from(sessions).where(inArray(sessions.id, otherIds))
-    : [];
-  const titleById = new Map(linked.map((s) => [s.id, s.title]));
-
-  return rows.map((r) => {
-    const otherId = r.sessionA === sessionId ? r.sessionB : r.sessionA;
-    return {
-      id: r.id,
-      other_session_id: otherId,
-      other_title: titleById.get(otherId) ?? null,
-      label: r.label ?? null,
-      created_at: r.createdAt,
-    };
-  });
+/** The path session is authorized by the route. Join only the opposite end
+ * and apply the caller's visibility filter before returning its title. */
+export function listSessionLinks(id: string, visible: SQL | undefined) {
+  return db.select({
+    id: sessionLinks.id, other_session_id: sessions.id, other_title: sessions.title,
+    label: sessionLinks.label, created_at: sessionLinks.createdAt,
+  }).from(sessionLinks).innerJoin(sessions, or(
+    and(eq(sessionA, id), eq(sessionB, sessions.id)),
+    and(eq(sessionB, id), eq(sessionA, sessions.id)),
+  )!).where(visible);
 }
 
-/** Return the topic id of a session, or undefined when the session is absent. */
-export async function sessionTopicId(sessionId: string): Promise<string | null | undefined> {
-  const [row] = await db.select({ topicId: sessions.topicId }).from(sessions).where(eq(sessions.id, sessionId));
-  return row ? row.topicId : undefined;
-}
-
+/** Normalize the pair once. Concurrent requests in either direction return
+ * the original link without changing its label. */
 export async function createSessionLink(a: string, b: string, label?: string) {
-  const sessionA = a < b ? a : b;
-  const sessionB = a < b ? b : a;
-
-  const [existing] = await db
-    .select()
-    .from(sessionLinks)
-    .where(and(eq(sessionLinks.sessionA, sessionA), eq(sessionLinks.sessionB, sessionB)));
-  if (existing) {
-    return { id: existing.id, label: existing.label ?? null, created_at: existing.createdAt, duplicate: true };
-  }
-
-  const id = createId('lnk');
-  const now = new Date();
-  await db.insert(sessionLinks).values({ id, sessionA, sessionB, label: label ?? null, createdAt: now });
-  return { id, label: label ?? null, created_at: now.toISOString(), duplicate: false };
+  const [first, second] = a < b ? [a, b] : [b, a];
+  const fields = { id: sessionLinks.id, label: sessionLinks.label, created_at: sessionLinks.createdAt };
+  const [created] = await db.insert(sessionLinks).values({
+    id: createId('lnk'), sessionA: first, sessionB: second, label: label ?? null,
+  }).onConflictDoNothing({ target: [sessionA, sessionB] }).returning(fields);
+  if (created) return { ...created, duplicate: false };
+  const [existing] = await db.select(fields).from(sessionLinks)
+    .where(and(eq(sessionA, first), eq(sessionB, second)));
+  if (!existing) throw new Error('Link was removed while resolving a concurrent creation.');
+  return { ...existing, duplicate: true };
 }
 
-export async function deleteSessionLink(linkId: string) {
-  await db.delete(sessionLinks).where(eq(sessionLinks.id, linkId));
+/** Retain idempotent deletes and bind the link to both authorized sessions. */
+export async function deleteSessionLink(id: string, linkId: string, visible: SQL | undefined) {
+  const allowed = db.select({ id: sessions.id }).from(sessions).where(visible);
+  await db.delete(sessionLinks).where(and(
+    eq(sessionLinks.id, linkId), or(eq(sessionA, id), eq(sessionB, id)),
+    visible && inArray(sessionA, allowed), visible && inArray(sessionB, allowed),
+  ));
 }
