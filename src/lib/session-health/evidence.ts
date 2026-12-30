@@ -2,6 +2,7 @@ import { measured } from '@features/stats/evidence';
 import { sql } from 'drizzle-orm';
 import { visibleSessionsFilter } from '../session-access';
 import type { LifecycleTx } from '../session-writer-lock';
+import { MAX_CONTEXT_DEPTH } from '../task-ancestry';
 import type { UiActor } from '../ui-auth';
 import type { Evidence, Verdict } from './model';
 
@@ -41,7 +42,7 @@ const lineage = sql`
     UNION ALL
     SELECT t.id,t.parent_id,t.completed,a.depth+1,p.task_id IS NOT NULL,p.revision,p.updated_at
       FROM path a JOIN tasks t ON t.id=a.parent_id LEFT JOIN task_context_policies p ON p.task_id=t.id
-      WHERE NOT a.boundary AND a.depth<=32 AND t.owner_user_id=s.owner_user_id
+      WHERE NOT a.boundary AND a.depth<=${MAX_CONTEXT_DEPTH} AND t.owner_user_id=s.owner_user_id
   )
   SELECT bool_or(p.completed) FILTER (WHERE p.depth=1) AS completed, max(p.depth) AS depth,
     max(greatest(v.modified,b.published_at,p.updated_at)) AS changed_at,
@@ -98,7 +99,7 @@ export async function snapshots(tx: LifecycleTx, actor: Owner, ids: string[], st
       actual.digest=receipt.snapshot_hash AND receipt.source_key=coalesce(s.external_key,s.id)
       AND (s.agent_name IS NULL OR s.agent_name=receipt.provider)
       AND (s.device_id IS NULL OR s.device_id=receipt.device_id)
-      AND (s.task_id IS NULL OR t.depth BETWEEN 1 AND 32) AND NOT coalesce(p.unsynced,false),false) AS ok
+      AND (s.task_id IS NULL OR t.depth BETWEEN 1 AND ${MAX_CONTEXT_DEPTH}) AND NOT coalesce(p.unsynced,false),false) AS ok
     ) verified
     LEFT JOIN LATERAL (
       SELECT jsonb_build_object('id',id::text,'outcome',outcome,'decided_at',decided_at,'evidence_hash',evidence_hash) AS latest

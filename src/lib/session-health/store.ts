@@ -4,6 +4,7 @@ import { actionable } from '@features/approval/server';
 import { componentAvailable } from '../component-settings';
 import { db } from '../db';
 import { LifecycleError, type LifecycleTx } from '../session-writer-lock';
+import { ownedTaskPath } from '../task-ancestry';
 import { csrfMatches } from '../web-session';
 import type { OutcomeUpdate } from './contract';
 import { eligible, snapshots, type Owner } from './evidence';
@@ -36,11 +37,8 @@ async function lockEvidence(tx: LifecycleTx, actor: Owner, id: string) {
     SELECT sessions.task_id FROM sessions WHERE ${eligible(actor,[id])} FOR UPDATE OF sessions`);
   if (!session) throw new LifecycleError('NOT_FOUND', 404);
   if (session.task_id) await tx.execute(sql`
-    WITH RECURSIVE path AS (
-      SELECT id,parent_id,1 AS depth FROM tasks WHERE id=${session.task_id} AND owner_user_id=${actor.userId}
-      UNION ALL SELECT t.id,t.parent_id,p.depth+1 FROM path p JOIN tasks t ON t.id=p.parent_id
-        WHERE p.depth<33 AND t.owner_user_id=${actor.userId}
-    ) SELECT t.id FROM tasks t JOIN path p ON p.id=t.id ORDER BY t.id FOR SHARE OF t`);
+    ${ownedTaskPath(session.task_id, actor.userId, {includeOverflow: true})}
+    SELECT t.id FROM tasks t JOIN path p ON p.id=t.id ORDER BY t.id FOR SHARE OF t`);
   await tx.execute(sql`SELECT session_id FROM sync_receipts WHERE session_id=${id} FOR SHARE`);
   // Edits, removals, attachments and approval changes increment this row
   // within their own transaction. Seed generation zero only on first write.

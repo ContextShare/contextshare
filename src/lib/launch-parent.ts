@@ -4,6 +4,7 @@ import { createId } from './auth';
 import { events } from './schema';
 import type { Connection } from './plugin-auth';
 import { LifecycleError, type LifecycleTx } from './session-writer-lock';
+import { MAX_CONTEXT_DEPTH, ownedTaskPath } from './task-ancestry';
 
 export const launchKey = z.string().trim().toLowerCase().max(300).regex(/^git:[a-z0-9.-]+(?:\/[a-z0-9._-]+)+$/);
 export const nativeId = z.union([z.string().uuid(), z.string().regex(/^ses_[a-zA-Z0-9_-]{5,100}$/)]);
@@ -27,15 +28,12 @@ export async function launchParent(tx:LifecycleTx, instance:Connection, hints:La
   const parent = native?.task_id ?? root?.task_id;
   if (!parent) return null;
   const [policy] = await tx.execute<{task_id:string;permitted:boolean;depth:number}>(sql`
-    WITH RECURSIVE path AS (
-      SELECT id,parent_id,1 AS depth FROM tasks WHERE id=${parent} AND owner_user_id=${owner}
-      UNION ALL SELECT t.id,t.parent_id,p.depth+1 FROM tasks t JOIN path p ON t.id=p.parent_id
-        WHERE t.owner_user_id=${owner} AND p.depth<32
-    ) SELECT b.task_id,p.depth,b.enabled AND b.instance_ids ? ${instance.id} AS permitted
+    ${ownedTaskPath(parent, owner)}
+    SELECT b.task_id,p.depth,b.enabled AND b.instance_ids ? ${instance.id} AS permitted
       FROM path p JOIN task_context_policies b ON b.task_id=p.id AND b.owner_user_id=${owner}
       ORDER BY p.depth LIMIT 1 FOR SHARE OF b`);
   if (!policy?.permitted || (root && root.task_id!==policy.task_id)) return null;
-  if (policy.depth>=32) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
+  if (policy.depth>=MAX_CONTEXT_DEPTH) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
   await reopenBranch(tx,instance,parent,policy.task_id);
   return parent;
 }

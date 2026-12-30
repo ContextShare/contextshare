@@ -5,6 +5,7 @@ import { db } from './db';
 import { tasks, sessions, pluginInstances, sessionWriterLocks, syncReceipts, events } from './schema';
 import { type Connection, authorizeConnectionSession, accountDevice } from './plugin-auth';
 import { resumePreview } from './session-continuation';
+import { MAX_CONTEXT_DEPTH, ownedTaskPath } from './task-ancestry';
 import { LifecycleError } from './session-writer-lock';
 import { createId } from './auth';
 import { pluginConfigSchema } from './plugin-contract';
@@ -34,7 +35,7 @@ function historyTree(
   const seen = new Set([root]);
   const queue = [{ id: root, depth: rootDepth }];
   for (const { id, depth } of queue) {
-    if (depth >= 32) continue;
+    if (depth >= MAX_CONTEXT_DEPTH) continue;
     for (const child of children.get(id) ?? []) {
       if (seen.has(child)) continue;
       seen.add(child);
@@ -60,13 +61,8 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   // Limit recursion here too. Read the 33rd node to preserve the depth
   // rejection below. The lineage walk detects cycles within this set.
   const pathFilter=homeOnly ? sql`${tasks.id} IN (
-    WITH RECURSIVE path AS (
-      SELECT id,parent_id,1 AS depth FROM tasks
-        WHERE id=${home.taskId} AND owner_user_id=${instance.ownerUserId}
-      UNION ALL
-      SELECT t.id,t.parent_id,p.depth+1 FROM tasks t JOIN path p ON t.id=p.parent_id
-        WHERE t.owner_user_id=${instance.ownerUserId} AND p.depth<=32
-    ) SELECT id FROM path)` : undefined;
+    ${ownedTaskPath(home.taskId, instance.ownerUserId, {includeOverflow: true})}
+    SELECT id FROM path)` : undefined;
   const owned=await db.select({id:tasks.id,parentId:tasks.parentId,
     title:view==='all' ? tasks.title : sql<string>`CASE WHEN ${tasks.id}=${home.taskId} THEN ${tasks.title} ELSE '' END`,
     completed:tasks.completed})
@@ -76,7 +72,7 @@ export async function contextScope(instance: Connection, homeId: string, run: st
   while(current && !seen.has(current)) {
     const row=byId.get(current);if(!row) break;
     lineage.push(row);seen.add(current);current=row.parentId;
-    if(lineage.length>32) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
+    if(lineage.length>MAX_CONTEXT_DEPTH) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
   }
   if(!lineage.length || (current && seen.has(current))) return null;
   // A previous owner's policy remains a boundary after a transfer. Never

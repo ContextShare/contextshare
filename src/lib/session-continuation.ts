@@ -6,6 +6,7 @@ import { sessions, tasks } from './schema';
 import { accountDevice, authorizeConnectionSession, type Connection } from './plugin-auth';
 import { LifecycleError, type LifecycleTx } from './session-writer-lock';
 import { reopenBranch } from './launch-parent';
+import { MAX_CONTEXT_DEPTH, ownedTaskPath } from './task-ancestry';
 
 export async function resumeParent(tx: LifecycleTx, instance: Connection, sourceId: string, expected?: string) {
   if (!accountDevice(instance)) throw new LifecycleError('DEVICE_REQUIRED',403);
@@ -27,13 +28,10 @@ export async function resumeParent(tx: LifecycleTx, instance: Connection, source
       AND (p.maintenance_device_id<>${instance.deviceId} OR p.owner_user_id IS DISTINCT FROM ${owner})`);
   if (incompatible) throw new LifecycleError('MAINTENANCE_DEVICE_REQUIRED');
   const path = await tx.execute<{id:string;depth:number;boundary:boolean}>(sql`
-    WITH RECURSIVE path AS (
-      SELECT id,parent_id,1 AS depth FROM tasks WHERE id=${parent}
-      UNION ALL SELECT t.id,t.parent_id,p.depth+1 FROM tasks t JOIN path p ON t.id=p.parent_id
-        WHERE t.owner_user_id=${owner} AND p.depth<32
-    ) SELECT p.id,p.depth,b.task_id IS NOT NULL AS boundary FROM path p
+    ${ownedTaskPath(parent, owner)}
+    SELECT p.id,p.depth,b.task_id IS NOT NULL AS boundary FROM path p
       LEFT JOIN task_context_policies b ON b.task_id=p.id ORDER BY p.depth`);
-  if (path.length>=32) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
+  if (path.length>=MAX_CONTEXT_DEPTH) throw new LifecycleError('CONTEXT_TREE_TOO_DEEP');
   await reopenBranch(tx,instance,parent,(path.find(p=>p.boundary) ?? path[path.length-1]).id);
   return task;
 }

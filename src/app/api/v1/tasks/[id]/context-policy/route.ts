@@ -5,6 +5,7 @@ import { db } from '@/lib/db';
 import { pluginInstances, events } from '@/lib/schema';
 import { authenticateUi } from '@/lib/ui-auth';
 import { lockContextOwner } from '@/lib/task-context-owner';
+import { ownedTaskPath } from '@/lib/task-ancestry';
 import { createId } from '@/lib/auth';
 import { LifecycleError } from '@/lib/session-writer-lock';
 import { type ContextPolicy } from '@/lib/task-context';
@@ -23,11 +24,8 @@ export async function GET(request:NextRequest,{params}:{params:{id:string}}) {
       // Keep an old owner's policy as a boundary. Skipping it would silently
       // replace a restriction with the next ancestor or the account default.
       const [nearest]=await tx.execute<ContextPolicy>(sql`
-        WITH RECURSIVE path AS (
-          SELECT id,parent_id,1 AS depth FROM tasks WHERE id=${params.id} AND owner_user_id=${owner}
-          UNION ALL SELECT t.id,t.parent_id,p.depth+1 FROM tasks t JOIN path p ON t.id=p.parent_id
-            WHERE t.owner_user_id=${owner} AND p.depth<32
-        ) SELECT b.* FROM path p JOIN task_context_policies b ON b.task_id=p.id ORDER BY p.depth LIMIT 1`);
+        ${ownedTaskPath(params.id, owner)}
+        SELECT b.* FROM path p JOIN task_context_policies b ON b.task_id=p.id ORDER BY p.depth LIMIT 1`);
       if(nearest && nearest.owner_user_id!==owner) throw new LifecycleError('CONTEXT_POLICY_OWNER_REQUIRED',404);
       const eligible=await tx.select({id:pluginInstances.id,label:pluginInstances.label,device_id:pluginInstances.deviceId,
         scopeSessionId:pluginInstances.scopeSessionId,clientType:pluginInstances.clientType,purpose:pluginInstances.purpose}).from(pluginInstances)
