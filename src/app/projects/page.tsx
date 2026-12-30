@@ -6,6 +6,7 @@ import { TASK_SORT_KEYS } from '@/lib/task-types';
 import { Loader2 } from 'lucide-react';
 import { Pager } from '@cdk/pager';
 import { UnassignedWarning } from '@/components/projects/unassigned-warning';
+import { ErrorBanner } from '@/components/form-card';
 import { SiteNav } from '@/components/site-nav';
 import { useLiveRefresh } from '@/components/presence';
 import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
@@ -305,9 +306,7 @@ export default function ProjectsPage() {
         ) : (
           <>
             {board && <UnassignedWarning tasks={board.tasks} />}
-            {error && (
-              <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>
-            )}
+            {error && <ErrorBanner>{error}</ErrorBanner>}
             {loading && !board ? (
               <p className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
                 <Loader2 size={16} className="animate-spin" /> Loading tasks...

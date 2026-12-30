@@ -22,6 +22,7 @@ import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { SearchIndexStatus, TaskIndex } from '@features/search/widgets';
 import { SessionDiagnostics } from './session-health/diagnostics';
+import { ErrorBanner } from './form-card';
 import { ContextHelp } from './context-help';
 
 type Feature = {
@@ -201,11 +202,7 @@ export function DiagnosticsPanel({ user }: { user: SignedInUser }) {
           </button>
         </div>
 
-        {error && (
-          <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-            {error}
-          </div>
-        )}
+        {error && <ErrorBanner>{error}</ErrorBanner>}
 
         {version && !data && <p className="text-sm">ContextShare {version}</p>}
         {admin && version && !data && <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">

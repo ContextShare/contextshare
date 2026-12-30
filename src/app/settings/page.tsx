@@ -16,6 +16,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, KeyRound } from 'lucide-react';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { SiteNav } from '@/components/site-nav';
+import { ErrorBanner, FormHeading } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { readJsonResponse } from '@/lib/http';
@@ -231,15 +232,7 @@ function RecoverySettings() {
 
   return (
     <form className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={updateToken}>
-      <div className="mb-5 flex items-center gap-3">
-        <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
-          <KeyRound size={22} />
-        </div>
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Settings</p>
-          <h1 className="text-xl font-semibold text-slate-950 dark:text-white">Admin token</h1>
-        </div>
-      </div>
+      <FormHeading icon={KeyRound} label="Settings" title="Admin token" />
 
       <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
         Set a custom admin token after logging in with a valid token. Store it securely. PCP keeps only a salted hash.
@@ -251,11 +244,7 @@ function RecoverySettings() {
           <span>{status}</span>
         </div>
       )}
-      {error && (
-        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-          {error}
-        </div>
-      )}
+      {error && <ErrorBanner>{error}</ErrorBanner>}
 
       <TextField label="New admin token" type="password" placeholder="32+ characters"
         value={newToken} onValueChange={setNewToken} wrapperClassName="mb-3 block" />

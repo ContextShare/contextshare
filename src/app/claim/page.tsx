@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useEffect, useState } from 'react';
 import { ArrowRight, Link2 } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
+import { ErrorBanner, FormHeading } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -81,23 +82,13 @@ function ClaimForm() {
 
   return (
     <form className="w-full rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={submit}>
-      <div className="mb-5 flex items-center gap-3">
-        <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
-          <Link2 size={22} />
-        </div>
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Link an identity</p>
-          <h1 className="text-xl font-semibold text-slate-950 dark:text-white">Claim a chat session</h1>
-        </div>
-      </div>
+      <FormHeading icon={Link2} label="Link an identity" title="Claim a chat session" />
       <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
         Signed in as <strong>{user.display_name}</strong>. Redeeming a claim code links that chat identity to this account and gives
         you its session; later sessions from the same identity become yours automatically. Only redeem codes you received in your own
         private chat. Codes work once and expire after 15 minutes.
       </p>
-      {error && (
-        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>
-      )}
+      {error && <ErrorBanner>{error}</ErrorBanner>}
       {result && (
         <div className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
           Linked <code>{result.principal}</code>.{' '}

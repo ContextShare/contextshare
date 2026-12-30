@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowRight, Database, KeyRound, LogIn } from 'lucide-react';
 import { RecoveryLogin } from '@/components/profile/recovery-login';
 import { RememberDevice } from '@/components/profile/remember-device';
 import { SiteNav } from '@/components/site-nav';
+import { ErrorBanner, FormHeading } from '@/components/form-card';
 import { TextField } from '@/components/form-field';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -140,19 +141,11 @@ function LoginForm() {
   const oidcCard = (
     <div className="space-y-4">
     <div className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900">
-      <div className="mb-5 flex items-center gap-3">
-        <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
-          <LogIn size={22} />
-        </div>
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sign in</p>
-          <h1 className="text-xl font-semibold text-slate-950 dark:text-white">Sign in with Casdoor</h1>
-        </div>
-      </div>
+      <FormHeading icon={LogIn} label="Sign in" title="Sign in with Casdoor" />
       {authError && (
-        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+        <ErrorBanner>
           <p>{`Unable to sign in: OIDC login / callback - ${loginErrorMessage(authError)} (${authError})`}</p>
-        </div>
+        </ErrorBanner>
       )}
       {authConfig.oidc_enabled ? (
         <>
@@ -183,29 +176,21 @@ function LoginForm() {
     <div className="w-full space-y-6">
       {(authError || !adminRequested) && oidcCard}
     <form className="rounded-md border border-slate-200 bg-white p-5 shadow-soft dark:border-slate-800 dark:bg-slate-900" onSubmit={submitToken}>
-      <div className="mb-5 flex items-center gap-3">
-        <div className="rounded-md bg-slate-950 p-3 text-white dark:bg-sky-400 dark:text-slate-950">
-          <KeyRound size={22} />
-        </div>
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Break-glass admin login</p>
-          <h1 className="text-xl font-semibold text-slate-950 dark:text-white">Enter admin token</h1>
-        </div>
-      </div>
+      <FormHeading icon={KeyRound} label="Break-glass admin login" title="Enter admin token" />
 
       <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
         Use your configured admin token, or paste the first-login token PCP printed in the server logs if you have not replaced it.
       </p>
 
       {error && (
-        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+        <ErrorBanner>
           <p>{error}</p>
           {errorDocsUrl && (
             <a className="mt-2 inline-flex font-medium underline" href={errorDocsUrl} rel="noreferrer" target="_blank">
               How to find or reset the admin token
             </a>
           )}
-        </div>
+        </ErrorBanner>
       )}
 
       <TextField label="Admin token" type="password" placeholder="Paste admin token"
