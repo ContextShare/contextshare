@@ -58,6 +58,8 @@ and prepare checks in the workspace. Never execute a local suite or build.
 
 ## Current round log
 
+See [release verification](verification-releases.md) for 0.4.80 and later.
+
 - 2026-12-30 UTC · The push at `57d76b6` started Jenkins 251. All 81
   standalone, 823 application and 573 database checks passed. The worker
   verified the adapters, ChatGPT math import, desktop and phone workflows
