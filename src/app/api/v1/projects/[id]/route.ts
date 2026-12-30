@@ -1,8 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
-import { uiRequest } from '@/lib/ui-route';
+import { resourceEndpoint } from '@/lib/ui-route';
 import { authorizeProject, authorizeProjectWrite } from '@/lib/project-access';
 import { validationError } from '@/lib/route-error';
 import { projectDefinitionSchema, updateProjectSchema } from '@/lib/project-validations';
@@ -16,39 +16,37 @@ import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
+const saveConsequence = 'Unable to save the project';
+const loadConsequence = 'Unable to load project';
+const updateConsequence = 'Unable to update project';
+
 /** Atomically replace the editable definition reviewed on the project page. */
-export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
-  const consequence = 'Unable to save the project';
-  return uiRequest(request, {
-    consequence, access: actor => authorizeProjectWrite(actor, params.id, consequence),
-    failure(error) {
-      if (error instanceof DefinitionError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
-      logError({ consequence, moduleProcess: 'project definition editor', cause: 'reviewed update failed', error });
-      return NextResponse.json({
-        error: 'Unable to save the project. The definition editor could not verify the update. Reload to check for changes.',
-        code: 'INTERNAL_ERROR',
-      }, { status: 500 });
-    },
-  }, async auth => {
-    const parsed = projectDefinitionSchema.safeParse(await boundedJson(request, 1024 * 1024));
-    if (!parsed.success) return validationError(consequence,'project definition editor',parsed.error.errors);
-    const result = await replaceDefinition(auth.actor,params.id,parsed.data);
-    return NextResponse.json({success:true, ...result}, {headers:{'Cache-Control':'no-store'}});
-  });
-}
+export const PUT = resourceEndpoint({
+  consequence: saveConsequence, authorize: authorizeProjectWrite,
+  failure(error) {
+    if (error instanceof DefinitionError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    logError({ consequence: saveConsequence, moduleProcess: 'project definition editor', cause: 'reviewed update failed', error });
+    return NextResponse.json({
+      error: 'Unable to save the project. The definition editor could not verify the update. Reload to check for changes.',
+      code: 'INTERNAL_ERROR',
+    }, { status: 500 });
+  },
+}, async (params, request, auth) => {
+  const parsed = projectDefinitionSchema.safeParse(await boundedJson(request, 1024 * 1024));
+  if (!parsed.success) return validationError(saveConsequence,'project definition editor',parsed.error.errors);
+  const result = await replaceDefinition(auth.actor,params.id,parsed.data);
+  return NextResponse.json({success:true, ...result}, {headers:{'Cache-Control':'no-store'}});
+});
 
 /** Project detail: remotes, aliases, workspaces per machine, visible sessions, open conflicts (admin). */
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
-  const consequence = 'Unable to load project';
-  return uiRequest(request, {
-    consequence, access: actor => authorizeProject(actor, params.id, consequence),
-    moduleProcess: 'project administration / project detail', cause: 'internal error occurred', logCause: 'project, workspace or session query failed',
-  }, async auth => {
-    const detail = await projectDetailFor(auth.actor, params.id);
-    if (!detail) return NextResponse.json({ error: `${consequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
-    return NextResponse.json(detail);
-  });
-}
+export const GET = resourceEndpoint({
+  consequence: loadConsequence, authorize: authorizeProject,
+  moduleProcess: 'project administration / project detail', cause: 'internal error occurred', logCause: 'project, workspace or session query failed',
+}, async (params, _request, auth) => {
+  const detail = await projectDetailFor(auth.actor, params.id);
+  if (!detail) return NextResponse.json({ error: `${loadConsequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
+  return NextResponse.json(detail);
+});
 
 /**
  * Edit a project (admin). Name and description go through the sync conflict
@@ -56,38 +54,35 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
  * human edit never silently drops a concurrent plugin edit. Remotes and
  * aliases are only ever added.
  */
-export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
-  const consequence = 'Unable to update project';
-  return uiRequest(request, {
-    consequence, access: actor => authorizeProjectWrite(actor, params.id, consequence),
-    moduleProcess: 'project administration / update project', cause: 'internal error occurred', logCause: 'project write failed',
-  }, async auth => {
-    const parsed = updateProjectSchema.safeParse(await request.json().catch(() => null));
-    if (!parsed.success) return validationError(consequence, 'project administration / request validation', parsed.error.errors);
-    const [row] = await db.select().from(projects).where(eq(projects.id, params.id)).limit(1);
-    if (!row) return NextResponse.json({ error: `${consequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
-    const body = parsed.data;
-    if (row.maintenanceDeviceId && (body.add_git_remotes?.length || body.add_aliases?.length))
-      return NextResponse.json({error:'This local maintenance project cannot have Git remotes or aliases.',code:'DEVICE_LOCAL_PROJECT'},{status:409});
-    const actor = `human:${auth.actor.userId}`;
-    const now = new Date();
-    let fields = null;
-    if (body.display_name !== undefined || body.description !== undefined) {
-      const base: Record<string, Date> = {};
-      for (const f of ['display_name', 'description']) {
-        const c = readClock(row.syncClockJson, f);
-        if (c) base[f] = new Date(c.at);
-      }
-      const outcome = await applyProjectFields(row.id, { display_name: body.display_name, description: body.description }, { at: now, device: 'web', base }, actor, now);
-      if (!outcome.ok) return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
-      fields = outcome;
+export const PATCH = resourceEndpoint({
+  consequence: updateConsequence, authorize: authorizeProjectWrite,
+  moduleProcess: 'project administration / update project', cause: 'internal error occurred', logCause: 'project write failed',
+}, async (params, request, auth) => {
+  const parsed = updateProjectSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return validationError(updateConsequence, 'project administration / request validation', parsed.error.errors);
+  const [row] = await db.select().from(projects).where(eq(projects.id, params.id)).limit(1);
+  if (!row) return NextResponse.json({ error: `${updateConsequence}: project administration / project lookup - project not found`, code: 'NOT_FOUND' }, { status: 404 });
+  const body = parsed.data;
+  if (row.maintenanceDeviceId && (body.add_git_remotes?.length || body.add_aliases?.length))
+    return NextResponse.json({error:'This local maintenance project cannot have Git remotes or aliases.',code:'DEVICE_LOCAL_PROJECT'},{status:409});
+  const actor = `human:${auth.actor.userId}`;
+  const now = new Date();
+  let fields = null;
+  if (body.display_name !== undefined || body.description !== undefined) {
+    const base: Record<string, Date> = {};
+    for (const f of ['display_name', 'description']) {
+      const c = readClock(row.syncClockJson, f);
+      if (c) base[f] = new Date(c.at);
     }
-    let extended = null;
-    if (body.add_git_remotes?.length || body.add_aliases?.length) {
-      const result = await ensureProject({ restrictToOwner: auth.actor.isAdmin ? undefined : auth.actor.userId, canonicalKey: row.canonicalKey, remotes: body.add_git_remotes, aliases: body.add_aliases }, actor, now);
-      extended = { remotes_added: result.remotesAdded, aliases_added: result.aliasesAdded, alias_conflicts: auth.actor.isAdmin ? result.aliasConflicts : [] };
-    }
-    const [fresh] = await db.select().from(projects).where(eq(projects.id, row.id)).limit(1);
-    return NextResponse.json({ project: projectJson(fresh), fields, extended });
-  });
-}
+    const outcome = await applyProjectFields(row.id, { display_name: body.display_name, description: body.description }, { at: now, device: 'web', base }, actor, now);
+    if (!outcome.ok) return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
+    fields = outcome;
+  }
+  let extended = null;
+  if (body.add_git_remotes?.length || body.add_aliases?.length) {
+    const result = await ensureProject({ restrictToOwner: auth.actor.isAdmin ? undefined : auth.actor.userId, canonicalKey: row.canonicalKey, remotes: body.add_git_remotes, aliases: body.add_aliases }, actor, now);
+    extended = { remotes_added: result.remotesAdded, aliases_added: result.aliasesAdded, alias_conflicts: auth.actor.isAdmin ? result.aliasConflicts : [] };
+  }
+  const [fresh] = await db.select().from(projects).where(eq(projects.id, row.id)).limit(1);
+  return NextResponse.json({ project: projectJson(fresh), fields, extended });
+});

@@ -1,7 +1,6 @@
-import type { NextRequest } from 'next/server';
 import { privateJson } from '@/lib/private-json';
 import { sql } from 'drizzle-orm';
-import { uiRequest } from '@/lib/ui-route';
+import { uiEndpoint } from '@/lib/ui-route';
 import { db } from '@/lib/db';
 import { APP_VERSION } from '@/lib/version';
 import { validateRuntimeConfig } from '@/lib/config';
@@ -23,46 +22,44 @@ export const dynamic = 'force-dynamic';
  * So this reports the build, the database, the environment and which feature
  * groups are actually present, in one request.
  */
-export async function GET(request: NextRequest) {
-  return uiRequest(request, {
-    access: 'signed-in', consequence: 'Unable to read diagnostics',
-    moduleProcess: 'admin diagnostics / report assembly', cause: 'internal error occurred',
-    logCause: 'token verification or a diagnostic probe failed',
-  }, async auth => {
-    // Upgrade notices use the same destination. Keep the version available
-    // without running probes or returning any other deployment details.
-    if (!auth.actor.isAdmin || !(await serviceDiagnosticsEnabled())) {
-      return privateJson({ debug_enabled: false, build: { version: APP_VERSION } });
-    }
+export const GET = uiEndpoint({
+  access: 'signed-in', consequence: 'Unable to read diagnostics',
+  moduleProcess: 'admin diagnostics / report assembly', cause: 'internal error occurred',
+  logCause: 'token verification or a diagnostic probe failed',
+}, async auth => {
+  // Upgrade notices use the same destination. Keep the version available
+  // without running probes or returning any other deployment details.
+  if (!auth.actor.isAdmin || !(await serviceDiagnosticsEnabled())) {
+    return privateJson({ debug_enabled: false, build: { version: APP_VERSION } });
+  }
 
-    // Each probe is isolated: a database that is down must still yield a
-    // report saying so, rather than a 500 that says nothing.
-    const database = await probeDatabase();
-    const counts = database.ok ? await probeCounts() : null;
-    const migrations = database.ok ? await probeMigrations() : [];
-    const commit = process.env.PCP_BUILD_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GIT_COMMIT_SHA || '';
-    const branch = process.env.VERCEL_GIT_COMMIT_REF || '';
-    const environment = process.env.VERCEL_ENV || process.env.NODE_ENV || '';
+  // Each probe is isolated: a database that is down must still yield a
+  // report saying so, rather than a 500 that says nothing.
+  const database = await probeDatabase();
+  const counts = database.ok ? await probeCounts() : null;
+  const migrations = database.ok ? await probeMigrations() : [];
+  const commit = process.env.PCP_BUILD_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GIT_COMMIT_SHA || '';
+  const branch = process.env.VERCEL_GIT_COMMIT_REF || '';
+  const environment = process.env.VERCEL_ENV || process.env.NODE_ENV || '';
 
-    return privateJson({
-      debug_enabled: true,
-      build: {
-        version: APP_VERSION,
-        // Which commit is actually serving this request: the question a
-        // version number alone cannot answer when two branches share one.
-        commit: /^[a-f0-9]{7,64}$/i.test(commit) ? commit : null,
-        branch: /^[a-z0-9._/-]{1,128}$/i.test(branch) ? branch : null,
-        runtime: `node ${process.version}`,
-        environment: ['production','development','preview','test'].includes(environment) ? environment : 'unknown',
-      },
-      database,
-      counts,
-      migrations,
-      config: validateRuntimeConfig(process.env).issues,
-      features: featureReport(migrations.map((row) => row.version)),
-    });
+  return privateJson({
+    debug_enabled: true,
+    build: {
+      version: APP_VERSION,
+      // Which commit is actually serving this request: the question a
+      // version number alone cannot answer when two branches share one.
+      commit: /^[a-f0-9]{7,64}$/i.test(commit) ? commit : null,
+      branch: /^[a-z0-9._/-]{1,128}$/i.test(branch) ? branch : null,
+      runtime: `node ${process.version}`,
+      environment: ['production','development','preview','test'].includes(environment) ? environment : 'unknown',
+    },
+    database,
+    counts,
+    migrations,
+    config: validateRuntimeConfig(process.env).issues,
+    features: featureReport(migrations.map((row) => row.version)),
   });
-}
+});
 
 async function probeDatabase(): Promise<{ ok: boolean; latencyMs: number | null; error: string | null }> {
   const started = Date.now();

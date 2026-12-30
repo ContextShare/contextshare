@@ -1,16 +1,13 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { authorizeSession } from './session-access';
-import { uiRequest, type CustomAction, type UiAction, type UiHandler } from './ui-route';
-
-type Action = (Omit<UiAction, 'access'> | Omit<CustomAction, 'access'>) & { access?: string };
+import { resourceEndpoint, type ResourceAction, type ResourceHandler } from './ui-route';
 
 export function sessionEndpoint<P extends { id: string } = { id: string }>(
-  action: Action,
-  handle: (params: P, request: NextRequest, auth: Parameters<UiHandler>[0]) => Promise<NextResponse>,
+  { access, ...action }: ResourceAction & { access?: string }, handle: ResourceHandler<P>,
 ) {
-  return (request: NextRequest, { params }: { params: P }) => uiRequest(request, {
-    ...action, access: actor => authorizeSession(actor, params.id, action.access ?? action.consequence),
-  }, auth => handle(params, request, auth));
+  return resourceEndpoint<P>({
+    ...action, authorize: (actor, id, consequence) => authorizeSession(actor, id, access ?? consequence),
+  }, handle);
 }
 
 export function sessionNotFound(

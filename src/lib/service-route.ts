@@ -16,42 +16,44 @@ type ServiceAction<T> = {
   cause: string;
   onError?: (error: unknown) => NextResponse | undefined;
 } & (
-  | { needsGrant: false; handle: (ctx: Channel<T>) => Promise<NextResponse> }
+  | { needsGrant: false; handle: (ctx: Channel<T>, request: NextRequest) => Promise<NextResponse> }
   | { needsGrant: true; handle: (ctx: Granted<T>) => Promise<NextResponse> }
 );
 
 /** Authenticate the channel before reading the body. Only grant creation and
  * revocation can run without a live grant for this credential and session key. */
-export async function serviceRequest<T extends { session_key: string }>(
-  request: NextRequest, schema: ZodSchema<T>, action: ServiceAction<T>,
+export function serviceEndpoint<T extends { session_key: string }>(
+  schema: ZodSchema<T>, action: ServiceAction<T>,
 ) {
   const { consequence, moduleProcess, cause } = action;
-  try {
-    const auth = await verifyServiceCredential(request);
-    if (!('success' in auth)) return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  return async (request: NextRequest) => {
+    try {
+      const auth = await verifyServiceCredential(request);
+      if (!('success' in auth)) return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
 
-    let raw: unknown;
-    try { raw = JSON.parse(await boundedText(request)); }
-    catch (error) {
-      return NextResponse.json({
-        error: `${consequence}: service/request body - invalid JSON or body exceeds twelve MiB`, code: 'INVALID_BODY',
-      }, { status: error instanceof Error && error.message === 'BODY_TOO_LARGE' ? 413 : 400 });
+      let raw: unknown;
+      try { raw = JSON.parse(await boundedText(request)); }
+      catch (error) {
+        return NextResponse.json({
+          error: `${consequence}: service/request body - invalid JSON or body exceeds twelve MiB`, code: 'INVALID_BODY',
+        }, { status: error instanceof Error && error.message === 'BODY_TOO_LARGE' ? 413 : 400 });
+      }
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) return NextResponse.json({
+        error: `${consequence}: service sync / request validation - invalid request body`, code: 'VALIDATION_ERROR', details: parsed.error.errors,
+      }, { status: 400 });
+
+      const ctx = { credential: auth.credential, body: parsed.data };
+      if (!action.needsGrant) return await action.handle(ctx, request);
+      const grant = await findActiveGrant(ctx.credential.id, ctx.body.session_key);
+      if (!grant) return NextResponse.json({
+        error: `${consequence}: service sync / turn grant lookup - no live grant for this session key (expired, ended, or issued to another credential); request a new grant`, code: 'GRANT_REQUIRED',
+      }, { status: 403 });
+      return await action.handle({ ...ctx, grant });
+    } catch (error) {
+      return action.onError?.(error) ?? serviceInternalError(consequence, moduleProcess, cause, error);
     }
-    const parsed = schema.safeParse(raw);
-    if (!parsed.success) return NextResponse.json({
-      error: `${consequence}: service sync / request validation - invalid request body`, code: 'VALIDATION_ERROR', details: parsed.error.errors,
-    }, { status: 400 });
-
-    const ctx = { credential: auth.credential, body: parsed.data };
-    if (!action.needsGrant) return await action.handle(ctx);
-    const grant = await findActiveGrant(ctx.credential.id, ctx.body.session_key);
-    if (!grant) return NextResponse.json({
-      error: `${consequence}: service sync / turn grant lookup - no live grant for this session key (expired, ended, or issued to another credential); request a new grant`, code: 'GRANT_REQUIRED',
-    }, { status: 403 });
-    return await action.handle({ ...ctx, grant });
-  } catch (error) {
-    return action.onError?.(error) ?? serviceInternalError(consequence, moduleProcess, cause, error);
-  }
+  };
 }
 
 export function auditGrantRead(

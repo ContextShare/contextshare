@@ -1,8 +1,7 @@
 import { visibleSessionIds } from '@/lib/session-access';
-import type { NextRequest } from 'next/server';
 import { privateJson } from '@/lib/private-json';
 import { desc, eq, and, inArray, or, sql, type SQL } from 'drizzle-orm';
-import { uiRequest } from '@/lib/ui-route';
+import { uiEndpoint } from '@/lib/ui-route';
 import { db } from '@/lib/db';
 import { events, sessions } from '@/lib/schema';
 
@@ -25,69 +24,67 @@ const MAX_PAGE = 1000;
  * own in-memory buffer and the result would be a partial, confusing picture;
  * these events are in Postgres, so every reader sees the same history.
  */
-export async function GET(request: NextRequest) {
-  return uiRequest(request, {
-    access: 'signed-in', consequence: 'Unable to read the activity log',
-    moduleProcess: 'admin diagnostics / event query', cause: 'internal error occurred',
-    logCause: 'token verification or the event query failed',
-  }, async auth => {
-    const params = request.nextUrl.searchParams;
-    const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(params.get('limit'))) || DEFAULT_LIMIT));
-    const page = Math.min(MAX_PAGE, Math.max(1, Math.trunc(Number(params.get('page'))) || 1));
-    const search = (params.get('q') || '').trim().slice(0, 120);
-    const offset = (page - 1) * limit;
+export const GET = uiEndpoint({
+  access: 'signed-in', consequence: 'Unable to read the activity log',
+  moduleProcess: 'admin diagnostics / event query', cause: 'internal error occurred',
+  logCause: 'token verification or the event query failed',
+}, async (auth, request) => {
+  const params = request.nextUrl.searchParams;
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(params.get('limit'))) || DEFAULT_LIMIT));
+  const page = Math.min(MAX_PAGE, Math.max(1, Math.trunc(Number(params.get('page'))) || 1));
+  const search = (params.get('q') || '').trim().slice(0, 120);
+  const offset = (page - 1) * limit;
 
-    const filters: SQL[] = [];
-    if (!auth.actor.isAdmin) filters.push(inArray(events.sessionId, visibleSessionIds(auth.actor)));
-    const action = params.get('action');
-    if (action) filters.push(eq(events.action, action));
-    const actor = params.get('actor');
-    if (actor) filters.push(eq(events.actor, actor));
-    const sessionId = params.get('session_id');
-    if (sessionId) filters.push(eq(events.sessionId, sessionId));
-    if (search) {
-      filters.push(or(
-        sql`strpos(lower(${events.action}), lower(${search})) > 0`,
-        sql`strpos(lower(${events.actor}), lower(${search})) > 0`,
-        sql`strpos(lower(${events.detailsJson}::text), lower(${search})) > 0`,
-        sql`strpos(lower(${events.sessionId}), lower(${search})) > 0`,
-        sql`strpos(lower(${sessions.title}), lower(${search})) > 0`,
-      )!);
-    }
+  const filters: SQL[] = [];
+  if (!auth.actor.isAdmin) filters.push(inArray(events.sessionId, visibleSessionIds(auth.actor)));
+  const action = params.get('action');
+  if (action) filters.push(eq(events.action, action));
+  const actor = params.get('actor');
+  if (actor) filters.push(eq(events.actor, actor));
+  const sessionId = params.get('session_id');
+  if (sessionId) filters.push(eq(events.sessionId, sessionId));
+  if (search) {
+    filters.push(or(
+      sql`strpos(lower(${events.action}), lower(${search})) > 0`,
+      sql`strpos(lower(${events.actor}), lower(${search})) > 0`,
+      sql`strpos(lower(${events.detailsJson}::text), lower(${search})) > 0`,
+      sql`strpos(lower(${events.sessionId}), lower(${search})) > 0`,
+      sql`strpos(lower(${sessions.title}), lower(${search})) > 0`,
+    )!);
+  }
 
-    const rows = await db
-      .select({
-        id: events.id,
-        action: events.action,
-        actor: events.actor,
-        session_id: events.sessionId,
-        session_title: sessions.title,
-        topic_id: events.topicId,
-        details: events.detailsJson,
-        detailsText: search ? sql<string | null>`${events.detailsJson}::text` : sql<null>`NULL`,
-        createdAt: events.createdAt,
-      })
-      .from(events)
-      .leftJoin(sessions, eq(events.sessionId, sessions.id))
-      .where(filters.length ? and(...filters) : undefined)
-      .orderBy(desc(events.createdAt), desc(events.id))
-      .limit(limit + 1)
-      .offset(offset);
+  const rows = await db
+    .select({
+      id: events.id,
+      action: events.action,
+      actor: events.actor,
+      session_id: events.sessionId,
+      session_title: sessions.title,
+      topic_id: events.topicId,
+      details: events.detailsJson,
+      detailsText: search ? sql<string | null>`${events.detailsJson}::text` : sql<null>`NULL`,
+      createdAt: events.createdAt,
+    })
+    .from(events)
+    .leftJoin(sessions, eq(events.sessionId, sessions.id))
+    .where(filters.length ? and(...filters) : undefined)
+    .orderBy(desc(events.createdAt), desc(events.id))
+    .limit(limit + 1)
+    .offset(offset);
 
-    const hasMore = rows.length > limit;
-    const visibleRows = rows.slice(0, limit);
+  const hasMore = rows.length > limit;
+  const visibleRows = rows.slice(0, limit);
 
-    return privateJson({
-      events: visibleRows.map(({ details, detailsText, createdAt, ...event }) => ({
-        ...event,
-        details: details ?? {},
-        ...(search ? { details_text: detailsText } : {}),
-        created_at: createdAt,
-      })),
-      limit,
-      page,
-      query: search,
-      has_more: hasMore && page < MAX_PAGE,
-    });
+  return privateJson({
+    events: visibleRows.map(({ details, detailsText, createdAt, ...event }) => ({
+      ...event,
+      details: details ?? {},
+      ...(search ? { details_text: detailsText } : {}),
+      created_at: createdAt,
+    })),
+    limit,
+    page,
+    query: search,
+    has_more: hasMore && page < MAX_PAGE,
   });
-}
+});
