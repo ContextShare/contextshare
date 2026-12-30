@@ -14,3 +14,11 @@ integration checks and the deployment checks. Job 254 verified Approval
 `c1d15ad`, Artifacts `d5dc5bf`, Rules `720a231`, Search `8074945` and
 Stats `a37d7df`. All six consumers use CDK `61affcf`. The healthy app
 and broker matched the push. PostgreSQL was healthy.
+
+## 0.4.81 · December 30, 2026
+
+Push `248f22e` started Jenkins 255. All 81 standalone, 835 application
+and 576 database checks passed. The worker verified complete long turns
+in the signed-in importer and userscript, order on retry, portable JSON,
+human corrections, phone and desktop workflows and backup restore. The
+healthy app and broker matched the push. PostgreSQL was healthy.
