@@ -1,4 +1,5 @@
 import { visibleTasksFilter, visibleTopicsFilter } from '@/lib/board-access';
+import { appendToGroup } from './activity-groups';
 import { visibleSessionIds, visibleSessionsFilter } from '@/lib/session-access';
 import { sessionMessageCount } from './session-store';
 import { chatGPTResumeUrl } from './chatgpt-session';
@@ -38,11 +39,7 @@ async function eligibleMaintenanceProjects(actor: UiActor, taskId?: string) {
     .where(and(taskId ? eq(tasks.id,taskId) : undefined, visibleTasksFilter(actor), visibleProjectsFilter(actor),
       isNotNull(projects.maintenanceDeviceId), eq(projects.archived,false), sql`NOT ${maintenanceTaskConflict()}`));
   const allowed = new Map<string,string[]>();
-  for (const {task,project} of rows) {
-    const ids = allowed.get(task) ?? [];
-    ids.push(project);
-    allowed.set(task,ids);
-  }
+  for (const {task,project} of rows) appendToGroup(allowed, task, project);
   return allowed;
 }
 
@@ -51,9 +48,7 @@ async function taskProjectLinks(actor:UiActor): Promise<{ projectIds: Map<string
   const projectIds = new Map<string, string[]>();
   const primaryProject = new Map<string, string>();
   for (const row of rows) {
-    const list = projectIds.get(row.taskId) ?? [];
-    list.push(row.projectId);
-    projectIds.set(row.taskId, list);
+    appendToGroup(projectIds, row.taskId, row.projectId);
     if (row.isPrimary) primaryProject.set(row.taskId, row.projectId);
   }
   // A unique session project supplies a display default only. Keep explicit
@@ -64,10 +59,7 @@ async function taskProjectLinks(actor:UiActor): Promise<{ projectIds: Map<string
   const explicit=new Set(projectIds.keys());
   for (const {task,project} of inferred) {
     if (!task || !project || explicit.has(task)) continue;
-    const ids=projectIds.get(task) ?? [];
-    ids.push(project);
-    projectIds.set(task,ids);
-    if (ids.length===1) primaryProject.set(task,project);
+    if (appendToGroup(projectIds, task, project) === 1) primaryProject.set(task,project);
     else primaryProject.delete(task);
   }
   return { projectIds, primaryProject };

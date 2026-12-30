@@ -7,7 +7,7 @@ import { definitionRevision } from './project-definition';
 import { visibleProjectsFilter } from './project-access';
 import { visibleSessionsFilter } from './session-access';
 import { sessionMessageCount } from './session-store';
-import { aliasesFor, projectJson, projectWorkspacesFor, workspaceJson } from './project-store';
+import { aliasesFor, projectJson, projectWorkspacesFor, workspacesByProject, workspaceJson } from './project-store';
 import { conflictJson, listConflicts } from './sync-store';
 import type { UiActor } from './ui-auth';
 
@@ -24,12 +24,13 @@ export async function listProjectsFor(actor: UiActor) {
         .where(and(inArray(sessions.projectId, ids), eq(sessions.archived, false), visible))
         .groupBy(sessions.projectId)
     : [];
-  const workspaces = await projectWorkspacesFor(ids);
+  const countsByProject = new Map(counts.map(row => [row.projectId, row]));
+  const workspaces = await workspacesByProject(ids);
   const [unassigned] = await db.select({ n: count(sessions.id) }).from(sessions).where(and(isNull(sessions.projectId), eq(sessions.archived, false), visible));
   return {
     projects: rows.map((row) => {
-      const c = counts.find((x) => x.projectId === row.id);
-      const ws = workspaces.filter((w) => w.projectId === row.id);
+      const c = countsByProject.get(row.id);
+      const ws = workspaces.get(row.id) ?? [];
       return {
         ...projectJson(row),
         editable: actor.isAdmin || actor.userId === row.ownerUserId,

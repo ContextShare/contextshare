@@ -1,4 +1,5 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { groupRows } from './activity-groups';
 import { db } from './db';
 import { projectAliases, projects, projectWorkspaces } from './schema';
 import { audit } from './audit';
@@ -311,6 +312,10 @@ async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceIn
 export async function projectWorkspacesFor(projectIds: string[]): Promise<WorkspaceRow[]> {
   if (!projectIds.length) return [];
   return db.select().from(projectWorkspaces).where(inArray(projectWorkspaces.projectId, projectIds)).orderBy(projectWorkspaces.deviceKind, projectWorkspaces.deviceId, projectWorkspaces.directory);
+}
+
+export async function workspacesByProject(projectIds: string[]) {
+  return groupRows(await projectWorkspacesFor(projectIds), row => row.projectId);
 }
 
 export async function aliasesFor(projectId: string): Promise<string[]> {

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { compactions, events, messages, messageSyncKeys, sessions } from './schema';
 import { createId } from './auth';
 import { uniqueSessionTitle } from './session-store';
 import { lastImportOrdinal } from './import-receipts';
+import { appendToGroup } from './activity-groups';
 import type { SessionDocument } from './session-document';
 
 /** Use the same content projection as search/indexer.js, from the authoritative database. */
@@ -37,9 +38,11 @@ export async function importSessionDocument(id: string, document: SessionDocumen
     if (session.archived || session.mode === 'locked') {
       throw new DocumentImportError(409, 'SESSION_READ_ONLY', 'session is archived or locked');
     }
-    const existing = await tx.select().from(messages).where(eq(messages.sessionId, id)).orderBy(messages.ordinal);
+    // Stack the IDs newest first so each pop takes the oldest unused match.
+    const existing = await tx.select({ id: messages.id, role: messages.role, content: messages.content,
+      externalMessageId: messages.externalMessageId }).from(messages)
+      .where(eq(messages.sessionId, id)).orderBy(desc(messages.ordinal));
     const aliases = await tx.select().from(messageSyncKeys).where(eq(messageSyncKeys.sessionId, id));
-    const known = new Set([...existing.map(row => row.externalMessageId), ...aliases.map(row => row.externalId)]);
     const knownRows = new Map([
       ...existing.filter(row => row.externalMessageId).map(row => [row.externalMessageId!, row.id] as const),
       ...aliases.map(row => [row.externalId, row.messageId] as const),
@@ -49,22 +52,19 @@ export async function importSessionDocument(id: string, document: SessionDocumen
       key: `document:${createHash('sha256').update(JSON.stringify([document.sid, message.ordinal, message.role, message.content])).digest('hex')}`,
     }));
     const claimed = new Set(incoming.map(message => knownRows.get(message.key)).filter(Boolean));
-    const available = new Map<string, (typeof existing)[number][]>();
+    const available = new Map<string, string[]>();
     for (const row of existing) {
-      if (claimed.has(row.id)) continue;
-      const key = JSON.stringify([row.role, row.content]);
-      const matches = available.get(key) || [];
-      matches.push(row); available.set(key, matches);
+      if (!claimed.has(row.id)) appendToGroup(available, JSON.stringify([row.role, row.content]), row.id);
     }
     const inserts: (typeof messages.$inferInsert)[] = [];
     const links: (typeof messageSyncKeys.$inferInsert)[] = [];
     const now = new Date();
     let ordinal = await lastImportOrdinal(tx, id);
     for (const message of incoming) {
-      if (known.has(message.key)) continue;
+      if (knownRows.has(message.key)) continue;
       // Consume matches one at a time: two identical turns in a file remain two turns.
-      const match = available.get(JSON.stringify([message.role, message.content]))?.shift();
-      if (match) links.push({ sessionId: id, externalId: message.key, messageId: match.id });
+      const messageId = available.get(JSON.stringify([message.role, message.content]))?.pop();
+      if (messageId !== undefined) links.push({ sessionId: id, externalId: message.key, messageId });
       else inserts.push({ id: createId('msg'), sessionId: id, topicId: session.topicId,
         ordinal: ++ordinal, role: message.role, content: message.content, contentType: 'markdown',
         observedAt: now, createdAt: now, externalMessageId: message.key });

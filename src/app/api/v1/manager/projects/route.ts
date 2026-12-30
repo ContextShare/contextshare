@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { projects } from '@/lib/schema';
 import { projectRequest, projectWrite } from '@/lib/project-access';
 import { ensureProjectSchema, projectInput } from '@/lib/project-validations';
-import { ProjectMatchConflict, ensureProject, projectJson, projectWorkspacesFor, workspaceJson } from '@/lib/project-store';
+import { ProjectMatchConflict, ensureProject, projectJson, workspacesByProject, workspaceJson } from '@/lib/project-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,9 +15,9 @@ export async function GET(request: NextRequest) {
     cause: 'project or workspace query failed',
   }, async () => {
     const rows = await db.select().from(projects).orderBy(desc(projects.updatedAt)).limit(500);
-    const workspaces = await projectWorkspacesFor(rows.map((r) => r.id));
+    const workspaces = await workspacesByProject(rows.map(row => row.id));
     return NextResponse.json({
-      projects: rows.map((row) => ({ ...projectJson(row), workspaces: workspaces.filter((w) => w.projectId === row.id).map(workspaceJson) })),
+      projects: rows.map(row => ({ ...projectJson(row), workspaces: (workspaces.get(row.id) ?? []).map(workspaceJson) })),
     });
   });
 }
