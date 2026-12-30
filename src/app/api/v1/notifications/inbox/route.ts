@@ -1,7 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { failure, invalid, personal, success, validCursor } from '@/lib/notifications/access';
+import { failure, invalid, personal, personalJson, success, validCursor } from '@/lib/notifications/access';
 import { eventBody, inboxTitle, labels, localLink, visibleEvent } from '@/lib/notifications/events';
 import type { NotificationEvent, NotificationInbox } from '@/lib/notification-types';
 
@@ -15,16 +15,15 @@ type PageRow = {
   created_at:string; read_at:string|null; object_title:string|null;
 };
 
-export function GET(request:NextRequest) {
-  return personal(request,async ({id,tx}) => {
-    const query = request.nextUrl.searchParams;
-    const before = query.get('before');
-    const limit = Number(query.get('limit') ?? 20);
-    if ([...query.keys()].some(k => !['before','limit'].includes(k) || query.getAll(k).length > 1)
-      || !Number.isInteger(limit) || limit < 1 || limit > 50
-      || (before !== null && !validCursor(before))) return invalid();
-    // Page and count refer to the same snapshot, including an empty last page.
-    const rows = await tx.execute<PageRow>(sql`
+export const GET = personal(async ({id,tx}, request) => {
+  const query = request.nextUrl.searchParams;
+  const before = query.get('before');
+  const limit = Number(query.get('limit') ?? 20);
+  if ([...query.keys()].some(k => !['before','limit'].includes(k) || query.getAll(k).length > 1)
+    || !Number.isInteger(limit) || limit < 1 || limit > 50
+    || (before !== null && !validCursor(before))) return invalid();
+  // Page and count refer to the same snapshot, including an empty last page.
+  const rows = await tx.execute<PageRow>(sql`
       SELECT total.unread,n.event_id::text AS id,n.kind,n.object_id,n.created_at,n.read_at,
         ${inboxTitle()} AS object_title
       FROM (SELECT count(*)::int AS unread FROM notification_inbox n
@@ -34,32 +33,26 @@ export function GET(request:NextRequest) {
           ${before ? sql`AND event_id<${before}::bigint` : sql``}
         ORDER BY event_id DESC LIMIT ${limit + 1}) n ON true
       ORDER BY n.event_id DESC`);
-    const items = rows.slice(0,limit).flatMap(row => row.id ? [{
-      id:row.id, kind:row.kind, title:labels.get(row.kind) ?? 'Notification',
-      body:eventBody(row.kind,row.object_title), href:localLink(row.kind,row.object_id),
-      created_at:new Date(row.created_at).toISOString(), read_at:row.read_at ? new Date(row.read_at).toISOString() : null,
-    }] : []);
-    const inbox:NotificationInbox = {
-      items, unread:rows[0]?.unread ?? 0, next_cursor:rows.length > limit ? items.at(-1)?.id ?? null : null,
-    };
-    return NextResponse.json(inbox);
-  });
-}
+  const items = rows.slice(0,limit).flatMap(row => row.id ? [{
+    id:row.id, kind:row.kind, title:labels.get(row.kind) ?? 'Notification',
+    body:eventBody(row.kind,row.object_title), href:localLink(row.kind,row.object_id),
+    created_at:new Date(row.created_at).toISOString(), read_at:row.read_at ? new Date(row.read_at).toISOString() : null,
+  }] : []);
+  const inbox:NotificationInbox = {
+    items, unread:rows[0]?.unread ?? 0, next_cursor:rows.length > limit ? items.at(-1)?.id ?? null : null,
+  };
+  return NextResponse.json(inbox);
+});
 
-export function PATCH(request:NextRequest) {
-  return personal(request,async ({id,tx,body}) => {
-    const parsed = change.safeParse(body);
-    if (!parsed.success) return invalid();
-    const value = parsed.data;
-    if ('all' in value) {
-      await tx.execute(sql`UPDATE notification_inbox n SET read_at=clock_timestamp()
+export const PATCH = personalJson(change, async ({id, tx}, value) => {
+  if ('all' in value) {
+    await tx.execute(sql`UPDATE notification_inbox n SET read_at=clock_timestamp()
         WHERE n.user_id=${id} AND n.read_at IS NULL AND (${visibleEvent()})`);
-    } else {
-      const [row] = await tx.execute(sql`UPDATE notification_inbox n
+  } else {
+    const [row] = await tx.execute(sql`UPDATE notification_inbox n
         SET read_at=${value.read ? sql`coalesce(read_at,clock_timestamp())` : sql`NULL`}
         WHERE n.user_id=${id} AND n.event_id=${value.id}::bigint AND (${visibleEvent()}) RETURNING event_id`);
-      if (!row) return failure('NOT_FOUND','Notification unavailable.',404);
-    }
-    return success();
-  });
-}
+    if (!row) return failure('NOT_FOUND','Notification unavailable.',404);
+  }
+  return success();
+});

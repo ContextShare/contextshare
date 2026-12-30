@@ -24,10 +24,22 @@ export const success = () => NextResponse.json({ok:true});
 export const validCursor = (value: string) => /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= BigInt('9223372036854775807');
 
 export type NotificationAccount = {id:string; tx:LifecycleTx; body:unknown};
-type Action = (account:NotificationAccount) => Promise<NextResponse | (() => Promise<NextResponse>)>;
+type Action<T = NextRequest> = (account: NotificationAccount, input: T) => Promise<NextResponse | (() => Promise<NextResponse>)>;
 
-export const personal = (request:NextRequest, handle:Action) => authorized(request,handle,false);
-export const administrator = (request:NextRequest, handle:Action) => authorized(request,handle,true);
+export const personal = (handle: Action) => (request: NextRequest) => authorized(request, handle, false);
+export const administrator = (handle: Action) => (request: NextRequest) => authorized(request, handle, true);
+
+export function personalDevice(handle: Action<string>) {
+  return (request: NextRequest, { params }: { params: { id: string } }) =>
+    authorized(request, account => handle(account, params.id), false);
+}
+
+export function personalJson<S extends z.ZodTypeAny>(schema: S, handle: Action<z.output<S>>) {
+  return personal(async account => {
+    const parsed = schema.safeParse(account.body);
+    return parsed.success ? handle(account, parsed.data) : invalid();
+  });
+}
 
 // Parse bounded input before taking locks. Recheck the exact browser session,
 // account and anti-forgery token inside the same transaction as every change.
@@ -51,7 +63,7 @@ async function authorized(request: NextRequest, handle: Action, admin: boolean) 
     }
     const id = auth.userId;
     const result = await db.transaction(async tx => {
-      if (admin && auth.actor.kind === 'break_glass') return handle({id,body,tx});
+      if (admin && auth.actor.kind === 'break_glass') return handle({id,body,tx}, request);
       // Serialize a user's default and subscriber changes, including the first
       // save when there is no notification_defaults row to lock yet.
       const account = await activeAccount(tx,id,sha256Hex(cookie ?? ''),write ? 'notifications' : 'share');
@@ -61,7 +73,7 @@ async function authorized(request: NextRequest, handle: Action, admin: boolean) 
       if (write && !csrfMatches(request.headers.get(CSRF_HEADER),account.csrf_hash)) {
         return failure('CSRF_REJECTED','The request no longer matches your browser session. Reload the page and try again.',403);
       }
-      return handle({id,body,tx});
+      return handle({id,body,tx}, request);
     });
     const reply = typeof result === 'function' ? await result() : result;
     reply.headers.set('Cache-Control','private, no-store');
