@@ -10,23 +10,14 @@ describe('accessCodeStatus', () => {
     ...partial,
   });
 
-  it('is active within both windows', () => {
-    expect(accessCodeStatus(row(), now)).toBe('active');
-  });
-
-  it('revoked wins over everything', () => {
-    expect(accessCodeStatus(row({ revoked: true }), now)).toBe('revoked');
-  });
-
-  it('expires at the 24h absolute cap', () => {
-    expect(accessCodeStatus(row({ expiresAt: new Date(now.getTime() - 1) }), now)).toBe('expired');
-  });
-
-  it('idle-expires after 1h of inactivity', () => {
-    expect(accessCodeStatus(row({ lastUsedAt: new Date(now.getTime() - ACCESS_CODE_IDLE_MS - 1) }), now)).toBe('idle_expired');
-  });
-
-  it('is still active just inside the idle window', () => {
-    expect(accessCodeStatus(row({ lastUsedAt: new Date(now.getTime() - ACCESS_CODE_IDLE_MS + 1000) }), now)).toBe('active');
+  const idleLimit = now.getTime() - ACCESS_CODE_IDLE_MS;
+  it.each([
+    { name: 'is active within both windows', changes: {}, status: 'active' },
+    { name: 'revoked wins over everything', changes: { revoked: true }, status: 'revoked' },
+    { name: 'expires at the 24h absolute cap', changes: { expiresAt: new Date(now.getTime() - 1) }, status: 'expired' },
+    { name: 'idle-expires after 1h of inactivity', changes: { lastUsedAt: new Date(idleLimit - 1) }, status: 'idle_expired' },
+    { name: 'is still active just inside the idle window', changes: { lastUsedAt: new Date(idleLimit + 1000) }, status: 'active' },
+  ])('$name', ({ changes, status }) => {
+    expect(accessCodeStatus(row(changes), now)).toBe(status);
   });
 });

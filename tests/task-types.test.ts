@@ -13,45 +13,38 @@ describe('sortTasks', () => {
     expect(sortTasks(list, 'started','desc').map(t => t.id)).toEqual(['a','b','import']);
   });
 
-  it('sorts by name ascending by default', () => {
-    const list = [task({ id: 'b' }), task({ id: 'a' }), task({ id: 'c' })];
-    expect(sortTasks(list, 'name').map((t) => t.id)).toEqual(['a', 'b', 'c']);
-  });
-
-  it('sorts times newest first by default', () => {
-    const list = [
-      task({ id: 'old', updated_at: '2026-01-01T00:00:00Z' }),
-      task({ id: 'new', updated_at: '2026-02-01T00:00:00Z' }),
-    ];
-    expect(sortTasks(list, 'updated').map((t) => t.id)).toEqual(['new', 'old']);
-  });
-
-  it('sinks unassigned categories and null progress to the end ascending', () => {
-    const byCategory = [
-      task({ id: 'unassigned', topic_title: null }),
-      task({ id: 'assigned', topic_title: 'alpha' }),
-    ];
-    expect(sortTasks(byCategory, 'category').map((t) => t.id)).toEqual(['assigned', 'unassigned']);
-
-    const byProgress = [
-      task({ id: 'progress-null', expected_turns: 5, progress: null }),
-      task({ id: 'progress-1', expected_turns: 2, progress: 0.5 }),
-    ];
-    expect(sortTasks(byProgress, 'progress').map((t) => t.id)).toEqual(['progress-1', 'progress-null']);
+  it.each([
+    {
+      name: 'sorts by name ascending by default', key: 'name',
+      items: [{ id: 'b' }, { id: 'a' }, { id: 'c' }], expected: ['a', 'b', 'c'],
+    },
+    {
+      name: 'sorts times newest first by default', key: 'updated',
+      items: [{ id: 'old', updated_at: '2026-01-01T00:00:00Z' }, { id: 'new', updated_at: '2026-02-01T00:00:00Z' }],
+      expected: ['new', 'old'],
+    },
+    {
+      name: 'sinks unassigned categories to the end ascending', key: 'category',
+      items: [{ id: 'unassigned', topic_title: null }, { id: 'assigned', topic_title: 'alpha' }],
+      expected: ['assigned', 'unassigned'],
+    },
+    {
+      name: 'sinks null progress to the end ascending', key: 'progress',
+      items: [{ id: 'progress-null', expected_turns: 5, progress: null }, { id: 'progress-1', expected_turns: 2, progress: 0.5 }],
+      expected: ['progress-1', 'progress-null'],
+    },
+    {
+      name: 'sinks unset priority (null) to the end ascending', key: 'priority',
+      items: [{ id: 'unset', priority: null }, { id: 'p0', priority: 0 }, { id: 'p3', priority: 3 }],
+      expected: ['p0', 'p3', 'unset'],
+    },
+  ] as const)('$name', ({ key, items, expected }) => {
+    expect(sortTasks(items.map(task), key).map(t => t.id)).toEqual(expected);
   });
 
   it('honors an explicit reverse direction', () => {
     const list = [task({ id: 'a' }), task({ id: 'b' })];
     expect(sortTasks(list, 'name', 'desc').map((t) => t.id)).toEqual(['b', 'a']);
-  });
-
-  it('sinks unset priority (null) to the end ascending', () => {
-    const list = [
-      task({ id: 'unset', priority: null }),
-      task({ id: 'p0', priority: 0 }),
-      task({ id: 'p3', priority: 3 }),
-    ];
-    expect(sortTasks(list, 'priority').map((t) => t.id)).toEqual(['p0', 'p3', 'unset']);
   });
 });
 

@@ -2,9 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { normalizeExternalKey, MAX_EXTERNAL_KEY_CHARS } from '../src/lib/external-key';
 
 describe('external session keys', () => {
-  it('returns null when the field is absent', () => {
-    expect(normalizeExternalKey(undefined)).toBeNull();
-    expect(normalizeExternalKey(null)).toBeNull();
+  it.each([undefined, null])('returns null for an absent key (%s)', value => {
+    expect(normalizeExternalKey(value)).toBeNull();
   });
 
   it('accepts a device:kind:id key and trims surrounding space', () => {
@@ -21,22 +20,18 @@ describe('external session keys', () => {
     expect(normalizeExternalKey('win-a:codex:1')).not.toBe(normalizeExternalKey('win-b:codex:1'));
   });
 
-  it('rejects an empty or whitespace-only key', () => {
-    expect(() => normalizeExternalKey('')).toThrow(/must not be empty/);
-    expect(() => normalizeExternalKey('   ')).toThrow(/must not be empty/);
+  it.each([
+    { name: 'an empty key', input: '', error: /must not be empty/ },
+    { name: 'a whitespace-only key', input: '   ', error: /must not be empty/ },
+    { name: 'a numeric key', input: 42, error: /must be a string/ },
+    { name: 'an object key', input: { key: 'x' }, error: /must be a string/ },
+    { name: 'an over-long key', input: 'x'.repeat(MAX_EXTERNAL_KEY_CHARS + 1), error: /at most/ },
+    { name: 'control characters so keys stay safe to log and echo', input: 'win-a:codex:\u0000', error: /control characters/ },
+  ])('rejects $name', ({ input, error }) => {
+    expect(() => normalizeExternalKey(input)).toThrow(error);
   });
 
-  it('rejects a non-string key', () => {
-    expect(() => normalizeExternalKey(42)).toThrow(/must be a string/);
-    expect(() => normalizeExternalKey({ key: 'x' })).toThrow(/must be a string/);
-  });
-
-  it('rejects an over-long key', () => {
-    expect(() => normalizeExternalKey('x'.repeat(MAX_EXTERNAL_KEY_CHARS + 1))).toThrow(/at most/);
+  it('accepts a key at the length limit', () => {
     expect(normalizeExternalKey('x'.repeat(MAX_EXTERNAL_KEY_CHARS))).toHaveLength(MAX_EXTERNAL_KEY_CHARS);
-  });
-
-  it('rejects control characters so keys stay safe to log and echo', () => {
-    expect(() => normalizeExternalKey('win-a:codex:\u0000')).toThrow(/control characters/);
   });
 });

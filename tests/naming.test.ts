@@ -14,10 +14,8 @@ describe('naming', () => {
       expect(normalizeTitle('  Route   B-Build  ')).toBe('Route B-Build');
     });
 
-    it('returns empty string for empty input', () => {
-      expect(normalizeTitle('')).toBe('');
-      expect(normalizeTitle(null)).toBe('');
-      expect(normalizeTitle(undefined)).toBe('');
+    it.each(['', null, undefined])('returns an empty string for %o', input => {
+      expect(normalizeTitle(input)).toBe('');
     });
   });
 
@@ -36,24 +34,19 @@ describe('naming', () => {
   });
 
   describe('duplicate title suffixing', () => {
-    it('keeps a unique title unchanged', () => {
-      expect(generateUniqueTitle('Research', ['Other'])).toBe('Research');
-    });
-
-    it('suffixes a duplicate (case-insensitive)', () => {
-      expect(generateUniqueTitle('Research', ['research'])).toBe('Research 2');
+    it.each([
+      { name: 'keeps a unique title unchanged', input: 'Research', existing: ['Other'], expected: 'Research' },
+      { name: 'suffixes a duplicate (case-insensitive)', input: 'Research', existing: ['research'], expected: 'Research 2' },
+      { name: 'normalizes an AI-suggested duplicate session title', input: '  Route B Build Prompt ',
+        existing: ['Route B Build Prompt'], expected: 'Route B Build Prompt 2' },
+    ])('$name', ({ input, existing, expected }) => {
+      expect(generateUniqueTitle(input, existing)).toBe(expected);
     });
 
     it('reserves space for suffixes without splitting a character or reusing a truncated name', () => {
       const stem = 'a'.repeat(197);
       const name = stem + '\u{10400}b';
       expect(generateUniqueTitle(name, [name, `${stem} 2`], DEFAULT_SESSION_TITLE, 200)).toBe(`${stem} 3`);
-    });
-
-    it('normalizes an AI-suggested duplicate session title', () => {
-      expect(
-        generateUniqueTitle('  Route B Build Prompt ', ['Route B Build Prompt']),
-      ).toBe('Route B Build Prompt 2');
     });
   });
 

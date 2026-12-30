@@ -7,10 +7,6 @@ const GOOD = {
   PCP_APP_URL: 'https://pcp.example.com',
 };
 
-function keys(env: Record<string, string | undefined>) {
-  return validateRuntimeConfig(env).issues.map((i) => `${i.key}:${i.severity}`);
-}
-
 describe('validateRuntimeConfig', () => {
   it('passes for a valid configuration', () => {
     const result = validateRuntimeConfig(GOOD);
@@ -18,33 +14,16 @@ describe('validateRuntimeConfig', () => {
     expect(result.issues).toEqual([]);
   });
 
-  it('flags a missing DATABASE_URL as an error', () => {
-    const result = validateRuntimeConfig({ ...GOOD, DATABASE_URL: '' });
-    expect(result.ok).toBe(false);
-    expect(keys({ ...GOOD, DATABASE_URL: '' })).toContain('DATABASE_URL:error');
-  });
-
-  it('flags a malformed DATABASE_URL (not just missing)', () => {
-    const result = validateRuntimeConfig({ ...GOOD, DATABASE_URL: 'mysql://host/db' });
-    expect(result.ok).toBe(false);
-  });
-
-  it('flags a too-short instance secret', () => {
-    const result = validateRuntimeConfig({ ...GOOD, PCP_INSTANCE_SECRET: 'short' });
-    expect(result.ok).toBe(false);
-    expect(keys({ ...GOOD, PCP_INSTANCE_SECRET: 'short' })).toContain('PCP_INSTANCE_SECRET:error');
-  });
-
-  it('treats a missing PCP_APP_URL as a warning, not an error', () => {
-    const result = validateRuntimeConfig({ ...GOOD, PCP_APP_URL: '' });
-    expect(result.ok).toBe(true);
-    expect(keys({ ...GOOD, PCP_APP_URL: '' })).toContain('PCP_APP_URL:warning');
-  });
-
-  it('flags an unexpanded ${VERCEL_URL} template as a malformed PCP_APP_URL error', () => {
-    const result = validateRuntimeConfig({ ...GOOD, PCP_APP_URL: '${VERCEL_URL}' });
-    expect(result.ok).toBe(false);
-    expect(keys({ ...GOOD, PCP_APP_URL: '${VERCEL_URL}' })).toContain('PCP_APP_URL:error');
+  it.each([
+    { problem: 'missing', key: 'DATABASE_URL', value: '', severity: 'error' },
+    { problem: 'malformed', key: 'DATABASE_URL', value: 'mysql://host/db', severity: 'error' },
+    { problem: 'too short', key: 'PCP_INSTANCE_SECRET', value: 'short', severity: 'error' },
+    { problem: 'missing', key: 'PCP_APP_URL', value: '', severity: 'warning' },
+    { problem: 'unexpanded template', key: 'PCP_APP_URL', value: '${VERCEL_URL}', severity: 'error' },
+  ])('reports $severity for $key ($problem)', ({ key, value, severity }) => {
+    const result = validateRuntimeConfig({ ...GOOD, [key]: value });
+    expect(result.ok).toBe(severity === 'warning');
+    expect(result.issues).toContainEqual(expect.objectContaining({ key, severity }));
   });
 
   it('never includes the value in an issue', () => {

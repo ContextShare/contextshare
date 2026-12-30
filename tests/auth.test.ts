@@ -30,31 +30,18 @@ describe('auth', () => {
   });
 
   describe('hashToken and verifyToken', () => {
-    it('should hash and verify correctly', async () => {
+    it.each([
+      { name: 'should hash and verify correctly', change: 'none', expected: true },
+      { name: 'should reject incorrect tokens', change: 'token', expected: false },
+      { name: 'should reject wrong salt', change: 'salt', expected: false },
+    ])('$name', async ({ change, expected }) => {
       const token = generateToken();
       const salt = generateSalt();
+      const suppliedSalt = change === 'salt' ? generateSalt() : salt;
       const hash = await hashToken(token, salt);
-      
+      const suppliedToken = change === 'token' ? generateToken() : token;
       expect(hash).toBeDefined();
-      expect(await verifyToken(token, hash, salt)).toBe(true);
-    });
-
-    it('should reject incorrect tokens', async () => {
-      const token = generateToken();
-      const salt = generateSalt();
-      const hash = await hashToken(token, salt);
-      
-      const wrongToken = generateToken();
-      expect(await verifyToken(wrongToken, hash, salt)).toBe(false);
-    });
-
-    it('should reject wrong salt', async () => {
-      const token = generateToken();
-      const salt = generateSalt();
-      const wrongSalt = generateSalt();
-      const hash = await hashToken(token, salt);
-      
-      expect(await verifyToken(token, hash, wrongSalt)).toBe(false);
+      expect(await verifyToken(suppliedToken, hash, suppliedSalt)).toBe(expected);
     });
   });
 

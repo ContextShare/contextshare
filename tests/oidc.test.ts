@@ -49,12 +49,10 @@ describe('OIDC configuration (fail closed)', () => {
     if (!result.enabled) expect(result.problems).toHaveLength(6);
   });
 
-  it('is disabled when any single variable is missing', () => {
-    for (const key of Object.keys(ENV)) {
-      const env: Record<string, string> = { ...ENV };
-      delete env[key];
-      expect(readOidcConfig(env).enabled).toBe(false);
-    }
+  it.each(Object.keys(ENV))('is disabled when %s is missing', key => {
+    const env: Record<string, string> = { ...ENV };
+    delete env[key];
+    expect(readOidcConfig(env).enabled).toBe(false);
   });
 
   it('rejects a plain-http issuer outside loopback and a wrong callback path', () => {
@@ -163,13 +161,13 @@ describe('ID token verification', () => {
     expect(identity).toMatchObject({ sub: 'casdoor-sub-1', displayName: 'alice', groups: ['trance-0/app-pcp'] });
   });
 
-  it('rejects a wrong issuer', async () => {
-    await expect(verifyIdToken(config(), DISCOVERY, await token({}, { iss: 'https://evil.example.test' }), 'n-1', fetchJwks))
-      .rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_INVALID' });
-  });
-
-  it('rejects a wrong audience', async () => {
-    await expect(verifyIdToken(config(), DISCOVERY, await token({}, { aud: 'another-app' }), 'n-1', fetchJwks))
+  it.each([
+    { name: 'a wrong issuer', sign: () => token({}, { iss: 'https://evil.example.test' }), nonce: 'n-1' },
+    { name: 'a wrong audience', sign: () => token({}, { aud: 'another-app' }), nonce: 'n-1' },
+    { name: 'a nonce mismatch (replayed token)', sign: () => token(), nonce: 'n-other' },
+    { name: 'a token signed by an unknown key', sign: () => token({}, { key: otherKey }), nonce: 'n-1' },
+  ])('rejects $name', async ({ sign, nonce }) => {
+    await expect(verifyIdToken(config(), DISCOVERY, await sign(), nonce, fetchJwks))
       .rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_INVALID' });
   });
 
@@ -177,16 +175,6 @@ describe('ID token verification', () => {
     const past = Math.floor(Date.now() / 1000) - 3600;
     await expect(verifyIdToken(config(), DISCOVERY, await token({}, { exp: past }), 'n-1', fetchJwks))
       .rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_INVALID', message: 'ID token is expired' });
-  });
-
-  it('rejects a nonce mismatch (replayed token)', async () => {
-    await expect(verifyIdToken(config(), DISCOVERY, await token(), 'n-other', fetchJwks))
-      .rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_INVALID' });
-  });
-
-  it('rejects a token signed by an unknown key', async () => {
-    await expect(verifyIdToken(config(), DISCOVERY, await token({}, { key: otherKey }), 'n-1', fetchJwks))
-      .rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_INVALID' });
   });
 
   it('rejects HS256 tokens signed with the client secret (algorithm confusion)', async () => {
