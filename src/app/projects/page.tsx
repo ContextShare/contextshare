@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { TASK_SORT_KEYS } from '@/lib/task-types';
-import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { Pager } from '@cdk/pager';
 import { UnassignedWarning } from '@/components/projects/unassigned-warning';
 import { SiteNav } from '@/components/site-nav';
 import { useLiveRefresh } from '@/components/presence';
@@ -14,7 +15,7 @@ import type { BoardView, SortDir, TaskItem, TaskSortKey } from '@/lib/task-types
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
 import { BoardGroups, TaskBranch, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
 import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns';
-import { splitBranches, isDescendant, siblingKey } from '@/components/tasks/board/forest';
+import { splitBranches, isDescendant, siblingKey, type Forest } from '@/components/tasks/board/forest';
 import type { CreateProjectInput, DropZone, RowContext, ViewMode } from '@/components/tasks/board/types';
 import { TaskDetailDrawer } from '@/components/tasks/detail/task-detail-drawer';
 import { CreatedTaskNotice, useTaskCreation } from '@/components/tasks/create-task-modal';
@@ -22,20 +23,6 @@ import { CreatedTaskNotice, useTaskCreation } from '@/components/tasks/create-ta
 const PAGE_SIZE = 30;
 
 type Selection = { kind: 'task'; id: string } | { kind: 'category'; id: string | null } | null;
-
-function Pager({ total, page, pages, onPage }: { total: number; page: number; pages: number; onPage: (p: number) => void }) {
-  if (total === 0) return null;
-  return (
-    <div className="mt-3 flex items-center justify-between text-sm text-slate-500 dark:text-slate-400">
-      <span>{total} task{total === 1 ? '' : 's'}</span>
-      <div className="flex items-center gap-2">
-        <button className="rounded-md border border-slate-200 bg-white px-2 py-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page" type="button"><ChevronLeft size={16} /></button>
-        <span>{page} of {pages}</span>
-        <button className="rounded-md border border-slate-200 bg-white px-2 py-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page" type="button"><ChevronRight size={16} /></button>
-      </div>
-    </div>
-  );
-}
 
 /** The Asana-like sprint board: grouped/flat tasks with selection, inline edits and drag & drop. */
 export default function ProjectsPage() {
@@ -274,14 +261,8 @@ export default function ProjectsPage() {
   }
 
   const tasks = board?.tasks ?? [];
-  const {activeTasks,archivedTasks,activeForest,archivedForest}=splitBranches(tasks, sort === 'started');
-  const activePages = Math.max(1, Math.ceil(activeForest.roots.length / PAGE_SIZE));
-  const activeSafePage = Math.min(Math.max(1, page), activePages);
-  const activePageTasks = activeForest.roots.slice((activeSafePage - 1) * PAGE_SIZE, activeSafePage * PAGE_SIZE);
-
-  const archivedPages = Math.max(1, Math.ceil(archivedForest.roots.length / PAGE_SIZE));
-  const archivedSafePage = Math.min(Math.max(1, archivedPage), archivedPages);
-  const archivedPageTasks = archivedForest.roots.slice((archivedSafePage - 1) * PAGE_SIZE, archivedSafePage * PAGE_SIZE);
+  const chronological = sort === 'started';
+  const { activeTasks, archivedTasks, activeForest, archivedForest } = splitBranches(tasks, chronological);
 
   const selectedId = selection?.kind === 'task' ? selection.id : null;
   const selectedKey = selection?.kind === 'category' ? (selection.id ?? UNASSIGNED_GROUP_KEY) : null;
@@ -302,6 +283,39 @@ export default function ProjectsPage() {
     onDragEnd: handleDragEnd,
     onDropOnTask: handleDropOnTask,
   };
+
+  function renderTable(forest: Forest, allTasks: TaskItem[], requestedPage: number, changePage: (page: number) => void) {
+    const total = forest.roots.length;
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const current = Math.min(Math.max(1, requestedPage), pages);
+    return <>
+      <BoardTable chronological={chronological}>
+        <div className="space-y-1">
+          {view !== 'list' ? (
+            <BoardGroups
+              view={view} chronological={chronological} forest={forest} allTasks={allTasks}
+              categories={board?.categories ?? []} collapsedMap={collapsed} selectedId={selectedId}
+              selectedKey={selectedKey} ctx={ctx}
+              onSelectCategory={categoryId => toggleSelect({ kind: 'category', id: categoryId })}
+              onRenameCategory={renameCategory} onDropCategory={handleDropCategory}
+            />
+          ) : !allTasks.length ? (
+            <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No active tasks.</p>
+          ) : forest.roots.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map(task => (
+            <TaskBranch key={task.id} item={task} depth={0} children={forest.children}
+              collapsedMap={collapsed} selectedId={selectedId} ctx={ctx} />
+          ))}
+        </div>
+      </BoardTable>
+      {view === 'list' && total > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500 dark:text-slate-400">
+          <span>{total} task{total === 1 ? '' : 's'}</span>
+          <Pager label={forest === activeForest ? 'Active task' : 'Archived task'}
+            edges total={total} limit={PAGE_SIZE} page={current} change={changePage} />
+        </div>
+      )}
+    </>;
+  }
 
   return (
     <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
@@ -341,62 +355,14 @@ export default function ProjectsPage() {
                     <p className="text-sm text-slate-500 dark:text-slate-400">No tasks yet.</p>
                   ) : (
                     <BoardColumns key={board.board.id} storageKey={`pcp_board_columns:${user.user_id}:${board.board.id}`}>
-                      <BoardTable chronological={sort === 'started'}>
-                        <div className="space-y-1">
-                          {view === 'list' ? (
-                            activeTasks.length === 0 ? (
-                              <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No active tasks.</p>
-                            ) : (
-                              activePageTasks.map((t) => <TaskBranch key={t.id} item={t} depth={0} children={activeForest.children} collapsedMap={collapsed} selectedId={selectedId} ctx={ctx} />)
-                            )
-                          ) : (
-                            <BoardGroups
-                              view={view}
-                              chronological={sort === 'started'}
-                              forest={activeForest}
-                              allTasks={activeTasks}
-                              categories={board.categories}
-                              collapsedMap={collapsed}
-                              selectedId={selectedId}
-                              selectedKey={selectedKey}
-                              ctx={ctx}
-                              onSelectCategory={(categoryId) => toggleSelect({ kind: 'category', id: categoryId })}
-                              onRenameCategory={renameCategory}
-                              onDropCategory={handleDropCategory}
-                            />
-                          )}
-                        </div>
-                      </BoardTable>
-                      {view === 'list' && <Pager total={activeForest.roots.length} page={activeSafePage} pages={activePages} onPage={setPage} />}
+                      {renderTable(activeForest, activeTasks, page, setPage)}
 
                       {archivedTasks.length > 0 && (
                         <details className="mt-6 rounded-md bg-white pb-3 ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
                           <summary className="cursor-pointer px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
                             Archived ({archivedTasks.length})
                           </summary>
-                          <BoardTable chronological={sort === 'started'}>
-                            <div className="space-y-1">
-                              {view === 'list' ? (
-                                archivedPageTasks.map((t) => <TaskBranch key={t.id} item={t} depth={0} children={archivedForest.children} collapsedMap={collapsed} selectedId={selectedId} ctx={ctx} />)
-                              ) : (
-                                <BoardGroups
-                                  view={view}
-                                  chronological={sort === 'started'}
-                                  forest={archivedForest}
-                                  allTasks={archivedTasks}
-                                  categories={board.categories}
-                                  collapsedMap={collapsed}
-                                  selectedId={selectedId}
-                                  selectedKey={selectedKey}
-                                  ctx={ctx}
-                                  onSelectCategory={(categoryId) => toggleSelect({ kind: 'category', id: categoryId })}
-                                  onRenameCategory={renameCategory}
-                                  onDropCategory={handleDropCategory}
-                                />
-                              )}
-                            </div>
-                          </BoardTable>
-                          {view === 'list' && <Pager total={archivedForest.roots.length} page={archivedSafePage} pages={archivedPages} onPage={setArchivedPage} />}
+                          {renderTable(archivedForest, archivedTasks, archivedPage, setArchivedPage)}
                         </details>
                       )}
                     </BoardColumns>

@@ -2,28 +2,16 @@
 
 import Link from 'next/link';
 import { ExternalLink, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
+import { taskDetails, usePanelWidth } from '@/components/use-panel-width';
 import { useLights } from '@/components/presence';
 import { TaskDetailView } from './task-detail-view';
 import type { TaskCreation } from '../create-task-modal';
 
-const DEFAULT_WIDTH = 480;
-const MIN_WIDTH = 320;
-const MAX_WIDTH = 720;
-const WIDTH_STORAGE_KEY = 'pcp_projects_detail_w';
-
 /** Resizable task detail pane used beside the projects board. */
 export function TaskDetailDrawer({ id, creation, onClose, onDeleted }: { id: string; creation: TaskCreation; onClose: () => void; onDeleted?: () => void }) {
   const presence = useLights().tasks[id];
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
-  const drag = useRef<{ id: number; offset: number; next: number } | null>(null);
-
-  useEffect(() => {
-    try {
-      const saved = Number(window.localStorage.getItem(WIDTH_STORAGE_KEY));
-      if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) setWidth(saved);
-    } catch { /* Width persistence is optional. */ }
-  }, []);
+  const { width, handle } = usePanelWidth(taskDetails);
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
@@ -32,14 +20,6 @@ export function TaskDetailDrawer({ id, creation, onClose, onDeleted }: { id: str
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
   }, [onClose]);
-
-  function resize(next: number, persist = true) {
-    const clamped = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next));
-    setWidth(clamped);
-    if (!persist) return;
-    try { window.localStorage.setItem(WIDTH_STORAGE_KEY, String(clamped)); }
-    catch { /* Width persistence is optional. */ }
-  }
 
   return (
     <aside
@@ -50,39 +30,8 @@ export function TaskDetailDrawer({ id, creation, onClose, onDeleted }: { id: str
       style={{ ['--pcp-detail-w' as string]: `${width}px` } as React.CSSProperties}
     >
       <div
-        aria-label="Resize task detail panel"
-        aria-orientation="vertical"
-        aria-valuemax={MAX_WIDTH}
-        aria-valuemin={MIN_WIDTH}
-        aria-valuenow={width}
+        {...handle}
         className="group absolute inset-y-0 left-0 z-10 hidden w-2 -translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center lg:flex"
-        onKeyDown={event => {
-          if (event.key === 'ArrowLeft') resize(width + 16);
-          else if (event.key === 'ArrowRight') resize(width - 16);
-          else if (event.key === 'Home') resize(DEFAULT_WIDTH);
-          else return;
-          event.preventDefault();
-        }}
-        onDoubleClick={() => resize(DEFAULT_WIDTH)}
-        onPointerDown={event => {
-          if (event.button !== 0 || !event.isPrimary || drag.current) return;
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { id: event.pointerId, offset: width + event.clientX, next: width };
-        }}
-        onPointerMove={event => {
-          if (drag.current?.id !== event.pointerId) return;
-          drag.current.next = drag.current.offset - event.clientX;
-          resize(drag.current.next, false);
-        }}
-        onLostPointerCapture={event => {
-          if (drag.current?.id !== event.pointerId) return;
-          resize(drag.current.next);
-          drag.current = null;
-        }}
-        role="separator"
-        tabIndex={0}
-        title="Drag or use arrow keys to resize. Double-click or press Home to reset."
       >
         <span className="h-16 w-1 rounded-full bg-slate-300 transition-colors group-hover:bg-sky-500 group-focus:bg-sky-500 dark:bg-slate-700 dark:group-hover:bg-sky-400 dark:group-focus:bg-sky-400" />
       </div>

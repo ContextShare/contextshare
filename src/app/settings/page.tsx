@@ -21,6 +21,7 @@ import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { type SignedInUser, csrfCookie, BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { SettingsLayout } from '@/components/settings-navigation';
+import { readPanelWidth, sessionSidebar, taskDetails } from '@/components/use-panel-width';
 import { ScopedTokenManager } from '@/components/dashboard/scoped-token-manager';
 
 const card = 'min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900';
@@ -100,20 +101,14 @@ export default function SettingsPage() {
   );
 }
 
-const widths = [
-  {key:'pcp_sidebar_w',label:'Session sidebar',min:220,max:620,initial:320},
-  {key:'pcp_projects_detail_w',label:'Task details',min:320,max:720,initial:480},
-];
+const widths = [sessionSidebar, taskDetails];
 
 function GeneralSettings() {
   const [status, setStatus] = useState('');
   const [values,setValues] = useState<Record<string,number>>({});
   useEffect(()=>{
     try {
-      setValues(Object.fromEntries(widths.map(w=>{
-        const saved = Number(localStorage.getItem(w.key));
-        return [w.key,saved>=w.min && saved<=w.max?saved:w.initial];
-      })));
+      setValues(Object.fromEntries(widths.map(panel => [panel.key, readPanelWidth(panel)])));
     } catch {setStatus('Browser storage is unavailable.');}
   },[]);
   return <section aria-labelledby="general-heading">

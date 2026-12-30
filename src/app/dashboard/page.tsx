@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { SiteNav } from '@/components/site-nav';
+import { sessionSidebar, usePanelWidth } from '@/components/use-panel-width';
 import { useLiveRefresh } from '@/components/presence';
 import { NavSidebar } from '@/components/dashboard/nav-sidebar';
 import { SessionWorkspace } from '@/components/dashboard/session-workspace';
@@ -49,40 +50,14 @@ function DashboardContent() {
   const [hasUiToken, setHasUiToken] = useState(false);
   const [uiTokenSource, setUiTokenSource] = useState<string | null>(null);
   const [createModal, setCreateModal] = useState<{ kind: 'topic' } | { kind: 'session'; topicId: string | null } | null>(null);
-  const [sidebarWidth, setSidebarWidth] = useState(320);
-  const sidebarWidthRef = useRef(320);
+  const sidebar = usePanelWidth(sessionSidebar);
   const [moveWarning, setMoveWarning] = useState<{ sessionId: string; topicId: string | null; sessions: Session[]; targetTitle: string } | null>(null);
   const [neverWarnMove, setNeverWarnMove] = useState(false);
 
-  // Restore the saved sidebar width on mount.
   useEffect(() => {
-    const saved = Number(localStorage.getItem('pcp_sidebar_w'));
-    if (saved >= 220 && saved <= 620) { setSidebarWidth(saved); sidebarWidthRef.current = saved; }
-    setNeverWarnMove(localStorage.getItem('pcp_move_task_warn_off') === '1');
+    try { setNeverWarnMove(localStorage.getItem('pcp_move_task_warn_off') === '1'); }
+    catch { /* Keep the warning enabled when storage is unavailable. */ }
   }, []);
-
-  // Drag the border between the nav sidebar and the workspace.
-  function startResize(event: React.MouseEvent) {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startW = sidebarWidthRef.current;
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'col-resize';
-    function onMove(moveEvent: MouseEvent) {
-      const next = Math.min(620, Math.max(220, startW + moveEvent.clientX - startX));
-      sidebarWidthRef.current = next;
-      setSidebarWidth(next);
-    }
-    function onUp() {
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-      try { localStorage.setItem('pcp_sidebar_w', String(sidebarWidthRef.current)); } catch { /* ignore */ }
-    }
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  }
 
   // Sync URL param to state on mount and when URL changes
   useEffect(() => {
@@ -355,7 +330,10 @@ function DashboardContent() {
 
   function confirmMove() {
     if (!moveWarning) return;
-    if (neverWarnMove) localStorage.setItem('pcp_move_task_warn_off', '1');
+    if (neverWarnMove) {
+      try { localStorage.setItem('pcp_move_task_warn_off', '1'); }
+      catch { /* Keep this preference in memory only. */ }
+    }
     const { sessionId, topicId } = moveWarning;
     setMoveWarning(null);
     void doMove(sessionId, topicId);
@@ -446,7 +424,7 @@ function DashboardContent() {
         className={`grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[var(--pcp-sidebar-w)_6px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] ${
           statsOpen ? 'grid-rows-[minmax(0,1fr)]' : selectedSession
             ? 'grid-rows-[clamp(9.5rem,26dvh,14rem)_minmax(0,1fr)]' : 'grid-rows-[minmax(0,1fr)_auto]'}`}
-        style={{ ['--pcp-sidebar-w' as string]: `${sidebarWidth}px` } as React.CSSProperties}
+        style={{ ['--pcp-sidebar-w' as string]: `${sidebar.width}px` } as React.CSSProperties}
       >
         <NavSidebar
           hideOnMobile={statsOpen}
@@ -463,15 +441,11 @@ function DashboardContent() {
           onDeleteSession={deleteSession} onEmptyTrash={emptyTrash}
           onMoveSession={moveSession}
         />
-        {/* Drag handle to resize the sidebar / message panel split (desktop only) */}
         <div
-          className="group hidden cursor-col-resize items-center justify-center border-x border-transparent bg-slate-100 hover:bg-sky-200 dark:bg-slate-800 dark:hover:bg-sky-800 lg:flex"
-          onMouseDown={startResize}
-          title="Drag to resize"
-          role="separator"
-          aria-orientation="vertical"
+          {...sidebar.handle}
+          className="group hidden cursor-col-resize touch-none select-none items-center justify-center border-x border-transparent bg-slate-100 hover:bg-sky-200 focus-visible:bg-sky-200 dark:bg-slate-800 dark:hover:bg-sky-800 dark:focus-visible:bg-sky-800 lg:flex"
         >
-          <div className="h-8 w-0.5 rounded bg-slate-300 group-hover:bg-sky-500 dark:bg-slate-600" />
+          <div className="h-8 w-0.5 rounded bg-slate-300 group-hover:bg-sky-500 group-focus-visible:bg-sky-500 dark:bg-slate-600" />
         </div>
         <SessionWorkspace
           key={selectedSession?.id ?? ''}
