@@ -5,7 +5,7 @@ import { atomic, call, defaultConfig, json, load, locked, origin } from './insta
 import { lifecycleFile } from './lifecycle.mjs';
 import { writerIsLive } from './local-activity.mjs';
 import { windowsWaitReporter } from './windows-presence.mjs';
-import { ApprovalError, command, hash, maxBytes, replyQuestionHash, redactApproval, requireValue, uuid } from './approval-input.mjs';
+import { ApprovalError, clarificationSource, command, displayRevision, hash, maxBytes, replyQuestionHash, redactApproval, requireValue, uuid } from './approval-input.mjs';
 
 const retryable = status => !status || status === 429 || status >= 500;
 const briefOutage = error => [502, 503, 504].includes(error.status) || (!error.status &&
@@ -15,7 +15,14 @@ const uncertainDelivery = 'DELIVERY_UNCERTAIN_RECONCILE_LOCALLY';
 const knownErrors = new Set(['SESSION_LOCK_REQUIRED', 'SESSION_RUN_ENDED', 'WAIT_EXPIRED', 'STALE_REVISION',
   'SESSION_READ_ONLY', 'SESSION_OUTSIDE_CONNECTION_SCOPE', 'SYNC_DISABLED', 'BINDING_CHANGED',
   'INSTANCE_CREDENTIAL_REJECTED', 'LOCAL_ACTION_REQUIRED', 'NOT_BOUND_TO_WAITER', 'REQUEST_ID_REUSED',
-  'CANNOT_CLARIFY', 'INVALID_EXPIRY', 'ALREADY_HANDLED', 'REVISION_NOT_REQUESTED', 'DECISION_MISMATCH']);
+  'CANNOT_CLARIFY', 'INVALID_PREVIEW', 'DEMO_UNAVAILABLE', 'BRANCH_SOURCE_UNAVAILABLE', 'INVALID_EXPIRY', 'ALREADY_HANDLED', 'REVISION_NOT_REQUESTED', 'DECISION_MISMATCH']);
+
+function envelope({ native_id, run_id, session_id, task_id }, action) {
+  const body = { native_id, run_id, session_id, task_id, ...action };
+  if (action.action === 'create') body.capabilities = ['decision.wait.v1', 'decision.clarify.v1'];
+  requireValue(Buffer.byteLength(JSON.stringify(body)) <= maxBytes, 'REQUEST_TOO_LARGE');
+  return body;
+}
 
 export async function approvalBinding(cfg, native) {
   requireValue(uuid(native), 'CODEX_THREAD_ID_REQUIRED');
@@ -92,7 +99,7 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
     // A successful heartbeat cannot restart the window or announce an open item.
     const recoverBy = action.action === 'poll' ? now() + 25_000 : Infinity;
     await heartbeat(recoverBy);
-    const result = await post('approvals', { native_id, run_id, session_id, task_id, ...action }, recoverBy);
+    const result = await post('approvals', envelope(bound, action), recoverBy);
     await recheck();
     return result?.item;
   }
@@ -105,7 +112,9 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
     const report = reporter && await reporter;
     if (report) await report(progressDue.at, progressDue.expires).catch(() => {});
     progressDue = undefined;
+    const uploaded = item.question.options.some(o => o.demo?.asset_id[14] === '8');
     progress({ event: 'waiting', id: item.id, board: bound.origin + '/approvals?id=' + item.id,
+      ...(uploaded && {approval_folder: bound.origin + '/artifacts?approval_folder=' + item.id}),
       remaining_seconds: Math.ceil((deadline - now()) / 1000) });
   }
   return { send, recheck, announceWaiting };
@@ -118,6 +127,7 @@ function verify(item, record, bound) {
     Date.parse(item.expires_at) === Date.parse(record.expires_at) &&
     (item.project_id === null || typeof item.project_id === 'string') &&
     (record.project_id === undefined || item.project_id === record.project_id), 'STALE_OR_MISBOUND_REPLY');
+  displayRevision(item);
   requireValue(replyQuestionHash(item.question) === record.question_hash, 'QUESTION_CHANGED');
 }
 
@@ -188,6 +198,9 @@ async function transact(path, cfg, bound, input, runtime) {
     await atomic(path, JSON.stringify(record));
   }
   if (input.action === 'create' || input.action === 'revise') {
+    // Reject an oversized encoded body, including the writer binding, before
+    // creating a posting journal that would require retrying the same bytes.
+    envelope(bound,input);
     const creating = input.action === 'create';
     const revision = creating ? 1 : input.revision + 1;
     const request_hash = hash(input);
@@ -202,8 +215,7 @@ async function transact(path, cfg, bound, input, runtime) {
     // Keep the prior confirmed revision usable if a concurrent answer wins
     // the race. A lost revision response is recovered with the same input.
     if (record.phase === 'posting' || record.revision !== revision) {
-      const item = await send(creating ?
-        { ...input, capabilities: ['decision.wait.v1', 'decision.clarify.v1'] } : input);
+      const item = await send(input);
       verify(item, next, bound);
       await persist({ ...next, phase: 'waiting', project_id: item.project_id });
       await announceWaiting(item);
@@ -233,7 +245,8 @@ async function transact(path, cfg, bound, input, runtime) {
       if (item.state === 'clarification') {
         requireValue(typeof item.clarification === 'string' && item.clarification.trim() &&
           item.clarification.length <= 2000, 'MISSING_CLARIFICATION');
-        return { ...ref, event: 'clarification', text: redactApproval(item.clarification) };
+        return { ...ref, event: 'clarification', text: redactApproval(item.clarification),
+          ...displayRevision(item), ...clarificationSource(item) };
       }
       if (['local', 'offline', 'expired', 'cancelled'].includes(item.state)) {
         return { ...ref, event: 'local_action_required', cause: item.state };
@@ -253,7 +266,7 @@ async function transact(path, cfg, bound, input, runtime) {
     await seal(path, ref, record.decision_id);
     await persist({ phase: 'sealed' });
     await recheck();
-    return { ...ref, event: 'decision', decision_id: record.decision_id,
+    return { ...ref, event: 'decision', ...displayRevision(item), decision_id: record.decision_id,
       choice_id: item.decision.choice_id, reason: redactApproval(item.decision.reason) };
   }
 }
