@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, count, eq, getTableColumns } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { createId } from '@/lib/auth';
 import { visibleTopicsFilter } from '@/lib/board-access';
@@ -18,15 +18,11 @@ export async function GET(request: NextRequest) {
     access: 'signed-in', consequence: 'Unable to list topics',
     moduleProcess: 'topic administration / topic list query', cause: 'topic or session count query failed',
   }, async ({ actor }) => {
-    // A visible topic can contain sessions the member cannot see.
-    const visible = visibleSessionsFilter(actor);
-    const rows = await db.select().from(topics).where(visibleTopicsFilter(actor)).orderBy(topics.createdAt);
-    const counted = await Promise.all(rows.map(async topic => {
-      const [result] = await db.select({ count: sql<number>`count(${sessions.id})` }).from(sessions)
-        .where(and(eq(sessions.topicId, topic.id), visible));
-      return { ...topic, session_count: result?.count ? Number(result.count) : 0 };
-    }));
-    return NextResponse.json({ topics: counted });
+    // Filter the join so an owned topic with no visible sessions still counts as zero.
+    const rows = await db.select({ ...getTableColumns(topics), session_count: count(sessions.id) }).from(topics)
+      .leftJoin(sessions, and(eq(sessions.topicId, topics.id), visibleSessionsFilter(actor)))
+      .where(visibleTopicsFilter(actor)).groupBy(topics.id).orderBy(topics.createdAt);
+    return NextResponse.json({ topics: rows });
   });
 }
 

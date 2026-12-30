@@ -5,6 +5,9 @@ import { DEFAULT_SESSION_TITLE, generateUniqueTitle } from './naming';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+// Both task and project detail select from the viewer's visible sessions.
+export const sessionMessageCount = sql<number>`(SELECT count(*) FROM ${messages} WHERE ${eq(messages.sessionId, sessions.id)})`.mapWith(Number);
+
 /** An unfiled session returns null. Only a missing session returns undefined. */
 export async function sessionTopicId(id: string) {
   const [row] = await db.select({ topicId: sessions.topicId }).from(sessions).where(eq(sessions.id, id));

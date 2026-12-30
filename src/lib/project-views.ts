@@ -1,11 +1,12 @@
 import { visibleConflictsFilter } from '@/lib/conflict-access';
 import { and, count, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db } from './db';
-import { messages, pluginInstances, projects, sessions } from './schema';
+import { pluginInstances, projects, sessions } from './schema';
 import { activeProjectRemotes, curatedProjectField } from './project-identity';
 import { definitionRevision } from './project-definition';
 import { visibleProjectsFilter } from './project-access';
 import { visibleSessionsFilter } from './session-access';
+import { sessionMessageCount } from './session-store';
 import { aliasesFor, projectJson, projectWorkspacesFor, workspaceJson } from './project-store';
 import { conflictJson, listConflicts } from './sync-store';
 import type { UiActor } from './ui-auth';
@@ -50,7 +51,7 @@ export async function projectDetailFor(actor: UiActor, projectId: string) {
     .select({
       id: sessions.id, title: sessions.title, external_key: sessions.externalKey, context_title: sessions.contextTitle,
       context_summary: sessions.contextSummary, archived: sessions.archived, last_message_at: sessions.lastMessageAt,
-      created_at: sessions.createdAt, message_count: sql<number>`(SELECT count(*) FROM ${messages} WHERE ${messages.sessionId} = ${sessions.id})`,
+      created_at: sessions.createdAt, message_count: sessionMessageCount,
     })
     .from(sessions)
     .where(and(eq(sessions.projectId, projectId), visible))
@@ -74,7 +75,7 @@ export async function projectDetailFor(actor: UiActor, projectId: string) {
       curated_workspaces: curatedProjectField(row.syncClockJson,'workspaces'),
     }),
     workspaces: workspaces.map(workspaceJson),
-    sessions: sessionRows.map((s) => ({ ...s, message_count: Number(s.message_count) })),
+    sessions: sessionRows,
     conflicts: conflicts.map(conflictJson),
   };
 }

@@ -1,5 +1,6 @@
 import { visibleTasksFilter, visibleTopicsFilter } from '@/lib/board-access';
 import { visibleSessionsFilter } from '@/lib/session-access';
+import { sessionMessageCount } from './session-store';
 import { chatGPTResumeUrl } from './chatgpt-session';
 import { visibleProjectsFilter } from '@/lib/project-access';
 import type { UiActor } from './ui-auth';
@@ -23,11 +24,6 @@ interface TaskMeta {
   maintenanceProjects: Map<string, string[]>;
   turns: Map<string, number>;
   lastActivity: Map<string, Date | null>;
-}
-
-async function topicTitles(actor: UiActor): Promise<Map<string, string>> {
-  const rows = await db.select({ id: topics.id, title: topics.title }).from(topics).where(visibleTopicsFilter(actor));
-  return new Map(rows.map((r) => [r.id, r.title]));
 }
 
 async function projectMeta(actor: UiActor) {
@@ -86,17 +82,22 @@ async function sessionCounts(actor: UiActor, chronological = false) {
   const maintenanceDevice = new Map<string, string | null>();
   const turns = new Map<string, number>();
   const lastActivity = new Map<string, Date | null>();
+  // One session can have multiple reporters. Count it once and keep its latest
+  // open heartbeat. Count messages separately to avoid duplicating turns.
   const rows = await db
-    .select({ taskId: sessions.taskId, n: count(sessions.id),
+    .select({ taskId: sessions.taskId, n: sql<number>`count(DISTINCT ${sessions.id})`,
+      last: max(sql<string>`GREATEST(COALESCE(${sessions.lastMessageAt}, ${sessions.updatedAt}), ${sessionPresence.seenAt})`),
       device: sql<string | null>`CASE WHEN COUNT(DISTINCT ${sessions.deviceId}) FILTER (WHERE NOT ${sessions.archived}) = 1
         AND BOOL_AND(${sessions.deviceId} IS NOT NULL) FILTER (WHERE NOT ${sessions.archived})
         THEN MIN(${sessions.deviceId}) FILTER (WHERE NOT ${sessions.archived}) END` })
     .from(sessions)
+    .leftJoin(sessionPresence, and(eq(sessionPresence.sessionId, sessions.id), ne(sessionPresence.state, 'closed')))
     .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
     .groupBy(sessions.taskId);
   for (const row of rows) {
     sessionCount.set(row.taskId!, Number(row.n));
     maintenanceDevice.set(row.taskId!, row.device);
+    lastActivity.set(row.taskId!, row.last ? new Date(row.last) : null);
   }
 
   const turnRows = await db
@@ -116,14 +117,6 @@ async function sessionCounts(actor: UiActor, chronological = false) {
     if (row.first) firstActivity.set(row.taskId!, new Date(row.first));
   }
 
-  // A resumed session can heartbeat before its next message is imported.
-  const actRows = await db
-    .select({ taskId: sessions.taskId, last: max(sql<string>`GREATEST(COALESCE(${sessions.lastMessageAt}, ${sessions.updatedAt}), ${sessionPresence.seenAt})`) })
-    .from(sessions)
-    .leftJoin(sessionPresence, and(eq(sessionPresence.sessionId, sessions.id), ne(sessionPresence.state, 'closed')))
-    .where(and(isNotNull(sessions.taskId),visibleSessionsFilter(actor)))
-    .groupBy(sessions.taskId);
-  for (const row of actRows) lastActivity.set(row.taskId!, row.last ? new Date(row.last) : null);
   return { sessionCount, maintenanceDevice, turns, lastActivity, firstActivity };
 }
 
@@ -175,7 +168,7 @@ function rollupActivity(taskRows: typeof tasks.$inferSelect[], own: ReadonlyMap<
   return memo;
 }
 
-async function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): Promise<TaskItem> {
+function buildTaskItem(row: typeof tasks.$inferSelect, meta: TaskMeta): TaskItem {
   const projectIds = (meta.projectIds.get(row.id) ?? []).filter(id => meta.projects.has(id));
   const primaryId = meta.primaryProject.get(row.id);
   const project = primaryId ? (meta.projects.get(primaryId) ?? null) : null;
@@ -214,7 +207,8 @@ async function loadTaskTree(actor: UiActor, { taskId, chronological = false }: {
   taskId?: string; chronological?: boolean;
 }) {
   const [topicRows, projectResult, links, counts, taskRows, maintenanceProjects] = await Promise.all([
-    db.select().from(topics).where(and(eq(topics.archived, false),visibleTopicsFilter(actor))).orderBy(asc(topics.title)),
+    db.select({ id: topics.id, title: topics.title, archived: topics.archived }).from(topics)
+      .where(visibleTopicsFilter(actor)).orderBy(asc(topics.title)),
     projectMeta(actor),
     taskProjectLinks(actor),
     sessionCounts(actor, chronological),
@@ -225,7 +219,7 @@ async function loadTaskTree(actor: UiActor, { taskId, chronological = false }: {
   const subtaskCount = new Map<string, number>();
   const meta: TaskMeta = {
     taskIds: new Set(taskRows.map(t => t.id)),
-    topics: await topicTitles(actor),
+    topics: new Map(topicRows.map(t => [t.id, t.title])),
     projects: projectResult.refs,
     projectIds: links.projectIds,
     primaryProject: links.primaryProject,
@@ -236,26 +230,26 @@ async function loadTaskTree(actor: UiActor, { taskId, chronological = false }: {
     turns: rollupTurns(taskRows, counts.turns, subtaskCount),
     lastActivity: rollupActivity(taskRows, counts.lastActivity),
   };
-  return { taskRows, topicRows, projectResult, counts, meta };
+  // Archived categories still label existing tasks but are absent from the picker.
+  const categories = topicRows.filter(t => !t.archived).map(t => ({
+    id: t.id, title: t.title, open_count: 0, completed_count: 0,
+  }));
+  return { taskRows, categories, projectResult, counts, meta };
 }
 
 export async function listBoard(actor: UiActor, sort: TaskSortKey = 'updated', dir?: SortDir): Promise<BoardView> {
   const board = await ensureBoard(boardIdFor(actor));
-  const { taskRows, topicRows, projectResult, counts, meta } =
+  const { taskRows, categories, projectResult, counts, meta } =
     await loadTaskTree(actor, { chronological: sort === 'started' });
 
-  const categories = topicRows.map((t) => {
-    let open = 0;
-    let completed = 0;
-    for (const task of taskRows) {
-      if (task.topicId !== t.id || (task.parentId && meta.taskIds.has(task.parentId))) continue;
-      if (task.completed) completed += 1;
-      else open += 1;
-    }
-    return { id: t.id, title: t.title, open_count: open, completed_count: completed };
-  });
+  const byCategory = new Map(categories.map(c => [c.id, c]));
+  for (const task of taskRows) {
+    if (task.topicId === null || (task.parentId && meta.taskIds.has(task.parentId))) continue;
+    const category = byCategory.get(task.topicId);
+    if (category) category[task.completed ? 'completed_count' : 'open_count']++;
+  }
 
-  const items = await Promise.all(taskRows.map((row) => buildTaskItem(row, meta)));
+  const items = taskRows.map(row => buildTaskItem(row, meta));
   if (sort === 'started') {
     for (const row of taskRows) {
       const activity = counts.firstActivity.get(row.id);
@@ -284,16 +278,6 @@ function readJson(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-async function latestMessageMeta(sessionId: string): Promise<{ metadata: Record<string, unknown>; source: Record<string, unknown>; provider: string | null }> {
-  const [row] = await db
-    .select({ metadataJson: messages.metadataJson, sourceJson: messages.sourceJson, provider: messages.provider })
-    .from(messages)
-    .where(eq(messages.sessionId, sessionId))
-    .orderBy(desc(messages.ordinal))
-    .limit(1);
-  return { metadata: readJson(row?.metadataJson), source: readJson(row?.sourceJson), provider: row?.provider ?? null };
-}
-
 function asString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
@@ -302,11 +286,13 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
   const [row] = await db.select().from(tasks).where(and(eq(tasks.id, id),visibleTasksFilter(actor))).limit(1);
   if (!row) return null;
 
-  const { topicRows, projectResult, meta } = await loadTaskTree(actor, { taskId: id });
-  const task = await buildTaskItem(row, meta);
+  const { categories, projectResult, meta } = await loadTaskTree(actor, { taskId: id });
+  const task = buildTaskItem(row, meta);
 
-  const categories = topicRows.map((t) => ({ id: t.id, title: t.title, open_count: 0, completed_count: 0 }));
-
+  // The unique (session_id, ordinal) index supplies one latest row. Left joins
+  // retain sessions without messages, a project or a sync receipt.
+  const latestMessage = db.select({ id: messages.id }).from(messages)
+    .where(eq(messages.sessionId, sessions.id)).orderBy(desc(messages.ordinal)).limit(1);
   const sessionRows = await db
     .select({
       id: sessions.id,
@@ -314,6 +300,11 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
       context_title: sessions.contextTitle,
       last_message_at: sessions.lastMessageAt,
       project_id: sessions.projectId,
+      project_name: projects.displayName,
+      run_count: sessionMessageCount,
+      metadata: messages.metadataJson,
+      source: messages.sourceJson,
+      provider: messages.provider,
       agent_name: sessions.agentName,
       resume_url: chatGPTResumeUrl(actor),
       device_id: sessions.deviceId,
@@ -324,6 +315,8 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
       sync_last_error: syncReceipts.lastError,
     })
     .from(sessions)
+    .leftJoin(messages, eq(messages.id, latestMessage))
+    .leftJoin(projects, eq(projects.id, sessions.projectId))
     .leftJoin(syncReceipts, eq(syncReceipts.sessionId, sessions.id))
     .where(and(eq(sessions.taskId, id),visibleSessionsFilter(actor)))
     .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt))
@@ -331,35 +324,29 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
 
   const taskProjectIds = new Set(task.project_ids);
 
-  const sessionsOut: TaskSession[] = [];
-  for (const s of sessionRows) {
-    const [run, latest, projectName] = await Promise.all([
-      db.select({ n: count(messages.id) }).from(messages).where(eq(messages.sessionId, s.id)),
-      latestMessageMeta(s.id),
-      s.project_id ? projectNameFor(s.project_id) : Promise.resolve(null),
-    ]);
-    const hostedMachine = s.device_id ?? asString(latest.metadata.device_id) ?? asString(latest.source.device_id) ?? asString(latest.metadata.merged_from_device) ?? asString(latest.metadata.machine);
-    const agentName = s.agent_name ?? asString(latest.metadata.agent_name) ?? asString(latest.source.agent_name) ?? latest.provider;
-    sessionsOut.push({
+  const sessionsOut = sessionRows.map((s): TaskSession => {
+    const metadata = readJson(s.metadata), source = readJson(s.source);
+    return {
       id: s.id,
       title: s.title,
       context_title: s.context_title,
       health: healthFor({ projectId: s.project_id, lastMessageAt: s.last_message_at }, taskProjectIds),
-      run_count: Number(run[0]?.n ?? 0),
-      hosted_machine: hostedMachine,
-      agent_name: agentName,
+      run_count: s.run_count,
+      hosted_machine: s.device_id ?? asString(metadata.device_id) ?? asString(source.device_id)
+        ?? asString(metadata.merged_from_device) ?? asString(metadata.machine),
+      agent_name: s.agent_name ?? asString(metadata.agent_name) ?? asString(source.agent_name) ?? s.provider,
       ...(s.resume_url ? {resume_url:s.resume_url} : {}),
       last_updated: s.last_message_at ? s.last_message_at.toISOString() : null,
       project_id: s.project_id,
-      project_name: projectName,
+      project_name: s.project_name,
       session_url: `/dashboard?session=${encodeURIComponent(s.id)}`,
       sync_state: (s.sync_state as TaskSession['sync_state']) ?? 'never',
       sync_cursor: s.sync_cursor ?? 0,
       sync_confirmed_at: s.sync_confirmed_at?.toISOString() ?? null,
       sync_attempted_at: s.sync_attempted_at?.toISOString() ?? null,
       sync_last_error: s.sync_last_error,
-    });
-  }
+    };
+  });
 
   // Access through one linked session does not grant access to historical snapshots.
   const versionRows = !includeVersions || (!actor.isAdmin && row.ownerUserId !== actor.userId) ? [] : await db.select().from(taskVersions)
@@ -394,9 +381,4 @@ export async function taskDetail(actor: UiActor, id: string, includeVersions = f
 
   const viewer_is_owner = actor.kind === 'user' && actor.userId === row.ownerUserId;
   return { viewer_is_owner, task, categories, projects: projectResult.list, sessions: sessionsOut, resources, ...(includeVersions ? {versions} : {}) };
-}
-
-async function projectNameFor(projectId: string): Promise<string | null> {
-  const [row] = await db.select({ name: projects.displayName }).from(projects).where(eq(projects.id, projectId)).limit(1);
-  return row?.name ?? null;
 }
