@@ -62,8 +62,9 @@ switching accounts or opening a conversation you want to keep out of PCP.
 3. Keep this tab visible. **ContextShare · Status** shows progress. On
    supported pages, history sync checks overlapping sections from top to
    bottom, then returns to the top before uploading. If older turns appear,
-   it repeats the check. During import it expands **Show more** on long user
-   prompts and waits for the final reply and confirmation of each batch.
+   it repeats the check. During import it uses **Show more** on long prompts
+   and **Show source** on supported math blocks in final replies. It waits
+   for the complete text and confirmation of each batch.
    The script checks the beginning again and verifies that the server
    acknowledged every message ID seen during the walk. If a prompt or
    reply disappeared before its ID was readable, the script revisits
@@ -94,9 +95,10 @@ token counts and timing measurements. Missing measurements stay empty.
 The model selected for a new prompt
 does not identify the model that wrote an earlier reply.
 
-Ordinary page sync leaves your scroll position and collapsed prompts
-alone. Expand a long prompt yourself to let sync proceed, or choose the
-history command. The script waits for missing prompt text to appear or
+Ordinary sync leaves your scroll position and the current view alone.
+If **Status** asks you to expand a prompt or a rendered math block, choose
+**Show more** or **Show source** yourself, or use the history command.
+The script waits for missing prompt text to appear or
 for the page to lift a visible height limit on text it already loaded.
 The visible branch tip is sent with the message it identifies, so an
 interrupted upload cannot point to a reply still waiting to be sent.
@@ -109,6 +111,12 @@ three search IDs. The group must contain a single reply body and its
 conversation must match the open chat. A rendered code block can
 switch to a scrolling editor. The importer preserves its complete text
 when the page provides it through the visible copy control.
+
+Starting in version 1.1.5, a newly confirmed history sync can choose
+**Show source** once per math block when it recognizes ChatGPT’s toolbar.
+It waits for the source to appear on screen. It never clicks **Copy code**,
+reads the clipboard or imports text from an inactive panel. If the control
+is unavailable, open the source yourself and retry.
 
 The script skips hidden alternatives,
 secondary panes, thinking summaries, shared and temporary conversations,

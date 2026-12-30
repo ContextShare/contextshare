@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.4
+// @version      1.1.5
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -371,8 +371,19 @@
       verified.add(entry.element);
       if (entry.role!=='assistant') continue;
       const text = messageText(entry);
-      if (text===undefined) return 'Waiting for a complete code block with a visible Copy code control.';
-      if (modern && text) ready.add(entry.element.closest('[data-transcript-key]'));
+      // Switching views can temporarily unmount the whole block. Do not
+      // acknowledge the surrounding prose or renumber a later source button.
+      if ((entry.codeCount ?? 0)<(previews.get(entry.id)?.blocks ?? 0)) {
+        return 'Waiting for the complete math block to return after Show source.';
+      }
+      if (entry.preview) previews.set(entry.id,{blocks:entry.codeCount});
+      if (text===undefined) {
+        if (!entry.preview) return 'Waiting for a complete code block with a visible Copy code control.';
+        if (batch?.showSource!==true || !entry.preview.button) {
+          return 'Choose Show source on the rendered math block to continue syncing this conversation.';
+        }
+      }
+      if (modern && (text || entry.preview)) ready.add(entry.element.closest('[data-transcript-key]'));
     }
     const candidates = modern ? bodies : '[data-message-author-role="user"]';
     if (Array.from(main.querySelectorAll(candidates)).some(element=>
@@ -405,6 +416,17 @@
     if (!messages.length) return waitForHistory('Waiting for readable conversation messages.');
     let incomplete = false;
     for (const [index,entry] of messages.entries()) {
+      // Only a confirmed history walk can reach a preview in this selected window.
+      // Rebind on the next render, even if the button changed synchronously.
+      if (entry.preview) {
+        const {key,button} = entry.preview;
+        if (!walk.expanded.has(key)) {
+          walk.expanded.add(key);
+          waitingSince = undefined;
+          button.click();
+        }
+        return waitForHistory('Waiting for Show source to reveal the complete math block.');
+      }
       if (entry.role!=='user' || received.has(route.id+'/'+entry.id)) continue;
       const more = expandControl(entry);
       const length = messageText(entry).length;
@@ -584,10 +606,10 @@
     if (dated) rows.sort((a,b)=>a.date.localeCompare(b.date));
     const order = dated ? 'by oldest update first' : 'from the bottom of the sidebar up, assuming newest chats are listed first';
     if (!window.confirm('Open and sync '+rows.length+' visible history chats in this tab, '+order+
-      '? This scrolls each chat from the top and uses Show more on collapsed user prompts. It imports rendered messages and metadata. Chats absent from the sidebar are excluded. Save any drafts first. Use Cancel history sync to stop.') ||
+      '? This scrolls each chat from the top and uses Show more on collapsed user prompts and Show source on rendered math blocks. It imports rendered messages and metadata. Chats absent from the sidebar are excluded. Save any drafts first. Use Cancel history sync to stop.') ||
         !sameConfiguration()) return;
     if (!config.revision) save(config);
-    openNext({paths:rows.map(row=>row.path),total:rows.length,revision:config.revision,scroll:true});
+    openNext({paths:rows.map(row=>row.path),total:rows.length,revision:config.revision,scroll:true,showSource:true});
   }
 
   function advanceBatch() {

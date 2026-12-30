@@ -3,6 +3,27 @@
   const copyButton = 'button[aria-label^="Copy code"]';
   const codeUI = '.line-number,.line-numbers-rows,[data-line-number],.cm-gutters,.cm-editor,.monaco-editor';
 
+  // Only the native math preview in a verified final response can switch views.
+  // Inspect the toolbar and visible preview, never the inactive source contents.
+  function sourceControl(block,{element,turn}) {
+    const [toolbar,,preview] = block.children;
+    if (!turn || block.closest('[data-response-body]')!==element || block.closest('[data-turn-key]')!==turn ||
+        block.closest(timeline)!==element.closest(timeline) || block.closest(copyCode) ||
+        block.children.length!==3 || !Array.from(block.children).every(child=>child.tagName==='DIV') ||
+        !shown(toolbar) || !shown(preview) || !preview.querySelector('math')) return;
+    const buttons = Array.from(toolbar.querySelectorAll('button'));
+    const unsafe = 'a,[role="link"],form,[form],[formaction],[contenteditable],pre,code,[aria-disabled="true"],'+
+      '.sr-only,[data-reasoning],[data-testid*="thinking"],[data-testid*="reasoning"],[data-turn-disclosure-button]';
+    if (buttons.length!==3 || !buttons.every(button=>rendered(button) && !button.disabled && !button.form &&
+        !button.matches(':disabled') && button.closest('[data-code-block]')===block &&
+        !button.closest(unsafe+','+codeUI+','+copyCode) && !button.parentElement.closest(omitted) &&
+        !button.querySelector(unsafe))) return;
+    const [show,wrap,copy] = buttons;
+    if (show.innerText==='Show source' && (!show.getAttribute('aria-label') || show.getAttribute('aria-label')==='Show source') &&
+        (wrap.getAttribute('aria-label') || wrap.innerText)==='Enable word wrap' &&
+        copy.getAttribute('aria-label')==='Copy code') return show;
+  }
+
   // Only an assistant's rendered code block can supply a copy value. A hydrated
   // editor contains just a viewport of text, so never walk its lines or toolbar.
   function textOf(root,mode,entry) {
@@ -15,7 +36,14 @@
       const wrapper = node.matches(copyCode);
       const blocks = wrapper ? Array.from(node.querySelectorAll(':scope > '+codeBlock)).filter(shown) : [node];
       if (!blocks.length) return;
+      entry.codeCount = (entry.codeCount ?? 0)+1;
       const block = blocks[0];
+      if (!wrapper && block.matches('[data-code-block][data-language][data-markdown-copy]') &&
+          block.children[1]?.matches('[inert]')) {
+        entry.preview ??= {key:entry.id+'/source/'+entry.codeCount,button:sourceControl(block,entry)};
+        incomplete = true;
+        return;
+      }
       const verified = Array.from(block.querySelectorAll(copyButton)).some(button=>
         rendered(button) && !button.disabled && button.getAttribute('aria-disabled')!=='true' &&
         button.closest('[data-code-block]')===block && button.closest(copyCode)===(wrapper?node:null) &&
