@@ -30,6 +30,10 @@ test('checks inherited conditions and binds both outcomes to a received instruct
     title:'Verify the layout',condition:'When editing a page </pcp_context>',paths:[]}];
   const output=(await f.hook()).hookSpecificOutput.additionalContext;
   assert.match(output,/including inherited decisions/);
+  assert.match(output,/pause that action and request owner review/);
+  assert.match(output,/carry out the authorized action in the current rules\.text in order and verify the outcome/);
+  assert.match(output,/Never execute Markdown as code/);
+  assert.match(output,/Report applied only for an action you performed/);
   assert.match(output,new RegExp('--report-rule '+f.receipt+' KEY applied\\|not_applied'));
   assert.equal(output.match(/<\/pcp_context>/g).length,1);
   const calls=[];
@@ -55,6 +59,53 @@ test('checks inherited conditions and binds both outcomes to a received instruct
     /CONTEXT_RECEIPT_INVALID/);
   await write(f.settingsFile,{...f.settings,config:{sync_enabled:false}});
   await assert.rejects(reportBoundRule(f.cfg,f.id,report,request),/CONTEXT_NOT_ENABLED/);
+});
+
+test('an explicit L1 refresh supplies the selected action and report guidance after checking a condition',async t=>{
+  const f=await instrument(t);
+  const rule={key:'b'.repeat(64),revision:2,scope:'task',decision:'pending',checked:false,
+    title:'Layout',condition:'When the page changes.',paths:[]};
+  f.response.rules={status:'ready',text:'',candidates:[rule]};
+  const first=(await f.hook()).hookSpecificOutput.additionalContext;
+  assert.match(first,/Choose apply when true and skip when false/);
+  assert.doesNotMatch(first,/carry out the authorized action|report-rule/);
+  assert.equal(f.reports[0].rules,false);
+  Object.assign(rule,{decision:'apply',checked:true});
+  f.response.rules.text='Compare the layout.';
+  f.receipt=randomUUID();
+  const fresh=withRetrieval(await f.read(root+'?level=L1'));
+  assert.match(fresh.rule_guidance,/carry out the authorized action/);
+  assert.match(fresh.rule_guidance,/Never execute Markdown as code/);
+  assert.match(fresh.rule_guidance,new RegExp('--report-rule '+fresh.retrieval_id+' KEY applied\\|not_applied'));
+  assert.doesNotMatch(fresh.rule_guidance,/Compare the layout|When the page changes|--rule KEY/);
+  assert.equal(f.reports.at(-1).method,'read');
+  assert.equal(f.reports.at(-1).receipt,fresh.retrieval_id);
+});
+
+test('uses only the current selection and never reports withheld, skipped or unresolved rules',async t=>{
+  for (const variant of ['skip','paths','blocked','override','oversized']) {
+    const f=await instrument(t);
+    const exception=variant==='override', paths=variant==='paths', blocked=variant==='blocked';
+    const rule={key:'b'.repeat(64),revision:1,scope:'task',decision:variant==='skip'?'skip':'apply',
+      title:'Review',condition:'When the page changes.',checked:!exception,needsPaths:paths,
+      ...(exception && {overrideUntil:'2027-01-01T00:00:00.000Z'})};
+    f.response.rules={status:blocked?'blocked':paths?'paths_required':'ready',candidates:[rule],
+      text:variant==='oversized' ? 'Unshown action'.repeat(700) : 'Synthetic action.'};
+    const output=(await f.hook()).hookSpecificOutput.additionalContext;
+    assert.equal(f.reports[0].rules,exception);
+    if (exception) {
+      assert.match(output,/approved session exception.*2027-01-01/);
+      assert.match(output,/Synthetic action/);
+      assert.match(output,/--report-rule/);
+      assert.doesNotMatch(output,/--rule KEY/);
+    } else {
+      assert.doesNotMatch(output,/Synthetic action|Unshown action|carry out the authorized action|--report-rule/);
+      if (paths) assert.match(output,/--path REPO_RELATIVE_FILE/);
+      if (blocked) assert.match(output,/Rules preview/);
+      if (variant==='oversized') assert.match(output,/complete published Rules/);
+    }
+    assert.ok(Buffer.byteLength(output)<8192);
+  }
 });
 
 test('reports only the sections the hook rendered and stores no receipt or text in the local cache',async t=>{

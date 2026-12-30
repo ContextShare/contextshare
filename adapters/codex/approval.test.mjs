@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { waitForApproval } from './lib/approval.mjs';
-import { hash, question as parseQuestion } from './lib/approval-input.mjs';
+import { command, hash, question as parseQuestion } from './lib/approval-input.mjs';
 
 test('the bundled ContextShare decision skill provides a question accepted by the waiter', () => {
   const skill = readFileSync(new URL('./skills/contextshare-approval/SKILL.md', import.meta.url), 'utf8');
@@ -141,6 +141,7 @@ test('explicit waiter heartbeats the active run without starting one, then emits
     choice_id: 'idx', reason: f.decision.reason });
   assert.deepEqual(f.actions().filter(action => action !== 'poll'), ['heartbeat', 'create', 'heartbeat', 'consume', 'ack']);
   assert.equal(f.progress.length, 2);
+  assert.ok(f.progress.every(event => !('approval_folder' in event)));
   assert.deepEqual(f.calls[1].body.capabilities, ['decision.wait.v1', 'decision.clarify.v1']);
   for (const { url, init, body } of f.calls) {
     assert.equal(url, 'https://pcp.example/api/v1/plugin/' + (body.action === 'heartbeat' ? 'lifecycle' : 'approvals'));
@@ -227,6 +228,64 @@ test('clarification is data only and a revised answer uses the same request at t
   assert.equal(updated.event, 'decision');
   assert.equal(f.calls.find(c => c.body.action === 'revise').body.response, f.revise.response);
   assert.deepEqual(f.calls.slice(-3).map(c => c.body.revision), [2, 2, 2]);
+});
+
+test('a clarification can name an older card without changing the active request or revision', async t => {
+  const f = await fixture(t);
+  const source = {revision:1, label:'2.1', question:f.ask.question};
+  await f.run(f.wait,body=>body.action==='poll' ?
+    response({item:{...f.item,state:'clarification',clarification:'Keep the original scope.'}}) : undefined);
+  const branch = await f.run(f.update,body=>body.action==='poll' ?
+    response({item:{...f.item,state:'clarification',revision_label:'2.2',
+      clarification:'Use the other layout.',clarification_source:source}}) : undefined);
+  assert.equal(branch.revision,2);
+  assert.equal(branch.revision_label,'2.2');
+  assert.equal(branch.clarification_source.label,'2.1');
+  assert.equal(branch.clarification_source.question.title,f.ask.question.title);
+  assert.notEqual(branch.clarification_source.question.title,f.item.question.title);
+  assert.equal(f.actions().includes('consume'),false);
+  await save(f.revisePath,{...f.revise,revision:2,response:'Using the original layout.'});
+  const decision = await f.run(f.update);
+  assert.equal(decision.revision,3);
+  assert.deepEqual(f.calls.slice(-3).map(c=>c.body.revision),[3,3,3]);
+});
+
+test('a fresh branch pins both source fields and cannot reuse its parent request', async t => {
+  const f = await fixture(t);
+  const source_id = randomUUID();
+  for (const invalid of [{source_id},{source_revision:1},{source_id:f.id,source_revision:1},
+    {source_id,source_revision:0},{source_id,source_revision:1.5},{source_id,source_revision:33}]) {
+    await save(f.path,{...f.ask,...invalid});
+    await assert.rejects(f.run(f.wait),/INVALID_BRANCH_SOURCE/);
+  }
+  assert.deepEqual(f.actions(),[]);
+  await save(f.path,{...f.ask,source_id,source_revision:2});
+  const result = await f.run(f.wait,body=>{
+    if (body.action==='create') f.item.revision_label='2.1.1';
+  });
+  const created = f.calls.find(c=>c.body.action==='create').body;
+  assert.equal(created.source_id,source_id);
+  assert.equal(created.source_revision,2);
+  assert.equal(result.revision,1);
+  assert.equal(result.revision_label,'2.1.1');
+  assert.equal(result.choice_id,'idx');
+});
+
+test('reject invalid display labels, unknown revisions and secrets in historical cards', async t => {
+  for (const field of [{revision:2},{label:'2.0'},{label:'1..1'},{label:null},{question:{}}]) {
+    const f = await fixture(t);
+    const src = {revision:1,label:'1',question:f.ask.question,...field};
+    await assert.rejects(f.run(f.wait,body=>body.action==='poll' ?
+      response({item:{...f.item,state:'clarification',clarification:'Why?',clarification_source:src}}) : undefined),
+      /INVALID_(BRANCH_SOURCE|REVISION_LABEL|IMPACT_OR_URGENCY)/);
+    assert.equal(f.actions().includes('consume'),false);
+  }
+  const f = await fixture(t);
+  const token = 'pcp_cgpt_'+'b'.repeat(64);
+  const src = {revision:1,label:'1',question:{...f.ask.question,where:token}};
+  await assert.rejects(f.run(f.wait,body=>body.action==='poll' ?
+    response({item:{...f.item,state:'clarification',clarification:'Why?',clarification_source:src}}) : undefined),
+    /REDACT_QUESTION_BEFORE_SENDING/);
 });
 
 test('after losing responses retries use identical request IDs, question digests and decision IDs', async t => {
@@ -629,4 +688,151 @@ test('the CLI bridges an explicit local waiter to a mock HTTP peer without print
       return true;
     });
   assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll', 'consume', 'ack']);
+});
+
+test('the waiter uploads only explicitly named sibling HTML pages and journals only digests', async t => {
+  const f = await fixture(t);
+  const html = '<h1>Sample café</h1>\r\n<details><summary>View</summary>Example</details>\n';
+  await writeFile(join(f.root,'one.html'),html);
+  await writeFile(join(f.root,'two.html'),'<b>Another</b>');
+  const args = [...f.wait,'--preview','pg=one.html','--preview','idx=two.html'];
+  const decision = await f.run(args);
+  assert.equal(decision.event,'decision');
+  const request = f.calls.find(c=>c.body.action==='create').body;
+  assert.equal(f.progress[0].approval_folder,'https://pcp.example/artifacts?approval_folder='+f.id);
+  assert.deepEqual(request.previews,[{option_id:'idx',html:'<b>Another</b>'},{option_id:'pg',html}]);
+  const sha256 = createHash('sha256').update(html).digest('hex');
+  const raw = hash(['pcp.approval.html.v1',f.id,1,'pg',sha256]);
+  const pin = request.question.options[0].demo;
+  assert.match(pin.asset_id,/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.equal(pin.asset_id.slice(0,8),raw.slice(0,8));
+  assert.equal(pin.sha256,sha256);
+  assert.equal(pin.version,1);
+  assert.doesNotMatch(JSON.stringify(request),/one\.html|two\.html/);
+  for (const {body} of f.calls) if (body.action!=='create') assert.equal(body.previews,undefined);
+  for (const data of [await readFile(f.receipt,'utf8'), JSON.stringify(f.progress),JSON.stringify(decision)]) {
+    assert.doesNotMatch(data,/Sample café|Another|one\.html|two\.html/);
+  }
+});
+
+test('a lost create response replays the same pins and bytes, then resumes without reading files', async t => {
+  const f = await fixture(t);
+  const file = join(f.root,'retry.html');
+  const html = '<details><summary>Sample</summary>Retry this page</details>';
+  await writeFile(file,html);
+  const args = [...f.wait,'--preview','pg=retry.html'];
+  await assert.rejects(f.run(args,body => {
+    if (body.action==='create') {
+      f.reply(body);
+      throw new TypeError('unavailable');
+    }
+  }),/CREATE_NETWORK_OR_RESPONSE_FAILURE/);
+  assert.equal((await read(f.receipt)).phase,'posting');
+  assert.deepEqual(f.progress,[]);
+  const count=f.calls.length;
+  await writeFile(file,html+' ');
+  await assert.rejects(f.run(args),/REQUEST_CONTENT_CHANGED/);
+  assert.equal(f.calls.length,count);
+  await writeFile(file,html);
+  await assert.rejects(f.run(args,body=>{
+    if (body.action==='poll') return response({},403);
+  }),/POLL_HTTP_403/);
+  const creates = f.calls.filter(c=>c.body.action==='create');
+  assert.equal(creates.length,4);
+  assert.equal(new Set(creates.map(c=>c.init.body)).size,1);
+  assert.equal((await read(f.receipt)).phase,'waiting');
+  await rm(file);
+  const result=await f.run(f.retry);
+  assert.equal(result.event,'decision');
+  assert.equal(f.calls.filter(c=>c.body.previews).length,4);
+});
+
+test('total page bytes and encoded request limits include escaping, binding and capabilities before journaling', async t => {
+  const f=await fixture(t);
+  const [pg,idx]=f.ask.question.options;
+  const options=[{...pg,confidence:0.5},idx,{...pg,id:'more',confidence:0.2}];
+  await save(f.path,{...f.ask,question:{...f.ask.question,options}});
+  const files=[join(f.root,'pg.html'),join(f.root,'idx.html'),join(f.root,'more.html')];
+  const args=[...f.wait,...options.flatMap(o=>['--preview',o.id+'='+o.id+'.html'])];
+  for (const file of files) await writeFile(file,'x'.repeat(16384));
+  await assert.rejects(f.run(args),/PREVIEW_TOTAL_SIZE_LIMIT/);
+  await writeFile(files[2],'x'.repeat(8192));
+  const plain=await command(args);
+  assert.equal(plain.previews.reduce((n,p)=>n+Buffer.byteLength(p.html),0),40960);
+  const escapeCount=65536-Buffer.byteLength(JSON.stringify(plain));
+  assert.ok(escapeCount>16384 && escapeCount<32768);
+  await writeFile(files[0],'"'.repeat(16384));
+  await writeFile(files[1],'"'.repeat(escapeCount-16384).padEnd(16384,'x'));
+  assert.equal(Buffer.byteLength(JSON.stringify(await command(args))),65536);
+  await assert.rejects(f.run(args),/REQUEST_TOO_LARGE/);
+  await writeFile(files[1],'"'.repeat(16384));
+  await assert.rejects(f.run(args),/REQUEST_TOO_LARGE/);
+  await assert.rejects(read(f.receipt),{code:'ENOENT'});
+  assert.equal(f.calls.length,0);
+  await writeFile(files[1],'x'.repeat(16384));
+  assert.equal((await f.run(args)).event,'decision');
+});
+
+test('an updated page gets a distinct immutable pin on the next revision', async t => {
+  const f = await fixture(t);
+  const filename=join(f.root,'page.html');
+  const upload = ['--preview','pg=page.html'];
+  await writeFile(filename,'<h1>First</h1>');
+  const pending = await f.run([...f.wait,...upload],body=>{
+    if (body.action==='poll') return response({item:{...f.item,state:'clarification',clarification:'Change color'}});
+  });
+  assert.equal(pending.event,'clarification');
+  await writeFile(filename,'<h1>Second</h1>');
+  await assert.rejects(f.run([...f.wait,...upload]),/REQUEST_CONTENT_CHANGED/);
+  const next=await f.run([...f.update,...upload]);
+  assert.equal(next.revision,2);
+  const posted=f.calls.map(c=>c.body).filter(b=>b.previews);
+  assert.equal(posted.length,2);
+  assert.notEqual(posted[0].question.options[0].demo.asset_id,posted[1].question.options[0].demo.asset_id);
+  assert.equal(posted[1].previews[0].html,'<h1>Second</h1>');
+});
+
+test('a text-only revision keeps the folder link to earlier uploaded pages', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.root,'sample.html'),'<h1>Sample first draft</h1>');
+  const pending = await f.run([...f.wait,'--preview','pg=sample.html'], body => {
+    if (body.action === 'poll') return response({item:{...f.item,state:'clarification',clarification:'Remove the demo'}});
+  });
+  assert.equal(pending.event,'clarification');
+  f.item.history = [{action:'create',revision:1,question:f.item.question},
+    {action:'clarify',revision:1,text:'Remove the demo'}];
+  f.progress.length = 0;
+  assert.equal((await f.run(f.update)).revision,2);
+  assert.ok(f.item.question.options.every(o => !o.demo));
+  assert.equal(f.progress[0].approval_folder,'https://pcp.example/artifacts?approval_folder='+f.id);
+  assert.doesNotMatch(JSON.stringify(f.progress),/Sample first draft|Remove the demo|sample\.html/);
+});
+
+test('refuses implicit paths, aliases, credentials, unsafe bytes and oversized HTML before any network request',async t=>{
+  const f = await fixture(t);
+  const file=join(f.root,'sample.html');
+  await writeFile(file,'<p>Example</p>');
+  const run = (...pairs)=>f.run([...f.wait,...pairs.flatMap(p=>['--preview',p])]);
+  for (const invalid of ['pg=../other.html','pg=C:\\test.html','pg=sample.txt','pg=\\\\server\\file.html',
+    'pg=/other.html','pg=CON.html','pg=sub/sample.html','pg=https://example.test/sample.html']) {
+    await assert.rejects(run(invalid),/EXPECTED_OPTION_AND_HTML_FILENAME/);
+  }
+  await assert.rejects(run('other=sample.html'),/INVALID_PREVIEW_OPTION/);
+  await assert.rejects(run('pg=sample.html','pg=sample.html'),/INVALID_PREVIEW_OPTION/);
+  await assert.rejects(run('pg=absent.html'),/EXPECTED_LOCAL_HTML_FILE/);
+  await link(file,join(f.root,'alias.html'));
+  await assert.rejects(run('pg=alias.html'),/EXPECTED_LOCAL_HTML_FILE/);
+  await rm(join(f.root,'alias.html'));
+  if (process.platform!=='win32') {
+    await symlink(file,join(f.root,'alias.html'));
+    await assert.rejects(run('pg=alias.html'),/EXPECTED_LOCAL_HTML_FILE/);
+  }
+  for (const [value,pattern] of [['<p>'+secret+'</p>',/REDACT_PREVIEW_BEFORE_SENDING/],['\u0000',/EXPECTED_HTML_TEXT/],
+    [Buffer.from([255,255,255]),/EXPECTED_LOCAL_HTML_FILE/],['é'.repeat(8193),/PREVIEW_SIZE_LIMIT/]]) {
+    await writeFile(file,value);
+    await assert.rejects(run('pg=sample.html'),pattern);
+  }
+  await save(f.path,{...f.ask,previews:[{option_id:'pg',file:'sample.html'}]});
+  await assert.rejects(f.run(f.wait),/UNEXPECTED_FIELDS/);
+  assert.equal(f.calls.length,0);
 });

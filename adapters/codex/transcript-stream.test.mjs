@@ -92,6 +92,14 @@ test('mixed prompt parts exclude injected context before deriving IDs, telemetry
   assert.ok(!JSON.stringify(calls).includes('private-') && !JSON.stringify(calls).includes(secret));
 });
 
+test('removes bare PCP credentials from ordinary transcript messages', () => {
+  for (const prefix of ['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_']) {
+    const row = message('user', 'Check _' + prefix + 'a'.repeat(64) + '_');
+    const result = parseRollout(lines([meta, row]), id);
+    assert.equal(result.messages[0].content, 'Check _<REDACTED:pcp_token>_');
+  }
+});
+
 test('compaction markers are local, independent of Stats and ignore inherited fork history', () => {
   const child={type:'session_meta',payload:{id, forked_from_id:parent,
     source:{subagent:{thread_spawn:{parent_thread_id:parent}}}}};
