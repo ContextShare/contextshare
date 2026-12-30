@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import { authRequest, expectJson, jsonRequest } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -9,8 +9,6 @@ const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 const cred=secret(), foreign=secret();
 const run=randomUUID(), home='work', session='writer';
 const ack={method:'hook',definition:true,history:true,rules:true};
-const root='https://pcp.test/api/v1/';
-const headers=(token:string)=>({authorization:'Bearer '+token,'content-type':'application/json'});
 
 describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposable PostgreSQL)',()=>{
   let sql:TestSql;
@@ -19,8 +17,8 @@ describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposab
   let index:typeof import('../src/app/api/v1/agent/context/route');
   let messages:typeof import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
   let feedback:typeof import('../src/app/api/v1/plugin/context-feedback/route');
-  const request=(bearer:string,path='?level=L1',extra={})=>new NextRequest(root+'agent/context'+path,
-    {headers:{...headers(bearer),...extra}});
+  const request=(bearer:string,path='?level=L1',extra={})=>
+    authRequest('/api/v1/agent/context'+path,'GET',bearer,undefined,{'content-type':'application/json',...extra});
   async function grant(){
     const device=await plugin.authenticatePlugin(request(cred));
     const result=await context.mintContextGrant(device!,session,run);
@@ -29,10 +27,7 @@ describe.skipIf(!fixture.enabled)('writer-confirmed context retrievals (disposab
   }
   async function post(receipt:string, fields:object,status=200, key=cred){
     const body={session_id:session,task_id:home,run_id:run,receipt,...fields};
-    const result=await feedback.POST(new NextRequest(root+'plugin/context-feedback',{
-      method:'POST',headers:headers(key),body:JSON.stringify(body)}));
-    const reply=await result.json();
-    expect(result.status,reply.code).toBe(status);
+    const reply=await expectJson(feedback.POST(jsonRequest('/api/v1/plugin/context-feedback','POST',key,body)),status);
     if (status===200) expect(reply).toEqual({ok:true});
   }
   async function read(bearer:string) {

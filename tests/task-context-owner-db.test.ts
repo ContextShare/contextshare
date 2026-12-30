@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import { authRequest, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const fixture = isolatedPostgres('context_owner');
-type Browser = { sessionValue: string; csrfValue: string };
 const endpoints = ['brief', 'context-policy'] as const;
 type Endpoint = typeof endpoints[number];
 const draft = { revision: 0, goal: 'Owner goal', constraints: 'One', acceptance: 'Two', sources: [] };
@@ -16,7 +15,7 @@ describe.skipIf(!fixture.enabled)('owner task context configuration (disposable 
   let brief: typeof import('../src/app/api/v1/tasks/[id]/brief/route');
   let policy: typeof import('../src/app/api/v1/tasks/[id]/context-policy/route');
   let web: typeof import('../src/lib/web-session');
-  let owner: Browser, other: Browser;
+  let owner: Login, other: Login;
 
   beforeAll(async () => {
     sql = await fixture.migrate({
@@ -41,21 +40,15 @@ describe.skipIf(!fixture.enabled)('owner task context configuration (disposable 
 
   afterAll(fixture.close);
 
-  async function request(endpoint: Endpoint, id: string, auth: Browser | 'admin' | null, body?: object, query='') {
-    const headers: Record<string, string> = {};
-    if (auth === 'admin') headers.authorization = 'Bearer ' + token;
-    else if (auth) {
-      headers.cookie = web.SESSION_COOKIE + '=' + auth.sessionValue;
-      headers[web.CSRF_HEADER] = auth.csrfValue;
-    }
+  async function request(endpoint: Endpoint, id: string, auth: Login | 'admin' | null, body?: object, query='') {
     const method = body ? 'PUT' : 'GET';
     const route = endpoint === 'brief' ? brief : policy;
-    const response = await route[method](new NextRequest('https://pcp.test/api/v1/tasks/' + id + '/' + endpoint + query,
-      {method, headers, body: body && JSON.stringify(body)}), {params: {id}});
+    const req = authRequest('/api/v1/tasks/' + id + '/' + endpoint + query, method, auth === 'admin' ? token : auth, body);
+    const response = await route[method](req, {params: {id}});
     expect(response.headers.get('cache-control')).toContain('no-store');
     return {status: response.status, data: await response.json()};
   }
-  const history = (id:string,auth:Browser|'admin'|null,query='')=>
+  const history = (id:string,auth:Login|'admin'|null,query='')=>
     request('brief',id,auth,undefined,'?history=1'+query);
 
   it('keeps personal configuration independent of Rules, blocking break-glass, foreign owners and withdrawn groups', async () => {

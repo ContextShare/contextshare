@@ -1,5 +1,5 @@
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { jsonRequest, type Login } from './route-request';
+import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 const fixture = isolatedPostgres('project_assignment');
@@ -17,23 +17,15 @@ describe.skipIf(!fixture.enabled)('assignment review, registration and board pro
   const register=async (extra:object={})=>{
     const native_id=randomUUID(),run_id=randomUUID();
     const body={native_id,run_id,action:'start',title:'Inspect launch root '+native_id.slice(0,7),...extra};
-    const result=await lifecycle.POST(req(token,body));
-    expect(result.status).toBe(200);
-    const {session_id,task_id}=await result.json();
+    const {session_id,task_id} = await expectJson(lifecycle.POST(req(token,body)));
     const [row]=await raw`SELECT project_id FROM sessions WHERE id=${session_id}`;
     return {session_id,task_id,body,project_id:row.project_id};
   };
-  const list=async(auth=browser)=>{
-    const result=await review.GET(req(auth));
-    expect(result.status).toBe(200);
-    return await result.json() as {projects:{id:string}[];sessions:Item[]};
-  };
+  const list = (auth = browser): Promise<{projects:{id:string}[]; sessions:Item[]}> =>
+    expectJson(review.GET(req(auth)));
   const select=(row:Item,project_id=row.project_id)=>({id:row.id,project_id,revision:row.revision});
-  const save=async(assignments:object[],suggested=true,auth=browser)=>{
-    const result=await review.POST(req(auth,{assignments,suggested}));
-    expect(result.status).toBe(200);
-    return result.json();
-  };
+  const save = (assignments: object[], suggested = true, auth = browser) =>
+    expectJson(review.POST(req(auth, {assignments, suggested})));
   beforeAll(async()=>{
     raw = await fixture.setup();
     await raw`TRUNCATE users,projects,tasks,sessions,events,plugin_instances,task_versions CASCADE`;
@@ -42,8 +34,8 @@ describe.skipIf(!fixture.enabled)('assignment review, registration and board pro
     await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
       VALUES ('pin_p','u1','win-one','Editor',${createHash('sha256').update(token).digest('hex')},
         ${raw.json({schema_version:1,sync_enabled:true,poll_seconds:30})},now()+interval '1 day')`;
-    const {createWebSession}=await import('../src/lib/web-session');
-    browser=await createWebSession('u1');admin=await createWebSession('u2');
+    browser = await loginFor('u1');
+    admin = await loginFor('u2');
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');
     review=await import('../src/app/api/v1/projects/assignments/route');
     await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,git_remotes_json) VALUES
@@ -99,7 +91,7 @@ describe.skipIf(!fixture.enabled)('assignment review, registration and board pro
       ('w7','p1','win-one','windows','C:/Users/example/Documents/Codex/2026-12-01/notes')`;
     const report={protocol:1,plugin_version:'0.4.28',agent_version:'v1',platform:'win32',capabilities:[],
       applied_revision:0,config_state:'pending',effective_model:null,diagnostics:[]};
-    const data=await (await POST(req(token,report))).json();
+    const data = await expectJson(POST(req(token,report)));
     expect(data.workspace_roots).toEqual({version:1,keys:[root,nested,key('<local-disk>')].sort()});
     expect(JSON.stringify(data)).not.toMatch(/C:|unrelated|secret|repo\/nested/i);
     for (const workspace_keys of [[root,root],['abc'],Array.from({length:65},(_,i)=>key('p'+i))]) {

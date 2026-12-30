@@ -4,30 +4,22 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { request, type RequestOptions, type Routes } from './route-request';
+import { browserFor, routeCaller, type Browser, type Routes } from './route-request';
 import { isolatedPostgres } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
 const fixture = isolatedPostgres('service_sync');
 
 describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and recall (database)', () => {
-  let routes: Routes;
+  let call: ReturnType<typeof routeCaller>;
   let lib: {
     db: typeof import('../src/lib/db')['db'];
     sql: typeof import('drizzle-orm')['sql'];
-    createServiceCredential: typeof import('../src/lib/service-auth')['createServiceCredential'];
-    createWebSession: typeof import('../src/lib/web-session')['createWebSession'];
   };
   let openclaw = '';
   let astrbot = '';
   let other = '';
-  let adminBrowser = { session: '', csrf: '' };
-  let aliceBrowser = { session: '', csrf: '' };
-
-  async function call(route: string, method: string, opts: RequestOptions = {}, params: Record<string, string> = {}) {
-    const res = await routes[route][method](request('/x', { ...opts, method: method || 'POST' }), { params });
-    return { status: res.status, body: await res.json() };
-  }
+  let adminBrowser: Browser, aliceBrowser: Browser;
 
   const grant = (bearer: string, body: Record<string, unknown>) => call('grants', 'POST', { bearer, body });
 
@@ -38,8 +30,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     const { sql } = await import('drizzle-orm');
     const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
     const { createServiceCredential } = await import('../src/lib/service-auth');
-    const { createWebSession } = await import('../src/lib/web-session');
-    lib = { db, sql, createServiceCredential, createWebSession };
+    lib = { db, sql };
     await ensureDatabaseSchema();
     await db.execute(sql.raw(`TRUNCATE synced_turns, turn_grants, service_credentials, claim_attempts, claims, identities,
       web_sessions, oidc_login_states, session_links, scoped_tokens, session_tokens, messages, compactions, events, sessions, topics, users CASCADE`));
@@ -58,14 +49,12 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
       ('msg_b1', 'ses_bob_notes', 1, 'user', 'bob secret plan', now()),
       ('msg_a1', 'ses_alice_notes', 1, 'user', 'alice remembers the blue door', now())`);
 
-    const created = await createWebSession('usr_admin');
-    adminBrowser = { session: created.sessionValue, csrf: created.csrfValue };
-    const createdAlice = await createWebSession('usr_alice');
-    aliceBrowser = { session: createdAlice.sessionValue, csrf: createdAlice.csrfValue };
+    adminBrowser = await browserFor('usr_admin');
+    aliceBrowser = await browserFor('usr_alice');
     astrbot = (await createServiceCredential('astrbot ingress', ['astrbot:'], null, { kind: 'ingress' })).token;
     other = (await createServiceCredential('other channel', ['discord:'], null)).token;
 
-    routes = {
+    call = routeCaller({
       identities: await import('../src/app/api/v1/identities/route'),
       creds: await import('../src/app/api/v1/service-credentials/route'),
       grants: await import('../src/app/api/v1/service/grants/route'),
@@ -74,7 +63,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
       search: await import('../src/app/api/v1/service/search/route'),
       sessions: await import('../src/app/api/v1/sessions/route'),
       agentMessages: await import('../src/app/api/v1/agent/sessions/[id]/messages/route'),
-    } as unknown as Routes;
+    } as unknown as Routes);
   });
 
   afterAll(fixture.close);

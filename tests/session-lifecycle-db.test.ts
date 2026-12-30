@@ -1,5 +1,5 @@
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { jsonRequest, type Login } from './route-request';
+import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 const fixture = isolatedPostgres('session_lifecycle');
@@ -19,7 +19,11 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     return jsonRequest('/api/v1/agent/context' + query, method, auth, body);
   }
   const start=(runId=run,extra={})=>lifecycle.POST(req({native_id:native,run_id:runId,action:'start',...extra}));
-  const issue=async()=>{const r=await grants.POST(req({native_id:native,run_id:run}));expect(r.status).toBe(200);return (await r.json()).access_token as string;};
+  const issue = async (identity = {native_id: native, run_id: run}) =>
+    (await expectJson(grants.POST(req(identity)))).access_token as string;
+  const loadContext = (bearer: string) => context.GET(req(undefined, bearer, 'GET'));
+  const policyFor = (id: string) => policy.GET(req(undefined, browser, 'GET'), {params:{id}});
+  const source = (id: string, query = '') => history.GET(req(undefined, readToken, 'GET', query), {params:{id}});
   beforeAll(async()=>{
     await fixture.create();
     raw = fixture.connect(5);
@@ -28,7 +32,8 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('u1','https://id.test','one','One'),('u2','https://id.test','two','Two')`;
     await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at) VALUES ('pin_life','u1','life','Lifecycle',${hash(token)},${raw.json({schema_version:1,sync_enabled:true,poll_seconds:30})},now()+interval '1 day')`;
-    const {createWebSession}=await import('../src/lib/web-session');browser=await createWebSession('u1');other=await createWebSession('u2');
+    browser = await loginFor('u1');
+    other = await loginFor('u2');
     lifecycle=await import('../src/app/api/v1/plugin/lifecycle/route');sync=await import('../src/app/api/v1/plugin/sync/route');
     policy=await import('../src/app/api/v1/tasks/[id]/context-policy/route');grants=await import('../src/app/api/v1/plugin/context-grants/route');
     context=await import('../src/app/api/v1/agent/context/route');history=await import('../src/app/api/v1/agent/context/sources/[id]/messages/route');
@@ -48,11 +53,7 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
   it('serializes identical prompts on different keys and keeps the allocated pair on retry',async()=>{
     await raw`INSERT INTO tasks(id,title) VALUES ('reserved','Fix   naming')`;
     const keys = ['Fix naming', 'fix  naming', 'FIX NAMING'].map(title => ({native_id:randomUUID(),run_id:randomUUID(),title}));
-    const register = async (key:typeof keys[number]) => {
-      const response = await start(run,key);
-      expect(response.status).toBe(200);
-      return response.json();
-    };
+    const register = (key: typeof keys[number]) => expectJson(start(run, key));
     const results = await Promise.all(keys.map(register));
     expect(results.map(row=>row.title.toLowerCase()).sort()).toEqual(['fix naming 2','fix naming 3','fix naming 4']);
     for (const [i, result] of results.entries()) {
@@ -124,7 +125,7 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     await expect(raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES ('bypass',${sessionId},2,'user','unauthorized',now())`).rejects.toThrow('SESSION_LOCK_REQUIRED');
   });
   it('shares owned task context by default with a separate read credential',async()=>{
-    const root=await (await context.GET(req(undefined,await issue(),'GET'))).json();
+    const root = await expectJson(loadContext(await issue()));
     expect(root.siblings).toEqual([]);
     await raw`INSERT INTO tasks(id,title,description,owner_user_id) VALUES ('parent','Parent','Preserve isolation','u1'),('sibling','Sibling','Sibling assignment','u1'),('foreign','Foreign',NULL,'u2'),('unrelated','Unrelated',NULL,'u1')`;
     await raw`UPDATE tasks SET parent_id='parent' WHERE id IN (${taskId},'sibling','foreign')`;
@@ -134,41 +135,41 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     const [stored]=await raw`SELECT token_hash,policy_task_id FROM task_context_grants`;expect(stored.token_hash).toBe(hash(readToken));
     expect(stored.policy_task_id).toBeNull();
     expect(await raw`SELECT task_id FROM task_context_policies`).toHaveLength(0);
-    expect((await context.GET(req(undefined,token,'GET'))).status).toBe(401);
+    expect((await loadContext(token)).status).toBe(401);
     expect((await sync.POST(req({native_id:native,run_id:run,messages:[],fingerprint:'a'.repeat(64)},readToken))).status).toBe(401);
-    const manifest=await (await context.GET(req(undefined,readToken,'GET'))).json();
+    const manifest = await expectJson(loadContext(readToken));
     expect(manifest.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['parent',taskId]);
     expect(manifest.siblings.map((b:{id:string})=>b.id)).toEqual(['sibling']);
     expect(manifest.sources.map((s:{id:string})=>s.id).sort()).toEqual([sessionId,'sib'].sort());
     expect(JSON.stringify(manifest)).not.toContain('topic_id');
-    const first=await (await history.GET(req(undefined,readToken,'GET','?limit=1'),{params:{id:'sib'}})).json();
+    const first = await expectJson(source('sib', '?limit=1'));
     expect(first.messages[0].content).toBe('Use lease before writing');expect(first.next_after).toBe(1);
     await raw`DELETE FROM messages WHERE id='s2'`;
-    const second=await (await history.GET(req(undefined,readToken,'GET',`?after=1&snapshot=${first.snapshot}`),{params:{id:'sib'}})).json();
+    const second = await expectJson(source('sib', '?after=1&snapshot=' + first.snapshot));
     expect(second.messages[0].content).toBe('Keep reads separate');
-    expect((await history.GET(req(undefined,readToken,'GET'),{params:{id:'foreign_source'}})).status).toBe(404);
+    expect((await source('foreign_source')).status).toBe(404);
   });
   it('does not implicitly authorize a session-scoped upload credential',async()=>{
     const secret='pcpi_'+'d'.repeat(64),identity={session_id:'sib',run_id:randomUUID()};
     await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type,scope_session_id)
       SELECT 'pin_scope','u1','scoped','Scoped',${hash(secret)},desired_config,credential_expires_at,'manual','sib' FROM plugin_instances WHERE id='pin_life'`;
     expect((await lifecycle.POST(req({...identity,action:'start'},secret))).status).toBe(200);
-    expect(await (await grants.POST(req(identity,secret))).json()).toEqual({enabled:false});
+    expect(await expectJson(grants.POST(req(identity,secret)))).toEqual({enabled:false});
   });
   it('includes new account devices until an explicit owner policy limits access',async()=>{
     const secret='pcpi_'+'e'.repeat(64),identity={native_id:randomUUID(),run_id:randomUUID()};
     await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type)
       SELECT 'pin_new','u1','new','New',${hash(secret)},desired_config,credential_expires_at,'helper' FROM plugin_instances WHERE id='pin_life'`;
-    const child=await (await lifecycle.POST(req({...identity,action:'start',title:'Review default sharing'},secret))).json();
+    const child = await expectJson(lifecycle.POST(req({...identity,action:'start',title:'Review default sharing'},secret)));
     await raw`UPDATE tasks SET parent_id='parent' WHERE id=${child.task_id}`;
-    const grant=async()=> (await grants.POST(req(identity,secret))).json();
-    const settings=async()=> (await policy.GET(req(undefined,browser,'GET'),{params:{id:child.task_id}})).json();
+    const grant = () => expectJson(grants.POST(req(identity,secret)));
+    const settings = () => expectJson(policyFor(child.task_id));
     const defaults=await settings();
     expect(defaults).toMatchObject({inherited:true,policy:{enabled:true,revision:0}});
     expect(defaults.policy.instance_ids.sort()).toEqual(['pin_life','pin_new']);
     const {access_token}=await grant();
-    const read=()=>context.GET(req(undefined,access_token,'GET'));
-    expect((await (await read()).json()).briefs[0].task_id).toBe('parent');
+    const read = () => loadContext(access_token);
+    expect((await expectJson(read())).briefs[0].task_id).toBe('parent');
     const body={enabled:true,instance_ids:['pin_life'],revision:0},params={params:{id:'parent'}};
     expect((await policy.PUT(req(body,other,'PUT'),params)).status).toBe(404);
     expect((await policy.PUT(req(body,{...browser,csrfValue:'bad'},'PUT'),params)).status).toBe(403);
@@ -182,7 +183,7 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
       // A leftover policy belonging to another account cannot be skipped
       // to fall back to broad account-device inheritance.
       expect(await grant()).toEqual({enabled:false});
-      expect((await policy.GET(req(undefined,browser,'GET'),{params:{id:child.task_id}})).status).toBe(404);
+      expect((await policyFor(child.task_id)).status).toBe(404);
     } finally {
       await raw`UPDATE task_context_policies SET owner_user_id='u1' WHERE task_id='parent'`;
     }
@@ -190,14 +191,14 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
   });
   it('refresh sees edited goals; reparent, policy revoke and grant expiry invalidate reads',async()=>{
     await raw`UPDATE tasks SET description='Updated parent goal' WHERE id='parent'`;
-    expect((await (await context.GET(req(undefined,readToken,'GET'))).json()).briefs[0].description).toBe('Updated parent goal');
+    expect((await expectJson(loadContext(readToken))).briefs[0].description).toBe('Updated parent goal');
     await raw`UPDATE tasks SET parent_id=NULL WHERE id=${taskId}`;
-    expect((await context.GET(req(undefined,readToken,'GET'))).status).toBe(401);
+    expect((await loadContext(readToken)).status).toBe(401);
     await raw`UPDATE tasks SET parent_id='parent' WHERE id=${taskId}`;readToken=await issue();
     await raw`UPDATE task_context_grants SET expires_at=now()-interval '1 second'`;
-    expect((await context.GET(req(undefined,readToken,'GET'))).status).toBe(401);readToken=await issue();
+    expect((await loadContext(readToken)).status).toBe(401);readToken=await issue();
     expect((await policy.PUT(req({enabled:false,instance_ids:[],revision:1},browser,'PUT'),{params:{id:'parent'}})).status).toBe(200);
-    expect((await context.GET(req(undefined,readToken,'GET'))).status).toBe(403);
+    expect((await loadContext(readToken)).status).toBe(403);
     expect(await issue()).toBeUndefined();
   });
   it('expiry and takeover fence the old run; end retires the writer permanently',async()=>{
@@ -224,13 +225,11 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     expect((await brief.PUT(req(data,browser,'PUT'),params)).status).toBe(409);
     expect((await policy.PUT(req({enabled:true,revision:2,instance_ids:['pin_life'],launch_key:project_key},browser,'PUT'),params)).status).toBe(200);
     const identity={native_id:randomUUID(),run_id:randomUUID()};
-    const child=await lifecycle.POST(req({...identity,action:'start',project_key,title:'Fix PCP notifications'}));
-    expect(child.status).toBe(200);
-    const id=(await child.json()).task_id;
+    const child = await expectJson(lifecycle.POST(req({...identity,action:'start',project_key,title:'Fix PCP notifications'})));
+    const id = child.task_id;
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${id}`)[0].parent_id).toBe('parent');
     expect(await raw`SELECT id FROM tasks WHERE completed AND id IN ('parent','sibling','foreign') ORDER BY id`).toEqual([{id:'foreign'},{id:'sibling'}]);
-    const grant=(await (await grants.POST(req(identity))).json()).access_token;
-    const manifest=await (await context.GET(req(undefined,grant,'GET'))).json();
+    const manifest = await expectJson(loadContext(await issue(identity)));
     expect(manifest.briefs[0].publication.sources[0].message_id).toBe('ref');
     await raw`UPDATE tasks SET completed=true,completed_at=now() WHERE id IN ('parent',${id})`;
     const nested=await lifecycle.POST(req({native_id:randomUUID(),run_id:randomUUID(),action:'start',title:'Verify inherited delivery',project_key,parent_native_id:identity.native_id}));
@@ -239,30 +238,26 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
   });
   it('inherits through 32 owned tasks, rejects grant overflow and stops at another owner', async () => {
     const identity = {native_id: randomUUID(), run_id: randomUUID()};
-    const response = await lifecycle.POST(req({...identity, action:'start', title:'Check context inheritance limits'}));
-    expect(response.status).toBe(200);
-    const id = (await response.json()).task_id as string;
+    const {task_id:id} = await expectJson(lifecycle.POST(req({...identity, action:'start', title:'Check context inheritance limits'})));
     await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id)
       SELECT 'depth-'||n,'Level '||n,'u1',CASE WHEN n>1 THEN 'depth-'||(n-1) END FROM generate_series(1,32) n`;
     await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
       VALUES ('depth-1','u1',false,'[]')`;
-    const settings = async () => (await policy.GET(req(undefined,browser,'GET'),{params:{id}})).json();
+    const settings = () => expectJson(policyFor(id));
     const grant = () => grants.POST(req(identity));
 
     await raw`UPDATE tasks SET parent_id='depth-31' WHERE id=${id}`;
     expect(await settings()).toMatchObject({inherited:true,policy:{enabled:false,instance_ids:[]}});
-    expect(await (await grant()).json()).toEqual({enabled:false});
+    expect(await expectJson(grant())).toEqual({enabled:false});
 
     await raw`UPDATE tasks SET parent_id='depth-32' WHERE id=${id}`;
     expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true}});
-    const overflow = await grant();
-    expect(overflow.status).toBe(409);
-    expect(await overflow.json()).toMatchObject({code:'CONTEXT_TREE_TOO_DEEP'});
+    expect(await expectJson(grant(), 409)).toMatchObject({code:'CONTEXT_TREE_TOO_DEEP'});
 
     await raw`UPDATE tasks SET parent_id='depth-31' WHERE id=${id}`;
     await raw`UPDATE tasks SET owner_user_id='u2' WHERE id='depth-20'`;
     expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true}});
-    expect(await (await grant()).json()).toMatchObject({enabled:true,access_token:expect.any(String)});
+    expect(await expectJson(grant())).toMatchObject({enabled:true,access_token:expect.any(String)});
   });
   it('checks session project membership against all linked projects and keeps stale precedence',async()=>{
     const {taskDetail}=await import('../src/lib/task-views');
@@ -326,17 +321,14 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
   it('retires only the changed home grant across lock reversal and project switches',async()=>{
     const open=async(title:string)=>{
       const identity={native_id:randomUUID(),run_id:randomUUID()};
-      const response=await lifecycle.POST(req({...identity,action:'start',title}));
-      expect(response.status).toBe(200);
-      return {identity,id:(await response.json()).session_id as string};
+      const {session_id} = await expectJson(lifecycle.POST(req({...identity,action:'start',title})));
+      return {identity, id:session_id as string};
     };
     const home=await open('Check home session grant fencing');
     const independent=await open('Keep another session grant valid');
-    const read=async(value:string)=>(await context.GET(req(undefined,value,'GET'))).status;
+    const read = async (value: string) => (await loadContext(value)).status;
     const fresh=async(target=home)=>{
-      const issued=await grants.POST(req(target.identity));
-      expect(issued.status).toBe(200);
-      const value=(await issued.json()).access_token as string;
+      const value = await issue(target.identity);
       expect(await read(value)).toBe(200);
       return value;
     };

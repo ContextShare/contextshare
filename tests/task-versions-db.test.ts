@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { NextRequest } from 'next/server';
+import { authRequest, expectJson, loginFor, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
 const fixture = isolatedPostgres('task_versions');
 describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
   let raw: TestSql;
-  let owner: {sessionValue: string; csrfValue: string}, member: typeof owner;
+  let owner: Login, member: Login;
   let history: typeof import('../src/app/api/v1/tasks/[id]/versions/route');
   let revert: typeof import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
   let task: typeof import('../src/app/api/v1/tasks/[id]/route');
@@ -16,27 +16,21 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
       ('owner','https://id.test','owner','Owner'),('member','https://id.test','member','Member')`;
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('a','First','owner'),('b','Second','owner'),('c','Third','owner')`;
     await raw.unsafe(readFileSync('drizzle/034_task_versions.sql','utf8'));
-    const {createWebSession} = await import('../src/lib/web-session');
-    owner = await createWebSession('owner');
-    member = await createWebSession('member');
+    owner = await loginFor('owner');
+    member = await loginFor('member');
     history = await import('../src/app/api/v1/tasks/[id]/versions/route');
     revert = await import('../src/app/api/v1/tasks/[id]/versions/[versionId]/revert/route');
     task = await import('../src/app/api/v1/tasks/[id]/route');
   }, 30000);
   afterAll(fixture.close);
-  const headers = (user: typeof owner) => ({cookie:`__Host-pcp_session=${user.sessionValue}`, 'x-pcp-csrf':user.csrfValue});
   const patch = (id: string, body: Record<string, unknown>, user = owner) =>
-    task.PATCH(new NextRequest('https://pcp.test/api/v1/tasks/' + id, {
-      method:'PATCH', headers:headers(user), body:JSON.stringify(body),
-    }), {params:{id}});
-
+    task.PATCH(authRequest('/api/v1/tasks/' + id, 'PATCH', user, body), {params:{id}});
+  const versions = (id: string, user: Login, query = '') =>
+    history.GET(authRequest('/api/v1/tasks/' + id + '/versions' + query, 'GET', user), {params:{id}});
   const revisions = (id:string, user=owner, query='') =>
-    history.GET(new NextRequest('https://pcp.test/api/v1/tasks/'+id+'/versions?field=task'+query,
-      {headers:headers(user)}), {params:{id}});
+    versions(id, user, '?field=task' + query);
   const saveRevision = (id:string, body:Record<string,unknown>, user=owner) =>
-    history.POST(new NextRequest('https://pcp.test/api/v1/tasks/'+id+'/versions', {
-      method:'POST',headers:headers(user),body:JSON.stringify(body),
-    }), {params:{id}});
+    history.POST(authRequest('/api/v1/tasks/' + id + '/versions', 'POST', user, body), {params:{id}});
 
   it('pages the six editable task fields without disclosing sensitive, moved or linked records',async()=>{
     await raw`INSERT INTO tasks(id,title,description,external_key,owner_user_id,due_at)
@@ -58,8 +52,7 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(second.next).toBeNull();
     expect((await revisions('fields',owner,'&before=bad')).status).toBe(400);
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('fields-linked','Work','member','fields')`;
-    const linked = await task.GET(new NextRequest('https://pcp.test/api/v1/tasks/fields',
-      {headers:headers(member)}), {params:{id:'fields'}});
+    const linked = await task.GET(authRequest('/api/v1/tasks/fields', 'GET', member), {params:{id:'fields'}});
     expect(linked.status).toBe(200);
     expect(linked.headers.get('cache-control')).toContain('no-store');
     expect(await linked.json()).toMatchObject({viewer_is_owner:false});
@@ -117,16 +110,14 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
   });
 
   it('loads private description edits on demand with stable cursors and no unrelated snapshots', async () => {
-    const endpoint = 'https://pcp.test/api/v1/tasks/desc/versions?field=description';
     const params = {id:'desc'};
-    const page = (user=owner, query='') =>
-      history.GET(new NextRequest(endpoint+query,{headers:headers(user)}),{params});
+    const page = (user=owner, query='') => versions(params.id, user, '?field=description' + query);
     await raw`INSERT INTO tasks(id,title,owner_user_id,description) VALUES ('desc','Private title','owner','Start')`;
     await raw`UPDATE tasks SET title='Secret',description='Start' WHERE id='desc'`;
     expect(await (await page()).json()).toEqual({changes:[],next:null});
     for (let i=1; i<=7; i++) await raw`UPDATE tasks SET description=${'revision '+i} WHERE id='desc'`;
     await raw`UPDATE tasks SET priority=1 WHERE id='desc'`;
-    const ordinary = await task.GET(new NextRequest('https://pcp.test/api/v1/tasks/desc',{headers:headers(owner)}),{params});
+    const ordinary = await task.GET(authRequest('/api/v1/tasks/desc', 'GET', owner), {params});
     expect(ordinary.status).toBe(200);
     const detail = await ordinary.json();
     expect(detail.viewer_is_owner).toBe(true);
@@ -203,14 +194,11 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
       .toEqual([{priority:1,description:null}]);
   });
   const list = async (user = owner) => {
-    const r = await history.GET(new NextRequest('https://pcp.test/api/v1/tasks/a/versions',{headers:headers(user)}),{params:{id:'a'}});
-    expect(r.status).toBe(200);
-    return (await r.json()).versions as {id:string; action:string; reverted_version_id:string|null}[];
+    return (await expectJson(versions('a', user))).versions as {id:string; action:string; reverted_version_id:string|null}[];
   };
   const undo = async (versionId: string, confirm=true, user=owner) => {
-    const r = await revert.POST(new NextRequest('https://pcp.test/api/v1/tasks/a/versions/'+versionId+'/revert', {
-      method:'POST', headers:headers(user), body:JSON.stringify({confirm}),
-    }),{params:{id:'a',versionId}});
+    const req = authRequest('/api/v1/tasks/a/versions/'+versionId+'/revert', 'POST', user, {confirm});
+    const r = await revert.POST(req, {params:{id:'a',versionId}});
     return r.status;
   };
   it('replays setup without duplicating history and appends a confirmed inverse', async () => {

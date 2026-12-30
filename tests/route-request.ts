@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { expect } from 'vitest';
 
 export const ORIGIN = 'https://pcp.example.test';
 export type Browser = { session: string; csrf: string };
@@ -13,6 +14,7 @@ export interface RequestOptions {
   csrf?: boolean;
   cookies?: Record<string, string>;
   body?: unknown;
+  rawBody?: string;
   headers?: Record<string, string>;
 }
 
@@ -28,14 +30,44 @@ export function request(url: string, opts: RequestOptions = {}) {
   if (opts.bearer) headers.authorization = 'Bearer ' + opts.bearer;
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
   return new NextRequest(new URL(url, ORIGIN), {
-    method: opts.method || 'GET', headers, body: JSON.stringify(opts.body),
+    method: opts.method || 'GET', headers, body: opts.rawBody ?? JSON.stringify(opts.body),
   });
+}
+
+const asBrowser = ({sessionValue: session, csrfValue: csrf}: Login): Browser => ({session, csrf});
+
+// Import after the isolated PostgreSQL fixture has selected its database.
+export async function loginFor(userId: string): Promise<Login> {
+  const {createWebSession} = await import('../src/lib/web-session');
+  return createWebSession(userId);
+}
+
+export const browserFor = async (userId: string) => asBrowser(await loginFor(userId));
+
+// Preserve requests without an explicit media type, including bodyless reads.
+export function authRequest(path: string, method: string, auth?: Login | string | null, body?: unknown,
+  headers: Record<string, string> = {}, csrf = true) {
+  if (typeof auth === 'string') headers = {...headers, authorization: 'Bearer ' + auth};
+  const browser = auth && typeof auth === 'object' ? asBrowser(auth) : undefined;
+  return request('https://pcp.test' + path, {method, headers, browser, rawBody: JSON.stringify(body), csrf});
 }
 
 // Plugin and UI fixtures send the JSON header even on requests without a body.
 export function jsonRequest(path: string, method: string, auth?: Login | string, body?: unknown, csrf = true) {
-  const headers: Record<string, string> = {'content-type': 'application/json'};
-  if (typeof auth === 'string') headers.authorization = 'Bearer ' + auth;
-  const browser = typeof auth === 'object' && auth ? {session: auth.sessionValue, csrf: auth.csrfValue} : undefined;
-  return request('https://pcp.test' + path, {method, headers, browser, body, csrf});
+  return authRequest(path, method, auth, body, {'content-type': 'application/json'}, csrf);
+}
+
+export function routeCaller(routes: Routes) {
+  return async (route: string, method: string, opts: RequestOptions & {query?: string} = {}, params: Record<string,string> = {}) => {
+    const response = await routes[route][method](request('/x' + (opts.query ?? ''), {...opts, method}), {params});
+    return {status: response.status, body: response.status === 204 ? null : await response.json()};
+  };
+}
+
+export async function expectJson(pending: Promise<Response>, status = 200, cacheControl?: string) {
+  const response = await pending;
+  if (cacheControl) expect(response.headers.get('cache-control')).toBe(cacheControl);
+  const body = await response.json();
+  expect(response.status, body?.code).toBe(status);
+  return body;
 }

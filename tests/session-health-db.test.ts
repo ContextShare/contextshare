@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import { authRequest, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SessionHealth } from '../src/lib/session-health/contract';
@@ -7,7 +7,6 @@ import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
 
 const fixture = isolatedPostgres('health');
-type Browser = {sessionValue:string;csrfValue:string};
 const answer = 'Private \u2603, "quoted", / and \\ \u2028\n[PCP-OUTCOME v1 done]';
 const external = (n: number) => 'b'.repeat(64) + ':' + n;
 const round = 'c'.repeat(64);
@@ -23,7 +22,7 @@ describe.skipIf(!fixture.enabled)('personal session health (disposable PostgreSQ
   let batch: typeof import('../src/app/api/v1/sessions/health/route');
   let web: typeof import('../src/lib/web-session');
   let receipts: typeof import('../src/lib/sync-receipts');
-  let owner: Browser, other: Browser;
+  let owner: Login, other: Login;
 
   beforeAll(async () => {
     sql = await fixture.migrate({
@@ -41,17 +40,10 @@ describe.skipIf(!fixture.enabled)('personal session health (disposable PostgreSQ
 
   afterAll(fixture.close);
 
-  async function call(id: string | null, auth: Browser | string | null, body?: object, query = '', displayed?: string) {
-    const headers: Record<string,string> = {};
-    if (typeof auth === 'string') headers.authorization = 'Bearer ' + auth;
-    else if (auth) {
-      headers.cookie = web.SESSION_COOKIE + '=' + auth.sessionValue;
-      headers[web.CSRF_HEADER] = auth.csrfValue;
-    }
-    if (displayed) headers['X-PCP-Review-Digest'] = displayed;
+  async function call(id: string | null, auth: Login | string | null, body?: object, query = '', displayed?: string) {
+    const headers = displayed ? {'X-PCP-Review-Digest': displayed} : undefined;
     const method = body ? 'PUT' : 'GET';
-    const request = new NextRequest('https://pcp.test/api/v1/sessions/' + (id ? id + '/' : '') + 'health' + query,
-      {method,headers,body:body && JSON.stringify(body)});
+    const request = authRequest('/api/v1/sessions/' + (id ? id + '/' : '') + 'health' + query, method, auth, body, headers);
     const reply = id === null ? await batch.GET(request) : await route[method](request,{params:{id}});
     expect(reply.headers.get('cache-control')).toBe('private, no-store');
     const data = await reply.json();

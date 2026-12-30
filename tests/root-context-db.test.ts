@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { authRequest, expectJson, jsonRequest, loginFor, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
@@ -14,7 +15,7 @@ vi.mock('@features/search/engine', () => ({ searchSessions: rank }));
 describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL)', () => {
   const run = randomUUID();
   let sql: TestSql;
-  let browser: { sessionValue: string; csrfValue: string };
+  let browser: Login;
   let context: typeof import('../src/lib/task-context');
   let plugin: typeof import('../src/lib/plugin-auth');
   let index: typeof import('../src/app/api/v1/agent/context/route');
@@ -29,7 +30,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     });
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','test','1','First'),('other','test','2','Second')`;
-    browser = await (await import('../src/lib/web-session')).createWebSession('owner');
+    browser = await loginFor('owner');
     context = await import('../src/lib/task-context');
     plugin = await import('../src/lib/plugin-auth');
     index = await import('../src/app/api/v1/agent/context/route');
@@ -92,9 +93,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
       FROM sessions WHERE id IN ('s-home','s-child','s-root','s-remote','s-cousin','scoped')`;
   });
 
-  function request(token: string, query = '') {
-    return new NextRequest('https://pcp.test/api/v1/agent/context' + query, { headers: { authorization: 'Bearer ' + token } });
-  }
+  const request = (bearer: string, query = '') => authRequest('/api/v1/agent/context' + query, 'GET', bearer);
   async function issue(home = 's-home') {
     const actor = await plugin.authenticatePlugin(request(credential(home === 'scoped' ? 'manual' : 'reader')));
     return context.mintContextGrant(actor!, home, run);
@@ -104,26 +103,19 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     if (!grant.enabled) throw Error('Expected an active context grant');
     return grant.access_token;
   }
-  async function read(reply: Promise<Response>) {
-    const response = await reply;
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    return response.json();
-  }
+  const read = (reply: Promise<Response>) => expectJson(reply, 200, 'no-store');
+  const readManifest = (bearer: string, query = '') => read(index.GET(request(bearer, query)));
   const page = (bearer: string, id: string, query = '') => history.GET(request(bearer, query), { params: { id } });
   const list = (bearer: string, level: string, offset = 0) => listing.GET(request(bearer,'/tasks?level='+level+'&offset='+offset));
-  const task = (bearer: string, id: string, offset = 0) => detail.GET(request(bearer,'/tasks/'+id+'?offset='+offset),{params:{id}});
+  const taskPage = (bearer: string, id: string, query: string) =>
+    detail.GET(request(bearer, '/tasks/' + id + '?' + query), {params:{id}});
+  const task = (bearer: string, id: string, offset = 0) => taskPage(bearer, id, 'offset=' + offset);
   const find = (bearer: string, q: string) => search.GET(request(bearer, '?q=' + encodeURIComponent(q)));
   async function bridge(body: object) {
     const links = await vi.importActual<{ POST(request: NextRequest): Promise<Response> }>(
       '../src/app/api/v1/task-bridges/route',
     );
-    const result = await links.POST(new NextRequest('https://pcp.test/api/v1/task-bridges', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie: '__Host-pcp_session=' + browser.sessionValue,
-        'x-pcp-csrf': browser.csrfValue }, body: JSON.stringify(body),
-    }));
-    expect(result.status).toBe(200);
-    return (await result.json()).bridge;
+    return (await expectJson(links.POST(jsonRequest('/api/v1/task-bridges', 'POST', browser, body)))).bridge;
   }
   async function pair(reader_task_id: string, source_task_id: string) {
     const id = randomUUID();
@@ -139,7 +131,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
       await pair('remote','third');
     }
     const access = await token();
-    const minimal = await read(index.GET(request(access,'?level=L1')));
+    const minimal = await readManifest(access,'?level=L1');
     expect(minimal.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['home']);
     expect(minimal.sources.map((s:{id:string})=>s.id).sort()).toEqual(['s-home','scoped']);
     expect(JSON.stringify(minimal)).not.toMatch(/Root brief|Left brief|Sibling|s-remote|Hidden summary/);
@@ -215,7 +207,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
       ('other-session','Other user','other','tag',false,'trusted','wild'),
       ('legacy','No owner',NULL,'tag',false,'trusted','wild')`;
     const access = await token();
-    expect(await read(index.GET(request(access,'?level=L1')))).not.toHaveProperty('project_sessions');
+    expect(await readManifest(access,'?level=L1')).not.toHaveProperty('project_sessions');
     expect(await read(list(access,'L2'))).not.toHaveProperty('project_sessions');
     expect((await read(list(access,'L3'))).project_sessions).toEqual([
       {id:'only-sensor',title:'Sensor',history_url:'/api/v1/agent/context/sources/only-sensor/messages'},
@@ -455,7 +447,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     expect(grant.binding).toEqual({home_session_id:'s-home',task_id:'home',continuation:null});
     expect(JSON.stringify(grant)).not.toMatch(/Home brief|Latest /);
     const bearer=grant.access_token;
-    const l1=await read(index.GET(request(bearer,'?level=L1')));
+    const l1=await readManifest(bearer,'?level=L1');
     expect(l1.sources.slice(0,2).map((s:{id:string})=>s.id)).toEqual(['s-home','late-13']);
     const repeat=()=> {
       const req=request(bearer,'?level=L1');
@@ -465,7 +457,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     };
     await sql`UPDATE sessions SET title='Older edited',updated_at=now()+interval '1 day' WHERE id='late-1'`;
     expect(await repeat()).toMatchObject({unchanged:true,sources:[]});
-    const next=await read(index.GET(request(bearer,'?level=L1&offset='+l1.next_offset)));
+    const next=await readManifest(bearer,'?level=L1&offset='+l1.next_offset);
     expect(next.sources).toContainEqual(expect.objectContaining({id:'late-1',title:'Older edited'}));
     await sql`UPDATE sessions SET title='Visible edited' WHERE id='late-13'`;
     expect(await repeat()).toMatchObject({unchanged:false,rules_unchanged:true});
@@ -479,7 +471,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
       VALUES ('previous-owner','remote','task.created','private',
         '{"owner_user_id":"other","title":"Foreign","description":"Secret"}')`;
     const bearer=await token();
-    const get=(query:string,id='remote')=>detail.GET(request(bearer,'/tasks/'+id+'?'+query),{params:{id}});
+    const get = (query: string, id = 'remote') => taskPage(bearer, id, query);
     const first=await read(get('versions=1'));
     expect(first.revisions).toHaveLength(12);
     expect(first.next_offset).toBe(12);
@@ -521,7 +513,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     const first=(await read(task(bearer,'remote'))).task;
     expect(first.description).toBe(preview);
     expect(first.description_next_url).toBe(first.description_url+'&cursor='+first.description_cursor);
-    const more=(cursor:string,id='remote')=>detail.GET(request(bearer,'/tasks/'+id+'?revision=current&cursor='+cursor),{params:{id}});
+    const more = (cursor: string, id = 'remote') => taskPage(bearer, id, 'revision=current&cursor=' + cursor);
     const second=await read(more(first.description_cursor));
     expect(second).toMatchObject({offset:4096,next_offset:12288,revision:{description:middle}});
     expect(await read(more(second.next_cursor))).toMatchObject({offset:12288,next_offset:null,revision:{description:'z'}});
@@ -660,8 +652,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     expect(first.sessions[0]).toMatchObject({recent:[],recent_truncated:false});
     expect(JSON.stringify(first)).not.toMatch(/cursor_at|fingerprint/);
     await sql`UPDATE sessions SET archived=true WHERE id='live-01'`;
-    const next=async (suffix='')=>detail.GET(request(await token(),'/tasks/third?cursor='+first.next_cursor+suffix),
-      {params:{id:'third'}});
+    const next = async (suffix = '') => taskPage(await token(), 'third', 'cursor=' + first.next_cursor + suffix);
     const afterArchive=await read(next());
     expect(afterArchive).not.toHaveProperty('task');
     expect(afterArchive.sessions.map((s:{id:string})=>s.id)).toEqual(['live-11','s-third']);
@@ -693,7 +684,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
         expect(result.task).toMatchObject({description_truncated:true,revisions_truncated:true});
         expect(result.task.revisions).toHaveLength(4);
         expect(result.task.description_url).toMatch(/revision=current$/);
-        const continuation=detail.GET(request(access,'/tasks/third?cursor='+result.next_cursor),{params:{id:'third'}});
+        const continuation = taskPage(access, 'third', 'cursor=' + result.next_cursor);
         expect(await read(continuation)).toEqual(await read(task(access,'third',result.next_offset)));
       } else expect(result.task).toBeUndefined();
       expect(result.sessions.length).toBeGreaterThan(0);
@@ -715,7 +706,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
 
   it('keeps automatic briefs on the home path while allowing children, cousins and deeper history', async () => {
     const access = await token();
-    const manifest = await read(index.GET(request(access)));
+    const manifest = await readManifest(access);
     expect(manifest.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['root','left','home']);
     expect(manifest.briefs.map((b:{description:string})=>b.description)).toEqual(['Root brief','Left brief','Home brief']);
     expect(manifest.siblings.map((t:{id:string})=>t.id)).toEqual(['sibling']);
@@ -749,17 +740,17 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     await sql`INSERT INTO task_published_briefs(task_id,revision,publisher,body)
       VALUES ('home',1,'owner','{"goal":"Home","sources":["previous-turn"]}')`;
     const access = await token();
-    const initial = await read(index.GET(request(access,'?level=L1')));
+    const initial = await readManifest(access,'?level=L1');
     expect(initial.briefs[0].publication.sources).toHaveLength(1);
     const {snapshot} = await read(page(access,'previous'));
     await sql`UPDATE sessions SET mode='locked' WHERE id IN ('previous','s-deep')`;
     expect((await page(access,'previous','?snapshot='+snapshot)).status).toBe(403);
     expect((await page(access,'previous')).status).toBe(401);
     const fresh = await token();
-    const l1 = await read(index.GET(request(fresh,'?level=L1')));
+    const l1 = await readManifest(fresh,'?level=L1');
     expect(l1.briefs[0].publication.sources).toEqual([]);
     expect(l1.sources.map((s:{id:string})=>s.id).sort()).toEqual(['s-home','scoped']);
-    const all = await read(index.GET(request(fresh)));
+    const all = await readManifest(fresh);
     expect(all.sources.some((s:{id:string})=>['previous','s-deep'].includes(s.id))).toBe(false);
     rank.mockResolvedValue({ids:['previous','s-deep'],semantic:false});
     expect((await read(find(fresh,'needle'))).matches).toEqual([]);
@@ -772,13 +763,13 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
       VALUES ('s-home','s-left','left','owner','win32')`;
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled) VALUES ('home','owner',false)`;
     const access = await token();
-    expect((await read(index.GET(request(access,'?level=L1')))).continuation.source_id).toBe('s-left');
+    expect((await readManifest(access,'?level=L1')).continuation.source_id).toBe('s-left');
     await sql`UPDATE sessions SET mode='locked' WHERE id='s-left'`;
     expect((await page(access,'s-left')).status).toBe(403);
     expect(await issue()).toEqual({enabled:false});
     await sql`DELETE FROM task_context_policies WHERE task_id='home'`;
     const fresh = await token();
-    expect((await read(index.GET(request(fresh,'?level=L1')))).continuation).toBeUndefined();
+    expect((await readManifest(fresh,'?level=L1')).continuation).toBeUndefined();
     expect((await page(fresh,'s-left')).status).toBe(404);
   });
 
@@ -786,10 +777,10 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     await sql`INSERT INTO sessions(id,title,task_id,owner_user_id)
       SELECT 'page-'||n,'Page '||n,'deep','owner' FROM generate_series(1,55) n`;
     const access = await token();
-    const first = await read(index.GET(request(access)));
+    const first = await readManifest(access);
     expect(first.sources).toHaveLength(50);
     expect(first.next_offset).toBe(50);
-    const next = await read(index.GET(request(access,'?offset=50')));
+    const next = await readManifest(access,'?offset=50');
     expect(next.next_offset).toBeNull();
     expect(new Set([...first.sources,...next.sources].map(s=>s.id)).size).toBe(64);
     const { snapshot } = await read(page(access,'s-deep'));
@@ -812,7 +803,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     const inner = await token('s-cousin');
     expect((await page(inner,'s-deep')).status).toBe(200);
     expect((await page(inner,'s-home')).status).toBe(404);
-    const manifest = await read(index.GET(request(inner)));
+    const manifest = await readManifest(inner);
     expect(manifest.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['right','cousin']);
     await sql`DELETE FROM task_context_policies WHERE task_id='right'`;
     expect((await page(before,'s-deep')).status).toBe(401);
@@ -847,7 +838,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
       VALUES ('s-home','s-left','left','owner','win32')`;
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled) VALUES ('home','owner',false)`;
     const access = await token();
-    const selected = await read(index.GET(request(access)));
+    const selected = await readManifest(access);
     expect(selected.continuation.source_id).toBe('s-left');
     expect(selected.sources.map((s:{id:string})=>s.id)).toEqual(['s-left']);
     expect((await list(access,'L2')).status).toBe(403);
@@ -858,7 +849,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     expect(await issue()).toEqual({enabled:false});
     await sql`DELETE FROM task_context_policies WHERE task_id='home'`;
     const fresh = await token();
-    expect((await read(index.GET(request(fresh)))).continuation).toBeUndefined();
+    expect((await readManifest(fresh)).continuation).toBeUndefined();
     expect((await page(fresh,'s-left')).status).toBe(404);
   });
 
@@ -896,7 +887,7 @@ describe.skipIf(!fixture.enabled)('on-demand task history (disposable PostgreSQL
     expect((await page(access,'s-remote')).status).toBe(403);
     await pair('remote','third');
     const approved = await token();
-    const active = await read(index.GET(request(approved)));
+    const active = await readManifest(approved);
     expect(active.sources).toContainEqual(expect.objectContaining({id:'s-remote',task_id:'remote',relation:'bridge'}));
     expect(JSON.stringify(active)).not.toMatch(/Remote task|Excluded brief|Hidden summary|Other assignment|s-outside|Needle/);
     expect(active.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['root','left','home']);

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { NextRequest } from 'next/server';
+import { browserFor, request, type Browser } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
 const fixture = isolatedPostgres('session_document');
@@ -7,26 +7,21 @@ const fixture = isolatedPostgres('session_document');
 describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable database)', () => {
   let raw: TestSql;
   let routes: typeof import('../src/app/api/v1/sessions/[id]/document/route');
-  let alice: { sessionValue: string; csrfValue: string };
-  let bob: typeof alice;
+  let alice: Browser, bob: Browser;
   const source = { sid: 'source', title: 'Portable session', summary: 'Context Summary Compact', messages: [
     { ordinal: 1, role: 'user', content: 'same' },
     { ordinal: 2, role: 'user', content: 'same' },
     { ordinal: 4, role: 'assistant', content: '  preserved\n' },
   ] };
 
-  async function call(method: 'GET' | 'POST', id: string, body?: unknown, options: { browser?: typeof alice | null; csrf?: boolean; bearer?: string; rawBody?: string } = {}) {
+  async function call(method: 'GET' | 'POST', id: string, body?: unknown,
+    options: { browser?: Browser | null; csrf?: boolean; bearer?: string; rawBody?: string } = {}) {
     const browser = options.browser === undefined ? alice : options.browser;
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (browser) {
-      headers.cookie = `__Host-pcp_session=${browser.sessionValue}`;
-      if (options.csrf !== false) headers['x-pcp-csrf'] = browser.csrfValue;
-    }
-    if (options.bearer) headers.authorization = `Bearer ${options.bearer}`;
-    const request = new NextRequest(`https://pcp.example.test/api/v1/sessions/${id}/document`, {
-      method, headers, ...(method === 'POST' ? { body: options.rawBody ?? JSON.stringify(body) } : {}),
+    const req = request(`/api/v1/sessions/${id}/document`, {
+      method, browser: browser ?? undefined, csrf: options.csrf, bearer: options.bearer,
+      headers: {'content-type': 'application/json'}, ...(method === 'POST' ? {body, rawBody: options.rawBody} : {}),
     });
-    const response = await routes[method](request, { params: { id } });
+    const response = await routes[method](req, { params: { id } });
     return { status: response.status, headers: response.headers, body: await response.json() };
   }
 
@@ -36,8 +31,8 @@ describe.skipIf(!fixture.enabled)('session JSON file transfer (disposable databa
     raw = fixture.connect(2);
     await raw`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
       ('alice', 'https://idp.test', 'alice', 'Alice', false), ('bob', 'https://idp.test', 'bob', 'Bob', false)`;
-    const { createWebSession } = await import('../src/lib/web-session');
-    alice = await createWebSession('alice'); bob = await createWebSession('bob');
+    alice = await browserFor('alice');
+    bob = await browserFor('bob');
     for (const id of ['source', 'target', 'concurrent', 'locked', 'archived', 'large']) {
       await raw`INSERT INTO sessions (id, title, owner_user_id, class, mode, archived) VALUES
         (${id}, ${id === 'source' ? source.title : 'Existing title'}, 'alice', 'trusted', ${id === 'locked' ? 'locked' : 'wild'}, ${id === 'archived'})`;

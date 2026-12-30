@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { jsonRequest, type Login } from './route-request';
+import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
 import type postgres from 'postgres';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { encryptConnection, proof, type SmtpConnection } from '../src/lib/notifications/smtp-config';
@@ -33,13 +33,8 @@ function request(method: string, login?: Login | string, body?: object, query = 
   return jsonRequest('/api/v1/notifications' + query, method, login, body);
 }
 
-async function response<T>(pending: Promise<Response>, status = 200): Promise<T> {
-  const result = await pending;
-  expect(result.headers.get('cache-control')).toBe('private, no-store');
-  const value = await result.json();
-  expect(result.status, value.code).toBe(status);
-  return value;
-}
+const response = <T>(pending: Promise<Response>, status = 200): Promise<T> =>
+  expectJson(pending, status, 'private, no-store');
 
 describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)', () => {
   let db: TestSql;
@@ -61,9 +56,8 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
     await db`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,email,is_admin) VALUES
       ('owner','https://example.test','owner','Owner',${address},false),
       ('other','https://example.test','admin','Other',NULL,true)`;
-    const {createWebSession} = await import('../src/lib/web-session');
-    owner = await createWebSession('owner');
-    other = await createWebSession('other');
+    owner = await loginFor('owner');
+    other = await loginFor('other');
     smtp = await import('../src/app/api/v1/notifications/smtp/route');
     providers = await import('../src/app/api/v1/notifications/providers/route');
     testMail = await import('../src/app/api/v1/notifications/providers/test/route');
@@ -127,6 +121,10 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
     expect(code).toBeDefined();
     return code!;
   }
+  async function configureDisabledEmail() {
+    await response(sender(connection));
+    await response(email(false));
+  }
   async function enroll() {
     if (!(await read()).smtp.configured) await response(sender(connection));
     await response(email(false));
@@ -175,8 +173,7 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
 
   it('keeps web, SMTP and Bark registrations independent, including legacy routes and migration replays', async () => {
     await web(['task.created', 'task.created']);
-    await response(sender(connection));
-    await response(email(false));
+    await configureDisabledEmail();
     await response(legacy.PUT(request('PUT', owner, {device_key:'legacy-device-key', subscriptions:['task.created']})));
     await create('before');
     await dispatch();
@@ -446,8 +443,7 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
 
   it('requires a one-time verification of the signed-in recipient before opt-in and records no code or password', async () => {
     await response(email(true), 409);
-    await response(sender(connection));
-    await response(email(false));
+    await configureDisabledEmail();
     await response(email(true), 409);
     expect(send.smtp).not.toHaveBeenCalled();
     await create('before');
@@ -473,16 +469,14 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
     expect(await response(test())).toEqual({ok:true, verification_required:false});
     expect(send.smtp).toHaveBeenCalledTimes(2);
     await response(remove());
-    await response(sender(connection));
-    await response(email(false));
+    await configureDisabledEmail();
     await response(test(), 429);
     await response(confirm(code), 400);
     await response(email(true), 409);
   });
 
   it('limits wrong guesses, expires old codes and invalidates a rotated connection even after successful delivery', async () => {
-    await response(sender(connection));
-    await response(email(false));
+    await configureDisabledEmail();
     const first = await challenge();
     const wrong = first === '123456' ? '654321' : '123456';
     await Promise.all(Array.from({length:5}, () => response(confirm(wrong), 400)));
@@ -608,8 +602,7 @@ describe.skipIf(!fixture.enabled)('Personal notification providers (PostgreSQL)'
     await response(device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:['task.created']}), {params:phone}));
     await create('credentials');
     await response(device.PUT(request('PUT', owner, {nickname:'Phone', subscriptions:[], device_key:'rotated-key'}), {params:phone}));
-    await response(sender(connection));
-    await response(email(false));
+    await configureDisabledEmail();
     expect(await dispatch()).toBe(0);
     expect(send.smtp).not.toHaveBeenCalled();
     expect(send.bark).not.toHaveBeenCalled();
