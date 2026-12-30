@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectFragments, renderHtml } from './render-html';
+import { taskFixture } from './task-fixture';
 import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
 import { saveAssignmentBatches } from '../src/components/projects/assignment-review';
 import { ProjectSettings } from '../src/components/projects/project-settings';
@@ -18,10 +19,10 @@ import type { TaskItem } from '../src/lib/task-types';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 function row(id:string, project_ids:string[], parent_id:string|null=null): TaskItem {
-  return {id, title:id, project_ids, parent_id, project:null, topic_id:null, topic_title:null, description:null,
-    completed:false, completed_at:null, priority:null, expected_turns:null, due_at:null, position:1,
-    created_at:'2026-12-19', updated_at:'2026-12-19', last_activity_at:null, subtask_count:0,
-    session_count:0, current_turns:0, progress:null};
+  return taskFixture({
+    id, project_ids, parent_id, priority: null, position: 1,
+    created_at: '2026-12-19', updated_at: '2026-12-19',
+  });
 }
 
 describe('Project assignment review', () => {

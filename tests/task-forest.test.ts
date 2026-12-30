@@ -1,31 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { buildForest, splitBranches, visibleSessionCount } from '../src/components/tasks/board/forest';
-import type { TaskItem } from '../src/lib/task-types';
+import { taskFixture } from './task-fixture';
 
-function task(id: string, parent_id: string | null, last_activity_at: string): TaskItem {
-  return {
-    id,
-    parent_id,
-    topic_id: null,
-    topic_title: null,
-    title: id,
-    description: null,
-    completed: false,
-    completed_at: null,
-    priority: null,
-    expected_turns: null,
-    due_at: null,
-    position: 0,
-    created_at: last_activity_at,
-    updated_at: last_activity_at,
-    last_activity_at,
-    project: null,
-    project_ids: [],
-    subtask_count: 0,
-    session_count: 0,
-    current_turns: 0,
-    progress: null,
-  };
+function task(id: string, parent_id: string | null, last_activity_at: string) {
+  return taskFixture({
+    id, parent_id, priority: null, last_activity_at,
+    created_at: last_activity_at, updated_at: last_activity_at,
+  });
 }
 
 describe('projects task forest', () => {

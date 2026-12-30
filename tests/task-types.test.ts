@@ -1,31 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { sortTasks, progressLabel, type TaskItem } from '../src/lib/task-types';
-
-function task(partial: Partial<TaskItem> & { id: string }): TaskItem {
-  return {
-    parent_id: null,
-    topic_id: null,
-    topic_title: null,
-    title: partial.id,
-    description: null,
-    completed: false,
-    completed_at: null,
-    priority: 0,
-    expected_turns: null,
-    due_at: null,
-    position: 0,
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-    last_activity_at: null,
-    project: null,
-    project_ids: [],
-    subtask_count: 0,
-    session_count: 0,
-    current_turns: 0,
-    progress: null,
-    ...partial,
-  };
-}
+import { sortTasks, progressLabel } from '../src/lib/task-types';
+import { taskFixture as task } from './task-fixture';
 
 describe('sortTasks', () => {
   it('orders first activity oldest first with creation and position fallbacks', () => {
