@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { authFailure, bearerToken } from '@/lib/auth-failure';
 import { and, eq } from 'drizzle-orm';
 import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
 import { logError } from '@/lib/logging';
@@ -9,18 +10,9 @@ import { resolveScopedToken } from '@/lib/scoped-token';
  * Verify UI token and return session info
  */
 export async function verifyUiToken(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return {
-      error: 'Unable to access: user authentication / bearer header validation - missing or invalid authorization header',
-      code: 'UNAUTHORIZED',
-      status: 401,
-    } as const;
-  }
+  const token = bearerToken(request.headers.get('authorization'), 'Unable to access: user authentication');
+  if (typeof token !== 'string') return token;
 
-  const token = authHeader.substring(7);
-  
   // Import here to avoid circular dependencies
   const { db } = await import('@/lib/db');
   const { uiAuth } = await import('@/lib/schema');
@@ -31,8 +23,7 @@ export async function verifyUiToken(request: NextRequest) {
     
     if (!stored) {
       if (!(await serviceDiagnosticsEnabled())) {
-        return { error: 'Unable to sign in because the administrator credential is unavailable.',
-          code: 'UNAUTHORIZED', status: 401 } as const;
+        return authFailure(401, 'UNAUTHORIZED', 'Unable to sign in because the administrator credential is unavailable.');
       }
       if (configuredAdminToken()) {
         return {
@@ -55,8 +46,7 @@ export async function verifyUiToken(request: NextRequest) {
 
     if (!isValid) {
       if (!(await serviceDiagnosticsEnabled())) {
-        return { error:'Unable to sign in because the administrator token is incorrect.',
-          code:'UNAUTHORIZED', status:401 } as const;
+        return authFailure(401, 'UNAUTHORIZED', 'Unable to sign in because the administrator token is incorrect.');
       }
       const guidance = configuredAdminToken()
         ? 'this value does not match PCP_ADMIN_TOKEN. PCP_ADMIN_TOKEN owns the admin credential, so log in with exactly that env-var value (32+ characters), or change the env var and redeploy.'
@@ -76,8 +66,8 @@ export async function verifyUiToken(request: NextRequest) {
       .set({ lastUsedAt: new Date() })
       .where(and(eq(uiAuth.id, 'ui_1'), eq(uiAuth.tokenHash, stored.tokenHash), eq(uiAuth.salt, stored.salt)))
       .returning({id:uiAuth.id});
-    if (!verified) return { error:'Unable to sign in because the administrator token changed. Try again.',
-      code:'UNAUTHORIZED', status:401 } as const;
+    if (!verified) return authFailure(401, 'UNAUTHORIZED',
+      'Unable to sign in because the administrator token changed. Try again.');
 
     return {
       success: true,
@@ -90,11 +80,8 @@ export async function verifyUiToken(request: NextRequest) {
       cause: 'database lookup, token hash verification, or last-used update failed',
       error,
     });
-    return {
-      error: 'Unable to verify token: user authentication / UI token verification - internal error occurred',
-      code: 'INTERNAL_ERROR',
-      status: 500,
-    } as const;
+    return authFailure(500, 'INTERNAL_ERROR',
+      'Unable to verify token: user authentication / UI token verification - internal error occurred');
   }
 }
 
@@ -102,17 +89,8 @@ export async function verifyUiToken(request: NextRequest) {
  * Verify session token and return session info
  */
 export async function verifySessionToken(request: NextRequest, sessionId: string, purpose: 'recording' | 'transcript' = 'recording') {
-  const authHeader = request.headers.get('authorization');
-  
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return {
-      error: 'Unable to authenticate: session token validation / bearer header validation - missing or invalid authorization header',
-      code: 'UNAUTHORIZED',
-      status: 401,
-    } as const;
-  }
-
-  const token = authHeader.substring(7);
+  const token = bearerToken(request.headers.get('authorization'), 'Unable to authenticate: session token validation');
+  if (typeof token !== 'string') return token;
   const tokenPrefix = token.substring(0, 16); // First 16 chars of token for lookup
 
   // Temporary access codes (migration 019) grant the same append/read access as
@@ -122,11 +100,8 @@ export async function verifySessionToken(request: NextRequest, sessionId: string
     const resolved = await resolveAccessCode(token);
     if (resolved.status === 'ok') {
       if (resolved.row.sessionId !== sessionId) {
-        return {
-          error: `Unable to access: access code validation / session scope check - code is bound to session ${resolved.row.sessionId}, not ${sessionId}`,
-          code: 'SESSION_MISMATCH',
-          status: 403,
-        } as const;
+        return authFailure(403, 'SESSION_MISMATCH',
+          `Unable to access: access code validation / session scope check - code is bound to session ${resolved.row.sessionId}, not ${sessionId}`);
       }
       await touchAccessCode(resolved.row.id);
       return { success: true, sessionId: resolved.row.sessionId, canRenameSession: true, tokenId: resolved.row.id } as const;
@@ -134,11 +109,8 @@ export async function verifySessionToken(request: NextRequest, sessionId: string
     if (resolved.status !== 'unknown') {
       const label = resolved.status.replace(/_/g, ' ');
       const code = resolved.status === 'revoked' ? 'ACCESS_CODE_REVOKED' : resolved.status === 'idle_expired' ? 'ACCESS_CODE_IDLE_EXPIRED' : 'ACCESS_CODE_EXPIRED';
-      return {
-        error: `Unable to authenticate: access code validation / expiration check - the temporary access code is ${label}`,
-        code,
-        status: 401,
-      } as const;
+      return authFailure(401, code,
+        `Unable to authenticate: access code validation / expiration check - the temporary access code is ${label}`);
     }
   } catch {
     // Not a resolvable access code; fall through to session-token verification.
@@ -157,11 +129,8 @@ export async function verifySessionToken(request: NextRequest, sessionId: string
       .limit(10);
 
     if (candidates.length === 0) {
-      return {
-        error: 'Unable to authenticate: session token validation / token prefix lookup - invalid token prefix',
-        code: 'UNAUTHORIZED',
-        status: 401,
-      } as const;
+      return authFailure(401, 'UNAUTHORIZED',
+        'Unable to authenticate: session token validation / token prefix lookup - invalid token prefix');
     }
 
     // Find matching token by verifying each candidate
@@ -175,54 +144,39 @@ export async function verifySessionToken(request: NextRequest, sessionId: string
     }
 
     if (!stored) {
-      return {
-        error: 'Unable to authenticate: session token validation / token hash verification - invalid token signature',
-        code: 'UNAUTHORIZED',
-        status: 401,
-      } as const;
+      return authFailure(401, 'UNAUTHORIZED',
+        'Unable to authenticate: session token validation / token hash verification - invalid token signature');
     }
 
     // Check revoked
     if (stored.revoked) {
-      return {
-        error: 'Unable to authenticate: session token validation / revocation check - token has been revoked',
-        code: 'TOKEN_REVOKED',
-        status: 401,
-      } as const;
+      return authFailure(401, 'TOKEN_REVOKED',
+        'Unable to authenticate: session token validation / revocation check - token has been revoked');
     }
 
     // Check expired
     if (stored.expiresAt && stored.expiresAt < new Date()) {
-      return {
-        error: 'Unable to authenticate: session token validation / expiration check - token has expired',
-        code: 'TOKEN_EXPIRED',
-        status: 401,
-      } as const;
+      return authFailure(401, 'TOKEN_EXPIRED',
+        'Unable to authenticate: session token validation / expiration check - token has expired');
     }
 
     // Check session match
     if (stored.sessionId !== sessionId) {
-      return {
-        error: `Unable to access: session token validation / session scope check - token is scoped to session ${stored.sessionId}, not ${sessionId}`,
-        code: 'SESSION_MISMATCH',
-        status: 403,
-      } as const;
+      return authFailure(403, 'SESSION_MISMATCH',
+        `Unable to access: session token validation / session scope check - token is scoped to session ${stored.sessionId}, not ${sessionId}`);
     }
 
     if (stored.id.startsWith('resume_') && purpose !== 'transcript') {
-      return { error: 'Unable to record: session token validation / scope check - resume tokens only read the selected transcript',
-        code: 'FORBIDDEN', status: 403 } as const;
+      return authFailure(403, 'FORBIDDEN',
+        'Unable to record: session token validation / scope check - resume tokens only read the selected transcript');
     }
 
     // Verify token
     const isValid = await verifyToken(token, stored.tokenHash, stored.salt);
     
     if (!isValid) {
-      return {
-        error: 'Unable to authenticate: session token validation / final token hash verification - invalid token signature',
-        code: 'UNAUTHORIZED',
-        status: 401,
-      } as const;
+      return authFailure(401, 'UNAUTHORIZED',
+        'Unable to authenticate: session token validation / final token hash verification - invalid token signature');
     }
 
     // Update last used
@@ -244,11 +198,8 @@ export async function verifySessionToken(request: NextRequest, sessionId: string
       cause: 'token prefix lookup, hash verification, scope check, or last-used update failed',
       error,
     });
-    return {
-      error: 'Unable to verify token: session token validation / scoped token verification - internal error occurred',
-      code: 'INTERNAL_ERROR',
-      status: 500,
-    } as const;
+    return authFailure(500, 'INTERNAL_ERROR',
+      'Unable to verify token: session token validation / scoped token verification - internal error occurred');
   }
 }
 
@@ -258,23 +209,12 @@ export async function verifySessionToken(request: NextRequest, sessionId: string
  * least privilege without touching the admin credential.
  */
 export async function verifyScopedToken(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return {
-      error: 'Unable to authenticate: scoped token validation / bearer header validation - missing or invalid authorization header',
-      code: 'UNAUTHORIZED',
-      status: 401,
-    } as const;
-  }
-
-  const token = authHeader.substring(7);
+  const token = bearerToken(request.headers.get('authorization'), 'Unable to authenticate: scoped token validation');
+  if (typeof token !== 'string') return token;
   const resolved = await resolveScopedToken(token);
   if (!resolved) {
-    return {
-      error: 'Unable to authenticate: scoped token validation / token resolution - invalid, revoked, or expired scoped token',
-      code: 'UNAUTHORIZED',
-      status: 401,
-    } as const;
+    return authFailure(401, 'UNAUTHORIZED',
+      'Unable to authenticate: scoped token validation / token resolution - invalid, revoked, or expired scoped token');
   }
 
   return { success: true, token: resolved } as const;

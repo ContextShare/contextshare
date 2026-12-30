@@ -1,9 +1,9 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { events, pluginBindRequests, pluginInstances } from '@/lib/schema';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { pluginOwnerEndpoint } from '@/lib/plugin-owner-route';
 import { pluginError, CONNECTION_TTL_MS } from '@/lib/plugin-auth';
 import { normalizePluginConfig, pluginConfigSchema } from '@/lib/plugin-contract';
 import { bindCodeHash, bindCodeValid } from '@/lib/plugin-bind';
@@ -11,10 +11,7 @@ import { createId } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 const bodySchema = z.object({ bind_id: z.string().min(1).max(120), bind_code: z.string(), config: pluginConfigSchema }).strict();
-export async function POST(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
-  if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
+export const POST = pluginOwnerEndpoint(async (request, auth) => {
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success || !bindCodeValid(parsed.data?.bind_code || '')) return pluginError('INVALID_BIND_REQUEST', 400);
   const b = parsed.data;
@@ -29,4 +26,4 @@ export async function POST(request: NextRequest) {
     return { instanceId, revision: 1 };
   });
   return result ? NextResponse.json({ ok: true, instance_id: result.instanceId, revision: result.revision }) : pluginError('BIND_MISSING_EXPIRED_OR_CLAIMED', 409);
-}
+});

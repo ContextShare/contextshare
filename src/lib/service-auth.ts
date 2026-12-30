@@ -5,6 +5,7 @@ import { db } from './db';
 import { serviceCredentials } from './schema';
 import { createId, generateSalt, generateToken, hashToken, verifyToken } from './auth';
 import { logError } from './logging';
+import { authFailure, bearerToken, type AuthFailure } from './auth-failure';
 
 /**
  * Service credentials for channel plugins (OpenClaw, AstrBot ingress).
@@ -138,41 +139,27 @@ export async function resolveServiceToken(token: string, now = new Date()): Prom
 
 export type ServiceAuthResult =
   | { success: true; credential: ResolvedServiceCredential }
-  | { error: string; code: string; status: number };
+  | AuthFailure;
 
 /** Verify a bearer service token of one of `kinds` (default: channel only). */
 export async function verifyServiceToken(header: string | null, kinds: readonly CredentialKind[] = ['channel']): Promise<ServiceAuthResult> {
-  if (!header || !header.startsWith('Bearer ')) {
-    return {
-      error: 'Unable to access: service credential validation / bearer header validation - missing or invalid authorization header',
-      code: 'UNAUTHORIZED',
-      status: 401,
-    };
-  }
+  const token = bearerToken(header, 'Unable to access: service credential validation');
+  if (typeof token !== 'string') return token;
   try {
-    const credential = await resolveServiceToken(header.substring(7));
+    const credential = await resolveServiceToken(token);
     if (credential && !kinds.includes(credential.kind)) {
-      return {
-        error: 'Unable to access: service credential validation / kind check - this credential kind is not accepted by this route',
-        code: 'UNAUTHORIZED',
-        status: 401,
-      };
+      return authFailure(401, 'UNAUTHORIZED',
+        'Unable to access: service credential validation / kind check - this credential kind is not accepted by this route');
     }
     if (!credential) {
-      return {
-        error: 'Unable to access: service credential validation / token resolution - invalid, revoked, or expired service credential',
-        code: 'UNAUTHORIZED',
-        status: 401,
-      };
+      return authFailure(401, 'UNAUTHORIZED',
+        'Unable to access: service credential validation / token resolution - invalid, revoked, or expired service credential');
     }
     return { success: true, credential };
   } catch (error) {
     logError({ consequence: 'Unable to verify service credential', moduleProcess: 'service credential validation / token resolution', cause: 'credential lookup or hash verification failed', error });
-    return {
-      error: 'Unable to verify service credential: service credential validation / token resolution - internal error occurred',
-      code: 'INTERNAL_ERROR',
-      status: 500,
-    };
+    return authFailure(500, 'INTERNAL_ERROR',
+      'Unable to verify service credential: service credential validation / token resolution - internal error occurred');
   }
 }
 

@@ -2,6 +2,7 @@ import { and, eq, inArray, ne, or, SQL } from 'drizzle-orm';
 import { db } from './db';
 import { identities, sessions } from './schema';
 import type { UiActor, UiAuthError } from './ui-auth';
+import { authFailure } from './auth-failure';
 
 /**
  * Session-level authorization for human (web UI) callers.
@@ -71,17 +72,14 @@ export async function authorizeSession(actor: UiActor, sessionId: string, conseq
     .limit(1);
 
   if (!session) {
-    return { error: `${consequence}: web UI authorization / session lookup - session not found`, code: 'NOT_FOUND', status: 404 };
+    return authFailure(404, 'NOT_FOUND', `${consequence}: web UI authorization / session lookup - session not found`);
   }
   if (actor.isAdmin) return null;
 
   const linked = session.principal ? await linkedPrincipalsFor(actor.userId) : new Set<string>();
   if (canAccessSession(actor, session, linked)) return null;
-  return {
-    error: `${consequence}: web UI authorization / session ownership check - this session is not owned by or linked to your account`,
-    code: 'FORBIDDEN',
-    status: 403,
-  };
+  return authFailure(403, 'FORBIDDEN',
+    `${consequence}: web UI authorization / session ownership check - this session is not owned by or linked to your account`);
 }
 
 /** Principal strings look like `platform:id` or `platform:kind:id`. */

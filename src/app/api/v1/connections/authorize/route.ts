@@ -1,16 +1,13 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { and, eq, gt, isNotNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { connectionSessions, pluginInstances, sessions, events } from '@/lib/schema';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { pluginOwnerEndpoint } from '@/lib/plugin-owner-route';
 import { pluginError } from '@/lib/plugin-auth';
 import { createId } from '@/lib/auth';
 
-export async function POST(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
-  if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
+export const POST = pluginOwnerEndpoint(async (request, auth) => {
   const parsed = z.object({ instance_id: z.string().min(1), session_id: z.string().min(1),
     purpose: z.enum(['upload', 'resume']), native_id: z.string().uuid().optional(),
   }).strict().safeParse(await request.json().catch(() => null));
@@ -41,4 +38,4 @@ export async function POST(request: NextRequest) {
     await tx.insert(events).values({ id: createId('evt'), sessionId: session.id, action: 'connection.session_authorized', actor: `human:${auth.userId}`, detailsJson: { instance_id: connection.id, purpose: b.purpose, expires_at: expiresAt } });
     return NextResponse.json({ session_id: session.id, instance_id: connection.id, purpose: b.purpose, expires_at: expiresAt });
   });
-}
+});

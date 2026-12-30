@@ -1,11 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { privateJson } from '@/lib/private-json';
 import { randomBytes } from 'crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { pluginInstances, events, sessions } from '@/lib/schema';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { pluginOwnerEndpoint } from '@/lib/plugin-owner-route';
 import { instanceTokenHash, pluginError } from '@/lib/plugin-auth';
 import { isPluginOutdated, normalizePluginConfig, pluginConfigSchema, releaseInfo } from '@/lib/plugin-contract';
 import { createId } from '@/lib/auth';
@@ -13,10 +13,7 @@ import { createId } from '@/lib/auth';
 export const dynamic = 'force-dynamic';
 const connectionLabel = z.string().regex(/^[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+$/).trim().min(1).max(80);
 
-export async function GET(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
-  if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
+export const GET = pluginOwnerEndpoint(async (_request, auth) => {
   const rows = await db.select({ id: pluginInstances.id, device_id: pluginInstances.deviceId,
     label: pluginInstances.label, desired_config: pluginInstances.desiredConfig, revision: pluginInstances.revision,
     client_type: pluginInstances.clientType, purpose: pluginInstances.purpose, session_id: pluginInstances.scopeSessionId,
@@ -36,11 +33,8 @@ export async function GET(request: NextRequest) {
       desired_config: normalizePluginConfig(pluginConfigSchema.parse(row.desired_config))
     };
   }), release });
-}
-export async function POST(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
-  if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
+});
+export const POST = pluginOwnerEndpoint(async (request, auth) => {
   const parsed = z.object({ label: connectionLabel,
     device_id: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/), config: pluginConfigSchema,
     client_type: z.literal('manual').optional(), purpose: z.enum(['upload', 'resume']).optional(),
@@ -62,11 +56,8 @@ export async function POST(request: NextRequest) {
     await tx.insert(events).values({ id: createId('evt'), action: 'plugin.enrolled', actor: 'human', detailsJson: { instance_id: id, by: auth.userId } });
   });
   return NextResponse.json({ id, token, revision: 1, expires_at: expires }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
-}
-export async function PATCH(request: NextRequest) {
-  const auth = await authenticateUi(request);
-  if ('error' in auth) return authErrorResponse(auth);
-  if (auth.actor.kind !== 'user') return pluginError('OIDC_SIGN_IN_REQUIRED', 403);
+});
+export const PATCH = pluginOwnerEndpoint(async (request, auth) => {
   const parsed = z.object({
     id: z.string().min(1), revision: z.number().int().positive().max(2147483646),
     label: connectionLabel.optional(), config: pluginConfigSchema.optional(), revoke: z.literal(true).optional(),
@@ -88,4 +79,4 @@ export async function PATCH(request: NextRequest) {
     return row;
   });
   return result ? NextResponse.json({ ok: true, revision: b.revision + 1 }) : pluginError('INSTANCE_MISSING_OR_REVISION_CHANGED', 409);
-}
+});

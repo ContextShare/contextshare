@@ -1,11 +1,10 @@
 import { visibleSessionIds } from '@/lib/session-access';
-import { NextResponse, NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
 import { privateJson } from '@/lib/private-json';
 import { desc, eq, and, inArray, or, sql, type SQL } from 'drizzle-orm';
-import { authenticateUi } from '@/lib/ui-auth';
+import { uiRequest } from '@/lib/ui-route';
 import { db } from '@/lib/db';
 import { events, sessions } from '@/lib/schema';
-import { routeFailure } from '@/lib/route-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,12 +26,11 @@ const MAX_PAGE = 1000;
  * these events are in Postgres, so every reader sees the same history.
  */
 export async function GET(request: NextRequest) {
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
-    }
-
+  return uiRequest(request, {
+    access: 'signed-in', consequence: 'Unable to read the activity log',
+    moduleProcess: 'admin diagnostics / event query', cause: 'internal error occurred',
+    logCause: 'token verification or the event query failed',
+  }, async auth => {
     const params = request.nextUrl.searchParams;
     const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(params.get('limit'))) || DEFAULT_LIMIT));
     const page = Math.min(MAX_PAGE, Math.max(1, Math.trunc(Number(params.get('page'))) || 1));
@@ -96,9 +94,5 @@ export async function GET(request: NextRequest) {
       query: search,
       has_more: hasMore && page < MAX_PAGE,
     });
-  } catch (error) {
-    return routeFailure(error, 'Unable to read the activity log', 'admin diagnostics / event query',
-      'internal error occurred',
-      'token verification or the event query failed');
-  }
+  });
 }

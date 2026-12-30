@@ -1,23 +1,18 @@
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { visibleTopicsFilter } from '@/lib/board-access';
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { uiRequest } from '@/lib/ui-route';
 import { db } from '@/lib/db';
-import { sessions, topics, messages, sessionTokens, events, uiAuth, appInstance } from '@/lib/schema';
-import { routeFailure } from '@/lib/route-error';
+import { sessions, topics, messages, sessionTokens, events, appInstance } from '@/lib/schema';
 import { inArray } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
 
-
-
-
 export async function GET(request: NextRequest) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) return authErrorResponse(authResult);
-
-    const actor = authResult.actor;
+  return uiRequest(request, {
+    access: 'signed-in', consequence: 'Unable to export data',
+    moduleProcess: 'data export / full database export query', cause: 'one or more export table queries failed',
+  }, async ({ actor }) => {
     const visible = visibleSessionsFilter(actor);
     const ids = db.select({id:sessions.id}).from(sessions).where(visible);
     const instance = await db.select().from(appInstance);
@@ -46,8 +41,5 @@ export async function GET(request: NextRequest) {
       session_tokens: allTokens,
       events: allEvents
     });
-  } catch (error) {
-    return routeFailure(error, 'Unable to export data', 'data export / full database export query',
-      'one or more export table queries failed');
-  }
+  });
 }

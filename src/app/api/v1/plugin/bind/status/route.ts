@@ -1,16 +1,12 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { pluginBindRequests } from '@/lib/schema';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
-import { pluginError } from '@/lib/plugin-auth';
+import { pluginOwnerEndpoint } from '@/lib/plugin-owner-route';
 import { bindCodeHash, bindCodeValid } from '@/lib/plugin-bind';
 
 export const dynamic = 'force-dynamic';
-export async function POST(request: NextRequest) {
-  const auth=await authenticateUi(request);
-  if('error' in auth)return authErrorResponse(auth);
-  if(auth.actor.kind!=='user')return pluginError('OIDC_SIGN_IN_REQUIRED',403);
+export const POST = pluginOwnerEndpoint(async request => {
   const body=await request.json().catch(()=>null);
   const id=typeof body?.bind_id==='string'?body.bind_id:'',code=typeof body?.bind_code==='string'?body.bind_code:'';
   if (!bindCodeValid(code)) return NextResponse.json({ code: 'INVALID_BIND_CODE', error: 'Unable to inspect plugin binding: plugin bind status / code validation - the approval link is invalid' }, { status: 400 });
@@ -21,4 +17,4 @@ export async function POST(request: NextRequest) {
   if (!row) return NextResponse.json({ code: 'BIND_NOT_FOUND', error: 'Unable to inspect plugin binding: plugin bind status / request lookup - binding request is unknown' }, { status: 404 });
   const expired = row.expires_at.getTime() <= Date.now();
   return NextResponse.json({ ...row, state: expired ? 'expired' : row.claimed_at ? 'claimed' : row.approved_at ? 'approved' : 'pending' }, { headers: { 'Cache-Control': 'no-store' } });
-}
+});

@@ -1,10 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { privateJson } from '@/lib/private-json';
 import { sql } from 'drizzle-orm';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { uiRequest } from '@/lib/ui-route';
 import { db } from '@/lib/db';
 import { APP_VERSION } from '@/lib/version';
-import { routeFailure } from '@/lib/route-error';
 import { validateRuntimeConfig } from '@/lib/config';
 import { featureReport } from '@/lib/feature-report';
 import { serviceDiagnosticsEnabled } from '@/lib/service-diagnostics';
@@ -25,9 +24,11 @@ export const dynamic = 'force-dynamic';
  * groups are actually present, in one request.
  */
 export async function GET(request: NextRequest) {
-  try {
-    const auth = await authenticateUi(request);
-    if ('error' in auth) return authErrorResponse(auth);
+  return uiRequest(request, {
+    access: 'signed-in', consequence: 'Unable to read diagnostics',
+    moduleProcess: 'admin diagnostics / report assembly', cause: 'internal error occurred',
+    logCause: 'token verification or a diagnostic probe failed',
+  }, async auth => {
     // Upgrade notices use the same destination. Keep the version available
     // without running probes or returning any other deployment details.
     if (!auth.actor.isAdmin || !(await serviceDiagnosticsEnabled())) {
@@ -60,11 +61,7 @@ export async function GET(request: NextRequest) {
       config: validateRuntimeConfig(process.env).issues,
       features: featureReport(migrations.map((row) => row.version)),
     });
-  } catch (error) {
-    return routeFailure(error, 'Unable to read diagnostics', 'admin diagnostics / report assembly',
-      'internal error occurred',
-      'token verification or a diagnostic probe failed');
-  }
+  });
 }
 
 async function probeDatabase(): Promise<{ ok: boolean; latencyMs: number | null; error: string | null }> {
