@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, role, button, region, text as exact, randomSecret, hash,
-  waitForTexts, assertAbsent,
+  waitForTexts, assertAbsent, assertFields, assertTextMatches,
 } from './browser_fixture.mjs';
 
 const endpoint = host+'/api/v1/stats/context-usage';
@@ -92,36 +92,24 @@ async function checkScope() {
   await read(intersection,PCP_OTHER_SESSION,404);
   await read(intersection+'&task_id='+empty,session,400);
   const overview = await read('?days=30');
-  assert.equal(overview.bytes,500000);
-  assert.equal(overview.home_sessions,2);
-  assert.equal(overview.content_sessions,1);
-  assert.equal(overview.warning_sessions,1);
-  assert.equal(overview.other_tasks,5);
-  assert.equal(overview.other_sessions,2);
+  assertFields(overview, {
+    bytes: 500000, home_sessions: 2, content_sessions: 1, warning_sessions: 1, other_tasks: 5, other_sessions: 2,
+  }, 'overview');
   assert.deepEqual([...overview.reasons].sort(),['share','volume']);
   const selected = await read('?session_id='+home);
   assert.equal(overview.legacy_requests,1);
-  assert.equal(selected.requests,6);
-  assert.equal(selected.legacy_requests,0);
-  assert.equal(selected.content_reads,1);
-  assert.equal(selected.external_content_bytes,300000);
+  assertFields(selected, { requests: 6, legacy_requests: 0, content_reads: 1, external_content_bytes: 300000 });
   const last_history_at = selected.l1.last_history_at;
   assert.ok(Number.isFinite(Date.parse(last_history_at)));
   assert.deepEqual(selected.l1,{requests:3,history:1,last_history_at,rules_only:1,unchanged:1,bytes:10000,
     full_bytes:18000,history_saved_bytes:6000,rules_saved_bytes:2000});
-  assert.equal(selected.bytes,400000);
-  assert.equal(selected.other_task_bytes,300000);
-  assert.equal(selected.other_session_bytes,320000);
+  assertFields(selected, { bytes: 400000, other_task_bytes: 300000, other_session_bytes: 320000 });
   assert.equal((await read('?task_id='+task+'&days=7')).bytes,400000);
   assert.equal((await read('?session_id='+steady)).status,'measured');
   const zero = await read('?days=90&session_id='+minimal);
-  assert.equal(zero.status,'measured');
-  assert.equal(zero.bytes,0);
-  assert.equal(zero.content_sessions,0);
+  assertFields(zero, { status: 'measured', bytes: 0, content_sessions: 0 }, 'zero');
   const evaluated = await read('?days=90&session_id='+below);
-  assert.equal(evaluated.status,'measured');
-  assert.equal(evaluated.content_sessions,1);
-  assert.equal(evaluated.warning_sessions,0);
+  assertFields(evaluated, { status: 'measured', content_sessions: 1, warning_sessions: 0 }, 'evaluated');
   assert.equal((await read('?task_id='+empty)).status,'unmeasured');
   assert.ok(!Object.hasOwn(overview,'warning_page'));
   assert.ok(!Object.hasOwn(overview,'session_page'));
@@ -133,8 +121,7 @@ async function checkScope() {
   assert.equal(history.retrieval_page.items.length,5);
   assert.deepEqual(history.retrieval,{measured:2,tracked:2,received:2,rendered:1,useful:1,not_useful:1,
     definition_bytes:1200,history_bytes:302000,rule_bytes:300});
-  assert.equal(history.retrieval_page.items[0].method,'hook');
-  assert.equal(history.retrieval_page.items[0].history_included,false);
+  assertFields(history.retrieval_page.items[0], { method: 'hook', history_included: false });
   await read('?retrieval_page=1',session,400);
   await read('?session_id='+home+'&retrieval_page=1',PCP_OTHER_SESSION,404);
   await read('?warning_page=0',session,400);
@@ -142,8 +129,7 @@ async function checkScope() {
   const flagged = await read('?warning_page=1&days=90&task_id='+task);
   assert.equal(flagged.warning_sessions,6);
   assert.deepEqual(flagged.warning_page.items.map(item=>item.session_id),[home,...earlier.slice(0,4)]);
-  assert.equal(flagged.warning_page.items[0].read_tasks,1);
-  assert.equal(flagged.warning_page.items[0].read_sessions,2);
+  assertFields(flagged.warning_page.items[0], { read_tasks: 1, read_sessions: 2 });
   const last = await read('?warning_page=2&days=90&task_id='+task);
   assert.deepEqual(last.warning_page.items.map(item=>item.session_id),earlier.slice(4));
   assert.deepEqual(last.warning_page.items[0].reasons,['breadth','volume','share']);
@@ -159,8 +145,7 @@ async function breakdown(scope) {
   await waitForTexts(bootstrap, 'L1 home context returned in 1 of 3 requests', 'Rules only · 1 · Unchanged · 1');
   assert.ok(Number.isFinite(Date.parse(await bootstrap.locator('time').getAttribute('datetime'))));
   await exact(bootstrap,'8,000 bytes avoided').waitFor();
-  assert.match(await bootstrap.innerText(),/10,000 bytes returned · 18,000 bytes/);
-  assert.match(await bootstrap.innerText(),/6,000 bytes · Rules 2,000 bytes/);
+  await assertTextMatches(bootstrap, /10,000 bytes returned · 18,000 bytes/, /6,000 bytes · Rules 2,000 bytes/);
   assert.match(await scope.innerText(),/300,000 bytes from other tasks or sessions/);
   const levels = role(scope,'group','Retrieval level');
   await levels.waitFor();
@@ -191,8 +176,7 @@ async function verifyDevice(browser,touch,sql) {
   await exact(overview,'7 requests · 500,000 bytes').waitFor();
   const ranking = role(overview,'group','Sessions by response size');
   const top = ranking.getByRole('link').first();
-  assert.match(await top.innerText(),/Context reader/);
-  assert.match(await top.innerText(),/80%/);
+  await assertTextMatches(top, /Context reader/, /80%/);
   assert.equal(await top.getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_view=context');
   assert.equal(await ranking.getByRole('link').count(),2);
   assert.doesNotMatch(await overview.innerText(),/Partial coverage|Drift evaluated|Access is unchanged/);
@@ -444,8 +428,7 @@ async function verifyDevice(browser,touch,sql) {
   await sessionPanel.locator('p').filter({hasText:/^1 request · 0 bytes$/}).waitFor();
   await showBreakdown(sessionPanel,touch);
   await exact(sessionPanel,'No response body to apportion.').waitFor();
-  assert.match(await sessionPanel.innerText(),/Drift · Unmeasured · No direct history text was measured/);
-  assert.match(await sessionPanel.innerText(),/6,000 bytes avoided \(100%\)/);
+  await assertTextMatches(sessionPanel, /Drift · Unmeasured · No direct history text was measured/, /6,000 bytes avoided \(100%\)/);
   assert.doesNotMatch(await sessionPanel.innerText(),/Other tasks|Other sessions|No drift threshold/);
   await page.goto(host+'/dashboard?session='+below+'&stats=1&stats_days=90');
   await showBreakdown(sessionPanel,touch);

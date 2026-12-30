@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { host, api, fixtureDatabase, privateRead, hash, randomSecret } from './browser_fixture.mjs';
+import { host, api, fixtureDatabase, privateRead, hash, randomSecret, assertFields } from './browser_fixture.mjs';
 
 // Run from the verified release archive in the job-private Chromium container.
 // The existing synthetic reviewer is the only account with Rules delivery on.
@@ -129,14 +129,11 @@ async function verify() {
 
   phase = 'automatic L1 home-only delivery and published Rules';
   const first = await refreshContext(cfg,native,request);
-  assert.equal(first.level,'L1');
-  assert.equal(first.unchanged,false);
-  assert.equal(first.rules_unchanged,false);
+  assertFields(first, { level: 'L1', unchanged: false, rules_unchanged: false }, 'first');
   assert.equal(first.rules?.status,'ready');
   assert.equal(first.rules.text,'');
   const [candidate]=first.rules.candidates;
-  assert.equal(candidate.decision,'pending');
-  assert.equal(candidate.condition,'When the task uses project conventions.');
+  assertFields(candidate, { decision: 'pending', condition: 'When the task uses project conventions.' });
   assert.deepEqual(first.briefs.map(x=>x.task_id),[home]);
   assert.deepEqual(first.sources.map(x=>x.id),[reader]);
   assert.deepEqual(first.siblings,[]);
@@ -148,8 +145,7 @@ async function verify() {
 
   phase = 'same run, unchanged revisions and zero repeated injection';
   const before = await usage();
-  assert.equal(before.requests,1);
-  assert.equal(before.bytes,bytes(first));
+  assertFields(before, { requests: 1, bytes: bytes(first) }, 'before');
   const last_history_at = before.l1.last_history_at;
   assert.ok(Number.isFinite(Date.parse(last_history_at)));
   assert.deepEqual(before.l1,{requests:1,bytes:bytes(first),history:1,last_history_at,rules_only:0,unchanged:0,
@@ -157,9 +153,7 @@ async function verify() {
   const next = await refreshContext(cfg,native,request);
   assert.equal(grants,1);
   assert.deepEqual(headers[1],['L1',first.revision,first.rules_revision]);
-  assert.equal(next.unchanged,true);
-  assert.equal(next.rules_unchanged,true);
-  assert.equal(next.rules,undefined);
+  assertFields(next, { unchanged: true, rules_unchanged: true, rules: undefined }, 'next');
   for (const key of ['briefs','history','siblings','sources']) assert.deepEqual(next[key],[]);
   assert.equal(hookContext('UserPromptSubmit',native,next),undefined);
   assert.deepEqual(replies,[{prefer:null,status:200,length:bytes(first)},
@@ -169,9 +163,7 @@ async function verify() {
     '. Verified bound 204 receipt. No repeated prompt injection. Headers excluded.');
   const checked = await usage();
   const withRules = {...next,rules:first.rules,rules_unchanged:false};
-  assert.equal(checked.requests,2);
-  assert.equal(checked.content_reads,0);
-  assert.equal(checked.bytes,bytes(first));
+  assertFields(checked, { requests: 2, content_reads: 0, bytes: bytes(first) }, 'checked');
   assert.deepEqual(checked.l1,{requests:2,bytes:checked.bytes,history:1,last_history_at,rules_only:0,unchanged:1,
     full_bytes:2*bytes(first),history_saved_bytes:bytes(first)-bytes(withRules)+bytes(next),
     rules_saved_bytes:bytes(withRules)-bytes(next)});
@@ -182,10 +174,7 @@ async function verify() {
   assert.deepEqual(explicit.briefs.map(x=>x.task_id),[home]);
   const near = cli(['--level','L2']), tree = cli(['--level','L3']);
   for (const [result,level] of [[near,'L2'],[tree,'L3']]) {
-    assert.equal(result.level,level);
-    assert.equal(result.task_id,home);
-    assert.equal(result.home_session_id,reader);
-    assert.equal(result.next_offset,null);
+    assertFields(result, { level, task_id: home, home_session_id: reader, next_offset: null }, level);
     for (const task of result.tasks) assert.deepEqual(Object.keys(task).sort(),['id','relation','session_count','title']);
     assert.doesNotMatch(JSON.stringify(result),/description|Direct message|Direct session|Private/);
   }
@@ -200,8 +189,7 @@ async function verify() {
 
   phase = 'explicit eligible task outside all discovery lists';
   const detail = cli(['--task',known,'--offset','0']);
-  assert.equal(detail.task_id,known);
-  assert.equal(detail.home_task_id,home);
+  assertFields(detail, { task_id: known, home_task_id: home });
   assert.equal(detail.task.description,'Direct task description');
   assert.deepEqual(detail.sessions.map(s=>s.id),[source]);
   assert.deepEqual(detail.sessions[0].recent.map(turn=>turn.ordinal),[22,23]);
@@ -213,15 +201,12 @@ async function verify() {
   phase = 'task and source must match, then paged direct conversation';
   cli([source,'--task',sibling],true);
   const page = cli([source,'--task',known]);
-  assert.equal(page.source.relation,'direct');
-  assert.equal(page.source.session_id,source);
-  assert.equal(page.source.task_id,known);
+  assertFields(page.source, { relation: 'direct', session_id: source, task_id: known });
   assert.equal(page.messages.length,20);
   assert.equal(page.messages[0].ordinal,3);
   assert.equal(page.next_after,22);
   const tail = cli([source,String(page.next_after),page.snapshot,'--task',known]);
-  assert.equal(tail.snapshot,page.snapshot);
-  assert.equal(tail.next_after,null);
+  assertFields(tail, { snapshot: page.snapshot, next_after: null });
   assert.deepEqual(tail.messages.map(m=>m.role),['correction']);
 
   phase = 'PCP core usage evidence for packaged reads';
@@ -234,8 +219,7 @@ async function verify() {
   assert.deepEqual(Object.fromEntries(measured.by_level.map(row=>[row.level,row.requests])),{L1:3,L2:2,L3:1,direct:3});
   assert.equal(measured.by_kind.find(row=>row.kind==='history').requests,2);
   assert.equal(measured.requests,9);
-  assert.equal(measured.l1.history,2);
-  assert.equal(measured.l1.unchanged,1);
+  assertFields(measured.l1, { history: 2, unchanged: 1 });
   assert.equal(measured.content_reads,3);
   const returnedText = [detail.task.description,...detail.task.revisions.map(row=>row.description),
     ...detail.sessions.flatMap(s=>s.recent.map(m=>m.content)),
@@ -253,8 +237,7 @@ async function verify() {
   const {retrieval_id,...emptyResponse}=empty;
   assert.match(retrieval_id,/^[a-f0-9-]{36}$/);
   assert.equal(after.bytes,measured.bytes+bytes(emptyResponse));
-  assert.equal(after.retrieval.received,measured.retrieval.received+1);
-  assert.equal(after.retrieval.useful,0);
+  assertFields(after.retrieval, { received: measured.retrieval.received + 1, useful: 0 });
   assert.equal(cli(['--feedback',detail.retrieval_id,'useful']).ok,true);
   const rated=await usage();
   assert.equal(rated.requests,after.requests);
@@ -270,8 +253,7 @@ async function verify() {
   for (const rev of [edit.id,'current']) {
     const selected=cli(['--task',known,'--revision',rev,'--offset','0']);
     assert.equal(selected.revision.description,detail.task.description);
-    assert.equal(selected.sessions,undefined);
-    assert.equal(selected.next_offset,null);
+    assertFields(selected, { sessions: undefined, next_offset: null });
   }
   const latest=await usage();
   assert.equal(latest.requests,after.requests+3);
@@ -279,8 +261,7 @@ async function verify() {
   phase = 'optional project session lookup and drift measurement';
   cli([standalone,'--task',home],true);
   const projectPage=cli([standalone]);
-  assert.equal(projectPage.source.relation,'project');
-  assert.equal(projectPage.source.task_id,null);
+  assertFields(projectPage.source, { relation: 'project', task_id: null });
   assert.equal(projectPage.messages.length,1);
   const preview=projectPage.messages[0];
   assert.equal(preview.content,'🌱'.repeat(32768));
@@ -288,21 +269,16 @@ async function verify() {
   assert.ok(bytes(projectPage)<=256*1024);
   phase = 'keep the frozen cursor through a prompt refresh';
   const stillCurrent=await refreshContext(cfg,native,request);
-  assert.equal(stillCurrent.unchanged,true);
-  assert.equal(stillCurrent.rules_unchanged,true);
+  assertFields(stillCurrent, { unchanged: true, rules_unchanged: true }, 'stillCurrent');
   assert.deepEqual(replies.at(-1),{prefer:'return=minimal',status:204,length:0});
   assert.equal(hookContext('UserPromptSubmit',native,stillCurrent),undefined);
   assert.equal(grants,1);
   const part=cli([standalone,'--snapshot',projectPage.snapshot,'--ordinal',String(preview.ordinal),'--offset','32768']);
   assert.equal(part.message.content,'Shared project turn');
-  assert.equal(part.next_offset,null);
-  assert.equal(part.messages,undefined);
-  assert.equal(part.snapshot,projectPage.snapshot);
+  assertFields(part, { next_offset: null, messages: undefined, snapshot: projectPage.snapshot });
   console.log('Verified a frozen, Unicode-safe long turn using only the requested remainder.');
   const bySession=await usage();
-  assert.equal(bySession.requests,latest.requests+3);
-  assert.equal(bySession.other_tasks,latest.other_tasks);
-  assert.equal(bySession.other_sessions,2);
+  assertFields(bySession, { requests: latest.requests + 3, other_tasks: latest.other_tasks, other_sessions: 2 });
   assert.equal(bySession.external_content_bytes,latest.external_content_bytes+Buffer.byteLength(preview.content+part.message.content));
   assert.equal(bySession.l1.requests,latest.l1.requests+1);
   console.log('Verified three authorized L1 reads with one grant and a stable transcript cursor.');
@@ -311,8 +287,7 @@ async function verify() {
   phase='task rule decision from the registered writer';
   assert.equal(cli(['--rule',candidate.key,'apply']).applies,true);
   const accepted=await refreshContext(cfg,native,request);
-  assert.equal(accepted.unchanged,true);
-  assert.equal(accepted.rules_unchanged,false);
+  assertFields(accepted, { unchanged: true, rules_unchanged: false }, 'accepted');
   assert.equal(accepted.rules.candidates[0].decision,'apply');
   assert.equal(accepted.rules.text,rule);
   assert.ok(hookContext('UserPromptSubmit',native,accepted).hookSpecificOutput.additionalContext.includes(rule));

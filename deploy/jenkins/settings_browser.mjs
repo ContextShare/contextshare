@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
-  selectedSettings as panel, settingsNav as sidebar, fitsScreen, waitForResponse, waitForTexts,
+  selectedSettings as panel, settingsNav as sidebar, fitsScreen, waitForResponse, waitForTexts, assertFields,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -184,12 +184,10 @@ try {
   await cutoff(admin).fill('45');
   await interval(admin).fill('3');
   const saved = await saveSite(admin,'Save intervals');
-  assert.equal(saved.cutoffSeconds,45);
-  assert.equal(saved.refreshSeconds,3);
-  assert.equal(saved.primary,custom[0]);
+  const intervals = { cutoffSeconds: 45, refreshSeconds: 3 };
+  assertFields(saved, { ...intervals, primary: custom[0] }, 'saved');
   const visible = await fetch(api+'presence',{headers:{cookie:'__Host-pcp_session='+PCP_UI_SESSION}}).then(r=>r.json());
-  assert.equal(visible.cutoffSeconds,45);
-  assert.equal(visible.refreshSeconds,3);
+  assertFields(visible, intervals, 'presence');
 
   phase = 'phone administrator persistence and reset';
   const compact = await pageFor(320,true);
@@ -200,8 +198,7 @@ try {
   await fits(compact);
   await btn(panel(compact),'Reset to defaults').tap();
   const reset = await saveSite(compact,'Save intervals');
-  assert.equal(reset.cutoffSeconds,30);
-  assert.equal(reset.refreshSeconds,5);
+  assertFields(reset, { cutoffSeconds: 30, refreshSeconds: 5 }, 'reset');
   await btn(compact,'Settings menu').tap();
   await link(compact,'Site colors').tap();
   await primary(compact).waitFor();

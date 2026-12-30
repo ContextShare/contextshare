@@ -120,9 +120,20 @@ export const primaryNav = page => role(page, 'navigation', 'Primary');
 export const settingsNav = page => role(page, 'navigation', 'Settings');
 export const selectedSettings = page => region(page, 'Selected settings');
 
+// Check only the listed fields, retaining strict equality for null and undefined.
+export function assertFields(actual, expected, label) {
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(actual[key], value, label ? label + '.' + key : key);
+  }
+}
+
 // Keep checks in the order of the user workflow. Absence must hold immediately.
 export async function waitForTexts(scope, ...labels) {
   for (const label of labels) await text(scope, label).waitFor();
+}
+
+export async function assertTextMatches(locator, ...patterns) {
+  for (const pattern of patterns) assert.match(await locator.innerText(), pattern);
 }
 
 export async function assertAbsent(...locators) {

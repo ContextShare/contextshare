@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
   role, button, primaryNav, fitsScreen, waitForResponse, help,
-  waitForTexts, assertAbsent,
+  waitForTexts, assertAbsent, assertFields, assertTextMatches,
 } from './browser_fixture.mjs';
 
 const stateDir = '/tmp/stats-fixture';
@@ -142,10 +142,6 @@ async function newPage(phone) {
   return fixturePage(context, errors);
 }
 
-async function assertTextMatches(locator, ...patterns) {
-  for (const pattern of patterns) assert.match(await locator.innerText(), pattern);
-}
-
 async function inspectSteps(panel, phone) {
   const activate = control => phone ? control.tap() : control.press('Enter');
   const kind = role(panel, 'combobox', 'Event kind');
@@ -196,14 +192,13 @@ async function inspectSteps(panel, phone) {
   assert.equal(await detail.getByRole('link').count(), 0);
   await activate(button(detail, 'Next event'));
   await link(detail).waitFor();
-  await activate(button(panel, 'Back to list'));
-  await pager.getByText('2 of 2').waitFor();
-  await activate(button(list, 'First'));
-  await pager.getByText('1 of 2').waitFor();
-  await activate(button(list, 'Last'));
-  await pager.getByText('2 of 2').waitFor();
-  await activate(button(pager, 'Previous event list'));
-  await pager.getByText('1 of 2').waitFor();
+  for (const [scope, name, expectedPage] of [
+    [panel, 'Back to list', '2 of 2'], [list, 'First', '1 of 2'],
+    [list, 'Last', '2 of 2'], [pager, 'Previous event list', '1 of 2'],
+  ]) {
+    await activate(button(scope, name));
+    await pager.getByText(expectedPage).waitFor();
+  }
 
   await kind.selectOption('web');
   await query.fill('docs.example.org');
@@ -563,7 +558,7 @@ async function pages(page, phone, report, initial) {
     const [response] = await Promise.all([page.waitForResponse(r => r.url().startsWith(api('stats?'))), action()]);
     assert.equal(response.status(), 200);
     const data = await response.json();
-    for (const [key, value] of Object.entries(expected)) assert.equal(data[key], value, key);
+    assertFields(data, expected);
     assert.equal(data.total, initial.total);
     assert.deepEqual(data.summary, initial.summary, 'Paging must not change summary coverage or totals');
     assert.deepEqual(data.efficiency, initial.efficiency, 'Comparisons must use all pages');
@@ -572,8 +567,7 @@ async function pages(page, phone, report, initial) {
     assert.equal(await table.getByRole('link', { name: 'View timeline' }).count(), data.sessions.length);
     return data;
   }
-  assert.equal(initial.sort, 'input');
-  assert.equal(initial.order, 'desc');
+  assertFields(initial, { sort: 'input', order: 'desc' }, 'initial');
   assert.equal(initial.sessions[0].id, 'stats-extra-12', 'Open on the most input across all pages');
   await table.locator('tbody tr').first().getByRole('heading', {name:'Comparison 12',exact:true}).waitFor();
   const recent = await update(() => sort.selectOption('recent'), {page:1,sort:'recent',order:'desc'});
@@ -598,8 +592,7 @@ async function pages(page, phone, report, initial) {
   const reload = page.waitForResponse(r=>r.url().startsWith(api('stats?')) && r.ok());
   await button(page,'Refresh stats').click();
   const refreshed = await (await reload).json();
-  assert.equal(refreshed.sort,'waiting');
-  assert.equal(refreshed.limit,25);
+  assertFields(refreshed, { sort: 'waiting', limit: 25 }, 'refreshed');
   await table.waitFor();
   assert.equal(await limit.inputValue(),'25');
   assert.equal(await sort.inputValue(),'waiting');
@@ -674,9 +667,7 @@ async function personalStats(page, phone, session) {
 async function approvalRefresh(page, data) {
   const session = data.sessions.find(row => row.id !== sid && row.wait_ms > 0);
   assert.ok(session && data.actions.some(row => row.lane === 'decision'), 'Expected the restored Approval fixture');
-  assert.equal(session.failures, null);
-  assert.equal(session.retries, null);
-  assert.equal(session.tools, null);
+  assertFields(session, { failures: null, retries: null, tools: null });
   async function change(enabled) {
     const response = await fetch(api('components'), {
       method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -750,8 +741,7 @@ async function preferences(page) {
   const other = await overview(process.env.PCP_OTHER_SESSION);
   assert.ok(!other.sessions.some(row => row.id === sid));
   const data = await overview(owner);
-  assert.equal(data.days, 30);
-  assert.equal(data.limit, 10);
+  assertFields(data, { days: 30, limit: 10 });
   assert.ok(data.sessions.length <= data.limit);
   const session = data.sessions.find(row => row.id === sid);
   assert.equal(session?.usage.total, 76);

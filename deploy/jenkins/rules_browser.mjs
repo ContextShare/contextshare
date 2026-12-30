@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, waitForResponse, role, button, hash, help,
-  waitForTexts, assertAbsent,
+  waitForTexts, assertAbsent, assertFields,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
 
@@ -196,8 +196,7 @@ async function addRule(page, task) {
   await row.getByText('Draft', {exact: true}).waitFor();
   assert.ok(!(await (task ? prompt(page) : resolved(page)).textContent()).includes(task ? taskText : projectText));
   const active = await changePublication(page, row, 'Publish', 'Approved for fixture checks.');
-  assert.equal(active.revision, 2);
-  assert.equal(active.id, draft.id);
+  assertFields(active, { revision: 2, id: draft.id }, 'published');
   await entry(page, name).locator('summary').filter({ hasText: /rev 2 .*published/ }).waitFor();
   return active;
 }
@@ -434,9 +433,7 @@ async function checkSessionException(page,sql) {
   const eventUrl=library+'?activity=session&task_id='+leaf+'&session_id='+recording;
   const initial=await read(owner,null,200,eventUrl);
   const selected=initial.current.find(r=>r.title===title('addition'));
-  assert.equal(selected.checked,false);
-  assert.equal(selected.applied,null);
-  assert.equal(selected.reads,1);
+  assertFields(selected, { checked: false, applied: null, reads: 1 }, 'before report');
   assert.equal((await plugin('rules',{...decisionBinding,applies:true,evidence:observation})).status,200);
   const application={...decisionBinding,applied:true,receipt,evidence:evidenceText};
   assert.equal((await plugin('rules',{...application,receipt:randomUUID()})).status,409);
@@ -578,8 +575,7 @@ async function revisionChecks(page, active) {
   await button(history,'Apply').click();
   await history.getByText(/Apply this revision as a new draft/).waitFor();
   const restored = await change(page,button(history,'Confirm apply'));
-  assert.equal(restored.id, active.id);
-  assert.equal(restored.revision, 3);
+  assertFields(restored, { id: active.id, revision: 3 }, 'restored');
   await row.locator('summary').filter({hasText: 'Draft revision 3'}).waitFor();
   assert.equal(await resolved(page).textContent(), unconditional + '\n\n' + projectText);
   await expand(page, 'cart');
@@ -882,8 +878,7 @@ async function verify(browser, sql) {
   await phone.goto(host + '/rules?task_id=' + encodeURIComponent(leaf));
   await checkPreview(prompt(phone), restricted.text);
   await checkCopy(phone, 'Copy prompt', restricted.text);
-  assert.equal(await phone.locator('[data-prompt-section="git"],[data-prompt-section="shared"]').count(),0);
-  assert.equal(await button(phone,'Copy to draft').count(),0);
+  await assertAbsent(phone.locator('[data-prompt-section="git"],[data-prompt-section="shared"]'), button(phone, 'Copy to draft'));
   await fitsScreen(phone);
   assert.deepEqual(errors, []);
 }

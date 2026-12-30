@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import {
   host as baseUrl, api, fixtureTransaction, privateRead, signedPage, reviewerIdentity, fitsScreen, waitForResponse, hash,
-  waitForTexts, assertAbsent,
+  waitForTexts, assertAbsent, assertFields,
 } from './browser_fixture.mjs';
 const stateDir = '/tmp/approval-fixture';
 const native_id = randomUUID(), run_id = randomUUID();
@@ -58,8 +58,7 @@ const health = await attempt('the runtime health check',async () => {
   const response = await fetch(api('health'),{signal:AbortSignal.timeout(4000)}).catch(() => null);
   return response?.ok && response.json();
 },45000);
-assert.equal(health.build.commit, process.env.GIT_COMMIT);
-assert.equal(health.build.target,'jenkins-ci');
+assertFields(health.build, { commit: process.env.GIT_COMMIT, target: 'jenkins-ci' });
 console.log('Verified runtime health, version ' + health.version + ', commit ' + health.build.commit);
 const unauthenticated = await fetch(api('approvals'),{redirect:'error',signal:AbortSignal.timeout(5000)});
 assert.equal(unauthenticated.status,401);
@@ -81,9 +80,7 @@ const folderPath = '/artifacts?approval_folder='+id;
 const folderApi = api('artifacts/approvals?approval_folder='+id);
 function assertWaiting({updates,output}) {
   const first = JSON.parse(updates.trim().split('\n')[0]);
-  assert.equal(first.event,'waiting');
-  assert.equal(first.board,baseUrl+'/approvals?id='+id);
-  assert.equal(first.approval_folder,baseUrl+folderPath);
+  assertFields(first, { event: 'waiting', board: baseUrl + '/approvals?id=' + id, approval_folder: baseUrl + folderPath });
   assert.doesNotMatch(updates+output,/doctype html|unexpected-preview-request|sample\.html/);
 }
 async function folderInfo(cookie,status) {
@@ -216,9 +213,7 @@ try {
   await folderInfo(null,401);
   await folderInfo(process.env.PCP_OTHER_SESSION,404);
   const initialFolder=await folderInfo(process.env.PCP_UI_SESSION,200);
-  assert.equal(initialFolder.folder.id,id);
-  assert.equal(initialFolder.folder.task_id,task_id);
-  assert.equal(initialFolder.folder.project_id,opened.project_id);
+  assertFields(initialFolder.folder, { id, task_id, project_id: opened.project_id }, 'initial folder');
   assert.equal(initialFolder.files.length,1);
   assert.deepEqual(initialFolder.files[0].pin,opened.question.options[0].demo);
   // A stale Connections form must not strand a process already waiting for a decision.
@@ -298,9 +293,7 @@ try {
   await page.getByRole('radio',{name:'Bounded SQL'}).check();
   const staleResponse = submit('Submit choice',page,409);
   const original = await Promise.race([held, staleResponse.then(() => { throw Error('Desktop write was not held'); })]);
-  assert.equal(original.id,id);
-  assert.equal(original.revision,1);
-  assert.equal(original.choice_id,'sql');
+  assertFields(original, { id, revision: 1, choice_id: 'sql' }, 'original answer');
   assert.equal(await button('Submit choice').isDisabled(),true);
   await askForClarification('Which columns are covered?');
   const followUp = await first;
@@ -357,9 +350,7 @@ try {
   assert.equal(result.code,0,result.output);
   assertWaiting(result);
   const event = JSON.parse(result.output);
-  assert.equal(event.event,'decision');
-  assert.equal(event.choice_id,'index');
-  assert.equal(event.revision,2);
+  assertFields(event, { event: 'decision', choice_id: 'index', revision: 2 }, 'revised answer');
   const completed = await find(id,'consumed',2);
   assert.equal(completed.decision.id,event.decision_id);
   assert.equal(completed.history.filter(h => h.action === 'ack').length,1);
@@ -421,8 +412,7 @@ try {
   assert.equal(await folderPage.getByRole('link',{name:'Preview project / approval'}).getAttribute('href'),
     '/artifacts?approval_folder=all&project_id='+fixtureProject);
   const pinned=await folderInfo(process.env.PCP_UI_SESSION,200);
-  assert.equal(pinned.folder.project_id,fixtureProject);
-  assert.equal(pinned.folder.pin_project,undefined);
+  assertFields(pinned.folder, { project_id: fixtureProject, pin_project: undefined }, 'pinned folder');
   assert.deepEqual(pinned.files,info.files);
   await folderInfo(process.env.PCP_OTHER_SESSION,404);
   assert.equal((await find(id,'consumed',2)).decision.id,event.decision_id);
@@ -612,8 +602,7 @@ try {
   assert.deepEqual(requested.clarification_source.question.options,previews);
   const branched = (await plugin('approvals',{...branchWait,revision:2,action:'revise',
     question:{...question,title:'Updated design',options:previews},response:'Kept both previews.'})).item;
-  assert.equal(branched.revision,3);
-  assert.equal(branched.revision_label,'1.1');
+  assertFields(branched, { revision: 3, revision_label: '1.1' });
   await phone.reload();
   await phone.getByRole('heading',{name:'Updated design',exact:true}).waitFor();
   assert.equal(await revisions(phone).locator('option:checked').textContent(),'Revision 1.1');
@@ -652,8 +641,7 @@ try {
     const bound = {native_id,run_id,session_id,task_id,id:policyId};
     const {item} = await plugin('approvals',{...bound,action:'revise',revision:1,
       question:{...question,title:'Automatic choice',options:scored(0.25,0.75)},response:'Rechecked the ranking.'});
-    assert.equal(item.decision.choice_id,'index');
-    assert.equal(item.decision.source,'auto_approval');
+    assertFields(item.decision, { choice_id: 'index', source: 'auto_approval' });
     for (const action of ['consume','ack']) await plugin('approvals',{...bound,action,revision:2,decision_id:item.decision.id});
   } finally {
     const {version} = (await readBoard()).auto_approval;
