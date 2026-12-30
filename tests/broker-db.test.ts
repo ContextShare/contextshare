@@ -21,12 +21,7 @@ const GROUP = '700001';
 
 postgresSuite('broker', 'PCP broker: AstrBot identity, policy, grants and recording (database)', fixture => {
   let routes: Routes;
-  let lib: {
-    db: typeof import('../src/lib/db')['db'];
-    sql: typeof import('drizzle-orm')['sql'];
-    signIngressBody: typeof import('../src/lib/broker')['signIngressBody'];
-    appendMessagesToSession: typeof import('../src/lib/recording-store')['appendMessagesToSession'];
-  };
+  let lib: Awaited<ReturnType<typeof loadLib>>;
   const tok = { openclaw: '', other: '', ingress: '', broker: '', signingKey: '' };
   let ingressId = '';
 
@@ -57,16 +52,18 @@ postgresSuite('broker', 'PCP broker: AstrBot identity, policy, grants and record
   const complete = (turnId: string, reply: string, bearer = tok.broker) =>
     post('complete', bearer, { turn_id: turnId, status: 'ok', reply });
 
-  beforeAll(async () => {
-    await fixture.create({PCP_INSTANCE_SECRET: 'broker-test-instance-secret-0123456789abcdef'});
-
-    const { db } = await import('../src/lib/db');
-    const { sql } = await import('drizzle-orm');
-    const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
+  async function loadLib() {
+    const database = await fixture.loadAppDatabase();
     const { createServiceCredential, deriveIngressSigningKey } = await import('../src/lib/service-auth');
     const { signIngressBody } = await import('../src/lib/broker');
     const { appendMessagesToSession } = await import('../src/lib/recording-store');
-    lib = { db, sql, signIngressBody, appendMessagesToSession };
+    return { ...database, createServiceCredential, deriveIngressSigningKey, signIngressBody, appendMessagesToSession };
+  }
+
+  beforeAll(async () => {
+    await fixture.create({PCP_INSTANCE_SECRET: 'broker-test-instance-secret-0123456789abcdef'});
+    lib = await loadLib();
+    const { db, sql, ensureDatabaseSchema, createServiceCredential, deriveIngressSigningKey } = lib;
     await ensureDatabaseSchema();
     await db.execute(sql.raw(`TRUNCATE broker_replay, synced_turns, turn_grants, service_credentials, claim_attempts, claims, identities,
       web_sessions, oidc_login_states, session_links, scoped_tokens, session_tokens, messages, compactions, events, sessions, topics, users CASCADE`));

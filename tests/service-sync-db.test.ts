@@ -10,10 +10,7 @@ import { standalone } from '../src/lib/component-mode';
 
 postgresSuite('service_sync', 'service credentials, turn grants, sync and recall (database)', fixture => {
   let call: ReturnType<typeof routeCaller>;
-  let lib: {
-    db: typeof import('../src/lib/db')['db'];
-    sql: typeof import('drizzle-orm')['sql'];
-  };
+  let lib: Awaited<ReturnType<typeof fixture.loadAppDatabase>>;
   let openclaw = '';
   let astrbot = '';
   let other = '';
@@ -26,11 +23,9 @@ postgresSuite('service_sync', 'service credentials, turn grants, sync and recall
   beforeAll(async () => {
     await fixture.create({PCP_BREAK_GLASS_ADMIN_LOGIN: undefined});
 
-    const { db } = await import('../src/lib/db');
-    const { sql } = await import('drizzle-orm');
-    const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
+    lib = await fixture.loadAppDatabase();
+    const { db, sql, ensureDatabaseSchema } = lib;
     const { createServiceCredential } = await import('../src/lib/service-auth');
-    lib = { db, sql };
     await ensureDatabaseSchema();
     await db.execute(sql.raw(`TRUNCATE synced_turns, turn_grants, service_credentials, claim_attempts, claims, identities,
       web_sessions, oidc_login_states, session_links, scoped_tokens, session_tokens, messages, compactions, events, sessions, topics, users CASCADE`));

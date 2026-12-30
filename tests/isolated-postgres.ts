@@ -50,6 +50,15 @@ export function isolatedPostgres(suite: string) {
     return client ??= postgres(url, {onnotice() {}, ...(max === undefined ? {} : {max})});
   }
 
+  // Load the app client after DATABASE_URL is set. Suites choose when to initialize the schema.
+  async function loadAppDatabase() {
+    assertIsolated();
+    const { db } = await import('../src/lib/db');
+    const { sql } = await import('drizzle-orm');
+    const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
+    return { db, sql, ensureDatabaseSchema };
+  }
+
   async function setup(env: Record<string, string> = {}) {
     await create(env);
     const sql = connect();
@@ -88,7 +97,7 @@ export function isolatedPostgres(suite: string) {
     }
   }
 
-  return {enabled: !!base, create, connect, setup, deploy, migrate, assertIsolated, close};
+  return {enabled: !!base, create, connect, loadAppDatabase, setup, deploy, migrate, assertIsolated, close};
 }
 
 export function postgresSuite(id: string, name: string, register: (fixture: ReturnType<typeof isolatedPostgres>) => void) {

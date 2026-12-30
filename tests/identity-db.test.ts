@@ -27,12 +27,7 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
   // What the fake IdP puts in the next ID token.
   let nextIdentity: { sub: string; name: string; groups: string[]; nonce?: string; auth_time?: number } = { sub: '', name: '', groups: [] };
   let routes: Routes = {};
-  let lib: {
-    db: typeof import('../src/lib/db')['db'];
-    sql: typeof import('drizzle-orm')['sql'];
-    createClaim: typeof import('../src/lib/claims')['createClaim'];
-    storeAdminToken: typeof import('../src/lib/admin-token')['storeAdminToken'];
-  };
+  let lib: Awaited<ReturnType<typeof loadLib>>;
   let alice: Browser;
   let bob: Browser;
   let admin: Browser;
@@ -80,6 +75,13 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
     return { callback, authorize, stateCookie, browser: { session: cookieValue(callback, '__Host-pcp_session') || '', csrf: cookieValue(callback, '__Host-pcp_csrf') || '' } };
   }
 
+  async function loadLib() {
+    const database = await fixture.loadAppDatabase();
+    const { createClaim } = await import('../src/lib/claims');
+    const { storeAdminToken } = await import('../src/lib/admin-token');
+    return { ...database, createClaim, storeAdminToken };
+  }
+
   beforeAll(async () => {
     await fixture.create({...OIDC_ENV, PCP_BREAK_GLASS_ADMIN_LOGIN: undefined, PCP_ADMIN_TOKEN: undefined});
 
@@ -99,13 +101,8 @@ describe.skipIf(!fixture.enabled)('identity, ownership and claims (database)', (
       throw new Error(`unexpected fetch ${url}`);
     });
 
-    const { db } = await import('../src/lib/db');
-    const { sql } = await import('drizzle-orm');
-    const { ensureDatabaseSchema } = await import('../src/lib/setup-schema');
-    const { createClaim } = await import('../src/lib/claims');
-    const { storeAdminToken } = await import('../src/lib/admin-token');
-    lib = { db, sql, createClaim, storeAdminToken };
-
+    lib = await loadLib();
+    const { db, sql, ensureDatabaseSchema, storeAdminToken } = lib;
     await ensureDatabaseSchema();
     await db.execute(sql.raw(`TRUNCATE claim_attempts, claims, identities, web_sessions, oidc_login_states, session_links,
       scoped_tokens, session_tokens, messages, compactions, events, sessions, topics, users, ui_auth CASCADE`));
