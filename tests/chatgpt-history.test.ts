@@ -37,15 +37,33 @@ describe('ChatGPT history review',()=>{
     const mapping=Object.fromEntries([prompt,answer,next].map(node=>[node.id,node]));
     const {batches}=plan({id:randomUUID(),current_node:next.id,mapping});
     expect(batches.map(batch=>batch.messages.map(m=>m.id))).toEqual([[prompt.id,answer.id],[next.id]]);
+    expect(batches.map(batch=>batch.active_leaf_id)).toEqual([undefined,next.id]);
     expect(batches[0].messages[1]).toMatchObject({
       role:'assistant',content,parent_id:prompt.id,model:'reported',provider_timestamp:'2024-01-01T00:00:00.000Z',
     });
     expect(batches[0].following_message_ids).toEqual([next.id]);
   });
 
+  it('uses the selected message UUID and leaves the tip unset when the selected archive node is filtered',()=>{
+    const prompt=turn('user','Question',null);
+    const answer=turn('assistant','Answer',prompt.id);
+    answer.message.id=randomUUID();
+    const archive={id:randomUUID(),mapping:{[prompt.id]:prompt,[answer.id]:answer}};
+    expect(plan({...archive,current_node:answer.id}).batches[0].active_leaf_id).toBe(answer.message.id);
+    for (const tail of [
+      turn('assistant','Hidden',answer.id,{metadata:{is_visually_hidden_from_conversation:true}}),
+      turn('tool','Output',answer.id),
+      turn('assistant','',answer.id),
+    ]) {
+      const {batches}=plan({...archive,current_node:tail.id,mapping:{...archive.mapping,[tail.id]:tail}});
+      expect(batches[0].messages.map(m=>m.id)).toEqual([prompt.id,answer.message.id]);
+      expect(batches[0].active_leaf_id).toBeUndefined();
+    }
+  });
+
   it.each(['界','"'])('counts the full UTF-8 JSON request for a reply containing %j',character=>{
     const reply={...sample(''),role:'assistant',model:'reported'};
-    const chat={...conversation('2025-06-05T04:03:02Z'),messages:[reply]};
+    const chat={...conversation('2025-06-05T04:03:02Z'),active_leaf_id:reply.id,messages:[reply]};
     const bytes=()=>Buffer.byteLength(JSON.stringify(chat));
     const room=maxBatchBytes-bytes();
     const width=Buffer.byteLength(JSON.stringify(character))-2;
@@ -55,6 +73,28 @@ describe('ChatGPT history review',()=>{
     reply.content+='x';
     expect(bytes()).toBe(maxBatchBytes+1);
     expect(()=>plan(chat)).toThrow('Message exceeds batch limit');
+  });
+
+  it.each([0,1])('keeps the caller-selected tip in half %i when an order check splits a full batch',async index=>{
+    const messages=[sample(),sample('')];
+    const active_leaf_id=messages[index].id;
+    const chat={...conversation('2025-06-05T04:03:02Z'),active_leaf_id,messages};
+    messages[1].content='x'.repeat(maxBatchBytes-Buffer.byteLength(JSON.stringify(chat)));
+    const following=randomUUID();
+    const reviewed=plan({...chat,following_message_ids:[following]});
+    expect(reviewed.batches).toEqual([chat]);
+    const ordered=await historyUploadBatches(reviewed,async body=>{
+      expect(body.check_message_ids[0]).toBe(following);
+      return {ok:true,matched:[0]};
+    });
+    expect(ordered).toHaveLength(2);
+    expect(ordered[index].active_leaf_id).toBe(active_leaf_id);
+    expect(ordered[1-index].active_leaf_id).toBeUndefined();
+    expect(ordered.flatMap(batch=>batch.messages)).toEqual(messages);
+    for (const batch of ordered) {
+      expect(batch.following_message_ids).toEqual([following]);
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(maxBatchBytes);
+    }
   });
 
   it('stops when a single full-size message leaves no space for a required ordering hint',async()=>{
@@ -185,6 +225,7 @@ describe('ChatGPT history review',()=>{
 
   it('rejects invalid input before upload and cannot accept a forged destination',()=>{
     const chat = conversation('2025-06-05T04:03:02Z');
+    expect(plan({...chat,active_leaf_id:randomUUID()}).batches).toEqual([chat]);
     expect(()=>plan([chat,{...chat,owner_id:'other'}])).toThrow();
     expect(()=>plan({...chat,source_url:'https://other.test'})).toThrow();
     const id=randomUUID();

@@ -332,6 +332,22 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     expect((await raw`SELECT count(*)::int AS n FROM chatgpt_import_receipts WHERE session_id=${id}`)[0].n).toBe(10);
   });
 
+  it('records a signed-in branch tip only when its message arrives, including on retry',async()=>{
+    const data=conversation(), answer=data.messages[1];
+    const messages=[...Array.from({length:20},()=>prompt()),answer];
+    const {batches}=historyPlan(JSON.stringify({...data,active_leaf_id:answer.id,messages}));
+    expect(batches).toHaveLength(2);
+    await submitHistory({...batches[0],active_leaf_id:answer.id},owner,400);
+    await expectNotImported(data);
+    const {session_id}=await submitHistory(batches[0]);
+    const leaf=async()=>(await raw`SELECT active_leaf_id FROM chatgpt_conversations WHERE session_id=${session_id}`)[0].active_leaf_id;
+    expect(await leaf()).toBeNull();
+    expect((await submitHistory(batches[0])).accepted).toBe(0);
+    expect(await leaf()).toBeNull();
+    expect((await submitHistory(batches[1])).accepted).toBe(1);
+    expect(await leaf()).toBe(answer.id);
+  });
+
   it('checks split history lookahead against the same live conversation and safely resumes',async()=>{
     const {token}=await issue(), batch=conversation();
     const {session_id:id}=await send(token,batch);

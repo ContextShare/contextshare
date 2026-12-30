@@ -226,7 +226,8 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
   const main=element({getAttribute:key=>state.mainAttributes[key] ?? null,
     querySelectorAll:selector=>selector==='[data-message-author-role][data-message-id]' ?
       state.turns.filter(item=>item.getAttribute('data-message-id')!==null) :
-      selector==='[data-message-author-role="user"]'?state.turns.filter(item=>item.getAttribute('data-message-author-role')==='user'):
+      selector==='[data-message-author-role="user"],[data-message-author-role="assistant"]'?
+        state.turns.filter(item=>['user','assistant'].includes(item.getAttribute('data-message-author-role'))):
       state.streaming?[element()]:[]});
   const titleElement={firstChild:textNode('Checkout – ChatGPT')};
   const document={

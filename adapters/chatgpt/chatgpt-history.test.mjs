@@ -64,13 +64,37 @@ test('confirmed history pauses on an ambiguous prompt before scrolling and remai
   }
 });
 
-test('history waits for a legacy prompt with no message ID before sending the reply',()=>{
-  const app=browser();
-  app.render([{role:'user',text:'Waiting'},message(2,'Answer','assistant')]);
-  confirmHistory(app);app.tick(4000);
-  assertNoUploadOrNavigation(app);
-  app.render([message(1,'Prompt'),message(2,'Answer','assistant')]);app.tick(3000);
-  assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
+test('history waits for a readable legacy prompt and reply with verified IDs',()=>{
+  const prompt=message(1,'Prompt'), reply=message(2,'Answer','assistant');
+  for (const partial of [
+    [{role:'user',text:'Waiting'},reply],
+    [prompt,{role:'assistant',text:'Waiting'}],
+    [prompt,{...reply,id:'invalid'}],
+    [prompt,{...reply,unknown:true}],
+    [prompt,{...reply,text:'  '}],
+  ]) {
+    const app=browser();
+    app.render(partial);
+    confirmHistory(app);app.tick(4000);
+    assertNoUploadOrNavigation(app);
+    app.render([prompt,reply,{role:'assistant',hidden:true,text:'Hidden'}]);app.tick(3000);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
+    app.respond();app.tick(3000);
+    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  }
+});
+
+test('a legacy reply seen without its ID during upload must return before history advances',()=>{
+  const app=browser(), prompt=message(1,'Prompt');
+  app.render([prompt]);
+  confirmHistory(app);app.tick(3000);
+  assert.equal(app.requests.length,1);
+  app.render([prompt,{role:'assistant',text:'Waiting'}]);
+  app.render([prompt]);
+  app.respond();app.tick(4000);
+  assertNoQueuedNavigation(app);
+  app.render([prompt,message(2,'Answer','assistant')]);app.tick(3000);
+  assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:'Answer'}]);
   app.respond();app.tick(3000);
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
@@ -238,6 +262,38 @@ test('only confirmed history reveals each math source once and waits for the vis
   app.respond();app.tick(4000);
   assert.deepEqual([a.clicks,b.clicks],[1,1]);
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('a hidden source or unfinished math panel cannot leave only the surrounding prose on retry',()=>{
+  for (const history of [false,true]) for (const marked of [false,true]) {
+    const sample=mathSample('x^2');
+    // The source is invisible without an inert attribute. The panel may
+    // also appear before its language and Markdown copy markers.
+    sample.block.children[1].matches=()=>false;
+    const matches=sample.block.matches;
+    if (!marked) sample.block.matches=key=>key==='[data-code-block]';
+    const app=mathPage([sample],history);
+    app.tick(3500);
+    assertNoUploadOrNavigation(app);
+    const body=app.state.panels[0].querySelectorAll(bodiesSelector)[0];
+    body.childNodes.splice(1,1);
+    app.change();app.tick(4500);
+    app.assertStatus(/math block to return/);
+    assertNoUploadOrNavigation(app);
+    body.childNodes.splice(1,0,sample.block);
+    sample.block.matches=matches;
+    app.change();app.tick(3500);
+    assertNoUploadOrNavigation(app);
+    sample.reveal();app.change();app.tick(4000);
+    assert.equal(sample.clicks,0);
+    assert.equal(app.requests[0].data.messages[0].content,'Before\nx^2\nAfter');
+    app.respond(503);app.tick(7000);
+    assert.equal(app.requests[1].details.data,app.requests[0].details.data);
+    assert.deepEqual(app.state.navigations,[]);
+    app.respond();app.tick(4000);
+    assert.equal(sample.clicks,0);
+    assert.deepEqual(app.state.navigations,history?[origin+'/c/'+id(50)]:[]);
+  }
 });
 
 test('ordinary sync and old queues require manual Show source',()=>{
