@@ -273,11 +273,31 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
       ('badge_task','badge_main',true),('badge_task','badge_extra',false)`;
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,project_id,last_message_at) VALUES
       ('s_main','Main','badge_task','u1','badge_main',now()),
+      ('s_private','Private','badge_task','u2','badge_main',now()),
       ('s_extra','Extra','badge_task','u1','badge_extra',now()),
       ('s_other','Other','badge_task','u1','badge_other',now()),
       ('s_unassigned','Unassigned','badge_task','u1',null,now()),
       ('s_silent','Silent','badge_task','u1','badge_other',null),
       ('s_inactive','Inactive','badge_task','u1','badge_other',now()-interval '31 days')`;
+    await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at,provider,metadata_json,source_json) VALUES
+      ('m_old','s_main',1,'user','old',now(),'old','{"device_id":"old"}',null),
+      ('m_new','s_main',3,'assistant','new',now()-interval '1 day','provider','{"device_id":" main "}','{"agent_name":"agent"}'),
+      ('m_extra','s_extra',1,'user','extra',now(),'other','[]','{"device_id":"extra"}'),
+      ('m_private','s_private',1,'user','hidden',now(),'hidden','{}',null)`;
+    await raw`INSERT INTO session_presence(session_id,reporter,run_id,state,seen_at) VALUES
+      ('s_main','early','a','active',now()),('s_main','latest','b','active','2099-01-01T00:00:00Z'),
+      ('s_main','later','c','closed','2099-01-02T00:00:00Z'),('s_private','private','d','active','2099-01-03T00:00:00Z')`;
+    await raw`INSERT INTO sync_receipts(session_id,source_key,provider,cursor) VALUES ('s_main','badge_sync','provider',3)`;
+    const detail=(await taskDetail(actor,'badge_task'))!;
+    expect(detail.task).toMatchObject({session_count:6,current_turns:3,last_activity_at:'2099-01-01T00:00:00.000Z'});
+    expect(detail.sessions).toHaveLength(6);
+    expect(Object.fromEntries(detail.sessions.map(s=>[s.id,s]))).toMatchObject({
+      s_main:{run_count:2,hosted_machine:'main',agent_name:'agent',project_name:'Main',sync_state:'synced',sync_cursor:3},
+      s_extra:{run_count:1,hosted_machine:'extra',agent_name:'other',project_name:'Extra'},
+      s_unassigned:{run_count:0,hosted_machine:null,agent_name:null,project_name:null,sync_state:'never'},
+    });
+    const {projectDetailFor}=await import('../src/lib/project-views');
+    expect((await projectDetailFor(actor,'badge_main'))?.sessions).toMatchObject([{id:'s_main',message_count:2}]);
     const health=async()=>Object.fromEntries((await taskDetail(actor,'badge_task'))!.sessions.map(s=>[s.id,s.health]));
     const expected={s_main:'healthy',s_extra:'healthy',s_other:'drift',s_unassigned:'healthy',s_silent:'stale',s_inactive:'stale'};
     expect(await health()).toEqual(expected);

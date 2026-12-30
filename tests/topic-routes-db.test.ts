@@ -18,11 +18,26 @@ describe.skipIf(!fixture.enabled)('topic administration', () => {
     const archive = await import('../src/app/api/v1/topics/[id]/archive/route');
     const { id } = await expectJson(topics.POST(jsonRequest('/api/v1/topics', 'POST', owner, { title: 'Notes' })));
     const path = '/api/v1/topics/' + id, context = { params: { id } };
-    await sql`INSERT INTO sessions(id,title,topic_id,owner_user_id) VALUES
-      ('mine','Mine',${id},'owner'),('shared','Shared',${id},'reader')`;
+    await sql`INSERT INTO topics(id,title,owner_user_id,archived,created_at) VALUES
+      ('empty','Empty','reader',false,'2000-01-01'),('closed','Closed','reader',true,'2000-01-02'),
+      ('private','Private','owner',false,'2000-01-03')`;
+    await sql`INSERT INTO sessions(id,title,topic_id,owner_user_id,archived) VALUES
+      ('mine','Mine',${id},'owner',false),('shared','Shared',${id},'reader',true),
+      ('other','Other','closed','owner',false)`;
 
     const list = await expectJson(topics.GET(jsonRequest('/api/v1/topics', 'GET', reader)));
-    expect(list.topics).toMatchObject([{ id, session_count: 1 }]);
+    expect(list.topics).toMatchObject([
+      { id: 'empty', session_count: 0 }, { id: 'closed', archived: true, session_count: 0 }, { id, session_count: 1 },
+    ]);
+    await sql`INSERT INTO tasks(id,title,owner_user_id,topic_id,completed,parent_id) VALUES
+      ('parent','Parent','reader','empty',false,null),('child','Child','reader','empty',false,'parent'),
+      ('done','Done','reader','empty',true,null),('old','Old','reader','closed',false,null)`;
+    const { listBoard } = await import('../src/lib/task-views');
+    const board = await listBoard({kind:'user',userId:'reader',displayName:'Reader',isAdmin:false});
+    expect(board.categories).toMatchObject([
+      {id:'empty',open_count:1,completed_count:1}, {id,open_count:0,completed_count:0},
+    ]);
+    expect(board.tasks.find(t => t.id==='old')).toMatchObject({topic_id:'closed',topic_title:'Closed'});
     const visible = await expectJson(sessions.GET(jsonRequest(path + '/sessions', 'GET', reader), context));
     expect(visible.sessions).toMatchObject([{ id: 'shared' }]);
     const denied = jsonRequest(path + '/rename', 'POST', reader, { title: '' });
