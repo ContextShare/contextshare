@@ -8,18 +8,21 @@ Use the history icon at the lower right of a task, description, document
 or rule. The viewer opens over a half-opacity backdrop that follows your
 theme. Start with the newest version. Scroll down for older versions or
 up for newer ones. Use the arrows or jump to a mark on the timeline.
-Hover over a mark or focus it to see its date and time at the lower left.
-More versions load as you reach the end of each page.
+Hover over a mark or focus it to see its date and time at the lower
+left of the overlay, even while the preview loads. With the viewer or
+timeline focused, use the Up and Down arrows or Page Up and Page Down
+to change versions. More versions load at the end of each page.
 
 Choose **Cancel** at the top right to leave without changes. To reuse an
-older version, choose **Apply** at the lower left and confirm. A restore
-copies the selected content to a new version. A rule first opens for
-review as a draft. Saving a draft and publishing it are separate actions.
+older version, choose **Apply** at the lower left, then **Confirm apply**.
+This copies the selected content to a new version. For a rule, it saves
+a draft and records the source revision in its rationale. Review and
+publish the draft separately to change the active instructions.
 
 | Where | What a restore changes | What stays in place |
 | --- | --- | --- |
 | Artifacts → task file → Document history | The file's text, after confirmation | Name, ownership, earlier versions and message attachments |
-| Conditional Rules → History | A new editable draft, after a rationale and explicit save | Published instructions until separately published |
+| Conditional Rules → History | The selected title, condition, action and path restrictions in a new draft | Published instructions until separately published |
 | Task → Task version history | Title, description, priority, expected turns, due date and completion as reviewed | Ownership, access, project, parent, links and sessions |
 | Task → Task description history | Just the description | All other task fields |
 | Task → Task brief history | The published goal, constraints, acceptance criteria and available sources | Earlier publications and the task description |
