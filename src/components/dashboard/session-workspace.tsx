@@ -11,6 +11,7 @@ import { AgentTree } from './agent-tree';
 
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { getPrivateJson } from '@/lib/client-request';
 import { Archive, Check, ClipboardPaste, KeyRound, Lock, RotateCcw, Settings2, Shield, ShieldAlert } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import { FormField, TextField, compactControl } from '@/components/form-field';
@@ -214,11 +215,9 @@ export function SessionWorkspace({
     setHistorySessionId(sessionId);
     setHistoryEvents(null);
     try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/events?page=${page}`, {
-        headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !Array.isArray(data.events)) throw Error();
+      const url = `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?page=${page}`;
+      const data = await getPrivateJson<{ events: EventLog[]; hasMore?: boolean }>(url, uiAuthHeaders(), controller.signal);
+      if (!Array.isArray(data.events)) throw Error();
       if (historyRequest.current === controller) {
         setHistoryMore(data.hasMore === true);
         setHistoryEvents(data.events);

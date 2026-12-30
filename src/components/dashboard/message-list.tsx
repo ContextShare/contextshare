@@ -7,7 +7,8 @@ import { formatDate } from './format';
 import { Message } from './types';
 import { Attachment, MessageMedia } from './message-media';
 import { ChatGPTMessageInfo } from './chatgpt-message';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
+import { diagnosticMessage } from '@/lib/logging';
+import { getPrivateJson, jsonMutation, submitChange } from '@/lib/client-request';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import type { TranscriptTools } from './session-transcript';
@@ -42,13 +43,9 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
     setMediaError('');
     if (!anchors) { setMedia({}); return; }
     const controller = new AbortController();
-    fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/attachments`, {
-      headers: uiAuthHeaders(), signal: controller.signal, cache: 'no-store', redirect: 'error',
-    })
-      .then(async response => {
-        if (!response.ok) throw new Error();
-        return response.json();
-      })
+    getPrivateJson<{ disabled?: boolean; attachments: Attachment[] }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/attachments`, uiAuthHeaders(), controller.signal,
+    )
       .then(data => {
         if (controller.signal.aborted) return;
         if (data.disabled) { setMedia({}); return; }
@@ -177,27 +174,16 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
     setBusy(true);
     setError('');
     try {
-      const res = await fetch(`/api/v1/sessions/${sessionId}/messages/${edit ? change.id : 'delete'}`, {
-        method: edit ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() },
-        body: JSON.stringify(edit ? { content: change.content } : change),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        setError(data.error || diagnosticMessage({
-          consequence, moduleProcess,
-          cause: `the server did not accept the ${edit ? 'change' : 'deletion'}.`,
-        }));
-        return;
-      }
-      if (edit) setEditingId('');
-      else exitSelect();
-      onChanged();
-    } catch (err) {
-      setError(diagnosticMessage({
-        consequence, moduleProcess,
-        cause: `browser could not reach the ${requestType} endpoint; ${errorCause(err)}`,
-      }));
+      const url = `/api/v1/sessions/${sessionId}/messages/${edit ? change.id : 'delete'}`;
+      const rejected = diagnosticMessage({ consequence, moduleProcess,
+        cause: `the server did not accept the ${edit ? 'change' : 'deletion'}.` });
+      await submitChange({ consequence, moduleProcess, rejected, jsonEndpoint: null, networkEndpoint: requestType },
+        () => fetch(url, edit ? jsonMutation('PATCH', { content: change.content }) : jsonMutation('POST', change)),
+        setError, () => {
+          if (edit) setEditingId('');
+          else exitSelect();
+          onChanged();
+        });
     } finally {
       setBusy(false);
     }
