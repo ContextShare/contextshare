@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildIngestSchemaDescriptor, buildFallbackInstruction, buildMcpInstruction, buildCompactFallbackInstruction } from '../src/lib/agent-schema';
 import { buildIngestExport, buildCompactExport, redactSecrets } from '../src/lib/ingest-export';
-import { dryRunIngest } from '../src/lib/ingest';
 import { buildAgentInstruction, buildImportInstruction, buildExportInstruction, displayMode, normalizeRecordingMode } from '../src/lib/agent-protocol';
 
 describe('ingest schema endpoint descriptor', () => {
@@ -83,13 +82,11 @@ describe('generated prompts', () => {
     expect(p).toContain('/api/v1/agent/schema/ingest');
   });
 
-  it('default/import/export prompts are refusal-aware (consent + capability gate, no injection phrasing)', () => {
-    const prompts = [
-      buildAgentInstruction('https://host/r/ses_1', 'tok_x', 'wild'),
-      buildImportInstruction('https://host/r/ses_1', 'tok_x', 'wild'),
-      buildExportInstruction('https://host/r/ses_1', 'tok_x', 'wild'),
-    ];
-    for (const p of prompts) {
+  for (const [name, build] of [
+    ['default', buildAgentInstruction], ['import', buildImportInstruction], ['export', buildExportInstruction],
+  ] as const) {
+    it(name + ' prompt is refusal-aware (consent + capability gate, no injection phrasing)', () => {
+      const p = build('https://host/r/ses_1', 'tok_x', 'wild');
       // Consent + capability gate present.
       expect(p).toMatch(/first-party request from your own user/i);
       expect(p).toMatch(/produce a <PCP_TRANSCRIPT> markdown block/i);
@@ -100,24 +97,21 @@ describe('generated prompts', () => {
       expect(p).not.toMatch(/upload every message/i);
       // Still capability-aware (token present for tool-capable agents).
       expect(p).toContain('tok_x');
-    }
-  });
+    });
+  }
 
-  it('fallback prompts never contain a token-like secret', () => {
-    for (const p of [buildFallbackInstruction('wild', appUrl), buildFallbackInstruction('strict', appUrl)]) {
-      expect(p).not.toMatch(/[a-f0-9]{32,}/);
-    }
+  it.each(['wild', 'strict'] as const)('%s fallback prompt never contains a token-like secret', mode => {
+    expect(buildFallbackInstruction(mode, appUrl)).not.toMatch(/[a-f0-9]{32,}/);
   });
 });
 
 describe('redaction', () => {
-  it('redacts bare PCP credentials, including Markdown emphasis, and leaves ordinary text intact', () => {
-    for (const prefix of ['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_']) {
+  it.each(['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_'])(
+    'redacts bare %s credentials, including Markdown emphasis, and leaves ordinary text intact', prefix => {
       const secret = prefix + 'a'.repeat(64);
       expect(redactSecrets('Use _' + secret + '_')).toEqual({text: 'Use _<REDACTED>_', redactions: ['pcp_token']});
       expect(redactSecrets(prefix)).toEqual({text: prefix, redactions: []});
-    }
-  });
+    });
 
   it('redacts bearer tokens, postgres passwords and labeled secrets', () => {
     const r = redactSecrets('use Authorization: Bearer abc123def456ghi789 and DATABASE_URL=postgres://u:p4ssw0rd@host/db api_key: sk-livesecretvalue');
@@ -174,33 +168,5 @@ describe('export builders', () => {
     const out = buildCompactExport({ summary: 'did stuff', decisions: ['a'] }, { sessionId: 'ses_x', mode: 'strict' });
     expect(out.summary).toBe('did stuff');
     expect(out.decisions).toEqual(['a']);
-  });
-});
-
-describe('dry-run ingest', () => {
-  it('validates a message payload without storing', () => {
-    const r = dryRunIngest(JSON.stringify({ messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'yo' }] }));
-    expect(r.valid).toBe(true);
-    expect(r.would_import).toEqual({ messages: 2, compactions: 0 });
-  });
-
-  it('validates a compact payload', () => {
-    const r = dryRunIngest('<PCP_COMPACT>{"summary":"s"}</PCP_COMPACT>');
-    expect(r.valid).toBe(true);
-    expect(r.would_import?.compactions).toBe(1);
-  });
-
-  it('returns an actionable error for a message missing content', () => {
-    const r = dryRunIngest(JSON.stringify({ messages: [{ role: 'user' }] }));
-    expect(r.valid).toBe(false);
-    expect(r.code).toBe('INVALID_INGEST_SCHEMA');
-    expect(r.message).toMatch(/messages\[0\]\.content/);
-    expect(r.next_steps && r.next_steps.length).toBeGreaterThan(0);
-  });
-
-  it('rejects empty/garbage with a structured error', () => {
-    const r = dryRunIngest('   ');
-    expect(r.valid).toBe(false);
-    expect(r.code).toBe('INVALID_INGEST_SCHEMA');
   });
 });

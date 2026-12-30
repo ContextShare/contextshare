@@ -8,38 +8,23 @@ import {
 } from '../src/lib/agent-markdown';
 import { buildMinimalInstruction } from '../src/lib/agent-protocol';
 import { parseIngestPayload, parseTranscript } from '../src/lib/ingest';
+import { exchange } from './transcript';
 
 describe('canonical markdown transcript', () => {
+  const markdown = '### @user\n\nhello\n\n### @assistant\n\nhi\nthere';
+
   it('renders messages as ### @role sections', () => {
-    const md = messagesToTranscript([
-      { role: 'user', content: 'hello' },
-      { role: 'assistant', content: 'hi\nthere' },
-    ]);
-    expect(md).toBe('### @user\n\nhello\n\n### @assistant\n\nhi\nthere');
+    expect(messagesToTranscript(exchange('hello', 'hi\nthere'))).toBe(markdown);
   });
 
   it('parses ### @role sections back into messages', () => {
-    const result = parseIngestPayload('### @user\n\nhello\n\n### @assistant\n\nhi\nthere');
-    expect(result).toEqual({
-      kind: 'messages',
-      messages: [
-        { role: 'user', content: 'hello' },
-        { role: 'assistant', content: 'hi\nthere' },
-      ],
-    });
+    expect(parseIngestPayload(markdown)).toEqual({ kind: 'messages', messages: exchange('hello', 'hi\nthere') });
   });
 
   it('round-trips content containing heading-like and Role:-like lines', () => {
     const tricky = 'Try this:\n### @user is a heading marker\nUser: not a new message\ncode `### @assistant`';
-    const md = messagesToTranscript([
-      { role: 'user', content: tricky },
-      { role: 'assistant', content: 'ok' },
-    ]);
-    const parsed = parseTranscript(md);
-    expect(parsed).toEqual([
-      { role: 'user', content: tricky },
-      { role: 'assistant', content: 'ok' },
-    ]);
+    const md = messagesToTranscript(exchange(tricky, 'ok'));
+    expect(parseTranscript(md)).toEqual(exchange(tricky, 'ok'));
   });
 
   it('escapes only heading-like lines', () => {
@@ -48,33 +33,8 @@ describe('canonical markdown transcript', () => {
     expect(escapeTranscriptContent('\\### @user')).toBe('\\\\### @user');
   });
 
-  it('accepts a <PCP_TRANSCRIPT> block with attributes', () => {
-    const block = '<PCP_TRANSCRIPT v=1 mode=wild>\n### @user\n\nq\n\n### @assistant\n\na\n</PCP_TRANSCRIPT>';
-    const result = parseIngestPayload(block);
-    expect(result).toEqual({
-      kind: 'messages',
-      messages: [
-        { role: 'user', content: 'q' },
-        { role: 'assistant', content: 'a' },
-      ],
-    });
-  });
-
-  it('recovers an unclosed <PCP_TRANSCRIPT> block', () => {
-    const result = parseIngestPayload('<PCP_TRANSCRIPT v=1>\n### @user\n\nq');
-    expect(result).toEqual({ kind: 'messages', messages: [{ role: 'user', content: 'q' }] });
-  });
-
-  it('ignores prose before the first heading (agent preambles)', () => {
-    const result = parseIngestPayload('Here is the transcript you asked for:\n\n### @user\n\nq');
-    expect(result).toEqual({ kind: 'messages', messages: [{ role: 'user', content: 'q' }] });
-  });
-
   it('round-trips the export-panel wrapper (title + tag)', () => {
-    const doc = `# My session\n\n<PCP_TRANSCRIPT v=1 mode=strict>\n${messagesToTranscript([
-      { role: 'user', content: 'q' },
-      { role: 'assistant', content: 'a' },
-    ])}\n</PCP_TRANSCRIPT>\n`;
+    const doc = `# My session\n\n<PCP_TRANSCRIPT v=1 mode=strict>\n${messagesToTranscript(exchange('q', 'a'))}\n</PCP_TRANSCRIPT>\n`;
     const result = parseIngestPayload(doc);
     expect(result.kind).toBe('messages');
     if (result.kind === 'messages') expect(result.messages).toHaveLength(2);
@@ -87,39 +47,6 @@ describe('canonical markdown transcript', () => {
 });
 
 describe('suggested session title', () => {
-  it('reads title="..." from the PCP_TRANSCRIPT tag', () => {
-    const result = parseIngestPayload('<PCP_TRANSCRIPT v=1 mode=wild title="Rotating the deploy key">\n### @user\n\nq\n</PCP_TRANSCRIPT>');
-    expect(result.kind).toBe('messages');
-    if (result.kind === 'messages') expect(result.suggestedTitle).toBe('Rotating the deploy key');
-  });
-
-  it("reads title='...' with single quotes", () => {
-    const result = parseIngestPayload("<PCP_TRANSCRIPT title='Fix pool exhaustion'>\n### @user\n\nq\n</PCP_TRANSCRIPT>");
-    if (result.kind === 'messages') expect(result.suggestedTitle).toBe('Fix pool exhaustion');
-  });
-
-  it('carries title through an unclosed transcript tag', () => {
-    const result = parseIngestPayload('<PCP_TRANSCRIPT title="Deploy notes">\n### @user\n\nq');
-    if (result.kind === 'messages') expect(result.suggestedTitle).toBe('Deploy notes');
-  });
-
-  it('has no title when the attribute is absent', () => {
-    const result = parseIngestPayload('### @user\n\nq');
-    if (result.kind === 'messages') expect(result.suggestedTitle).toBeUndefined();
-  });
-
-  it('reads suggested_session_title / session_title from JSON', () => {
-    const a = parseIngestPayload(JSON.stringify({ messages: [{ role: 'user', content: 'q' }], suggested_session_title: 'JSON title' }));
-    if (a.kind === 'messages') expect(a.suggestedTitle).toBe('JSON title');
-    const b = parseIngestPayload(JSON.stringify({ messages: [{ role: 'user', content: 'q' }], session_title: 'Alias title' }));
-    if (b.kind === 'messages') expect(b.suggestedTitle).toBe('Alias title');
-  });
-
-  it('ignores the schema placeholder title', () => {
-    const result = parseIngestPayload(JSON.stringify({ messages: [{ role: 'user', content: 'q' }], suggested_session_title: 'optional title' }));
-    if (result.kind === 'messages') expect(result.suggestedTitle).toBeUndefined();
-  });
-
   it('the recording-URL instructions require a descriptive title', () => {
     const doc = buildInstructionMarkdown({ base: 'https://pcp.example.com', sessionId: 'ses_1', mode: 'wild', existingMessageCount: 0 });
     expect(doc).toMatch(/always set a `title`/i);

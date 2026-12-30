@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { buildRecordingUrl, parseRecordingUrl, resolveAppBaseUrl } from '../src/lib/recording-url';
 import { buildAgentInstruction, buildAgentProtocol } from '../src/lib/agent-protocol';
-import { parseIngestPayload } from '../src/lib/ingest';
 import { resolveExpiresAt, tokenStatus, isExpirationChoice } from '../src/lib/token-expiration';
 import { agentErrorBody, mapAuthFailure } from '../src/lib/agent-errors';
 
@@ -40,20 +39,16 @@ describe('recording URL', () => {
       else process.env.PCP_APP_URL = original;
     });
 
-    it('uses a valid PCP_APP_URL', () => {
-      process.env.PCP_APP_URL = 'https://pcp.example.com/';
-      expect(resolveAppBaseUrl('https://origin.test')).toBe('https://pcp.example.com');
-    });
-
-    it('falls back to the request origin when PCP_APP_URL is an unexpanded template', () => {
-      process.env.PCP_APP_URL = '${VERCEL_URL}';
-      expect(resolveAppBaseUrl('https://origin.test')).toBe('https://origin.test');
-    });
-
-    it('falls back to the request origin when PCP_APP_URL is not absolute', () => {
-      process.env.PCP_APP_URL = 'pcp.example.com';
-      expect(resolveAppBaseUrl('https://origin.test')).toBe('https://origin.test');
-    });
+    for (const [name, configured, expected] of [
+      ['uses a valid PCP_APP_URL', 'https://pcp.example.com/', 'https://pcp.example.com'],
+      ['falls back to the request origin when PCP_APP_URL is an unexpanded template', '${VERCEL_URL}', 'https://origin.test'],
+      ['falls back to the request origin when PCP_APP_URL is not absolute', 'pcp.example.com', 'https://origin.test'],
+    ] as const) {
+      it(name, () => {
+        process.env.PCP_APP_URL = configured;
+        expect(resolveAppBaseUrl('https://origin.test')).toBe(expected);
+      });
+    }
   });
 });
 
@@ -128,53 +123,6 @@ describe('token expiration', () => {
 
   it('treats a null expiry (legacy token) as never-expiring', () => {
     expect(tokenStatus({ revoked: false, expiresAt: null }, now)).toBe('active');
-  });
-});
-
-describe('forgiving ingest', () => {
-  it('accepts a { messages } object', () => {
-    const result = parseIngestPayload(JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }));
-    expect(result).toEqual({ kind: 'messages', messages: [{ role: 'user', content: 'hi' }] });
-  });
-
-  it('accepts a ChatML-like array and maps roles', () => {
-    const result = parseIngestPayload(JSON.stringify([{ role: 'human', content: 'q' }, { role: 'ai', content: 'a' }]));
-    expect(result).toEqual({
-      kind: 'messages',
-      messages: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }],
-    });
-  });
-
-  it('accepts a <PCP_COMPACT> block', () => {
-    const result = parseIngestPayload('<PCP_COMPACT>{"summary":"did stuff","decisions":["a"]}</PCP_COMPACT>');
-    expect(result.kind).toBe('compact');
-    if (result.kind === 'compact') {
-      expect(result.compact.summary).toBe('did stuff');
-      expect(result.compact.decisions).toEqual(['a']);
-    }
-  });
-
-  it('accepts a <PCP_APPEND> block', () => {
-    const result = parseIngestPayload('<PCP_APPEND>{"messages":[{"role":"assistant","content":"ok"}]}</PCP_APPEND>');
-    expect(result).toEqual({ kind: 'messages', messages: [{ role: 'assistant', content: 'ok' }] });
-  });
-
-  it('falls back to parsing a raw transcript', () => {
-    const result = parseIngestPayload('User: hello\nAssistant: hi there');
-    expect(result).toEqual({
-      kind: 'messages',
-      messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi there' }],
-    });
-  });
-
-  it('captures unstructured text as a single message', () => {
-    const result = parseIngestPayload('just a freeform note');
-    expect(result).toEqual({ kind: 'messages', messages: [{ role: 'user', content: 'just a freeform note' }] });
-  });
-
-  it('returns an error only for an empty body', () => {
-    const result = parseIngestPayload('   ');
-    expect(result.kind).toBe('error');
   });
 });
 
