@@ -7,10 +7,10 @@ import unittest
 import components
 
 
-def package(extra=(), integration=components.integration, host=">=0.4.69 <0.5.0"):
-    meta = dict(id="contextapproval", version="0.2.7", scopes=[], core=">=0.4.34 <0.5.0",
-                contract="decision.preview.v1", integration=dict(contract=integration, core=host))
-    npm = dict(name="@contextshare/contextapproval", version=meta["version"])
+def package(extra=(), integration=components.integration, host=">=0.4.69 <0.5.0", name="contextapproval", version="0.2.7"):
+    meta = dict(id=name, version=version, scopes=[], core=">=0.4.34 <0.5.0",
+                contract=components.contracts[name]["contract"], integration=dict(contract=integration, core=host))
+    npm = dict(name="@contextshare/" + name, version=meta["version"])
     files = [("component.json", json.dumps(meta)), ("package.json", json.dumps(npm)),
              ("src/index.mjs", "export {}"), ("src/host/src/app/api/[task]/route.ts", "export {}")]
     stream = io.BytesIO()
@@ -28,9 +28,19 @@ def package(extra=(), integration=components.integration, host=">=0.4.69 <0.5.0"
 
 
 class Publication(unittest.TestCase):
-    def inspect(self, data, expected=("index.mjs", "host/src/app/api/[task]/route.ts")):
-        return components.inspect_archive("contextapproval", data, "a" * 40, list(expected),
-                                          "decision.preview.v1", "https://github.com/ContextShare/contextapproval")
+    def inspect(self, data, expected=("index.mjs", "host/src/app/api/[task]/route.ts"), name="contextapproval"):
+        return components.inspect_archive(name, data, "a" * 40, list(expected),
+                                          components.contracts[name]["contract"], "https://github.com/ContextShare/" + name)
+
+    def test_rules_require_the_host_that_supplies_shared_help(self):
+        def rules(version, core):
+            data = package(name="contextrules", version=version, host=f">=0.4.{core} <0.5.0")
+            return self.inspect(data, name="contextrules")
+
+        rules("0.4.10", 69)
+        rules("0.4.11", 74)
+        with self.assertRaisesRegex(ValueError, "contract"):
+            rules("0.4.11", 69)
 
     def test_expected_dynamic_route_and_library(self):
         _, pin, files = self.inspect(package())
@@ -43,12 +53,9 @@ class Publication(unittest.TestCase):
             self.inspect(package([("src/host/src/app/another/route.ts", "extra")]))
         with self.assertRaisesRegex(ValueError, "contract"):
             self.inspect(package(integration="other"))
-        with self.assertRaisesRegex(ValueError, "contract"):
-            self.inspect(package(host=">=0.4.52 <0.5.0"))
-        with self.assertRaisesRegex(ValueError, "contract"):
-            self.inspect(package(host=">=0.4.66 <0.5.0"))
-        with self.assertRaisesRegex(ValueError, "contract"):
-            self.inspect(package(host=">=0.4.68 <0.5.0"))
+        for core in (52, 66, 68):
+            with self.subTest(core=core), self.assertRaisesRegex(ValueError, "contract"):
+                self.inspect(package(host=f">=0.4.{core} <0.5.0"))
 
     def test_duplicates_links_traversal_and_limits(self):
         for member in [("src/index.mjs", "duplicate"), ("src/other.mjs", None),
