@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  attributes, bodiesSelector, browser, codeSample, element, id, mainPath, message,
-  metadata, panel, setup, textNode, token, tool,
+  attributes, bodiesSelector, browser, codeSample, confirmHistory, element, id, mainPath, message,
+  metadata, origin, panel, setup, textNode, token, tool,
 } from './chatgpt-fixture.mjs';
 
 test('runs only in the top-level ChatGPT origin and asks before enabling',()=>{
@@ -374,6 +374,19 @@ const subtle = {digest:async (algorithm,data)=>{
   return createHash('sha256').update(data).digest();
 }};
 const flushDigests = ()=>new Promise(resolve=>setImmediate(resolve));
+
+test('a rejected metadata update requires fresh confirmation even for a previously acknowledged message',async()=>{
+  const app=browser({subtle}), reply=message(2,'Reply','assistant');
+  app.render([reply]);confirmHistory(app);app.tick();app.respond();await flushDigests();
+  app.render([{...reply,attributes:{'data-model':'late'}}]);app.tick();await flushDigests();
+  assert.equal(app.requests[1].data.active_leaf_id,undefined);
+  app.respond(409,1,{code:'MESSAGE_CONFLICT'});
+  app.action('Retry paused history sync');app.tick(5000);
+  assert.deepEqual(app.state.navigations,[]);
+  assert.deepEqual(app.requests[2].data.messages,app.requests[1].data.messages);
+  app.acknowledgeDuplicate(2);app.tick(3000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
 
 test('the complete JSON request can fill 500 KiB and late metadata must fit too',async()=>{
   const limit=500*1024;

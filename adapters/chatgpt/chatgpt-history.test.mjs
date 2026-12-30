@@ -11,6 +11,79 @@ function assertNoQueuedNavigation(app) {
   assert.deepEqual(app.state.tab,{});
 }
 
+const retry = 'Retry paused history sync';
+
+test('a rejected history chunk needs explicit retry on the same chat and preserves earlier receipts',()=>{
+  for (const [status,code,reason] of [
+    [409,'MESSAGE_CONFLICT',/conflicts with the original/],[409,'SESSION_LOCKED',/registered writer/],
+    [403,'SESSION_UNAVAILABLE',/private, available/],[413,'BODY_TOO_LARGE',/500 KiB/],
+  ]) {
+    const app=browser();
+    app.render(Array.from({length:22},(_,i)=>message(i+1,'Message '+i)));
+    confirmHistory(app);app.tick();app.respond();app.tick();
+    app.respond(status,1,{code,error:'Private server detail'});
+    assert.match(app.alerts.at(-1),/Chat 1 of 2.*Retry paused history sync/);
+    assert.match(app.alerts.at(-1),reason);
+    assert.doesNotMatch(app.alerts.at(-1),/Private server detail/);
+    app.action('Sync this chat now');app.change();app.hide(true);app.action(retry);app.hide(false);
+    app.tick(40000);
+    assert.equal(app.requests.length,2);
+    assertNoQueuedNavigation(app);
+    app.action(retry);app.tick();
+    assert.deepEqual(app.requests[2].data,app.requests[1].data);
+    assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(21),id(22)]);
+    assertNoQueuedNavigation(app);
+    app.acknowledgeDuplicate(2);app.tick(3000);
+    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    assert.equal(app.state.tab.contextShareHistory.total,2);
+  }
+});
+
+test('retry retains the obligation to verify a turn which disappeared during a pause',()=>{
+  const app=browser(), prompt=message(1,'Prompt');
+  app.render([prompt,{role:'assistant',text:'Incomplete'}]);
+  confirmHistory(app);app.tick(33000);
+  assert.match(app.alerts.at(-1),/unique message ID.*Retry paused history sync/);
+  app.render([prompt]);app.action(retry);app.tick();app.respond();app.tick(5000);
+  assertNoQueuedNavigation(app);
+  app.render([prompt,message(2,'Finished','assistant')]);app.tick();
+  assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(2)]);
+  app.respond();app.tick(3000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('retry cannot skip or truncate an oversized history message',()=>{
+  const app=browser();
+  app.render([message(1,'字'.repeat(171000)),message(2,'Next')]);
+  confirmHistory(app);app.tick();
+  assert.match(app.alerts.at(-1),/500 KiB.*Retry paused history sync/);
+  app.action(retry);app.tick(30000);
+  assert.equal(app.alerts.length,2);
+  assertNoUploadOrNavigation(app);
+});
+
+test('a stale retry command cannot revive a cancelled, expired or ineligible history queue',()=>{
+  for (const reason of ['cancel','changed','expired','sign-out','rotated','401','pagehide','temporary']) {
+    const app=browser();
+    confirmHistory(app);app.tick();
+    const restart=[...app.menus.values()].find(item=>item.name==='ContextShare · '+retry).fn;
+    app.respond(reason==='401'?401:409);
+    if (reason==='cancel') app.action('Cancel history sync');
+    if (reason==='changed') app.navigate('/c/'+id(99));
+    if (reason==='expired') app.tick(30*60*1000);
+    if (reason==='sign-out') app.state.account=false;
+    if (reason==='rotated') app.remote({...setup,revision:randomUUID()});
+    if (reason==='pagehide') {app.leave();app.restore();}
+    if (reason==='temporary') app.location.search='?temporary-chat=true';
+    restart();app.tick(5000);
+    if (reason==='expired') assert.match(app.alerts.at(-1),/30-minute deadline.*Start a new history sync/);
+    if (app.requests.length>1) app.respond();
+    app.tick(3000);
+    assertNoQueuedNavigation(app);
+    if (reason==='401') assert.equal(app.state.config.enabled,false);
+  }
+});
+
 test('a final transcript remounting during acknowledgement prevents premature history navigation',()=>{
   const user={...message(1,'Question'),turn:1};
   const reply={...message(2,'Finished','assistant'),turn:1,localFinal:true};
@@ -37,7 +110,7 @@ test('confirmed history pauses on an ambiguous prompt before scrolling and remai
     app.tick(32000);
     assert.deepEqual(app.requests,[]);
     assertNoQueuedNavigation(app);
-    if (!cancel) assert.match(app.alerts.at(-1),/History sync stopped.*unique message ID/);
+    if (!cancel) assert.match(app.alerts.at(-1),/History sync paused.*unique message ID/);
   }
 });
 
@@ -103,7 +176,7 @@ function verifyRecoveredTurn(app,expectedIds) {
 
 function assertMissingTurnTimeout(app) {
   app.tick(32000);
-  assert.match(app.alerts.at(-1),/History sync stopped.*previously visible messages/);
+  assert.match(app.alerts.at(-1),/History sync paused.*previously visible messages/);
   assert.deepEqual(app.state.navigations,[]);
 }
 
@@ -380,7 +453,7 @@ test('an unsafe, hidden or unrecognized source toolbar blocks history without cl
     app.tick(35000);
     assert.equal(sample.clicks,0);
     assertNoUploadOrNavigation(app);
-    assert.match(app.alerts.at(-1),/History sync stopped.*Show source/);
+    assert.match(app.alerts.at(-1),/History sync paused.*Show source/);
   }
 });
 
@@ -781,7 +854,7 @@ test('cycling Home identities stop without sending, advancing or resuming from a
   const app=delayedHistory({first:6,home:visit=>visit%2?6:1});
   app.tick(36000);
   assert.equal(app.visits(),3);
-  assert.match(app.alerts.at(-1),/History sync stopped.*oldest.*retry/);
+  assert.match(app.alerts.at(-1),/History sync paused.*oldest.*retry/);
   app.change();app.tick(5000);
   assertNoUploadOrNavigation(app);
 });
@@ -805,7 +878,7 @@ test('lost overlap or failed expansion stops the queue with guidance instead of 
     assertNoQueuedNavigation(app);
     assert.deepEqual(app.requests,[]);
     if (blocked==='cancel') assert.equal(main.scrollTop,300);
-    else assert.match(app.alerts.at(-1),/History sync stopped.*retry/);
+    else assert.match(app.alerts.at(-1),/History sync paused.*retry/);
   }
 });
 

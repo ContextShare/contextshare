@@ -62,12 +62,17 @@ async function openChat(page,source,n,tab={},accepted=[]) {
         const valid = request.url==='https://pcp.trance-0.com/api/v1/agent/chatgpt' &&
           request.method==='POST' && request.anonymous && request.headers.Authorization==='Bearer '+token;
         const body = JSON.parse(request.data);
-        const before = seen.size;
-        for (const message of body.messages) seen.add(message.id);
-        const accepted = seen.size-before;
-        log.posts.push({valid,body,accepted,top:main.scrollTop});
-        queueMicrotask(()=>request.onload({status:200,finalUrl:request.url,
-          response:{ok:true,session_id:'fictional',accepted}}));
+        const post = {valid,body,top:main.scrollTop};
+        log.posts.push(post);
+        const finish = (status=200)=>{
+          if (status===409) return request.onload({status,response:{code:'SESSION_LOCKED',error:'Private diagnostic'}});
+          const before = seen.size;
+          for (const message of body.messages) seen.add(message.id);
+          post.accepted = seen.size-before;
+          request.onload({status,finalUrl:request.url,response:{ok:true,session_id:'fictional',accepted:post.accepted}});
+        };
+        if (window.holdLeaf && body.active_leaf_id) window.finishLeaf = finish;
+        else queueMicrotask(finish);
         return {abort:()=>{}};
       },
     });
@@ -87,6 +92,52 @@ function handoff(log,paths) {
   const expected = {contextShareHistory:{paths,total:2,revision,scroll:true,showSource:true,showCodeSource:true,until}};
   assert.deepEqual(log.saved,paths.length===2?[expected]:[{},expected]);
   return saved;
+}
+
+async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
+  // A later branch update for an already saved reply still requires a receipt.
+  // Reuse the successful pass as the exact expected transcript and metadata.
+  for (const cancel of [true,false]) {
+    await openChat(page,source,1,queue,accepted);
+    await page.evaluate(()=>{ window.holdLeaf = true; });
+    await page.clock.runFor(20000);
+    await page.evaluate(()=>window.finishLeaf(409));
+    await page.clock.runFor(35000);
+    const paused = await page.evaluate(()=>window.fixture);
+    assert.deepEqual(paused.posts,[first,{valid:true,body:leaf.body,top:leaf.top}]);
+    assert.deepEqual(paused.saved,[{}]);
+    assert.deepEqual(paused.routes,[]);
+    assert.equal(paused.alerts.length,1);
+    assert.match(paused.alerts[0],/Chat 1 of 2.*409.*registered writer.*Retry paused history sync/);
+    assert.doesNotMatch(paused.alerts[0],/Private diagnostic|Lake 1|pcp_cgpt_/);
+    await page.evaluate(cancel=>{
+      if (cancel) window.command('Cancel history sync');
+      window.command('Retry paused history sync');
+    },cancel);
+    await page.clock.runFor(15000);
+    const retry = await page.evaluate(()=>window.fixture);
+    assert.deepEqual(retry.saved,[{}]);
+    assert.deepEqual(retry.routes,[]);
+    if (cancel) {
+      assert.deepEqual(retry.posts,paused.posts);
+      assert.match(retry.alerts.at(-1),/No history sync is paused/);
+      continue;
+    }
+    const attempts = retry.posts.slice(paused.posts.length);
+    assert.deepEqual(attempts.at(-1),paused.posts[1]);
+    for (const post of attempts) {
+      assert.ok(post.valid);
+      assert.equal(post.body.conversation_id,id(1));
+      assert.deepEqual(post.body.messages,[first.body.messages[1]]);
+    }
+    await page.evaluate(()=>window.finishLeaf());
+    await page.clock.runFor(10000);
+    const resumed = await page.evaluate(()=>window.fixture);
+    assert.equal(resumed.posts.length,retry.posts.length);
+    assert.deepEqual(resumed.posts.at(-1),leaf);
+    assert.deepEqual(resumed.alerts,paused.alerts);
+    handoff(resumed,[path(2)]);
+  }
 }
 
 export async function verifyChatgptUserscript(browser,source) {
@@ -151,6 +202,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.deepEqual(newer.posts,[{body:sent,valid:true,accepted:0,top:0}]);
     assert.deepEqual([...start.alerts,...older.alerts,...newer.alerts],['ContextShare · History sync finished for 2 chats.']);
     assert.ok([...start.posts,...older.posts].every(post=>post.valid));
+    await verifyPausedHistory(page,source,next,accepted,older.posts);
     assert.deepEqual(context.pages(),[page]);
     assert.deepEqual(errors,[]);
   } finally {
