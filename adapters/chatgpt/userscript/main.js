@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.12
+// @version      1.1.13
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -63,7 +63,7 @@
     '[data-is-streaming="true"]', '.result-streaming', '[aria-busy="true"]',
   ].join(',');
   const menus = [];
-  const received = new Map(), lastLeaf = new Map(), historyIds = new Set();
+  const received = new Map(), lastLeaf = new Map(), historyIds = new Set(), importedChats = new Set();
   const unresolved = new Map();
   const previews = new Map();
   // Remember IDs, never transcript text, even when a single-page navigation
@@ -73,7 +73,7 @@
   let config, timer, watch, observer, request, timeout;
   let current, pending, stopped, suspended = false, retryAt = 0, failures = 0;
   let status = 'Not configured.';
-  let tab, batch, moving = false, settledAt, walk, waitingSince;
+  let tab, batch, moving = false, settledAt, walk, waitingSince, projectWait;
 
   function routeOf(pathname) {
     const path = /^\/(?:g\/([a-zA-Z0-9_-]+)\/)?c\/([a-f\d-]+)\/?$/i.exec(pathname);
@@ -560,7 +560,7 @@
     clearTimeout(timeout);
     try { running?.handle?.abort(); } catch { /* A completed request may have already closed. */ }
     clearTimeout(timer);
-    timer = pending = settledAt = undefined;
+    timer = pending = settledAt = projectWait = undefined;
   }
 
   // Tab storage carries only the remaining same-origin routes and an opaque
@@ -574,19 +574,16 @@
 
   function endBatch(message) {
     if (scan) return stopScan(message);
+    if (handoff) handoff.cancelled = true;
     if (!batch) return;
     clearHistory();
     batch = settledAt = walk = waitingSince = undefined;
     moving = false;
-    if (tab?.contextShareHistory) {
-      delete tab.contextShareHistory;
-      GM_saveTab(tab);
-    }
     status = message;
+    if (!handoff && tab?.contextShareHistory) removeQueue(beginHandoff());
   }
 
   function openNext(job) {
-    const from = location.pathname;
     clearHistory();
     walk = waitingSince = undefined;
     // Give each acknowledged transition a new deadline. A large sidebar can
@@ -598,34 +595,8 @@
     if (active?.id===first.id && (!first.group || first.group===active.group)) return syncCurrent();
     abort();
     moving = true;
-    tab.contextShareHistory = job;
-    GM_saveTab(tab);
-    GM_getTab(saved=>{
-      if (batch!==job || !sameConfiguration()) return;
-      if (saved.contextShareHistory?.revision!==job.revision || saved.contextShareHistory.paths[0]!==job.paths[0]) {
-        return endBatch('History sync stopped because Tampermonkey could not save this tab’s queue.');
-      }
-      if (!historyPageReady() || location.pathname!==from || !routeOf(job.paths[0])) {
-        return endBatch('History sync stopped because the active ChatGPT page changed.');
-      }
-      location.assign('https://chatgpt.com'+job.paths[0]);
-    });
-  }
-
-  function restoreBatch(value) {
-    tab = value;
-    const job = tab.contextShareHistory;
-    if (!job) return;
-    // Consume this handoff once. Back, refresh or a different chat cancels it.
-    delete tab.contextShareHistory;
-    GM_saveTab(tab);
-    if (job.scroll!==true || !sameConfiguration() || !config?.enabled || !config.revision || job.revision!==config.revision ||
-        !Number.isSafeInteger(job.until) || job.until<Date.now() || !Array.isArray(job.paths) || !job.paths.length ||
-        !job.paths.every(path=>typeof path==='string' && routeOf(path)) ||
-        routeOf(job.paths[0]).id!==routeOf(location.pathname)?.id || temporary()) return;
-    batch = job;
-    moving = false;
-    queue();
+    status = 'Saving the history queue in this tab.';
+    saveQueue(job);
   }
 
   function advanceBatch() {
@@ -651,12 +622,15 @@
   }
 
   function queue(delay=500) {
-    if (!config?.enabled || scan || pausedPath || moving || request || timer || suspended || document.hidden) return;
+    if (!config?.enabled || awaitingTab() || scan || pausedPath || moving || request || timer || suspended || document.hidden) return;
     timer = setTimeout(check,Math.max(delay,retryAt-Date.now()));
   }
 
   function navigate(renderedTurnsChanged = false) {
     if (scan && !onScanPage(scan)) stopScan('Sidebar scan stopped because the active ChatGPT page changed.');
+    if (handoff && (handoff.from!==location.pathname || temporary() || document.hidden || suspended)) {
+      endBatch('History sync stopped because the active ChatGPT page changed.');
+    }
     const route = chat();
     if (batch && !moving && !suspended && !document.hidden) checkHistoryPage();
     if (pausedPath) return;
@@ -677,7 +651,7 @@
     timer = undefined;
     const route = chat();
     if (!config?.enabled || !route || route.id !== current) { navigate(); return; }
-    if (moving || pausedPath || request || stopped === current || (batch && (!sameConfiguration() || !checkHistoryPage()))) return;
+    if (awaitingTab() || moving || pausedPath || request || stopped === current || (batch && (!sameConfiguration() || !checkHistoryPage()))) return;
     status = 'No new visible messages.';
     const view = bindTurns(route,true);
     const next = collect(route,view);
@@ -688,6 +662,11 @@
       return;
     }
     settledAt = undefined;
+    const body = JSON.parse(next);
+    // The first accepted chunk determines the project for a new session.
+    // Count the ordinary stability check towards the breadcrumb grace period.
+    if (body.project_id && body.project_label_unavailable && !importedChats.has(route.id) &&
+        projectWait?.group!==route.group) projectWait = {group:route.group,until:Date.now()+5000};
     // Require two identical snapshots. Streaming and route transitions restart this check.
     if (pending !== next) {
       pending = next;
@@ -697,9 +676,12 @@
       const loadingImages = view.mounted.some(entry=>entry.heading && !acknowledged(route.id+'/'+entry.id));
       return queue(loadingImages?4500:1800);
     }
+    if (body.project_label_unavailable && projectWait?.group===route.group && projectWait.until>Date.now()) {
+      status = 'Waiting for the project name to appear.';
+      return queue(Math.min(500,projectWait.until-Date.now()));
+    }
     if (!sameConfiguration()) return;
     pending = undefined;
-    const body = JSON.parse(next);
     if (!body.active_leaf_id && body.messages.length===1 && acknowledged(route.id+'/'+body.messages[0].id)) {
       return verifySupplement(route,next,body);
     }
@@ -729,6 +711,8 @@
           previews.delete(id);
         }
         if (body.active_leaf_id) lastLeaf.set(route.id,body.active_leaf_id);
+        importedChats.add(route.id);
+        projectWait = undefined;
         retryAt = failures = 0;
         status = 'The visible messages synced.';
         queue();
@@ -793,6 +777,7 @@
 
   function syncCurrent() {
     if (!sameConfiguration() || scan || moving) return;
+    if (awaitingTab()) return showStatus();
     if (pausedPath) return showStatus();
     const route = chat();
     if (!route) return;
@@ -812,7 +797,7 @@
     supplements.clear();
     observer?.disconnect();
     clearInterval(watch);
-    if (value?.token !== config?.token) { received.clear(); lastLeaf.clear(); previews.clear(); }
+    if (value?.token !== config?.token) { received.clear(); lastLeaf.clear(); previews.clear(); importedChats.clear(); }
     current = stopped = undefined;
     config = tokenFormat.test(value?.token) && typeof value.enabled === 'boolean' ? value : undefined;
     for (const id of menus.splice(0)) GM_unregisterMenuCommand(id);
@@ -866,6 +851,7 @@
   },true);
   window.addEventListener('pagehide',()=>{
     suspended = true;
+    if (handoff) handoff.cancelled = true;
     if (scan) stopScan('Sidebar scan stopped because the page closed.');
     abort();
     clearHistory();
@@ -875,5 +861,5 @@
   });
   window.addEventListener('pageshow',()=>{suspended=false;resume();});
   reset(savedConfiguration());
-  if (typeof GM_getTab==='function' && typeof GM_saveTab==='function') GM_getTab(restoreBatch);
+  if (tabStorage) restoreBatch();
 })();

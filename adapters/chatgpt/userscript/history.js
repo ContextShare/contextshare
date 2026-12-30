@@ -3,6 +3,151 @@
   const sidebarPanel = 'nav div[class*="sidebar-footer-height"][class*="overflow-x-hidden"]';
   const loadingHistory = '[aria-busy="true"],[role="progressbar"],[data-testid="history-loading"]';
   let scan, pausedPath;
+  const tabStorage = typeof GM_getTab==='function' && typeof GM_saveTab==='function';
+  let handoff, tabError;
+  const awaitingTab = ()=>handoff || (tabStorage && !tab);
+
+  // Serialize storage operations. Until a pending save settles, cancellation
+  // must not race it with another queue or commit an approved navigation.
+  function beginHandoff() {
+    const op = {from:location.pathname,deadline:Date.now()+10000};
+    handoff = op;
+    op.timer = setTimeout(()=>failHandoff(op),10000);
+    return op;
+  }
+
+  function finishHandoff(op) {
+    clearTimeout(op.timer);
+    handoff = undefined;
+  }
+
+  function failHandoff(op) {
+    if (handoff!==op) return;
+    abort();
+    tabError = 'Sync stopped because Tampermonkey could not verify this tab’s history queue. Reload the tab to retry.';
+    endBatch(tabError);
+    finishHandoff(op);
+    // A save can have committed despite a lost callback or corrupt readback.
+    // Best-effort cleanup never authorizes navigation or releases the gate.
+    if (tab && (op.outgoing || 'contextShareHistory' in tab)) discardQueue(tab);
+    tab = undefined;
+    if (config?.enabled && !document.hidden && !suspended) showStatus();
+  }
+
+  function discardQueue(value) {
+    const clean = {...value};
+    delete clean.contextShareHistory;
+    try { GM_saveTab(clean,()=>{}); } catch { /* The tab remains stopped. */ }
+  }
+
+  // If a write itself completed after the deadline, only clear the exact
+  // failed job. Another page may already own the current tab's queue.
+  function discardLateWrite(op) {
+    const deadline = Date.now()+10000;
+    let checked = false;
+    try {
+      GM_getTab(value=>{
+        // The same document can change routes while the timed-out save finishes.
+        if (checked || suspended || Date.now()>=deadline) return;
+        checked = true;
+        if (sameQueue(value?.contextShareHistory,op.outgoing)) discardQueue(value);
+      });
+    } catch { /* The tab remains stopped. */ }
+  }
+
+  function tabCall(op,invoke,done,late) {
+    let called = false;
+    try {
+      invoke(value=>{
+        if (called) return;
+        called = true;
+        if (handoff!==op) return late?.();
+        // Throttled tabs can deliver callbacks before an overdue timer.
+        if (Date.now()>=op.deadline) return failHandoff(op);
+        done(value);
+      });
+    } catch {
+      failHandoff(op);
+    }
+  }
+
+  function readTab(op,done) {
+    tabCall(op,callback=>GM_getTab(callback),value=>{
+      if (!value || typeof value!=='object' || Array.isArray(value)) return failHandoff(op);
+      tab = value;
+      done();
+    });
+  }
+
+  function writeTab(op,value,done) {
+    tabCall(op,callback=>GM_saveTab(value,callback),()=>readTab(op,done),
+      value.contextShareHistory ? ()=>discardLateWrite(op) : undefined);
+  }
+
+  function removeQueue(op,done) {
+    const value = {...tab};
+    delete value.contextShareHistory;
+    writeTab(op,value,()=>{
+      if ('contextShareHistory' in tab) return failHandoff(op);
+      finishHandoff(op);
+      done?.();
+      queue();
+    });
+  }
+
+  function validPaths(paths) {
+    if (!Array.isArray(paths) || !paths.length) return false;
+    // Array.every skips holes. A missing first or later route is never valid.
+    const keys = Object.keys(paths);
+    return keys.length===paths.length && keys.every((key,i)=>
+      key===String(i) && typeof paths[i]==='string' && routeOf(paths[i]));
+  }
+
+  function validQueue(job) {
+    return job?.scroll===true && typeof job.revision==='string' && job.revision &&
+      Number.isSafeInteger(job.until) && job.until>=Date.now() &&
+      Number.isSafeInteger(job.total) && validPaths(job.paths) && job.total>=job.paths.length &&
+      ['showSource','showCodeSource'].every(key=>!(key in job) || typeof job[key]==='boolean') &&
+      Object.keys(job).every(key=>['paths','total','revision','until','scroll','showSource','showCodeSource'].includes(key));
+  }
+
+  function sameQueue(saved,job) {
+    return validQueue(saved) && Object.keys(saved).length===Object.keys(job).length &&
+      Object.keys(job).every(key=>key==='paths' ?
+        saved.paths.length===job.paths.length && job.paths.every((path,i)=>saved.paths[i]===path) :
+        job[key]===saved[key]);
+  }
+
+  function saveQueue(job) {
+    const op = beginHandoff();
+    op.outgoing = job;
+    writeTab(op,{...tab,contextShareHistory:job},()=>{
+      if (op.cancelled || batch!==job || !sameConfiguration() || !historyPageReady() || op.from!==location.pathname) {
+        endBatch('History sync stopped because the active ChatGPT page changed.');
+        return removeQueue(op);
+      }
+      if (!sameQueue(tab.contextShareHistory,job)) return failHandoff(op);
+      finishHandoff(op);
+      location.assign('https://chatgpt.com'+job.paths[0]);
+    });
+  }
+
+  function restoreBatch() {
+    const op = beginHandoff();
+    readTab(op,()=>{
+      if (!('contextShareHistory' in tab)) {
+        finishHandoff(op);
+        return queue();
+      }
+      const job = tab.contextShareHistory;
+      // Consume once, even when an expired or obsolete queue cannot resume.
+      removeQueue(op,()=>{
+        if (op.cancelled || op.from!==location.pathname || !sameConfiguration() || !config?.enabled ||
+            !validQueue(job) || config.revision!==job.revision || routeOf(job.paths[0]).id!==chat()?.id) return;
+        batch = job;
+      });
+    });
+  }
 
   // A rejected update to an acknowledged turn still needs a fresh receipt.
   // Keep this obligation in memory, separate from the earlier receipts.
@@ -11,7 +156,8 @@
 
   function showStatus() {
     const progress = batch ? 'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ' : '';
-    window.alert('ContextShare · '+progress+status);
+    const waiting = handoff && !batch ? 'Checking this tab’s history queue.' : status;
+    window.alert('ContextShare · '+progress+(config?.enabled && tabError || waiting));
   }
 
   function rejectionReason(http,code) {
@@ -236,6 +382,7 @@
 
   function startBatch(all) {
     if (!sameConfiguration() || !config?.enabled || batch || scan || document.hidden || suspended) return;
+    if (awaitingTab()) return showStatus();
     if (!historyPageReady()) {
       return window.alert('History sync needs Tampermonkey tab access and a normal signed-in ChatGPT page.');
     }

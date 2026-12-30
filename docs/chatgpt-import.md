@@ -90,6 +90,12 @@ query strings or fragments. Tampermonkey temporarily keeps the remaining
 paths and progress in this tab. Each conversation has its own 30-minute
 deadline. The entire queue can take longer.
 
+Starting with version 1.1.13, the script waits for Tampermonkey to save
+the remaining chats and checks the whole list before changing pages. On
+arrival it clears that saved list before any upload. If the check fails
+or takes 10 seconds, sync stops in this tab. Save any draft, reload the
+page and check **Status** before starting history sync again.
+
 ### Resume a paused chat
 
 Version 1.1.12 pauses on an unreadable section after 30 seconds, an
@@ -218,6 +224,8 @@ message can be verified, the new turns stay in recording order. Retrying
 a stopped import checks the same IDs and adds only missing turns. It
 leaves previously saved positions intact.
 
+On a recognized project page, version 1.1.13 waits up to five seconds
+for ChatGPT to display the project name once the messages are ready.
 On first import, a matching [folder mapping](components/rules.md#group-new-tasks)
 takes precedence. Other named folders get a private parent task with the
 displayed name. Chats with no readable folder name go under `chat-gpt-web`.
