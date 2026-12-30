@@ -83,3 +83,11 @@ Push `c490702` started Jenkins 270. The worker accepted Approval
 Artifacts `f2744f2`. All 81 standalone, 872 application and 578 database
 checks passed. Jenkins verified the browser workflows and restore.
 The healthy app and broker matched the push. PostgreSQL was healthy.
+
+## 0.4.88 · December 30, 2026
+
+Push `ca52689` started Jenkins 271. The worker passed 81 standalone,
+872 application and 578 database checks, the browser workflows and
+backup restore. Userscript 1.1.10 passed the image-only prompt cases.
+The Settings check verified recovery after the importer failed to load.
+The app and broker matched the push and all three services were healthy.
