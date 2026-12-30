@@ -155,24 +155,32 @@ function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) 
       continue;
     }
     const owner=element({
-      getAttribute:attributes(user?{'data-chatgpt-search-message-ids':data.id}:{
-        'data-chatgpt-selection-message-id':data.selection ?? data.id,
-        'data-chatgpt-selection-conversation-id':conversation,
+      getAttribute:attributes(user?{'data-chatgpt-search-message-ids':data.searchIds ?? data.id}:{
+        'data-chatgpt-selection-message-id':data.selection===null?null:data.selection ?? data.id,
+        'data-chatgpt-selection-conversation-id':data.conversation ?? conversation,
       }),
-      closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:null,
-      getClientRects,
+      closest:key=>data.foreignSelection && key==='[data-turn-key]'?element():container(key),
+      getClientRects:data.hiddenSelection?()=>[]:getClientRects,
     });
-    if (!user) selections.push(owner);
+    const group=element({
+      parentElement:data.nestedGroup?element({closest:()=>element()}):scope,
+      getAttribute:attributes({'data-chatgpt-search-message-ids':data.searchIds}),
+      closest:key=>data.foreignTurn && key==='[data-turn-key]'?element():container(key),
+      querySelectorAll:key=>key==='[data-response-body]'?(data.extraBody?[body,element()]:[data.foreignBody?element():body]):[],
+    });
+    const targets=data.extraSelection?[owner,{...owner}]:[owner];
+    if (!user) selections.push(...targets);
     const body=element({
       childNodes:data.nodes ?? [textNode(data.text)],parentElement:scope,
       getAttribute:attributes({'data-response-body':data.id,...data.attributes}),
       getClientRects,
       closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:
         selector==='[data-turn-key]'?turn:selector==='[data-transcript-key]'?transcript:
-        selector==='[data-chatgpt-search-message-ids]'?owner:null,
+        selector==='[data-chatgpt-search-message-ids]'?(user?owner:group):null,
       matches:selector=>selector===(user?'[data-user-message-bubble]':'[data-response-body]'),
-      querySelector:selector=>selector==='[data-chatgpt-selection-message-id]'?owner:null,
-      querySelectorAll:selector=>selector==='button'?(data.buttons ?? []).map(button=>({...button,
+      querySelector:selector=>selector==='[data-chatgpt-selection-message-id]' && data.selection!==null?owner:null,
+      querySelectorAll:selector=>selector==='[data-chatgpt-selection-conversation-id]'?targets:
+        selector==='button'?(data.buttons ?? []).map(button=>({...button,
         closest:key=>button.closest(key) ?? (key==='[data-user-message-bubble]'?body:body.closest(key))})):[],
     });
     items.push(body);
@@ -188,7 +196,9 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     tab,panels,history:[],historyReads:0,navigations:[],confirmations:[],mainAttributes:{}};
   const main=element({getAttribute:key=>state.mainAttributes[key] ?? null,
     querySelectorAll:selector=>selector==='[data-message-author-role][data-message-id]' ?
-      state.turns : state.streaming?[element()]:[]});
+      state.turns.filter(item=>item.getAttribute('data-message-id')!==null) :
+      selector==='[data-message-author-role="user"]'?state.turns.filter(item=>item.getAttribute('data-message-author-role')==='user'):
+      state.streaming?[element()]:[]});
   const titleElement={firstChild:textNode('Checkout – ChatGPT')};
   const document={
     hidden:!visible,body:element(),

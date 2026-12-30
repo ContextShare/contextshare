@@ -24,6 +24,95 @@ test('a final transcript remounting during acknowledgement prevents premature hi
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
+test('confirmed history pauses on an ambiguous prompt before scrolling and remains cancellable',()=>{
+  for (const cancel of [false,true]) {
+    const turns=[{...message(1,'Prompt'),turn:1},{...message(2,'Answer','assistant'),turn:1}];
+    const main=panel(id(91),[{...turns[0],searchIds:id(1)+' '+id(3)},turns[1]]);
+    const app=browser({panels:[main]});
+    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+    app.answers.push(true);app.action(batchCommand);app.tick(4000);
+    assert.equal(main.scrollTop,300);
+    assert.deepEqual(app.requests,[]);
+    app.action('Status');assert.match(app.alerts.at(-1),/unique message ID/);
+    if (cancel) app.action('Cancel history sync');
+    app.tick(32000);
+    assert.deepEqual(app.requests,[]);
+    assert.deepEqual(app.state.navigations,[]);
+    assert.deepEqual(app.state.tab,{});
+    if (!cancel) assert.match(app.alerts.at(-1),/History sync stopped.*unique message ID/);
+  }
+});
+
+test('history waits for a legacy prompt with no message ID before sending the reply',()=>{
+  const app=browser();
+  app.render([{role:'user',text:'Waiting'},message(2,'Answer','assistant')]);
+  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+  app.answers.push(true);app.action(batchCommand);app.tick(4000);
+  assert.deepEqual(app.requests,[]);
+  assert.deepEqual(app.state.navigations,[]);
+  app.render([message(1,'Prompt'),message(2,'Answer','assistant')]);app.tick(3000);
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
+  app.respond();app.tick(3000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('confirmed history accepts a verified final body and discards hidden replies, reasoning and secrets',()=>{
+  const reply={...message(2,'','assistant'),turn:1,selection:null,searchIds:[id(2),id(3),id(4)].join(' '),
+    nodes:[textNode('Final '+token),element({matches:key=>key.includes('[data-reasoning]'),childNodes:[textNode('private')]})]};
+  const main=panel(id(91),[{...message(1,'Question'),turn:1},reply,
+    {...message(5,'Other branch','assistant'),turn:1,hidden:true}],{atEnd:false});
+  main.scrollHeight=main.clientHeight;
+  const app=browser({panels:[main]});
+  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+  app.answers.push(true);app.action(batchCommand);app.tick(3000);
+  assert.deepEqual(app.requests[0].data.messages,[
+    {id:id(1),role:'user',content:'Question'},{id:id(2),role:'assistant',content:'Final [credential removed]'},
+  ]);
+  assert.deepEqual(app.state.navigations,[]);
+  app.respond();app.tick(3000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('history requires a receipt for a middle turn seen during the probe or only while uploading',()=>{
+  function layout(middle) {
+    const turns=[1,...(middle?[2]:[]),3].flatMap(turn=>[
+      {...message(turn*2-1,'Prompt '+turn),turn},{...message(turn*2,'Answer '+turn,'assistant'),turn},
+    ]);
+    const main=panel(id(91),turns,{atEnd:false});
+    main.scrollHeight=main.clientHeight;
+    return main;
+  }
+  for (const scenario of ['probe','upload','missing']) {
+    const app=browser({panels:[layout(scenario!=='upload')]});
+    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+    app.answers.push(true);app.action(batchCommand);app.tick(100);
+    app.state.panels=[layout(false)];app.change();app.tick(3000);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2),id(5),id(6)]);
+    if (scenario==='upload') {
+      app.state.panels=[layout(true)];app.change();
+      app.state.panels=[layout(false)];app.change();
+    }
+    if (scenario==='missing') app.respond();
+    else acknowledgeOrder(app);
+    app.tick(5200);
+    assert.deepEqual(app.state.navigations,[]);
+    assert.deepEqual(app.state.tab,{});
+    if (scenario!=='missing') {
+      app.state.panels=[layout(true)];app.change();app.tick(3500);
+      assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(3),id(4)]);
+      assert.deepEqual(app.requests[1].data.following_message_ids,[id(5)]);
+      assert.deepEqual(app.state.navigations,[]);
+      acknowledgeOrder(app);app.tick(4000);
+      assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    } else {
+      app.tick(32000);
+      assert.match(app.alerts.at(-1),/History sync stopped.*previously visible messages/);
+      assert.deepEqual(app.state.navigations,[]);
+      assert.equal(app.requests.length,1);
+    }
+  }
+});
+
 test('history needs separate confirmation, bounds links to chat routes and saves no secrets or transcript',()=>{
   const app=browser({path:'/'});
   const project='/g/g-p-'+id(23)+'-example/c/'+id(4);

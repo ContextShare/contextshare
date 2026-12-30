@@ -440,6 +440,52 @@ test('an annotated preview never establishes the reply ID, even when its search 
   }
 });
 
+test('a final body without a selection message ID needs one matching conversation and an unambiguous owner',()=>{
+  const ids=[id(2).toUpperCase(),id(41),id(43)];
+  const reply={...message(2,'Final answer','assistant'),turn:1,localFinal:true,selection:null,searchIds:ids.join(' ')};
+  const layout=overrides=>[panel(id(91),[{...message(1,'Prompt'),turn:1},{...reply,...overrides}])];
+  const app=browser({panels:layout({})});
+  app.tick();
+  assert.deepEqual(app.requests[0].data.messages,[
+    {id:id(1),role:'user',content:'Prompt'},{id:id(2),role:'assistant',content:'Final answer'},
+  ]);
+  assert.equal(app.requests[0].data.active_leaf_id,id(2));
+  assert.equal(app.state.panels[0].scrollTop,300);
+  for (const invalid of [{searchIds:undefined},{searchIds:id(2)},{searchIds:[id(41),id(42),id(43)].join(' ')},
+    {searchIds:[id(2),id(2),id(43)].join(' ')},{searchIds:[id(2),'invalid',id(43)].join(' ')},
+    {searchIds:[id(41),id(2),id(43)].join(' ')},{searchIds:[...ids,id(45)].join(' ')},{searchIds:ids.join('\t')},
+    {extraBody:true},{foreignBody:true},{extraSelection:true},{nestedGroup:true},
+    {foreignTurn:true},{foreignSelection:true},{hiddenSelection:true},{conversation:id(41)},{selection:id(43)},{selection:''}]) {
+    const blocked=browser({panels:layout(invalid)});
+    blocked.tick(5000);
+    assert.deepEqual(blocked.requests,[]);
+  }
+  const shared=browser({path:'/share/'+id(91),panels:[panel(id(91),[reply])]});
+  shared.state.panels=[panel(id(91),[{...reply}])];
+  shared.navigate(mainPath);shared.tick(5000);
+  assert.deepEqual(shared.requests,[]);
+});
+
+test('a visible prompt must have one verified ID before ordinary sync can send its answer',()=>{
+  const turns=[{...message(1,'Prompt'),turn:1},{...message(2,'Answer','assistant'),turn:1}];
+  const legacy=browser();
+  legacy.render([{role:'user',text:'Waiting'},turns[1]]);legacy.tick(5000);
+  assert.deepEqual(legacy.requests,[]);
+  legacy.render(turns);legacy.tick(4000);
+  assert.deepEqual(legacy.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
+  for (const searchIds of ['',id(1)+' '+id(3),'invalid']) {
+    const main=panel(id(91),[{...turns[0],searchIds},turns[1]]);
+    const app=browser({panels:[main]});
+    app.tick(5000);
+    assert.deepEqual(app.requests,[]);
+    assert.equal(main.scrollTop,300);
+    app.action('Status');assert.match(app.alerts.at(-1),/unique message ID/);
+    app.state.panels=[panel(id(91),turns)];
+    app.tick(4000);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
+  }
+});
+
 test('a turn clock applies only to its first user bubble and never overrides a message time',()=>{
   const date='2026-01-02T00:00:00.000Z', direct='2026-01-03T00:00:00.000Z';
   const clock=tool({datetime:date});
