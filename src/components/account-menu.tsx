@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useCountdown } from './live-time';
 import { useMenu } from './use-menu';
 import { formatSessionTime, SignedInUser } from '@/lib/client-auth';
 import { sanitizeReturnTo } from '@/lib/return-to';
@@ -16,21 +17,8 @@ export function Avatar({ user }: { user: SignedInUser }) {
 
 function SessionTimer({ user }: { user: SignedInUser }) {
   const { deadline, expiresAt } = useDeviceDeadline(user);
-  const [now, setNow] = useState(Date.now);
-  const running = deadline !== null && deadline > now;
-  useEffect(() => {
-    if (!running) return;
-    const tick = () => setNow(Date.now());
-    const interval = window.setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [running]);
-
-  if (deadline === null || !expiresAt) return null;
-  const remaining = deadline - now;
+  const remaining = useCountdown(deadline) * 1000;
+  if (deadline === null || !expiresAt || typeof window === 'undefined') return null;
   if (remaining <= 0) {
     const { pathname, search, hash } = window.location;
     const next = sanitizeReturnTo(pathname + search + hash);

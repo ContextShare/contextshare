@@ -2,7 +2,7 @@
 
 import { lazyComponent } from '@cdk/lazy';
 import { sessionActivityLight } from '@/lib/presence';
-import { relativeTime } from '@/lib/relative-time';
+import { LiveTime, useCountdown } from '@/components/live-time';
 import { useLights, PresenceLight, SessionConnectionStatus } from '@/components/presence';
 import { CopyTaskId } from '@/components/tasks/copy-task-id';
 import { ChatGPTResume } from '@/components/chatgpt-resume';
@@ -34,9 +34,7 @@ function formatCountdown(seconds: number): string {
   return `${h}h ${mm}m`;
 }
 
-function linkStorageKey(sessionId: string): string {
-  return `pcp_access_link_${sessionId}`;
-}
+type AccessLink = { url: string; expires_at: string };
 
 interface SessionWorkspaceProps {
   error: string;
@@ -64,10 +62,74 @@ interface SessionWorkspaceProps {
   onRestoreSelectedSession: () => void;
   onSetMode: (session: Session, mode: 'wild' | 'exact' | 'locked') => void;
   onCopyMcpPrompt: (session: Session) => void;
-  onCreateAccessLink: (session: Session) => Promise<{ url: string; expires_at: string } | null>;
+  onCreateAccessLink: (session: Session) => Promise<AccessLink | null>;
 }
 
 const ICON_BTN = 'inline-flex items-center justify-center rounded-md border border-slate-200 p-2 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800';
+
+function SessionConnection({ session, createLink }: {
+  session: Session; createLink: SessionWorkspaceProps['onCreateAccessLink'];
+}) {
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const storageKey = `pcp_access_link_${session.id}`;
+  const [accessLink, setAccessLink] = useState<AccessLink | null>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const link = raw && JSON.parse(raw);
+      if (link && typeof link.url === 'string' && typeof link.expires_at === 'string') return link;
+    } catch { /* Storage is optional. */ }
+    return null;
+  });
+  const linkSecondsLeft = useCountdown(accessLink ? Date.parse(accessLink.expires_at) : null, Math.floor);
+
+  async function generateLink() {
+    setLinking(true);
+    const link = await createLink(session);
+    setLinking(false);
+    if (!link) return;
+    setAccessLink(link);
+    try { localStorage.setItem(storageKey, JSON.stringify(link)); }
+    catch { /* The current link is still available in memory. */ }
+  }
+
+  return <>
+    <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Session connection" aria-label="Session connection">
+      <KeyRound size={16} />
+    </button>
+    {accessLink && linkSecondsLeft > 0 && (
+      <span className="text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400" title="Temporary link time remaining">{formatCountdown(linkSecondsLeft)}</span>
+    )}
+    {/* Connection popup: recording URL + temporary access link with live expiry. */}
+    {connectOpen && (
+      <Modal title="Connection" onClose={() => setConnectOpen(false)} widthClass="max-w-lg">
+        <div className="space-y-4 px-5 py-4">
+          {session.task_id && <CopyTaskId key={session.task_id} id={session.task_id} />}
+          <div>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Recording URL</p>
+            <code className="block break-all rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950">{window.location.origin}/r/{session.id}</code>
+          </div>
+          <div>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Temporary access link</p>
+            {accessLink && linkSecondsLeft > 0 ? (
+              <>
+                <code className="block break-all rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950">{accessLink.url}</code>
+                <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">Expires in {formatCountdown(linkSecondsLeft)} (max 24h).</p>
+              </>
+            ) : accessLink ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400">The temporary link has expired. Generate a new one.</p>
+            ) : (
+              <p className="text-sm text-slate-500 dark:text-slate-400">No temporary link yet.</p>
+            )}
+            <button className="mt-2 rounded-md border border-sky-200 bg-white px-3 py-1.5 text-sm text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-900/60 dark:bg-slate-900 dark:text-sky-300" onClick={generateLink} disabled={linking} type="button">
+              {linking ? 'Generating…' : 'Generate temporary link'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    )}
+  </>;
+}
 
 /**
  * The right-side session view: a compact two-row header (title + live last
@@ -103,7 +165,6 @@ export function SessionWorkspace({
   onCreateAccessLink,
 }: SessionWorkspaceProps) {
   const lights = useLights();
-  const [now, setNow] = useState(() => Date.now());
   const source = useReportSource(statsOpen);
   const { messages, report, progress, busy, error: reviewError, refresh, revision, disabled } =
     useSessionReview(selectedSession?.id, statsEnabled, source, onDenied,
@@ -116,9 +177,6 @@ export function SessionWorkspace({
   const [historyError,setHistoryError] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [connectOpen, setConnectOpen] = useState(false);
-  const [accessLink, setAccessLink] = useState<{ url: string; expires_at: string } | null>(null);
-  const [linking, setLinking] = useState(false);
   const [historySessionId, setHistorySessionId] = useState<string | null>(null);
   const [historyEvents, setHistoryEvents] = useState<EventLog[] | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -127,51 +185,13 @@ export function SessionWorkspace({
     setPasteOpen(false);
     setSettingsOpen(false);
     setHistoryOpen(false);
-    const link = selectedSession ? loadLink(selectedSession.id) : null;
-    setAccessLink(link);
     return () => historyRequest.current?.abort();
   }, [selectedSession?.id]);
-
-  function loadLink(sessionId: string): { url: string; expires_at: string } | null {
-    try {
-      const raw = localStorage.getItem(linkStorageKey(sessionId));
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.url === 'string' && typeof parsed.expires_at === 'string') return parsed;
-    } catch {
-      // ignore malformed storage
-    }
-    return null;
-  }
-
-  function saveLink(sessionId: string, link: { url: string; expires_at: string }) {
-    try {
-      localStorage.setItem(linkStorageKey(sessionId), JSON.stringify(link));
-    } catch {
-      // ignore storage failures
-    }
-  }
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const handleChanged = useCallback(() => {
     refresh();
     setRefreshKey((key) => key + 1);
   }, [refresh]);
-
-  async function generateLink() {
-    if (!selectedSession) return;
-    setLinking(true);
-    const link = await onCreateAccessLink(selectedSession);
-    setLinking(false);
-    if (link) {
-      setAccessLink(link);
-      saveLink(selectedSession.id, link);
-    }
-  }
 
   const siblings = selectedSession?.task_id ? sessions.filter((s) => s.task_id === selectedSession.task_id) : [];
 
@@ -203,9 +223,6 @@ export function SessionWorkspace({
   }
 
   const mode = (selectedSession?.mode as 'wild' | 'exact' | 'locked') || 'wild';
-  const recordingUrl = selectedSession ? `${window.location.origin}/r/${selectedSession.id}` : '';
-  const linkSecondsLeft = accessLink ? Math.max(0, Math.floor((new Date(accessLink.expires_at).getTime() - now) / 1000)) : 0;
-
 
   return (
     <section className="min-h-0 min-w-0 bg-white dark:bg-slate-950">
@@ -239,7 +256,7 @@ export function SessionWorkspace({
                   title="Session history" aria-label="Session history"
                   type="button"
                 >
-                  History · {relativeTime(selectedSession.last_message_at, now)}
+                  History · <LiveTime value={selectedSession.last_message_at} />
                 </button>
               </div>
 
@@ -267,12 +284,7 @@ export function SessionWorkspace({
                   <ChatGPTResume session={selectedSession} />
                   {!selectedSession.archived && mode !== 'locked' && !busy && !reviewError &&
                     <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
-                  <button className={`${ICON_BTN} ${accessLink && linkSecondsLeft > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`} onClick={() => setConnectOpen(true)} type="button" title="Session connection" aria-label="Session connection">
-                    <KeyRound size={16} />
-                  </button>
-                  {accessLink && linkSecondsLeft > 0 && (
-                    <span className="text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400" title="Temporary link time remaining">{formatCountdown(linkSecondsLeft)}</span>
-                  )}
+                  <SessionConnection key={selectedSession.id} session={selectedSession} createLink={onCreateAccessLink} />
                   <button className={ICON_BTN} onClick={() => setPasteOpen(true)} aria-label="Paste fallback to record" type="button" title="Paste from fallback block">
                     <ClipboardPaste size={16} />
                   </button>
@@ -349,7 +361,7 @@ export function SessionWorkspace({
                       <span className="truncate font-medium text-slate-800 dark:text-slate-100">{s.title}</span>
                       <span className="truncate text-xs text-slate-500 dark:text-slate-400">
                         {s.agent_name === 'chatgpt-web' ? 'ChatGPT Web'
-                          : [s.device_id || 'unknown device',s.agent_name].filter(Boolean).join(' · ')} · {relativeTime(s.last_message_at, now)}
+                          : [s.device_id || 'unknown device',s.agent_name].filter(Boolean).join(' · ')} · <LiveTime value={s.last_message_at} />
                       </span>
                     </button>
                   </li>
@@ -365,7 +377,7 @@ export function SessionWorkspace({
                     : historyEvents.map((e) => (
                       <div key={e.id} className="rounded-md border border-slate-200 bg-white p-2 text-sm shadow-sm dark:border-slate-800 dark:bg-slate-950">
                         <p className="font-medium text-slate-800 dark:text-slate-100">{e.action}</p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">{e.actor} · {relativeTime(e.created_at || e.createdAt, now)}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">{e.actor} · <LiveTime value={e.created_at || e.createdAt} /></p>
                       </div>
                     ))}
               </div>
@@ -374,35 +386,6 @@ export function SessionWorkspace({
                 <span>Page {historyPage}</span>
                 <button type="button" className="p-2 disabled:opacity-40" disabled={!historyMore} onClick={()=>void openHistory(historySessionId,historyPage+1)}>Next</button>
               </nav>}
-            </div>
-          </div>
-        </Modal>
-      )}
-
-      {/* Connection popup: recording URL + temporary access link with live expiry. */}
-      {connectOpen && selectedSession && (
-        <Modal title="Connection" onClose={() => setConnectOpen(false)} widthClass="max-w-lg">
-          <div className="space-y-4 px-5 py-4">
-            {selectedSession.task_id && <CopyTaskId key={selectedSession.task_id} id={selectedSession.task_id} />}
-            <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Recording URL</p>
-              <code className="block break-all rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950">{recordingUrl}</code>
-            </div>
-            <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Temporary access link</p>
-              {accessLink && linkSecondsLeft > 0 ? (
-                <>
-                  <code className="block break-all rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950">{accessLink.url}</code>
-                  <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">Expires in {formatCountdown(linkSecondsLeft)} (max 24h).</p>
-                </>
-              ) : accessLink ? (
-                <p className="text-sm text-slate-500 dark:text-slate-400">The temporary link has expired. Generate a new one.</p>
-              ) : (
-                <p className="text-sm text-slate-500 dark:text-slate-400">No temporary link yet.</p>
-              )}
-              <button className="mt-2 rounded-md border border-sky-200 bg-white px-3 py-1.5 text-sm text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-900/60 dark:bg-slate-900 dark:text-sky-300" onClick={generateLink} disabled={linking} type="button">
-                {linking ? 'Generating…' : 'Generate temporary link'}
-              </button>
             </div>
           </div>
         </Modal>
