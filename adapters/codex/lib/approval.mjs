@@ -112,7 +112,11 @@ function connection(cfg, native, bound, deadline, { request, now, sleep, progres
     const report = reporter && await reporter;
     if (report) await report(progressDue.at, progressDue.expires).catch(() => {});
     progressDue = undefined;
-    const uploaded = item.question.options.some(o => o.demo?.asset_id[14] === '8');
+    // The folder also contains uploads removed from later option sets.
+    const hasPage = question => Array.isArray(question?.options) &&
+      question.options.some(o => uuid(o?.demo?.asset_id) && o.demo.asset_id[14] === '8');
+    const uploaded = hasPage(item.question) || (Array.isArray(item.history) && item.history.some(entry =>
+      (entry?.action === 'create' || entry?.action === 'revise') && hasPage(entry.question)));
     progress({ event: 'waiting', id: item.id, board: bound.origin + '/approvals?id=' + item.id,
       ...(uploaded && {approval_folder: bound.origin + '/artifacts?approval_folder=' + item.id}),
       remaining_seconds: Math.ceil((deadline - now()) / 1000) });
