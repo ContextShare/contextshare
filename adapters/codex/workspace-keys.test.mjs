@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash,randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp,rm,utimes } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { atomic,json } from './lib/instance.mjs';
-import { localDrive,workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
+import { applyConfig } from './lib/config.mjs';
+import { localDrive,taskGroupingGuidance,workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
+import { promptContext } from './hooks/instance-hook.mjs';
 import { lifecycleFile,runLifecycle } from './lib/lifecycle.mjs';
 
 const key=path=>createHash('sha256').update(JSON.stringify(['pin_workspace',path])).digest('hex');
@@ -33,6 +40,210 @@ async function fixture(t,keys=[root]) {
   const run=(patch={},send=request,options={})=>runLifecycle(cfg,{...hook,...patch},send,{git,...options});
   return {cfg,id,file,advertise,calls,run,request};
 }
+
+async function titled(t,baseUrl) {
+  const f=await fixture(t), {cfg,id}=f;
+  if (baseUrl) cfg.baseUrl=baseUrl;
+  const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,revision:1,
+    config:{schema_version:1,sync_enabled:true,poll_seconds:30},
+    client_type:'plugin',purpose:'upload',session_id:null,workspace_roots:{version:1,keys:[root]},
+    credential_expires_at:new Date(Date.now()+300_000).toISOString(),
+    task_grouping:{version:1,labels:['general life','general mathematics']}};
+  const rename=title=>atomic(join(cfg.codexHome,'session_index.jsonl'),JSON.stringify({id,thread_name:title}));
+  const title='Prove a theorem';
+  await rename(title);
+  await applyConfig(cfg,settings);
+  const prompt={session_id:id,hook_event_name:'UserPromptSubmit',prompt:'Private question'};
+  const file=lifecycleFile(cfg,id);
+  const submit=(labelChoice,request=f.request)=>runLifecycle(cfg,{...prompt,prompt:undefined},request,{labelChoice});
+  return {...f,settings,title,rename,prompt,file,submit};
+}
+
+test('an existing native title gets a numbered label before registration without exposing the title or prompt',async t=>{
+  const server=createServer();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.close();server.closeAllConnections();});
+  const f=await titled(t,'http://127.0.0.1:'+server.address().port);
+  const {cfg,id,settings,prompt,file,calls}=f;
+  const configFile=join(cfg.stateDir,'instance.json');
+  await atomic(configFile,JSON.stringify(cfg));
+  cfg.configFile=configFile;
+  server.on('request',async(req,res)=>{
+    let body='';
+    for await (const part of req) body+=part;
+    const response=req.url.endsWith('/lifecycle') ? await f.request(req.url,{body}) : Response.json({enabled:false});
+    res.end(await response.text());
+  });
+  const result=await promptContext(cfg,settings,prompt,async(url,options)=>{
+    assert.ok(url.endsWith('/capabilities'));
+    assert.equal(options.body,undefined);
+    return Response.json({});
+  });
+  const text=result.hookSpecificOutput.additionalContext;
+  assert.match(text,/pcp-title\.mjs.+--label 0/);
+  assert.ok(text.includes('[[1,"general life"],[2,"general mathematics"]]'));
+  assert.doesNotMatch(text,/Prove a theorem|Private question|pcpi_|Short action and target/);
+  const waiting=await json(file);
+  assert.doesNotMatch(JSON.stringify(waiting),/Prove a theorem|Private question|general life|general mathematics|pcpi_/);
+  assert.equal((await runLifecycle(cfg,{session_id:id},f.request,{poll:true})).labelOffer.at,waiting.labelOffer.at);
+  assert.equal(calls.length,0);
+  const cli=fileURLToPath(new URL('./bin/pcp-title.mjs',import.meta.url));
+  const {stdout,stderr}=await promisify(execFile)(process.execPath,[cli,id,'--label','2'],{
+    env:{...process.env,PCP_INSTANCE_CONFIG:configFile,CODEX_THREAD_ID:id},timeout:15_000,
+  });
+  assert.match(stdout,/Registered PCP task tsk_workspace/);
+  assert.doesNotMatch(stdout+stderr,/Prove a theorem|Private question|general mathematics|pcpi_/);
+  assert.deepEqual(calls,[{native_id:id,run_id:waiting.runId,action:'start',title:'[general mathematics] '+f.title}]);
+  const bound=await json(file);
+  assert.equal(bound.labelOffer,undefined);
+  assert.equal(bound.taskTitle,undefined);
+  await runLifecycle(cfg,prompt,f.request);
+  assert.equal(calls[1].title,f.title);
+  await f.rename('Changed native title');
+  await runLifecycle(cfg,prompt,f.request);
+  assert.equal(calls[2].title,'Changed native title');
+});
+
+test('native label selection expires, respects updated settings and never stalls a stop or unlabelled choice',async t=>{
+  for (const reason of ['declined','expired','stop','reordered','removed','renamed','credential','receipt']) {
+    const f=await titled(t);
+    const {cfg,id,file,settings,prompt}=f;
+    const first=await runLifecycle(cfg,prompt,f.request);
+    assert.deepEqual(first.labelOptions,settings.task_grouping.labels);
+    const choice={scope:first.labelOffer.scope,runId:first.runId,index:reason==='declined'?0:2};
+    await assert.rejects(f.submit({...choice,index:3}),/INVALID_LABEL_CHOICE/);
+    await assert.rejects(f.submit({...choice,runId:randomUUID()}),/INVALID_LABEL_CHOICE/);
+    assert.equal(f.calls.length,0);
+    if (reason==='reordered') await applyConfig(cfg,{...settings,task_grouping:{version:1,labels:['general mathematics','general life']}});
+    if (reason==='removed') await applyConfig(cfg,{...settings,task_grouping:undefined});
+    if (reason==='renamed') await f.rename('New user title');
+    if (reason==='credential') cfg.token='pcpi_'+'b'.repeat(64);
+    if (reason==='receipt') await atomic(join(cfg.stateDir,'receipts',id+'.json'),
+      JSON.stringify({instance_id:cfg.instanceId,baseUrl:cfg.baseUrl}));
+    if (reason==='expired') {
+      const pending=await json(file);
+      pending.labelOffer.at-=91_000;
+      await atomic(file,JSON.stringify(pending));
+      await runLifecycle(cfg,{session_id:id},f.request,{poll:true});
+    } else if (reason==='stop') await runLifecycle(cfg,{session_id:id,hook_event_name:'Stop'},f.request);
+    else await f.submit(choice);
+    assert.equal(f.calls[0].title,reason==='renamed'?'New user title':f.title,reason);
+    await assert.rejects(f.submit(choice),/INVALID_LABEL_CHOICE/);
+    assert.equal(f.calls.length,1);
+  }
+});
+
+test('a poll can find the title first and retry a chosen label without asking again or duplicating the prefix',async t=>{
+  const f=await titled(t);
+  const {cfg,id,prompt,file}=f;
+  const transcript_path=join(cfg.codexHome,'sessions','rollout-'+id+'.jsonl');
+  const start=await runLifecycle(cfg,{session_id:id,hook_event_name:'SessionStart'},f.request);
+  assert.ok(start.needsTitle);
+  await atomic(transcript_path,[
+    {type:'session_meta',payload:{id}},
+    {type:'response_item',payload:{type:'message',role:'user',content:prompt.prompt}},
+  ].map(row=>JSON.stringify(row)).join('\n')+'\n');
+  const first=await runLifecycle(cfg,{session_id:id,transcript_path},f.request,{poll:true});
+  assert.deepEqual(first.labelOptions,f.settings.task_grouping.labels);
+  const next=await runLifecycle(cfg,prompt,f.request);
+  assert.deepEqual(next.labelOffer,first.labelOffer);
+  assert.equal(f.calls.length,0);
+  const choice={runId:start.runId,scope:next.labelOffer.scope,index:2};
+  let failed;
+  await assert.rejects(f.submit(choice,async(url,options)=>{
+    failed=JSON.parse(options.body);
+    return Response.json({code:'TEMPORARY'},{status:503});
+  }),/HTTP_503/);
+  assert.equal((await json(file)).labelOffer.choice,2);
+  const retry=await runLifecycle(cfg,{session_id:id},async(url,options)=>{
+    if (!url.endsWith('/sync')) return f.request(url,options);
+    const body=JSON.parse(options.body);
+    return Response.json({session_id:'ses_workspace',external_key:cfg.deviceId+':codex:'+id,
+      verified:!!body.expected_ids,sync:{state:'synced',source_fingerprint:body.fingerprint}});
+  },{poll:true});
+  assert.equal(retry.status,'active');
+  assert.equal(failed.title,'[general mathematics] '+f.title);
+  assert.deepEqual(f.calls.filter(call=>call.action==='start'),[failed]);
+});
+
+test('explicit labels, project evidence, preserved bindings and long titles bypass the numbered choice',async t=>{
+  for (const [title,hints,options] of [
+    ['[general mathematics] Check a proof'],['[unknown] Check a proof'],['Unknown: Check a proof'],
+    ['Review '+'x'.repeat(93)],['Native title',{task_title:'Explicit task title'}],
+    ['Repository title',{cwd:'/project'},{git}],['Workspace title',{cwd:'/srv/repo'},{git:async()=>({stdout:''})}],
+    ['Child title',{parent_thread_id:randomUUID()}],['Parent supplied',{agent_id:'worker'}],
+    ['Resumed title',{source:'resume'}],['Compacted title',{source:'compact'}],['Known receipt'],['Blocked writer'],
+  ]) {
+    const f=await titled(t);
+    await f.rename(title);
+    if (title==='Known receipt') await atomic(join(f.cfg.stateDir,'receipts',f.id+'.json'),
+      JSON.stringify({instance_id:f.cfg.instanceId,baseUrl:f.cfg.baseUrl}));
+    if (title==='Blocked writer') await atomic(f.file,JSON.stringify({instanceId:f.cfg.instanceId,
+      baseUrl:f.cfg.baseUrl,runId:randomUUID(),status:'blocked'}));
+    const state=await runLifecycle(f.cfg,{...f.prompt,...hints},f.request,options);
+    assert.equal(state.status,'active',title);
+    assert.equal(f.calls[0].title,hints?.task_title ?? title);
+  }
+});
+
+test('only a fresh, private, unassigned naming prompt sees eligible account labels',async t=>{
+  const {cfg,file,id}=await fixture(t);
+  const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,revision:1,
+    config:{schema_version:1,sync_enabled:true,poll_seconds:30},
+    client_type:'plugin',purpose:'upload',session_id:null,
+    credential_expires_at:new Date(Date.now()+100_000).toISOString(),
+    task_grouping:{version:1,labels:['Course notes','数学']},
+  };
+  const apply=(patch={})=>applyConfig(cfg,{...settings,...patch});
+  const guidance=(state={},patch={})=>taskGroupingGuidance({...cfg,...patch},state);
+  assert.equal(await guidance(),'');
+  await apply();
+  const valid=await guidance();
+  assert.match(valid,/\[Label\].+only if one account label clearly matches/);
+  assert.match(valid,/\["Course notes","数学"\]/);
+  assert.doesNotMatch(valid,/pcpi_|pcp_context|pin_workspace/);
+  assert.equal(await guidance({workspaceEvidence:{keys:[key('<local-disk>')]}}),valid);
+  assert.equal(await guidance({},{instanceId:undefined,deviceId:undefined}),valid);
+  const result=await promptContext(cfg,settings,{session_id:id,hook_event_name:'UserPromptSubmit',
+    prompt:'Private question'},async(url,options)=>{
+    assert.ok(url.endsWith('/capabilities'));
+    assert.equal(options.body,undefined);
+    return Response.json({});
+  });
+  const output=result.hookSpecificOutput.additionalContext;
+  assert.ok(output.includes(valid));
+  assert.match(output,/pcp-title\.mjs/);
+  assert.doesNotMatch(output,/Private question|pcpi_/);
+  for (const state of [{projectKey:'project'},{parentNativeId:'parent'},{resume:{}},{remoteId:'old'},
+    {reopenId:'old'},{reconnecting:true},{recovered:true},{registered:true},
+    {workspaceEvidence:{keys:[root]}},{workspaceEvidence:{keys:'bad'}}])
+    assert.equal(await guidance(state),'');
+  for (const patch of [{token:'pcpi_'+'b'.repeat(64)},{baseUrl:'https://other.invalid'},
+    {instanceId:'other'},{deviceId:'other'}]) assert.equal(await guidance({},patch),'');
+  const stale=new Date(Date.now()-180_000);
+  await utimes(file,stale,stale);
+  assert.equal(await guidance(),'');
+  for (const patch of [{purpose:'resume'},{client_type:'manual'},{session_id:'ses_scoped'},
+    {credential_expires_at:null},{credential_expires_at:stale.toISOString()},
+    {config:{...settings.config,sync_enabled:false}},{task_grouping:{version:2,labels:['Study']}}]) {
+    await apply(patch);
+    assert.equal(await guidance(),'');
+  }
+  for (const labels of [[],['</pcp_context>'],['Group\nsecond'],['a;run'],['Not  normalized'],
+    ['pcpi_'+'a'.repeat(28)],['x'.repeat(65)],['one',false],Array(129).fill('a'),Array(80).fill('b'.repeat(64))]) {
+    await apply({task_grouping:{version:1,labels}});
+    assert.equal(await guidance(),'');
+  }
+  await apply();
+  const cached=await json(file);
+  assert.ok(!JSON.stringify(cached).includes(cfg.token));
+  cached.task_grouping.labels=['A different account'];
+  await atomic(file,JSON.stringify(cached));
+  assert.equal(await guidance(),'');
+  await atomic(file,'broken');
+  assert.equal(await guidance(),'');
+});
 
 test('workspace hints intersect advertised complete ancestors, longest first, without revealing a child directory',async t=>{
   const parent=key('/srv'),unrelated=key('/srv/repository'),partial=key('/srv/repo/private');
