@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { ContextHelp } from '@/components/context-help';
 import { useCopyFeedback } from '@/components/use-copy-feedback';
 import { ChevronRight, Download, FileJson, Clipboard, ShieldAlert, Shield } from 'lucide-react';
 import { Message } from './types';
@@ -81,7 +82,7 @@ export function FallbackTools({ sessionId, sessionTitle, mode, messages, onCopyM
 
   return (
     <section className="mt-5 rounded-md border border-slate-200 dark:border-slate-800">
-      <button className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium text-slate-700 dark:text-slate-200" onClick={() => setOpen((o) => !o)} type="button">
+      <button className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium text-slate-700 dark:text-slate-200" onClick={() => setOpen((o) => !o)} type="button" aria-expanded={open}>
         <ChevronRight size={15} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
         <FileJson size={16} className="text-sky-600 dark:text-sky-300" />
         Agent prompts and fallback formats
@@ -103,7 +104,7 @@ export function FallbackTools({ sessionId, sessionTitle, mode, messages, onCopyM
 
           <div>
             {failed && <p role="alert" className="mb-2 text-xs text-amber-700 dark:text-amber-300">Clipboard access failed. Check your browser permissions and try again.</p>}
-            <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Export JSON ({messages.length} messages, {compactions.length} compactions)</p>
+            <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Export ({messages.length} messages, {compactions.length} compactions)</p>
             <div className="flex flex-wrap gap-2">
               <button className={btn} onClick={() => copy(toTranscript(messages, sessionTitle, exportMode), 'transcript')} type="button" title="Human-readable markdown transcript; paste into another session's Import box to sync"><Clipboard size={13} /> {copied === 'transcript' ? 'Copied' : 'Copy transcript (.md)'}</button>
               <button className={btn} onClick={() => download(`pcp-session-${sessionId}.md`, toTranscript(messages, sessionTitle, exportMode), 'text/markdown')} type="button"><Download size={13} /> Download .md</button>
@@ -115,15 +116,16 @@ export function FallbackTools({ sessionId, sessionTitle, mode, messages, onCopyM
           </div>
 
           <div>
-            <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Agent prompts</p>
-            <div className="flex flex-wrap gap-2">
-              <button className={btn} onClick={() => copy(buildFallbackInstruction('wild', appUrl), 'wild')} type="button" title="Copy-paste fallback: agent produces sanitized JSON you import yourself (no upload)"><Clipboard size={13} /> {copied === 'wild' ? 'Copied' : 'Copy prompt: Wild'}</button>
-              <button className={btn} onClick={() => copy(buildFallbackInstruction('strict', appUrl), 'strict')} type="button" title="Copy-paste fallback: exact preservation requested (no upload)"><Clipboard size={13} /> {copied === 'strict' ? 'Copied' : 'Copy prompt: Strict'}</button>
-              <button className={btn} onClick={onCopyMcpPrompt} type="button" title="For agents with a PCP MCP/tool integration: direct upload using the token"><Clipboard size={13} /> Copy prompt: MCP/tool</button>
+            <div className="mb-1.5 flex items-center gap-1">
+              <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Agent prompts</span>
+              <ContextHelp label="Agent prompts" help="Wild asks the agent to redact secrets. Strict asks for exact text. Paste the returned Markdown transcript above. Choose MCP/tool only if the agent has a PCP tool that can upload directly." />
             </div>
-            <p className="mt-2 text-xs text-slate-400">
-              Use <strong>Wild/Strict</strong> for agents that cannot or will not upload — they return JSON you paste into the paste box above. Use <strong>MCP/tool</strong> only for agents with an installed PCP tool that can POST directly.
-            </p>
+            <div className="flex flex-wrap gap-2">
+              <button className={btn} onClick={() => copy(buildFallbackInstruction('wild', appUrl), 'wild')} type="button"><Clipboard size={13} /> {copied === 'wild' ? 'Copied' : 'Copy prompt: Wild'}</button>
+              <button className={btn} onClick={() => copy(buildFallbackInstruction('strict', appUrl), 'strict')} type="button"><Clipboard size={13} /> {copied === 'strict' ? 'Copied' : 'Copy prompt: Strict'}</button>
+              <button className={btn} onClick={onCopyMcpPrompt} type="button"><Clipboard size={13} /> Copy prompt: MCP/tool</button>
+            </div>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Strict may include secrets. MCP/tool creates a private upload token.</p>
           </div>
         </div>
       )}

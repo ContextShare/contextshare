@@ -1,5 +1,6 @@
 import { HardDrive, MessagesSquare } from 'lucide-react';
 import { divider, panel, quiet } from '@cdk/styles';
+import { ContextHelp } from './context-help';
 import type { ProfileStats } from '@/lib/profile-stats';
 
 const sizes = [
@@ -34,9 +35,12 @@ export function AccountDates({ stats }: { stats: ProfileStats }) {
 
 function Storage({ stats }: { stats: ProfileStats }) {
   return <section className={panel + ' p-4 sm:p-5'} aria-labelledby="profile-storage">
-    <h2 className="flex items-center gap-2 font-semibold" id="profile-storage">
-      <HardDrive aria-hidden size={18} />Storage used
-    </h2>
+    <div className="flex items-center gap-1">
+      <h2 className="flex items-center gap-2 font-semibold" id="profile-storage">
+        <HardDrive aria-hidden size={18} />Storage used
+      </h2>
+      <ContextHelp label="Storage used" help="The total includes archived sessions, each attachment reference, every saved task file revision and current task descriptions. Compression, duplicate files and database overhead can change disk usage." />
+    </div>
     <p className="mt-4 text-2xl font-semibold tabular-nums" title={stats.storage_bytes.toLocaleString() + ' bytes'}>
       {bytes(stats.storage_bytes)}
     </p>
@@ -52,10 +56,6 @@ function Storage({ stats }: { stats: ProfileStats }) {
         </dd>
       </div>)}
     </dl>
-    <p className={quiet + ' mt-4 text-xs leading-relaxed'}>
-      Content size includes archived sessions, each attachment reference, every saved task file revision
-      and current task descriptions. Compression, duplicate files and database overhead can change disk usage.
-    </p>
   </section>;
 }
 
@@ -71,9 +71,12 @@ export function ProfileOverview({ stats }: { stats: ProfileStats }) {
   ] as const;
   return <div className="grid gap-4 md:grid-cols-2">
     <section className={panel + ' p-4 sm:p-5'} aria-labelledby="personal-sessions">
-      <h2 className="flex items-center gap-2 font-semibold" id="personal-sessions">
-        <MessagesSquare aria-hidden size={18} />Personal sessions
-      </h2>
+      <div className="flex items-center gap-1">
+        <h2 className="flex items-center gap-2 font-semibold" id="personal-sessions">
+          <MessagesSquare aria-hidden size={18} />Personal sessions
+        </h2>
+        <ContextHelp label="Personal sessions" help="Counts include only your own records. Enrolled devices have a valid upload connection." />
+      </div>
       <dl className="my-4 grid grid-cols-2 gap-4">
         {counts.map(([label, count]) => <div key={label}>
           <dt className={quiet + ' text-sm'}>{label}</dt>
@@ -89,9 +92,6 @@ export function ProfileOverview({ stats }: { stats: ProfileStats }) {
           </dd>
         </div>)}
       </dl>
-      <p className={quiet + ' mt-3 text-xs leading-relaxed'}>
-        Counts include only your own records. Enrolled devices have a valid upload connection.
-      </p>
     </section>
     <Storage stats={stats} />
   </div>;

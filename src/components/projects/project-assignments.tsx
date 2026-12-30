@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
+import { ContextHelp } from '@/components/context-help';
 import { BulkTable } from '@cdk/bulk-table';
 import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
@@ -123,13 +124,13 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
 
   const localProjects = new Set(matches?.filter(available).map(row=>row.maintenance_project_id));
   return <section aria-label="Unassigned sessions" className={panel+' space-y-3 p-3 text-sm'}>
-    <p className={quiet}>Review suggested projects or choose a project for several sessions.</p>
     <AssignmentToolbar toolbar={toolbar} kind="sessions" total={data?.sessions.length} placeholder="Find a session, device or project">
       <select className={control} aria-label="Filter unassigned sessions" value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);choose('');}}>
         <option value="all">All unassigned</option>
         <option value="suggested">Suggested</option>
         <option value="review">Needs review</option>
       </select>
+      <ContextHelp label="Unassigned sessions" help="Apply each selected session’s suggested project or choose one project for all selected sessions. You can review the destinations before saving." />
     </AssignmentToolbar>
     {!!data?.sessions.length && matches && <>
         {!readOnly && <label className="flex flex-wrap items-center gap-2">Manual destination

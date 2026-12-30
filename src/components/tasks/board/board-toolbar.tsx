@@ -1,5 +1,6 @@
 'use client';
 
+import { ContextHelp } from '@/components/context-help';
 import { InlineRename } from '@/components/inline-rename';
 
 import { useState } from 'react';
@@ -114,11 +115,10 @@ export function BoardToolbar(props: {
             <option value="asc">Ascending</option>
             <option value="desc">Descending</option>
           </select>
+          {props.sort === 'started' && <ContextHelp label="First activity"
+            help="Each branch uses its earliest visible activity, including subtasks. Completed subtasks stay in date order." />}
         </div>
       </div>
-      {props.sort === 'started' && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">
-        Each branch uses its earliest visible activity, including subtasks. Completed subtasks stay in date order.
-      </p>}
     </div>
   );
 }

@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { control, link, panel, quiet } from '@cdk/styles';
+import { control, link, panel } from '@cdk/styles';
 import { useSitePreferences } from '@/components/site-preferences';
+import { ContextHelp } from '@/components/context-help';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { ScopedTokenManager } from './dashboard/scoped-token-manager';
 import type { PluginConfig } from '@/lib/plugin-contract';
@@ -148,9 +149,9 @@ export function PluginInstances() {
     });
   }
   return <section id="installed-plugins" aria-labelledby="connections-heading" className="min-w-0 scroll-mt-20 space-y-4">
-    <header>
+    <header className="flex items-center gap-1">
       <h1 id="connections-heading" className="text-xl font-semibold">Connections</h1>
-      <p className={quiet + ' mt-1 text-sm'}>Most recent confirmed sync first. Select a name to rename a connection.</p>
+      <ContextHelp label="Connections" help="Connections appear in order of their latest confirmed sync, most recent first. Select a name to rename a connection." />
     </header>
     {loadError && <p role="alert" className="text-red-700 dark:text-red-300">{loadError}{' '}
       <button type="button" className={link} onClick={() => void refresh()}>Retry</button></p>}

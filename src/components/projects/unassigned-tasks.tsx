@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { ContextHelp } from '@/components/context-help';
 import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
 import { BulkTable } from '@cdk/bulk-table';
 import { control, link, panel, quiet } from '@cdk/styles';
@@ -65,9 +66,9 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
   }
 
   return <section aria-label="Unassigned tasks" className={panel+' space-y-3 p-3 text-sm'}>
-    <p className={quiet}>These tasks have no linked project on the board. Select tasks to assign a primary project.
-      Their sessions keep their current projects.</p>
-    <AssignmentToolbar toolbar={toolbar} kind="tasks" total={snapshot?.tasks.length} placeholder="Find a task, category or device" />
+    <AssignmentToolbar toolbar={toolbar} kind="tasks" total={snapshot?.tasks.length} placeholder="Find a task, category or device">
+      <ContextHelp label="Unassigned tasks" help="These tasks have no linked project on the board. Assigning a primary project leaves each session’s project unchanged." />
+    </AssignmentToolbar>
     {!!snapshot?.tasks.length && <>
         {!readOnly && <label className="flex flex-wrap items-center gap-2">Primary project
           <select className={control+' min-w-0 flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
@@ -80,7 +81,7 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
           operations={readOnly ? [] : [{
             id:'assign:'+target, label:'Assign project', eligible:row=>!!project && taskAcceptsProject(row,project),
             review:rows => project && <>
-              <p>Set <strong>{label(project)}</strong> as the primary project for these tasks?</p>
+              <p>Set <strong>{label(project)}</strong> as the primary project for these tasks? Their sessions keep their current projects.</p>
               <ul className="max-h-48 space-y-1 overflow-y-auto text-xs" tabIndex={0} aria-label="Tasks to assign">
                 {rows.map(task=><li key={task.id}>{task.title} <span className={quiet}>({task.id})</span></li>)}
               </ul>

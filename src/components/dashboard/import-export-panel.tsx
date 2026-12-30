@@ -63,7 +63,7 @@ export function ImportExportPanel({ sessionId, readOnly, onImported }: ImportExp
   }
 
   return <div className="space-y-3 p-3">
-    <p className="text-sm text-slate-600 dark:text-slate-300">Download this session as JSON, or upload a session JSON file to merge its messages here. An empty session also adopts the file&apos;s title and summary.</p>
+    <p className="text-sm text-slate-600 dark:text-slate-300">Uploads merge messages into this session. An empty session also adopts the file&apos;s title and summary.</p>
     <div className="flex flex-wrap gap-2">
       <button type="button" className={button} disabled={busy !== null} onClick={download}><Download size={15} />{busy === 'export' ? 'Downloading…' : 'Download JSON'}</button>
       <button type="button" className={button} disabled={busy !== null || readOnly} onClick={() => input.current?.click()}><Upload size={15} />{busy === 'import' ? 'Uploading…' : 'Upload JSON'}</button>

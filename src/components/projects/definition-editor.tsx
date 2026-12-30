@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { FolderOpen, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
 import { button, control, panel, primary, quiet } from '@cdk/styles';
+import { ContextHelp } from '@/components/context-help';
 import { uiAuthHeaders, type SignedInUser } from '@/lib/client-auth';
 import { DEVICE_KINDS, deviceKindFromId, MAX_DEFINITION_REMOTES } from '@/lib/project-identity';
 import { useComponentEnabled } from '@/lib/use-component-settings';
@@ -156,8 +157,8 @@ function DefinitionForm({detail, reload, close}: Omit<Props,'user'> & {close:(sa
         {projectScope(project)}. The device and drive scope are fixed. This setting grants no filesystem access.
       </p> : <>
       <fieldset className="min-w-0 space-y-2">
-        <legend className="font-semibold">Git remotes</legend>
-        <p className={quiet}>Add repository URLs or SSH paths. The first remote supplies the clone command.</p>
+        <legend className="font-semibold">Git remotes <ContextHelp label="Git remotes"
+          help="Add repository URLs or SSH paths. The first remote supplies the clone command." /></legend>
         {remotes.map(({id,value},i) => <div key={id} className="flex gap-2">
           <input className={control+' flex-1 font-mono'} required value={value} maxLength={500}
             aria-label={'Git remote '+(i+1)} placeholder="github.com/owner/repository" spellCheck={false}
@@ -171,9 +172,9 @@ function DefinitionForm({detail, reload, close}: Omit<Props,'user'> & {close:(sa
         </button>
       </fieldset>
       <fieldset className="min-w-0 space-y-3">
-        <legend className="font-semibold">Allowed working directories</legend>
-        <p className={quiet}>Choose an instance or type its device ID. Each directory includes its subdirectories.
-          Overlapping projects can share a directory. These paths help match sessions and grant no filesystem access.</p>
+        <legend className="font-semibold">Allowed working directories <ContextHelp label="Allowed working directories"
+          help="Choose an instance or enter its device ID. More than one project can use the same directory." /></legend>
+        <p className={quiet}>These paths and their subdirectories help match sessions and grant no filesystem access.</p>
         <datalist id={deviceOptions}>
           {instances.map(instance => <option key={instance.device_id} value={instance.device_id}>{instance.label}</option>)}
         </datalist>
