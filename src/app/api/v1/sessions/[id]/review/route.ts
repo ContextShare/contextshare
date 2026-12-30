@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import { messages, sessionHealthRevisions, sessions } from '@/lib/schema';
-import { sessionRequest } from '@/lib/session-route';
+import { sessionNotFound, sessionRequest } from '@/lib/session-route';
 import { and, asc, eq, gt } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -30,12 +30,7 @@ export async function GET(
         .from(sessions)
         .leftJoin(sessionHealthRevisions, eq(sessionHealthRevisions.sessionId, sessions.id))
         .where(and(eq(sessions.id, id), visibleSessionsFilter(authResult.actor)));
-      if (!session) {
-        return NextResponse.json(
-          { error: 'Unable to get messages: session review / session lookup - session not found', code: 'NOT_FOUND' },
-          { status: 404 }
-        );
-      }
+      if (!session) return sessionNotFound('Unable to get messages', 'session review');
       const append = Number.isSafeInteger(after) && after > 0 && after <= 2147483647
         && prior === cursor(id, session.generation, after);
       const rows = await tx.select().from(messages)

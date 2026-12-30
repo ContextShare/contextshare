@@ -4,7 +4,7 @@ import { sessionTokens } from '@/lib/schema';
 import { validationError } from '@/lib/route-error';
 import { changeToken } from '@/lib/token-route';
 import { mintSessionTokenRecord } from '@/lib/token-store';
-import { sessionRequest } from '@/lib/session-route';
+import { sessionNotFound, sessionRequest } from '@/lib/session-route';
 import { createTokenSchema } from '@/lib/validations';
 import { tokenMetadata } from '@/lib/token-expiration';
 import { buildRecordingUrl, resolveAppBaseUrl } from '@/lib/recording-url';
@@ -80,9 +80,7 @@ export async function POST(
       actor: 'human', sessionId: params.id, name: requested, canRename: can_rename_session,
       transcriptOnly: resume, expiresIn: expires_in,
     });
-    if (!minted) return NextResponse.json({
-      error: 'Unable to create token: session token administration / session lookup - session not found', code: 'NOT_FOUND',
-    }, { status: 404 });
+    if (!minted) return sessionNotFound('Unable to create token', 'session token administration');
 
     const { token, name, expiresIn, expiresAt, createdAt, canRenameSession } = minted;
     const mode = normalizeRecordingMode(minted.mode);

@@ -12,7 +12,7 @@ export type UiAction = {
   logCause?: string;
   onError?: (error: unknown) => NextResponse | undefined;
 };
-type CustomAction = Pick<UiAction, 'access' | 'consequence'> & { failure: (error: unknown) => NextResponse };
+export type CustomAction = Pick<UiAction, 'access' | 'consequence'> & { failure: (error: unknown) => NextResponse };
 export type UiHandler = (auth: Extract<UiAuthResult, { success: true }>) => Promise<NextResponse>;
 
 /** Keep the original method and URL for CSRF and recovery checks. Authorize

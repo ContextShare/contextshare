@@ -5,7 +5,8 @@ import { isValidPrincipal } from '@/lib/session-access';
 import { ownerForPrincipal } from '@/lib/claims';
 import { db } from '@/lib/db';
 import { events, messages, sessionTokens, compactions, sessions, topics } from '@/lib/schema';
-import { sessionRequest } from '@/lib/session-route';
+import { sessionNotFound, sessionRequest } from '@/lib/session-route';
+import { validationError } from '@/lib/route-error';
 import { createId } from '@/lib/auth';
 import { updateSessionSchema } from '@/lib/validations';
 import { uniqueSessionTitle } from '@/lib/session-store';
@@ -47,9 +48,7 @@ export async function GET(
       .leftJoin(topics, eq(sessions.topicId, topics.id))
       .where(eq(sessions.id, params.id));
 
-    if (!session) {
-      return NextResponse.json({ error: 'Unable to get session: session review / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
-    }
+    if (!session) return sessionNotFound('Unable to get session', 'session review');
 
     const {taskId,agentName,resumeUrl,...detail}=session;
     if (withResume && agentName==='chatgpt-web') {
@@ -84,18 +83,14 @@ export async function PATCH(
     const body = await request.json();
     const validation = updateSessionSchema.safeParse(body);
 
-    if (!validation.success) {
-      return NextResponse.json({ error: 'Unable to update session: session administration / request validation - invalid request body', code: 'VALIDATION_ERROR', details: validation.error.errors }, { status: 400 });
-    }
+    if (!validation.success) return validationError('Unable to update session', 'session administration / request validation', validation.error.errors);
 
     // A category move can also change which folder-scoped credentials apply.
     if (authResult.method === 'recovery' && Object.keys(validation.data).some(key => key !== 'title')) {
       return authErrorResponse(providerSignInRequired());
     }
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, params.id));
-    if (!existing) {
-      return NextResponse.json({ error: 'Unable to update session: session administration / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
-    }
+    if (!existing) return sessionNotFound('Unable to update session');
 
     const { title, topic_id, archived, public: isPublic, mode, principal, class: sessionClass } = validation.data;
 
@@ -176,9 +171,7 @@ export async function DELETE(
     cause: 'session or child data deletion failed',
   }, async () => {
     const [existing] = await db.select({ id: sessions.id, title: sessions.title }).from(sessions).where(eq(sessions.id, params.id));
-    if (!existing) {
-      return NextResponse.json({ error: 'Unable to delete session: session administration / session lookup - session not found', code: 'NOT_FOUND' }, { status: 404 });
-    }
+    if (!existing) return sessionNotFound('Unable to delete session');
 
     // Delete child rows first (cascading manually for safety).
     const msgIds = await db.select({ id: messages.id }).from(messages).where(eq(messages.sessionId, params.id));

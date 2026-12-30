@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { events, sessions } from '@/lib/schema';
-import { sessionRequest } from '@/lib/session-route';
+import { sessionNotFound, sessionRequest } from '@/lib/session-route';
 import { desc, eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -18,12 +18,7 @@ export async function GET(
     // Verify session exists
     const [session] = await db.select().from(sessions).where(eq(sessions.id, params.id));
 
-    if (!session) {
-      return NextResponse.json(
-        { error: 'Unable to get events: session review / session lookup - session not found', code: 'NOT_FOUND' },
-        { status: 404 }
-      );
-    }
+    if (!session) return sessionNotFound('Unable to get events', 'session review');
 
     const query = request.nextUrl.searchParams;
     const page = Number(query.get('page') ?? 1);

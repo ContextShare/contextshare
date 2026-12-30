@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { moveSessionWithTask } from '@/lib/task-store';
-import { sessionRequest } from '@/lib/session-route';
+import { sessionNotFound, sessionRequest } from '@/lib/session-route';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     const topicId = body.topic_id === undefined || body.topic_id === null || body.topic_id === '' ? null : String(body.topic_id);
 
     const result = await moveSessionWithTask(params.id, topicId, `human:${auth.actor.userId}`);
-    if (!result) return NextResponse.json({ error: `${consequence}: session administration / session lookup - session not found`, code: 'NOT_FOUND' }, { status: 404 });
+    if (!result) return sessionNotFound(consequence);
     return NextResponse.json({ success: true, moved_session_ids: result.movedSessionIds, moved_task_id: result.movedTaskId });
   });
 }

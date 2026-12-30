@@ -8,7 +8,7 @@ import { validationError } from '@/lib/route-error';
 import { uiSessionContextSchema } from '@/lib/project-validations';
 import { applySessionContext } from '@/lib/sync-store';
 import { readClock } from '@/lib/sync-policy';
-import { sessionRequest } from '@/lib/session-route';
+import { sessionNotFound, sessionRequest } from '@/lib/session-route';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +32,7 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
       if (denied) return authErrorResponse(denied);
     }
     const [row] = await db.select({ clock: sessions.syncClockJson }).from(sessions).where(eq(sessions.id, params.id)).limit(1);
-    if (!row) return NextResponse.json({ error: `${consequence}: session administration / session lookup - session not found`, code: 'NOT_FOUND' }, { status: 404 });
+    if (!row) return sessionNotFound(consequence);
     const base: Record<string, Date> = {};
     for (const f of ['project_id', 'context_title', 'context_summary']) {
       const c = readClock(row.clock, f);

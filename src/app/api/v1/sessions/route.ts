@@ -1,11 +1,10 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { authenticateUi, authErrorResponse } from '@/lib/ui-auth';
+import { uiRequest } from '@/lib/ui-route';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import { chatGPTResumeUrl } from '@/lib/chatgpt-session';
 import { db } from '@/lib/db';
 import { sessions, sessionHealthRevisions, sessionSpawns } from '@/lib/schema';
 import { createUiSession } from '@/lib/session-creation';
-import { routeFailure } from '@/lib/route-error';
 import { desc, eq } from 'drizzle-orm';
 
 export const dynamic = 'force-dynamic';
@@ -15,10 +14,10 @@ export const dynamic = 'force-dynamic';
  * uncategorized ones), otherwise only owned or principal-linked sessions.
  */
 export async function GET(request: NextRequest) {
-  try {
-    const authResult = await authenticateUi(request);
-    if ('error' in authResult) return authErrorResponse(authResult);
-
+  return uiRequest(request, {
+    consequence: 'Unable to list sessions', access: 'signed-in',
+    moduleProcess: 'session administration / list all sessions query', cause: 'session list query failed',
+  }, async ({ actor }) => {
     const allSessions = await db
       .select({
         id: sessions.id,
@@ -28,7 +27,7 @@ export async function GET(request: NextRequest) {
         project_id: sessions.projectId,
         device_id: sessions.deviceId,
         agent_name: sessions.agentName,
-        resume_url: chatGPTResumeUrl(authResult.actor),
+        resume_url: chatGPTResumeUrl(actor),
         title: sessions.title,
         public: sessions.public,
         mode: sessions.mode,
@@ -44,7 +43,7 @@ export async function GET(request: NextRequest) {
       .from(sessions)
       .leftJoin(sessionHealthRevisions, eq(sessionHealthRevisions.sessionId, sessions.id))
       .leftJoin(sessionSpawns, eq(sessionSpawns.childId, sessions.id))
-      .where(visibleSessionsFilter(authResult.actor))
+      .where(visibleSessionsFilter(actor))
       .orderBy(desc(sessions.lastMessageAt), desc(sessions.createdAt));
 
     const visible = new Set(allSessions.map(s => s.id));
@@ -54,10 +53,7 @@ export async function GET(request: NextRequest) {
       parent_session_id: session.parent_session_id && visible.has(session.parent_session_id) ? session.parent_session_id : null,
     }));
     return NextResponse.json({ sessions: rows }, { headers: { 'Cache-Control': 'private, no-store' } });
-  } catch (error) {
-    return routeFailure(error, 'Unable to list sessions', 'session administration / list all sessions query',
-      'session list query failed');
-  }
+  });
 }
 
 /** Create a session, optionally under a topic. Omit topic_id for uncategorized. */
