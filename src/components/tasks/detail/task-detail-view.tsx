@@ -8,11 +8,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Loader2, Plus, Trash2 } from 'lucide-react';
+import { Pager } from '@cdk/pager';
 import { propertyLabel, taskControl } from '../styles';
 import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
-import { progressLabel } from '@/lib/task-types';
-import type { TaskDetail } from '@/lib/task-types';
+import { progressLabel, TASK_SESSION_PAGE_SIZE, taskSessionPage, type TaskDetail } from '@/lib/task-types';
 import { SessionsTable } from './sessions-table';
 import { CopyTaskId } from '../copy-task-id';
 import { CreatedTaskNotice, useTaskCreation, type TaskCreation } from '../create-task-modal';
@@ -39,7 +39,10 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   const standalone = useTaskCreation();
   const creation = boardCreation ?? standalone.creation;
 
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [detail, setDetail] = useState<(TaskDetail & { sessionPage: number }) | null>(null);
+  const [pendingPage, setPendingPage] = useState<number | null>(null);
+  const paging = pendingPage !== null;
+  const currentPage = useRef(1);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
@@ -49,11 +52,14 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   const [turnsDraft, setTurnsDraft] = useState('');
 
   const request = useRef(0);
-  const load = useCallback(async (signal?: AbortSignal, keepError = false) => {
+  const load = useCallback(async (signal?: AbortSignal, keepError = false, page = currentPage.current) => {
     const current = signal ? request.current : ++request.current;
+    if (!signal) setPendingPage(page);
     const context = requestContext('Unable to load task', 'task detail view / detail request');
     try {
-      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
+      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}?session_page=${page}`, {
+        headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal,
+      });
       const data = await context.read<TaskDetail>(res, 'task endpoint');
       if (current !== request.current || signal?.aborted) return;
       if (!res.ok || data.error || data.task?.id !== id) {
@@ -62,16 +68,20 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
         setError(data.error || context.rejected);
         return;
       }
-      setDetail(data);
+      // Keep the existing page and editor state until a current request succeeds.
+      currentPage.current = taskSessionPage(page, data.task.session_count);
+      setDetail({ ...data, sessionPage: currentPage.current });
       if (!signal && !keepError) setError('');
       return true;
     } catch (err) {
       if (signal || current !== request.current) return;
       setError(context.failed(err));
+    } finally {
+      if (!signal && current === request.current) setPendingPage(null);
     }
   }, [id]);
 
-  useLiveRefresh('tasks', detail?.task.id === id && !busy, load);
+  useLiveRefresh('tasks', detail?.task.id === id && !busy && !paging, load);
 
   const child = creation.created?.parent_id === id ? creation.created : undefined;
   useEffect(() => {
@@ -338,14 +348,19 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
             <ProjectPicker task={task} projects={detail.projects} onSave={saveProjects} busy={busy} />
           </section>
 
-          <section id="sessions" className="scroll-mt-24">
+          <section id="sessions" className="min-w-0 scroll-mt-24" aria-busy={paging}>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Sessions ({detail.sessions.length})</h2>
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Sessions ({task.session_count}){paging && <Loader2 aria-hidden size={14} className="animate-spin" />}
+              </h2>
+              {/* Leave the focused button enabled during navigation. A newer page supersedes a pending one. */}
+              <Pager label="Task session" page={detail.sessionPage} total={task.session_count} limit={TASK_SESSION_PAGE_SIZE}
+                edges busy={busy} change={page => { if (page !== pendingPage) void load(undefined, false, page); }} />
               <CopyTaskId id={task.id} key={task.id} />
             </div>
-            <SessionsTable sessions={detail.sessions} onUnlink={unlinkSession} onGenerateLink={generateLink} busy={busy} />
+            <SessionsTable sessions={detail.sessions} onUnlink={unlinkSession} onGenerateLink={generateLink} busy={busy || paging} />
             <div className="mt-3">
-              <LinkSessionPanel onLink={linkSession} busy={busy} />
+              <LinkSessionPanel onLink={linkSession} busy={busy || paging} />
             </div>
             {task.id === id && <TaskComponents key={'components-'+task.id} taskId={task.id} />}
             {task.id === id && <TaskHistoryAccess key={task.id} taskId={task.id} />}

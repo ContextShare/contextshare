@@ -70,7 +70,8 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
       <td className="max-w-[12rem] truncate px-3 py-2 text-sm text-slate-700 dark:text-slate-200" title={session.hosted_machine ?? undefined}>{session.hosted_machine || '—'}</td>
       <td className="max-w-[12rem] truncate px-3 py-2 text-sm text-slate-700 dark:text-slate-200" title={session.agent_name ?? undefined}>{chatGPT ? 'ChatGPT Web' : session.agent_name || '—'}</td>
       <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-slate-500 dark:text-slate-400" title={session.id}>{session.id}</td>
-      <td className="max-w-[16rem] truncate px-3 py-2 text-sm text-slate-800 dark:text-slate-200" title={session.context_title || session.title}>{session.context_title || session.title}</td>
+      <th scope="row" className="max-w-[16rem] truncate px-3 py-2 text-left text-sm font-medium text-slate-800 dark:text-slate-200"
+        title={session.context_title || session.title}>{session.context_title || session.title}</th>
       <td className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
         <dl className="grid grid-cols-[auto_auto] gap-x-3">
           <dt>{lastActive ? 'Last active' : 'Last message'}</dt>
@@ -115,7 +116,8 @@ export function SessionsTable({ sessions, onUnlink, onGenerateLink, busy }: {
 }) {
   if (sessions.length === 0) return <p className="text-sm text-slate-500 dark:text-slate-400">No sessions linked yet.</p>;
   return (
-    <div className="overflow-x-auto rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <div role="region" aria-label="Scrollable task sessions" tabIndex={0}
+      className="overflow-x-auto rounded-md border border-slate-200 bg-white focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-slate-800 dark:bg-slate-900">
       <Table label="Task sessions" storageKey="pcp_task_sessions_columns" scrollContainer="parent" busy={busy}
         className="w-full min-w-[52rem] text-left text-sm lg:min-w-0"
         rowClassName="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400"
