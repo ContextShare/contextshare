@@ -14,6 +14,13 @@ const setup = {token,enabled:true};
 const message = (number,text,role='user')=>({id:id(number),text,role});
 const metadata = (conversation,leaf)=>({conversation_id:id(conversation),source_url:origin+'/c/'+id(conversation),active_leaf_id:id(leaf)});
 const batchCommand = 'Sync visible history (oldest first)';
+const finalTranscript = '[data-transcript-key][data-turn-response][data-local-conversation-final-assistant]';
+const assistantOwner = '[data-chatgpt-assistant-response][data-chatgpt-search-message-ids]';
+const annotation = '[data-response-annotation-conversation][data-chatgpt-selection-conversation-id]';
+const markdownTarget = '[data-selected-text-overlay-target][data-markdown-text-style]';
+const annotatedReply = finalTranscript+' '+assistantOwner+' '+annotation;
+const bodiesSelector = '[data-user-message-bubble],[data-final-response] [data-response-body]';
+const finalSelections = '[data-final-response] [data-response-body] [data-chatgpt-selection-conversation-id],'+annotatedReply+' '+markdownTarget;
 const attributes = values=>key=>values?.[key] ?? null;
 
 function element(options={}) {
@@ -40,56 +47,144 @@ function turn(data) {
 }
 
 const tool = (attrs,hidden=false)=>element({getAttribute:attributes(attrs),getClientRects:()=>hidden?[]:[{}]});
+function codeSample(text,{hydrated=false,hidden=false,hiddenButton=false,foreign=false,nonCode=false,
+  action='Copy code',untrusted=false,language=true,markdownCopy=false}={}) {
+  const marker='[data-code-block]:is([data-language],[data-markdown-copy])';
+  const wrapper=element({
+    matches:key=>key==='[data-chatgpt-copy-code]' || (language && key==='[data-language]'),
+    getAttribute:key=>{
+      if (key!=='data-chatgpt-copy-code') return null;
+      if (untrusted) assert.fail('read unverified copy value');
+      return text;
+    },
+    getClientRects:()=>hidden?[]:[{}],
+    querySelectorAll:key=>!nonCode && (language || markdownCopy) && key===':scope > '+marker?[block]:[],
+  });
+  const block=element({
+    matches:key=>key==='[data-code-block]' || ((language || markdownCopy) && key===marker) ||
+      (markdownCopy && key==='[data-markdown-copy]'),
+    getClientRects:()=>hidden?[]:[{}],
+    querySelectorAll:key=>key==='button[aria-label^="Copy code"]' && action.startsWith('Copy code')?[button]:
+      key==='code' && !hydrated?[source]:[],
+  });
+  const button=element({tagName:'BUTTON',getAttribute:attributes({'aria-label':action}),
+    getClientRects:()=>hiddenButton?[]:[{}],matches:key=>key.includes('button'),
+    closest:key=>key==='[data-code-block]'?(foreign?element():block):key==='[data-chatgpt-copy-code]' && hydrated?wrapper:null,
+    childNodes:[textNode('Toolbar action')],click:()=>assert.fail('copy must never be clicked'),
+  });
+  const lineBreak=text.indexOf('\n');
+  const source=element({tagName:'CODE',closest:key=>key==='[data-code-block]'?block:null,
+    childNodes:[
+      element({matches:key=>key.includes('.line-number'),childNodes:[textNode('Line 1234')]}),
+      element({style:{display:'none'},childNodes:[textNode('Hidden code label')]}),
+      element({childNodes:[textNode(lineBreak<0?text:text.slice(0,lineBreak))]}),
+      ...(lineBreak<0?[]:[element({tagName:'BR'}),textNode(text.slice(lineBreak+1))]),
+    ],
+  });
+  const editor=element({childNodes:[textNode('Partial virtualized editor with numbered rows')]});
+  block.childNodes=[textNode(language?'Language label':'Text'),button,hydrated?editor:source];
+  wrapper.childNodes=[block];
+  return hydrated?wrapper:block;
+}
+
 const historyLink = (href,date,hidden=false)=>element({
   getAttribute:attributes({href,'data-updated-at':date}),getClientRects:()=>hidden?[]:[{}],
 });
 function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) {
-  const selections=[], bodies=[];
+  const selections=[], bodies=[], finalReplies=[], groups=new Map();
   const root=element({
     clientHeight:500,scrollHeight:800,scrollTop:atEnd?300:0,getClientRects:()=>hidden?[]:[{}],
+    getBoundingClientRect:()=>({top:0,bottom:500,height:500}),
     querySelectorAll:selector=>{
-      if (selector.includes('data-chatgpt-selection-conversation-id')) return selections;
-      if (selector==='[data-user-message-bubble],[data-final-response] [data-response-body]') return bodies;
+      if (selector===finalSelections) return selections;
+      if (selector===bodiesSelector) return bodies;
+      if (selector===finalTranscript) return finalReplies;
+      if (selector==='[data-turn-key]') return Array.from(groups.values(),group=>group.turn);
       if (selector.includes('data-is-streaming') && streaming) return [element()];
       return [];
     },
   });
   for (const data of turns) {
+    const key=data.turn ?? data.id;
+    const getClientRects=()=>data.hidden || data.mounted?.(root.scrollTop)===false?[]:[{}];
+    if (!groups.has(key)) {
+      const items=[], offset=data.offset ?? 84+groups.size*100;
+      const turn=element({getClientRects,getAttribute:attributes({'data-turn-key':String(key)}),
+        closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:null,
+        getBoundingClientRect:()=>{
+          const top=offset-root.scrollTop, height=data.height ?? 88;
+          return {top,bottom:top+height,height};
+        },
+        querySelectorAll:selector=>selector===bodiesSelector+',time[datetime],[data-tool-name],button[aria-label]'?items:[],
+      });
+      groups.set(key,{turn,items});
+    }
+    const {turn,items}=groups.get(key);
+    for (const item of data.before ?? []) {
+      items.push({...item,parentElement:turn,
+        matches:selector=>selector==='time[datetime]' && item.getAttribute('datetime')!==null,
+        closest:selector=>item.closest(selector) ?? (selector==='[data-app-action-timeline-scroll]'?root:
+          selector==='[data-turn-key]'?turn:null)});
+    }
     const user=data.role==='user';
+    const final=(data.annotated || data.localFinal) && data.final!==false;
     const heading=element({getAttribute:attributes({'data-conversation-role':data.role})});
-    const transcript=element();
+    const container=key=>key==='[data-app-action-timeline-scroll]'?root:
+      key==='[data-turn-key]'?turn:key==='[data-transcript-key]'?transcript:null;
+    const transcript=element({parentElement:turn,getClientRects,closest:container,
+      matches:key=>key===finalTranscript && final});
+    if (final) finalReplies.push(transcript);
     const scope=element({
-      parentElement:transcript,
+      parentElement:transcript,closest:container,
+      getAttribute:attributes(data.ownerAttributes),
       querySelector:selector=>selector===':scope > h4[data-conversation-role]'?heading:null,
-      querySelectorAll:selector=>selector==='time[datetime]'?data.times ?? []:data.tools ?? [],
+      querySelectorAll:selector=>(selector==='time[datetime]'?data.times ?? []:data.tools ?? [])
+        .map(item=>({...item,closest:key=>item.closest(key) ?? container(key)})),
     });
+    if (data.annotated) {
+      const wrapper=element({
+        parentElement:scope,getClientRects,matches:key=>key===annotation,
+        getAttribute:attributes({'data-chatgpt-selection-conversation-id':data.conversation ?? conversation,...data.attributes}),
+        closest:key=>key===assistantOwner?scope:container(key),
+        querySelectorAll:key=>key===markdownTarget?targets:[],
+      });
+      const targets=(data.chunks ?? [data.text]).map(text=>element({
+        parentElement:wrapper,getClientRects,childNodes:[textNode(text)],matches:key=>key===markdownTarget,
+        closest:key=>key===annotation?wrapper:container(key),
+      }));
+      if (final) selections.push(...targets);
+      continue;
+    }
     const owner=element({
       getAttribute:attributes(user?{'data-chatgpt-search-message-ids':data.id}:{
         'data-chatgpt-selection-message-id':data.selection ?? data.id,
         'data-chatgpt-selection-conversation-id':conversation,
       }),
       closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:null,
-      getClientRects:()=>data.hidden?[]:[{}],
+      getClientRects,
     });
     if (!user) selections.push(owner);
     const body=element({
       childNodes:data.nodes ?? [textNode(data.text)],parentElement:scope,
       getAttribute:attributes({'data-response-body':data.id,...data.attributes}),
-      getClientRects:()=>data.hidden?[]:[{}],
+      getClientRects,
       closest:selector=>selector==='[data-app-action-timeline-scroll]'?root:
-        selector==='[data-turn-key]'?scope:selector==='[data-transcript-key]'?transcript:
+        selector==='[data-turn-key]'?turn:selector==='[data-transcript-key]'?transcript:
         selector==='[data-chatgpt-search-message-ids]'?owner:null,
       matches:selector=>selector===(user?'[data-user-message-bubble]':'[data-response-body]'),
       querySelector:selector=>selector==='[data-chatgpt-selection-message-id]'?owner:null,
+      querySelectorAll:selector=>selector==='button'?(data.buttons ?? []).map(button=>({...button,
+        closest:key=>button.closest(key) ?? (key==='[data-user-message-bubble]'?body:body.closest(key))})):[],
     });
+    items.push(body);
     bodies.push(body);
   }
   return root;
 }
 
-function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},panels=[]}={}) {
+function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},panels=[],start=1000}={}) {
   const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
-  let counter=0, listener, records, watch, now=1000;
+  let counter=0, listener, records, watch, now=start;
   const state={account:true,streaming:false,turns:[turn(message(1,'Question'))],label:null,config,
     tab,panels,history:[],historyReads:0,navigations:[],confirmations:[],mainAttributes:{}};
   const main=element({getAttribute:key=>state.mainAttributes[key] ?? null,
@@ -519,6 +614,162 @@ test('modern ChatGPT imports the matching main pane, final response and breadcru
   assert.equal(app.requests[1].data.title,undefined);
 });
 
+test('assistant code stays identical across editor hydration, acknowledgements and explicit rechecks',()=>{
+  const code=('  if (ready) {\n\treturn "'+token+'";\n  }').padEnd(7814,' ')+'\n\n';
+  const short='    print("hello")  ';
+  function layout(hydrated) {
+    const sample=value=>codeSample(value,{hydrated,action:'Copy code to clipboard'});
+    return [panel(id(91),[
+      {...message(1,'','assistant'),localFinal:true,nodes:[
+        textNode('  Before'),sample(code),textNode('Between'),sample(short),textNode('After  ')]},
+      {...message(2,'','assistant'),localFinal:true,nodes:[sample('\tindented\n  \n')]},
+      {...message(3,'','assistant'),localFinal:true,nodes:[sample(short)]},
+    ])];
+  }
+  const app=browser({panels:layout(false)});
+  app.tick(600);
+  app.state.panels=layout(true);app.change();app.tick(1900);
+  assert.equal(app.requests.length,1);
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[
+    'Before\n'+code.replace(token,'[credential removed]')+'Between\n'+short+'\nAfter',
+    '\tindented\n  \n',short,
+  ]);
+  assert.ok(!app.requests[0].details.data.includes(token));
+  app.respond();
+  app.state.panels=layout(false);app.change();app.tick();
+  assert.equal(app.requests.length,1);
+  app.action('Sync this chat now');app.tick();
+  assert.deepEqual(app.requests[1].data,app.requests[0].data);
+});
+
+test('hidden or unrelated copy attributes are ignored and incomplete visible editors wait for verification',()=>{
+  const render=options=>[panel(id(91),[{...message(1,'','assistant'),localFinal:true,
+    nodes:[textNode('Visible'),codeSample('Unverified source',{hydrated:true,untrusted:true,...options})]}])];
+  for (const options of [{hidden:true},{nonCode:true}]) {
+    const app=browser({panels:render(options)});app.tick();
+    assert.equal(app.requests[0].data.messages[0].content,'Visible');
+  }
+  for (const options of [{hiddenButton:true},{foreign:true},{action:'Copy link'},
+    {language:false,markdownCopy:true,hiddenButton:true},{language:false,markdownCopy:true,hydrated:false,foreign:true}]) {
+    const app=browser({panels:render(options)});app.tick(5000);
+    assert.deepEqual(app.requests,[]);
+    app.action('Status');assert.match(app.alerts.at(-1),/complete code block/);
+    app.state.panels=render({untrusted:false});app.change();app.tick(3500);
+    assert.equal(app.requests[0].data.messages[0].content,'Visible\nUnverified source');
+  }
+});
+
+test('Markdown copy blocks without a language omit the toolbar before and after hydration',()=>{
+  const code='  first\nsecond   ';
+  const layout=hydrated=>[panel(id(91),[{...message(1,'','assistant'),localFinal:true,nodes:[
+    textNode('Before'),codeSample(code,{hydrated,language:false,markdownCopy:true}),textNode('After'),
+  ]}])];
+  const app=browser({panels:layout(false)});
+  app.tick(600);app.state.panels=layout(true);app.change();app.tick(1900);
+  assert.equal(app.requests.length,1);
+  assert.equal(app.requests[0].data.messages[0].content,'Before\n'+code+'\nAfter');
+  app.respond();
+  app.state.panels=layout(false);app.action('Sync this chat now');app.tick();
+  assert.deepEqual(app.requests[1].data,app.requests[0].data);
+});
+
+test('an annotated preview never establishes the reply ID, even when its search IDs agree',()=>{
+  for (const other of [id(2),id(42)]) {
+    const user={...message(1,'Question'),turn:1};
+    const preview={...message(2,'Partial','assistant'),annotated:true,turn:1,
+      ownerAttributes:{'data-chatgpt-search-message-ids':id(2)+' '+other}};
+    const complete={...message(2,'Full answer','assistant'),localFinal:true,turn:1};
+    const app=browser({panels:[panel(id(91),[user,preview])]});
+    app.tick(5500);
+    assert.deepEqual(app.requests,[]);
+    app.action('Status');assert.match(app.alerts.at(-1),/loading a final assistant reply/);
+    app.state.panels=[panel(id(91),[user,{...complete,selection:id(42)}])];
+    app.tick(2500);
+    assert.deepEqual(app.requests,[]);
+    // Hydration can finish without a mutation observed by the userscript.
+    app.state.panels=[panel(id(91),[user,complete,{...preview,hidden:true},{...preview,final:false}])];
+    app.tick(3500);
+    assert.deepEqual(app.requests[0].data.messages,[
+      {id:id(1),role:'user',content:'Question'},{id:id(2),role:'assistant',content:'Full answer'},
+    ]);
+    assert.equal(app.requests[0].data.active_leaf_id,id(2));
+    const wrong=browser({panels:[panel(id(91),[user,complete,{...preview,conversation:id(44)}])]});
+    wrong.tick(5000);
+    assert.deepEqual(wrong.requests,[]);
+  }
+});
+
+test('a final transcript remounting during acknowledgement prevents premature history navigation',()=>{
+  const user={...message(1,'Question'),turn:1};
+  const reply={...message(2,'Finished','assistant'),turn:1,localFinal:true};
+  const main=panel(id(91),[user,reply],{atEnd:false});
+  main.scrollHeight=main.clientHeight;
+  const app=browser({panels:[main]});
+  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+  app.answers.push(true);app.action(batchCommand);
+  app.tick();app.respond();app.tick(600);
+  app.state.panels=[panel(id(91),[user,{...reply,text:'Loading',annotated:true}])];
+  app.change();app.tick(5000);
+  assert.deepEqual(app.state.navigations,[]);
+  assert.equal(app.requests.length,1);
+  app.state.panels=[main];app.change();app.tick(3500);
+  assert.equal(app.requests.length,1);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('a turn clock applies only to its first user bubble and never overrides a message time',()=>{
+  const date='2026-01-02T00:00:00.000Z', direct='2026-01-03T00:00:00.000Z';
+  const clock=tool({datetime:date});
+  const app=browser({panels:[panel(id(91),[
+    {...message(1,'A'),turn:1,before:[tool({datetime:'yesterday'}),clock]},
+    {...message(2,'B','assistant'),turn:1},
+    {...message(3,'C'),turn:1,before:[clock]},
+    {...message(4,'D','assistant'),turn:1,times:[tool({datetime:direct})]},
+    {...message(5,'E'),turn:2,before:[clock],attributes:{'data-message-timestamp':direct}},
+    {...message(6,'F'),turn:3,before:[tool({datetime:date},true)]},
+    {...message(7,'Hidden'),turn:4,before:[clock],hidden:true},
+    {...message(8,'G'),turn:4},
+    {...message(9,'H'),turn:5},
+    {...message(10,'I','assistant'),turn:5,before:[clock]},
+  ])]});
+  app.tick();
+  assert.deepEqual(app.requests[0].data.messages.map(m=>[m.id,m.provider_timestamp]),[
+    [id(1),date],[id(2),undefined],[id(3),undefined],[id(4),direct],[id(5),direct],
+    [id(6),undefined],[id(8),undefined],[id(9),undefined],[id(10),undefined],
+  ]);
+});
+
+test('activity outside a transcript stays with its own visible reply and excludes private controls',()=>{
+  const web=tool({'aria-label':'Searched the web','data-tool-call-id':'call_1','data-tool-arguments':'private'});
+  const messageTranscript=element({querySelector:key=>key===bodiesSelector?element():null});
+  const ignored=selector=>({...tool({'aria-label':'Ran code'}),closest:key=>key.includes(selector)?messageTranscript:null});
+  const activity={...tool({'aria-label':'Searched files'}),closest:key=>key==='[data-transcript-key]'?element():null};
+  const app=browser({panels:[
+    panel(id(92),[{...message(50,'Other pane','assistant'),turn:1,before:[web]}]),
+    panel(id(91),[
+      {...message(1,'A'),turn:1},
+      {...message(2,'B','assistant'),turn:1,before:[web,activity,ignored('[data-reasoning]'),ignored('.markdown'),
+        ignored('[data-turn-key]'),ignored('[data-app-action-timeline-scroll]'),ignored('[data-transcript-key]'),
+        tool({'aria-label':'Searched files'},true),tool({'aria-label':'Searched the web for private'})],
+        tools:[web,tool({'aria-label':'Analyzed data'}),ignored('[data-tool-name]'),ignored('[data-transcript-key]')]},
+      {...message(3,'C'),turn:1,before:[web]},
+      {...message(4,'D','assistant'),turn:1,before:[tool({'aria-label':'Created image'})]},
+      {...message(5,'Hidden','assistant'),turn:1,before:[web],hidden:true},
+      {...message(6,'E','assistant'),turn:1},
+      {...message(7,'F','assistant'),turn:2},
+    ]),
+  ]});
+  app.tick();
+  assert.deepEqual(app.requests[0].data.messages.map(m=>[m.id,m.tool_calls]),[
+    [id(1),undefined],
+    [id(2),[{name:'web.search',state:'complete',id:'call_1'},{name:'file_search',state:'complete'},
+      {name:'code_interpreter',state:'complete'}]],
+    [id(3),undefined],[id(4),[{name:'image_gen',state:'complete'}]],
+    [id(6),undefined],[id(7),undefined],
+  ]);
+  assert.ok(!app.requests[0].details.data.includes('private'));
+});
+
 test('ambiguous, mismatched, hidden and streaming panes cannot fall back to unrelated messages',()=>{
   const turns=[message(1,'Question'),message(2,'Answer','assistant')];
   for (const panels of [
@@ -582,11 +833,159 @@ test('history needs separate confirmation, bounds links to chat routes and saves
   assert.deepEqual(app.state.tab,{});
   app.answers.push(true);app.action(batchCommand);
   assert.match(app.state.confirmations.at(-1),/2 visible history chats/);
-  assert.deepEqual(app.state.navigations,[origin+project]);
-  assert.deepEqual(app.state.tab.contextShareHistory.paths,[project,mainPath]);
+  assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  assert.deepEqual(app.state.tab.contextShareHistory.paths,[mainPath,project]);
   assert.ok(!JSON.stringify(app.state.tab).includes(token));
   assert.ok(!JSON.stringify(app.state.tab).includes('Question'));
   app.action('Cancel history sync');assert.deepEqual(app.state.tab,{});
+});
+
+test('ordinary sync never moves a chat or sends a collapsed prompt as its permanent contents',()=>{
+  const prompt=textNode('x'.repeat(10240));
+  const more=element({tagName:'BUTTON',innerText:'Show more',click:()=>assert.fail('automatic click')});
+  const main=panel(id(91),[{...message(1),turn:1,nodes:[prompt],buttons:[more]},
+    {...message(2,'Answer','assistant'),turn:1}]);
+  const app=browser({panels:[main]});
+  app.tick(5000);
+  assert.equal(app.requests.length,0);
+  assert.equal(main.scrollTop,300);
+  app.action('Status');assert.match(app.alerts.at(-1),/Show more/);
+  prompt.nodeValue+=' complete';more.innerText='Show less';
+  app.change();app.tick();
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
+  assert.equal(main.scrollTop,300);
+});
+
+test('confirmed history follows overlapping turns from the top and expands only the matched user prompt',()=>{
+  const prompt=textNode('x'.repeat(10240));
+  const unsafe=element({tagName:'BUTTON',innerText:'Show more',click:()=>assert.fail('unexpected click')});
+  let clicks=0, position=19988, resets=0;
+  const more=element({tagName:'BUTTON',innerText:'Show more',click:()=>{
+    clicks++;more.innerText='Show less';prompt.nodeValue+=' complete';
+  }});
+  const first={turn:1,offset:84,height:20000};
+  const middle={turn:2,offset:20096,height:220,mounted:top=>top>19000};
+  const pinned={turn:3,offset:20328,height:130};
+  const main=panel(id(91),[
+    {...message(1),...first,nodes:[prompt],buttons:[
+      {...unsafe,closest:key=>key.includes('code')?element():null},
+      {...unsafe,getClientRects:()=>[]},{...unsafe,innerText:'Show more results'},more]},
+    {...message(2,'A','assistant'),...first,buttons:[unsafe]},
+    {...message(3,'B'),...middle},{...message(4,'C','assistant'),...middle},
+    {...message(5,'D'),...pinned},{...message(6,'E','assistant'),...pinned},
+  ]);
+  main.scrollHeight=20488;
+  Object.defineProperty(main,'scrollTop',{get:()=>position,set:value=>{
+    // Loading older turns after Home can keep the page anchored far from zero.
+    position=value===0?[4200,0.5,0][Math.min(resets++,2)]:value;
+  }});
+  const other=panel(id(91),[{...message(20,'Other'),buttons:[unsafe]},message(21,'Hidden','assistant')],{hidden:true});
+  const app=browser({panels:[main,other]});
+  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+  app.answers.push(true);app.action(batchCommand);
+  assert.match(app.state.confirmations.at(-1),/scrolls.*Show more/);
+  app.tick(5000);
+  assert.equal(resets,3);
+  assert.equal(clicks,1);
+  assert.equal(position,0);
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'A']);
+  assert.equal(app.requests[0].data.active_leaf_id,undefined);
+  assert.deepEqual(app.state.navigations,[]);
+  app.respond();app.tick(3200);
+  assert.equal(position,19988);
+  assert.equal(other.scrollTop,300);
+  assert.deepEqual(app.requests[1].data.messages.map(m=>m.content),['B','C','D','E']);
+  assert.equal(app.requests[1].data.active_leaf_id,id(6));
+  assert.deepEqual(app.state.navigations,[]);
+  app.respond();app.tick();
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  assert.equal(clicks,1);
+});
+
+test('confirmed history rechecks the beginning when older turns mount while still at zero',()=>{
+  let loaded=false;
+  const older={turn:1,offset:40,mounted:()=>loaded};
+  const later={turn:2,offset:148};
+  const main=panel(id(91),[
+    {...message(1,'Earlier prompt'),...older},{...message(2,'Earlier reply','assistant'),...older},
+    {...message(3,'Later prompt'),...later},{...message(4,'Later reply','assistant'),...later},
+  ],{atEnd:false});
+  main.scrollHeight=main.clientHeight;
+  const app=browser({panels:[main]});
+  app.state.history=[historyLink(mainPath)];
+  app.answers.push(true);app.action(batchCommand);app.tick(400);
+  loaded=true;
+  main.scrollHeight+=108;
+  app.tick(2000);
+  assert.deepEqual(app.requests,[]);
+  assert.equal(main.scrollTop,0);
+  app.tick(500);
+  assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2),id(3),id(4)]);
+});
+
+test('lost overlap or failed expansion stops the queue with guidance instead of skipping a gap',()=>{
+  for (const blocked of ['overlap','expansion','cancel']) {
+    let clicks=0;
+    const more=element({tagName:'BUTTON',innerText:'Show more',click:()=>{clicks++;}});
+    const first={turn:1,offset:84,height:20000,mounted:top=>top<19000};
+    const main=panel(id(91),[
+      {...message(1,'Prompt'),...first,buttons:blocked==='overlap'?[]:[more]},
+      {...message(2,'First','assistant'),...first},
+      {...message(3,'Pinned','assistant'),turn:3,offset:20328,height:130},
+    ]);
+    main.scrollHeight=20488;
+    const app=browser({panels:[main]});
+    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
+    app.answers.push(true);app.action(batchCommand);
+    if (blocked==='cancel') app.action('Cancel history sync');
+    app.tick(3500);
+    if (blocked==='overlap') app.respond();
+    app.tick(33000);
+    assert.equal(clicks,blocked==='expansion'?1:0);
+    assert.deepEqual(app.state.navigations,[]);
+    assert.deepEqual(app.state.tab,{});
+    assert.deepEqual(app.requests.flatMap(r=>r.data.messages.map(m=>m.content)),
+      blocked==='overlap'?['Prompt','First']:[]);
+    if (blocked==='cancel') assert.equal(main.scrollTop,300);
+    else assert.match(app.alerts.at(-1),/History sync stopped.*retry/);
+  }
+});
+
+test('large histories keep the regular row for pinned duplicates and recheck an already open first chat',()=>{
+  const paths=Array.from({length:611},(_,i)=>'/c/'+id(i+1));
+  const project='/g/g-p-'+id(23)+'-example'+paths[1];
+  const app=browser({path:paths[0]});
+  app.tick();app.respond();app.tick();
+  app.state.history=[historyLink(project),historyLink(paths[0]),...paths.slice().reverse().map(path=>historyLink(path))];
+  app.answers.push(true);app.action(batchCommand);
+  assert.match(app.state.confirmations.at(-1),/611 visible history chats/);
+  assert.deepEqual(app.state.navigations,[]);
+  app.tick();
+  assert.equal(app.requests.length,2);
+  assert.deepEqual(app.requests[0].data,app.requests[1].data);
+  app.respond(200,1,{ok:true,session_id:'synthetic',accepted:0});app.tick();
+  assert.deepEqual(app.state.navigations,[origin+project]);
+  const {config,tab}=app.state;
+  assert.equal(tab.contextShareHistory.total,611);
+  assert.deepEqual(tab.contextShareHistory.paths,[project,...paths.slice(2)]);
+  const deadline=tab.contextShareHistory.until;
+  const next=browser({config,tab,path:project,start:deadline-10000});
+  next.tick();next.respond();next.tick();
+  assert.deepEqual(next.state.navigations,[origin+paths[2]]);
+  assert.ok(next.state.tab.contextShareHistory.until>deadline);
+  const later=browser({config,tab:next.state.tab,path:paths[2],start:deadline+1000});
+  later.tick();later.respond();later.tick();
+  assert.deepEqual(later.state.navigations,[origin+paths[3]]);
+  const expired=browser({config,tab,path:project,start:deadline+1000});
+  expired.tick();expired.respond();expired.tick();
+  assert.deepEqual(expired.state.navigations,[]);
+  assert.deepEqual(expired.state.tab,{});
+  const older=structuredClone(tab);
+  delete older.contextShareHistory.scroll;
+  const previousVersion=browser({config,tab:older,path:project});
+  previousVersion.tick();previousVersion.respond();previousVersion.tick();
+  assert.deepEqual(previousVersion.state.navigations,[]);
+  assert.deepEqual(previousVersion.state.tab,{});
 });
 
 test('one-tab history sorts dated chats and advances only after every stable chunk is acknowledged',()=>{

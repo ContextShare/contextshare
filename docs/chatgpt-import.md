@@ -41,25 +41,28 @@ switching accounts or opening a conversation you want to keep out of PCP.
 
 ## Sync several visible chats
 
-1. Open the ChatGPT history sidebar and check which chats are displayed.
-   Save any unsent drafts. The script opens each conversation in this tab.
+1. Open the ChatGPT history sidebar. Scroll until the oldest chat you want
+   is available. Save any unsent drafts. The script reuses this tab.
 2. Choose **ContextShare · Sync visible history (oldest first)** in
    Tampermonkey. Review the count and order before confirming. If every
    visible link has a reliable update time, the oldest update goes first.
    Otherwise the script reads the sidebar from bottom to top. Pinned or
    grouped chats can make that order approximate.
-3. Keep this tab visible. **ContextShare · Status** shows progress. The
-   script waits for a stable page and confirmation of every message batch
-   before opening the next chat. An empty or unrecognized conversation
-   can leave the queue waiting. **Cancel history sync** stops further
-   navigation and leaves ordinary sync enabled. **Pause sync** stops both.
+3. Keep this tab visible. **ContextShare · Status** shows progress. On
+   supported pages, history sync scrolls from the top, checks that each
+   section overlaps the previous one and expands **Show more** on long
+   user prompts. It waits for the final reply and confirmation of each
+   batch before continuing. If a section stays unreadable for 30 seconds,
+   check the current chat and retry. **Cancel history sync** leaves
+   ordinary sync enabled. **Pause sync** stops both.
 
 The command uses only the conversation links already rendered in the
 sidebar. It skips duplicates, shared chats, hidden links and links with
 query strings or fragments. Tampermonkey temporarily keeps the remaining
-paths and progress in this tab. The queue expires after 30 minutes and
-stops on a refresh, a manual change of conversation or a rejected import.
-You can restart safely. Repeated message IDs are checked on the server.
+paths and progress in this tab. Each new conversation has a 30-minute
+deadline. The entire queue can take longer. Refreshing, switching chats
+manually or a rejected import stops the queue. Restarting is safe because
+the server checks repeated message IDs.
 
 ## What the script can import
 
@@ -75,9 +78,15 @@ token counts and timing measurements. Missing measurements stay empty.
 The model selected for a new prompt
 does not identify the model that wrote an earlier reply.
 
-ChatGPT may load only part of a long conversation. Scroll through older
-messages with sync enabled to make them available. Return to the latest
-reply to identify the active branch. The script skips hidden alternatives,
+Ordinary page sync leaves your scroll position and collapsed prompts
+alone. Expand a long prompt yourself to let sync proceed, or choose the
+history command. ChatGPT may render a temporary preview before a final
+reply has its own message ID. The script waits for that ID and checks
+that it belongs to the open conversation. A rendered code block can
+switch to a scrolling editor. The importer preserves its complete text
+when the page provides it through the visible copy control.
+
+The script skips hidden alternatives,
 secondary panes, thinking summaries, shared and temporary conversations,
 files, images and audio. If it cannot match the visible transcript to the
 open chat, it waits. Use a ChatGPT export for history the page never loads.
