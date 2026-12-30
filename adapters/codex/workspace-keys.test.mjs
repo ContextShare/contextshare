@@ -3,7 +3,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import { utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { loopback, runCli, temporaryDirectory } from './adapter-fixture.mjs';
+import { loopback, runCli, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic,json } from './lib/instance.mjs';
 import { applyConfig } from './lib/config.mjs';
 import { localDrive,taskGroupingGuidance,workspaceEvidence,workspaceKeys } from './lib/launch.mjs';
@@ -259,8 +259,9 @@ test('Windows extended and UNC paths use lowercase hashes while POSIX paths stay
   assert.deepEqual(f.calls[0].workspace_keys,[]);
 });
 
-test('absolute paths are required and transient, malformed or escaping paths provide no evidence',async t=>{
-  const f=await fixture(t);
+const workspaceTest = testWith(fixture);
+
+workspaceTest('absolute paths are required and transient, malformed or escaping paths provide no evidence', async f => {
   for (const cwd of [undefined,'','repo','D:repo','C:/','/','//server','C:/work/../wrong',
     '/srv/./repo','/srv/repo/../escape','/srv/repo\nnext','/srv/.codex/worktrees/123/repo',
     'C:\\User\\.CODEX\\scratch\\repo','/srv/.codex/tmp/a','/srv/.local/share/opencode/session-manager/projects/repo',
@@ -272,8 +273,7 @@ test('absolute paths are required and transient, malformed or escaping paths pro
   assert.ok(!('workspace_keys' in f.calls[0]));
 });
 
-test('unsupported, stale and foreign check-ins omit even negative evidence',async t=>{
-  const f=await fixture(t);
+workspaceTest('unsupported, stale and foreign check-ins omit even negative evidence', async f => {
   for (const patch of [{device_id:'other'}, {instance_id:'pin_other'},{purpose:'resume'}, {session_id:'ses_only'},
     {config:{sync_enabled:false}},{credential_expires_at:'2020-01-01T00:00:00Z'},{workspace_roots:undefined},
     {workspace_roots:{version:2,keys:[root]}},{workspace_roots:{version:1,keys:[root,'malformed']}}]) {
@@ -324,8 +324,7 @@ test('a continuation, previously bound session or reopened writer never reports 
   }
 });
 
-test('a replaced enrollment or credential cannot reuse the pending workspace evidence',async t=>{
-  const f=await fixture(t);
+workspaceTest('a replaced enrollment or credential cannot reuse the pending workspace evidence', async f => {
   const configFile=join(f.cfg.stateDir,'instance.json');
   await atomic(configFile,JSON.stringify(f.cfg));
   f.cfg.configFile=configFile;
@@ -336,8 +335,7 @@ test('a replaced enrollment or credential cannot reuse the pending workspace evi
   assert.ok(!('workspace_keys' in f.calls[0]));
 });
 
-test('a watcher title retry rechecks the advertised roots and never guesses a checkout from its own cwd',async t=>{
-  const f=await fixture(t);
+workspaceTest('a watcher title retry rechecks the advertised roots and never guesses a checkout from its own cwd', async f => {
   let attempt=0;
   const reply=async(url,opts)=>{
     if (++attempt===1) {

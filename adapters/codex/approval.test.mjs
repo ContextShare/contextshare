@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { link, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { loopback, runCli, temporaryDirectory } from './adapter-fixture.mjs';
+import { loopback, runCli, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { waitForApproval } from './lib/approval.mjs';
 import { command, hash, question as parseQuestion } from './lib/approval-input.mjs';
 
@@ -108,8 +108,9 @@ async function windowsPrompt(f) {
   return { path, stamp, run, activity };
 }
 
-test('only a verified open Approval stamps the original Windows prompt without storing question text', async t => {
-  const f = await fixture(t);
+const approvalTest = testWith(fixture);
+
+approvalTest('only a verified open Approval stamps the original Windows prompt without storing question text', async f => {
   const { path, stamp, run, activity } = await windowsPrompt(f);
   let polls = 0;
   await f.run(f.wait, async body => {
@@ -123,8 +124,7 @@ test('only a verified open Approval stamps the original Windows prompt without s
     at: f.now - 4_000, expires: f.now - 4_000 + 65_000 });
 });
 
-test('an invalid writer heartbeat cannot keep Windows activity alive', async t => {
-  const f = await fixture(t);
+approvalTest('an invalid writer heartbeat cannot keep Windows activity alive', async f => {
   const { stamp } = await windowsPrompt(f);
   await assert.rejects(f.run(f.wait, body => {
     if (body.action === 'heartbeat') return response({ ...f.reply(body), session_id: 'ses_wrong' });
@@ -132,8 +132,7 @@ test('an invalid writer heartbeat cannot keep Windows activity alive', async t =
   await assert.rejects(read(stamp), { code: 'ENOENT' });
 });
 
-test('explicit waiter heartbeats the active run without starting one, then emits the chosen option once', async t => {
-  const f = await fixture(t);
+approvalTest('explicit waiter heartbeats the active run without starting one, then emits the chosen option once', async f => {
   let polls = 0;
   const result = await f.run(f.wait, body => {
     if (body.action === 'poll' && ++polls <= 6) return response({ item: f.item });
@@ -166,8 +165,7 @@ test('explicit waiter heartbeats the active run without starting one, then emits
   for (const value of [secret, f.ask.question.title, f.decision.reason]) assert.equal(persisted.includes(value), false);
 });
 
-test('waiting links follow verification and the journal write for each open revision', async t => {
-  const f = await fixture(t);
+approvalTest('waiting links follow verification and the journal write for each open revision', async f => {
   const announced = [];
   f.onProgress = event => {
     // Inspect the on-disk record at the exact instant the CLI could print the link.
@@ -190,8 +188,7 @@ test('waiting links follow verification and the journal write for each open revi
   assert.deepEqual(announced, [['create', 1], ['revise', 2]]);
 });
 
-test('a resumed wait announces only after a verified open poll', async t => {
-  const f = await fixture(t);
+approvalTest('a resumed wait announces only after a verified open poll', async f => {
   await f.poll({ state: 'offline' });
   f.progress.length = 0;
   const offline = await f.poll({ state: 'offline' }, f.retry);
@@ -211,8 +208,7 @@ test('a resumed wait announces only after a verified open poll', async t => {
   assert.equal(f.progress.length, 1);
 });
 
-test('clarification is data only and a revised answer uses the same request at the next revision', async t => {
-  const f = await fixture(t);
+approvalTest('clarification is data only and a revised answer uses the same request at the next revision', async f => {
   const result = await f.clarify('What about ' + secret + '?');
   assert.equal(result.event, 'clarification');
   assert.ok(!result.text.includes(secret));
@@ -224,8 +220,7 @@ test('clarification is data only and a revised answer uses the same request at t
   assert.deepEqual(f.calls.slice(-3).map(c => c.body.revision), [2, 2, 2]);
 });
 
-test('a clarification can name an older card without changing the active request or revision', async t => {
-  const f = await fixture(t);
+approvalTest('a clarification can name an older card without changing the active request or revision', async f => {
   const source = {revision:1, label:'2.1', question:f.ask.question};
   await f.clarify('Keep the original scope.');
   const branch = await f.clarify('Use the other layout.', f.update, {
@@ -243,8 +238,7 @@ test('a clarification can name an older card without changing the active request
   assert.deepEqual(f.calls.slice(-3).map(c=>c.body.revision),[3,3,3]);
 });
 
-test('a fresh branch pins both source fields and cannot reuse its parent request', async t => {
-  const f = await fixture(t);
+approvalTest('a fresh branch pins both source fields and cannot reuse its parent request', async f => {
   const source_id = randomUUID();
   for (const invalid of [{source_id},{source_revision:1},{source_id:f.id,source_revision:1},
     {source_id,source_revision:0},{source_id,source_revision:1.5},{source_id,source_revision:33}]) {
@@ -298,8 +292,7 @@ test('after losing responses retries use identical request IDs, question digests
   }
 });
 
-test('a confirmed wait survives a restart across a due heartbeat and delivers only once', async t => {
-  const f = await fixture(t);
+approvalTest('a confirmed wait survives a restart across a due heartbeat and delivers only once', async f => {
   const start = f.now;
   let polls = 0;
   const result = await f.run(f.wait, body => {
@@ -383,8 +376,7 @@ test('recovery cannot outlast the question or accept a heartbeat after the last 
   assert.equal(late.progress.length, 1);
 });
 
-test('a concurrent winner on a rejected revision remains available on the original revision', async t => {
-  const f = await fixture(t);
+approvalTest('a concurrent winner on a rejected revision remains available on the original revision', async f => {
   await f.clarify('Why?');
   await assert.rejects(f.run(f.update, body => body.action === 'revise' ? response({}, 409) : undefined), /REVISE_HTTP_409/);
   const result = await f.run(f.retry);
@@ -392,8 +384,7 @@ test('a concurrent winner on a rejected revision remains available on the origin
   assert.equal(result.event, 'decision');
 });
 
-test('reposting an interrupted clarification response preserves its revision and content', async t => {
-  const f = await fixture(t);
+approvalTest('reposting an interrupted clarification response preserves its revision and content', async f => {
   await f.clarify('Why?');
   await assert.rejects(f.run(f.update, body => {
     if (body.action === 'revise') {
@@ -410,8 +401,7 @@ test('reposting an interrupted clarification response preserves its revision and
   assert.ok(replies.every(reply => reply.init.body === replies[0].init.body));
 });
 
-test('a recovered journal cannot emit an existing sealed answer or a foreign remote claim', async t => {
-  const f = await fixture(t);
+approvalTest('a recovered journal cannot emit an existing sealed answer or a foreign remote claim', async f => {
   await assert.rejects(f.poll({ state: 'claimed', decision: f.decision }), /RECONCILE_LOCALLY/);
   assert.ok(!f.actions().includes('ack'));
   const before = f.calls.length;
@@ -421,8 +411,7 @@ test('a recovered journal cannot emit an existing sealed answer or a foreign rem
   assert.equal((await read(f.receipt + '.sealed')).decision_id, f.decision.id);
 });
 
-test('a receipt written during acknowledgement prevents delivery and repairs a lagging journal on retry', async t => {
-  const f = await fixture(t);
+approvalTest('a receipt written during acknowledgement prevents delivery and repairs a lagging journal on retry', async f => {
   const receipt = { id: f.id, revision: 1, decision_id: f.decision.id };
   const file = f.receipt + '.sealed';
   await assert.rejects(f.run(f.wait, async body => {
@@ -439,8 +428,7 @@ test('a receipt written during acknowledgement prevents delivery and repairs a l
   assert.equal(f.calls.length, before);
 });
 
-test('partial or conflicting receipts and a missing final receipt stop recovery before a request', async t => {
-  const f = await fixture(t);
+approvalTest('partial or conflicting receipts and a missing final receipt stop recovery before a request', async f => {
   await f.run(f.wait);
   const before = f.calls.length;
   const file = f.receipt + '.sealed';
@@ -463,8 +451,7 @@ test('partial or conflicting receipts and a missing final receipt stop recovery 
   assert.equal(f.calls.length, before);
 });
 
-test('an orphaned receipt blocks both a fresh create and a retry', async t => {
-  const f = await fixture(t);
+approvalTest('an orphaned receipt blocks both a fresh create and a retry', async f => {
   await f.run(f.wait);
   const before = f.calls.length;
   const file = f.receipt + '.sealed';
@@ -476,8 +463,7 @@ test('an orphaned receipt blocks both a fresh create and a retry', async t => {
   assert.equal(f.calls.length, before);
 });
 
-test('an identical UUID on a changed question fails before transmitting another create', async t => {
-  const f = await fixture(t);
+approvalTest('an identical UUID on a changed question fails before transmitting another create', async f => {
   await assert.rejects(f.run(f.wait, body => body.action === 'create' ?
     response({ code: 'LOCAL_ACTION_REQUIRED' }, 503) : undefined), /LOCAL_ACTION_REQUIRED/);
   assert.deepEqual(f.progress, []);
@@ -486,8 +472,7 @@ test('an identical UUID on a changed question fails before transmitting another 
   assert.deepEqual(f.actions(), ['heartbeat', 'create']);
 });
 
-test('credential rotation and historical mixed-case native identity survive the same run', async t => {
-  const f = await fixture(t);
+approvalTest('credential rotation and historical mixed-case native identity survive the same run', async f => {
   f.item.native_id = f.native.toUpperCase();
   f.state.externalKey = f.item.device_id + ':codex:' + f.item.native_id;
   await save(f.statePath, f.state);
@@ -499,8 +484,7 @@ test('credential rotation and historical mixed-case native identity survive the 
   assert.equal(f.calls[2].init.headers.authorization, 'Bearer ' + rotated);
 });
 
-test('replies for a different binding, question, option, revision or expiry never release a choice', async t => {
-  const f = await fixture(t);
+approvalTest('replies for a different binding, question, option, revision or expiry never release a choice', async f => {
   for (const patch of [{ native_id: randomUUID() }, { task_id: 'tsk_else' }, { session_id: 'ses_else' },
     { run_id: randomUUID() }, { project_id: 'prj_new' }, { device_id: 'other' }, { agent: 'other' },
     { revision: 3 }, { expires_at: new Date(f.now + 1000).toISOString() }, { id: randomUUID() },
@@ -533,8 +517,7 @@ test('revoked, expired or changed writer authority cannot be reacquired by waiti
   }), /QUESTION_EXPIRED/);
 });
 
-test('local fallback, offline expiry and cancellation do not select a default', async t => {
-  const f = await fixture(t);
+approvalTest('local fallback, offline expiry and cancellation do not select a default', async f => {
   for (const state of ['local', 'offline', 'cancelled', 'expired']) {
     const result = await f.poll({ state });
     assert.equal(result.event, 'local_action_required');
@@ -548,8 +531,7 @@ test('local fallback, offline expiry and cancellation do not select a default', 
   await assert.rejects(f.run(f.retry), /REQUEST_CLOSED/);
 });
 
-test('only the existing local request can resume and concurrent waiters cannot claim it', async t => {
-  const f = await fixture(t);
+approvalTest('only the existing local request can resume and concurrent waiters cannot claim it', async f => {
   await assert.rejects(f.run(f.retry), /NO_LOCAL_REQUEST/);
   let release;
   let notify;
@@ -567,8 +549,7 @@ test('only the existing local request can resume and concurrent waiters cannot c
   assert.equal(f.actions().filter(a => a === 'ack').length, 1);
 });
 
-test('create and revise reject missing or invalid model estimates before even a heartbeat', async t => {
-  const f = await fixture(t);
+approvalTest('create and revise reject missing or invalid model estimates before even a heartbeat', async f => {
   for (const [weights, code] of [
     [[], 'MODEL_CONFIDENCE_REQUIRED'], [[1], 'MODEL_CONFIDENCE_REQUIRED'],
     [[null, 1], 'MODEL_CONFIDENCE_REQUIRED'], [['0.5', 0.5], 'INVALID_CONFIDENCE'],
@@ -625,8 +606,7 @@ test('legacy unscored journals still verify replies on resume and cancellation',
   }
 });
 
-test('reject secrets, input fields outside the question, and arbitrary lifecycle IDs before connecting', async t => {
-  const f = await fixture(t);
+approvalTest('reject secrets, input fields outside the question, and arbitrary lifecycle IDs before connecting', async f => {
   for (const patch of [{ title: secret }, { evidence: ['Authorization: Bearer ' + secret] },
     { title: 'pcpb_' + 'b'.repeat(64) }, { title: 'c'.repeat(64) },
     { topic_id: 'hidden' }, { options: f.ask.question.options.slice(0, 1) }, { recommended_id: 'none' }]) {
@@ -665,8 +645,7 @@ test('the CLI bridges an explicit local waiter to a mock HTTP peer without print
   assert.deepEqual(f.actions(), ['heartbeat', 'create', 'poll', 'consume', 'ack']);
 });
 
-test('the waiter uploads only explicitly named sibling HTML pages and journals only digests', async t => {
-  const f = await fixture(t);
+approvalTest('the waiter uploads only explicitly named sibling HTML pages and journals only digests', async f => {
   const html = '<h1>Sample café</h1>\r\n<details><summary>View</summary>Example</details>\n';
   await writeFile(join(f.root,'one.html'),html);
   await writeFile(join(f.root,'two.html'),'<b>Another</b>');
@@ -690,8 +669,7 @@ test('the waiter uploads only explicitly named sibling HTML pages and journals o
   }
 });
 
-test('a lost create response replays the same pins and bytes, then resumes without reading files', async t => {
-  const f = await fixture(t);
+approvalTest('a lost create response replays the same pins and bytes, then resumes without reading files', async f => {
   const file = join(f.root,'retry.html');
   const html = '<details><summary>Sample</summary>Retry this page</details>';
   await writeFile(file,html);
@@ -717,8 +695,7 @@ test('a lost create response replays the same pins and bytes, then resumes witho
   assert.equal(f.calls.filter(c=>c.body.previews).length,4);
 });
 
-test('total page bytes and encoded request limits include escaping, binding and capabilities before journaling', async t => {
-  const f=await fixture(t);
+approvalTest('total page bytes and encoded request limits include escaping, binding and capabilities before journaling', async f => {
   const [pg,idx]=f.ask.question.options;
   const options=[{...pg,confidence:0.5},idx,{...pg,id:'more',confidence:0.2}];
   await save(f.path,{...f.ask,question:{...f.ask.question,options}});
@@ -743,8 +720,7 @@ test('total page bytes and encoded request limits include escaping, binding and 
   assert.equal((await f.run(args)).event,'decision');
 });
 
-test('an updated page gets a distinct immutable pin on the next revision', async t => {
-  const f = await fixture(t);
+approvalTest('an updated page gets a distinct immutable pin on the next revision', async f => {
   const filename=join(f.root,'page.html');
   const upload = ['--preview','pg=page.html'];
   await writeFile(filename,'<h1>First</h1>');
@@ -760,8 +736,7 @@ test('an updated page gets a distinct immutable pin on the next revision', async
   assert.equal(posted[1].previews[0].html,'<h1>Second</h1>');
 });
 
-test('a text-only revision keeps the folder link to earlier uploaded pages', async t => {
-  const f = await fixture(t);
+approvalTest('a text-only revision keeps the folder link to earlier uploaded pages', async f => {
   await writeFile(join(f.root,'sample.html'),'<h1>Sample first draft</h1>');
   const pending = await f.clarify('Remove the demo', [...f.wait, '--preview', 'pg=sample.html']);
   assert.equal(pending.event,'clarification');
@@ -774,8 +749,7 @@ test('a text-only revision keeps the folder link to earlier uploaded pages', asy
   assert.doesNotMatch(JSON.stringify(f.progress),/Sample first draft|Remove the demo|sample\.html/);
 });
 
-test('refuses implicit paths, aliases, credentials, unsafe bytes and oversized HTML before any network request',async t=>{
-  const f = await fixture(t);
+approvalTest('refuses implicit paths, aliases, credentials, unsafe bytes and oversized HTML before any network request', async f => {
   const file=join(f.root,'sample.html');
   await writeFile(file,'<p>Example</p>');
   const run = (...pairs)=>f.run([...f.wait,...pairs.flatMap(p=>['--preview',p])]);

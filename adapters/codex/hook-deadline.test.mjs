@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { failedHook, hookNetwork } from './hooks/instance-hook.mjs';
 import { hookContext, refreshContext } from './lib/context.mjs';
 import { json } from './lib/instance.mjs';
@@ -68,8 +68,9 @@ async function fixture(t) {
     local: () => json(lifecycleFile(cfg, id)) };
 }
 
-test('a timed prompt can acquire a watcher lock held beyond the short wait without replaying start', async t => {
-  const f = await fixture(t);
+const deadlineTest = testWith(fixture);
+
+deadlineTest('a timed prompt can acquire a watcher lock held beyond the short wait without replaying start', async f => {
   const lock = join(f.cfg.stateDir, 'lifecycle', f.id + '.lock');
   await writeFile(lock, String(process.pid), { flag: 'wx' });
   const calls = [];
@@ -86,8 +87,7 @@ test('a timed prompt can acquire a watcher lock held beyond the short wait witho
   assert.equal((await refreshContext(f.cfg, f.id, request, {session:state})).revision, 'rev');
 });
 
-test('a deadline while waiting for a watcher blocks stale access and leaves its lock alone', async t => {
-  const f = await fixture(t);
+deadlineTest('a deadline while waiting for a watcher blocks stale access and leaves its lock alone', async f => {
   const lock = join(f.cfg.stateDir, 'lifecycle', f.id + '.lock');
   const before = await f.local();
   await writeFile(lock, String(process.pid), { flag: 'wx' });
@@ -112,8 +112,7 @@ function checkGuard(output) {
   assert.doesNotMatch(JSON.stringify(output), /private timeout details|Prior brief|pcpc_|pcpi_/);
 }
 
-test('a deadline mid-upload preserves the last good receipt and lets the watcher replay the same run', async t => {
-  const f = await fixture(t);
+deadlineTest('a deadline mid-upload preserves the last good receipt and lets the watcher replay the same run', async f => {
   const before = await f.receipt();
   await appendFile(f.hook.transcript_path, Array.from({ length: 21 }, (_, i) => message(i + 1)).join(''));
   const clock = new AbortController(), batches = [];
@@ -141,8 +140,7 @@ test('a deadline mid-upload preserves the last good receipt and lets the watcher
   assert.equal((await f.local()).contextLoss, undefined);
 });
 
-test('the grant and manifest retry share the remaining hook budget and withhold the prior brief', async t => {
-  const f = await fixture(t);
+deadlineTest('the grant and manifest retry share the remaining hook budget and withhold the prior brief', async f => {
   const clock = new AbortController(), requests = [];
   const { request } = hookNetwork(f.hook, async (url, options) => {
     requests.push(new URL(url).pathname.split('/').at(-1));

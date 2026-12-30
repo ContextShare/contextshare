@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, readFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json } from './lib/instance.mjs';
 import { heartbeatLifecycles, lifecycleFile } from './lib/lifecycle.mjs';
 import { refreshActivity, refreshAllActivity, trackActivity } from './lib/bound-presence.mjs';
@@ -60,8 +60,9 @@ async function fixture(t) {
   return f;
 }
 
-test('a previous watcher cannot see or end the new Windows presence, including during an upgrade', async t => {
-  const f = await fixture(t);
+const presenceTest = testWith(fixture);
+
+presenceTest('a previous watcher cannot see or end the new Windows presence, including during an upgrade', async f => {
   await f.notify('UserPromptSubmit');
   await f.refreshAll();
   const first = f.reports[0].lease;
@@ -80,8 +81,7 @@ test('a previous watcher cannot see or end the new Windows presence, including d
   assert.equal(f.reports.length, 2);
 });
 
-test('pre-upgrade completions still drain once without reviving a legacy lease', async t => {
-  const f = await fixture(t);
+presenceTest('pre-upgrade completions still drain once without reviving a legacy lease', async f => {
   await f.write('activity', { run: randomUUID(), activity: 'working' });
   const hash = createHash('sha256').update('old-turn').digest('hex');
   await atomic(join(f.cfg.stateDir, 'completions', f.id, hash + '.json'), JSON.stringify('old-turn'));
@@ -90,8 +90,7 @@ test('pre-upgrade completions still drain once without reviving a legacy lease',
   assert.deepEqual(f.reports, [{ native_id: f.id, completions: ['old-turn'] }]);
 });
 
-test('Windows prompt after plugin upgrade lights the matching session and requires a current receipt to claim sync', async t => {
-  const f = await fixture(t);
+presenceTest('Windows prompt after plugin upgrade lights the matching session and requires a current receipt to claim sync', async f => {
   await f.append({ type: 'task_complete', turn_id: 'old' }, 'event_msg', f.now - 1);
   await f.notify('UserPromptSubmit'); // No SessionStart in this version.
   const first = await f.refresh();
@@ -117,8 +116,7 @@ test('Windows prompt after plugin upgrade lights the matching session and requir
   assert.equal(f.reports.length, 5);
 });
 
-test('Windows hard crash expires at 30s by default, a new prompt starts a new run and a delayed Stop cannot stop it', async t => {
-  const f = await fixture(t);
+presenceTest('Windows hard crash expires at 30s by default, a new prompt starts a new run and a delayed Stop cannot stop it', async f => {
   await f.notify('SessionStart');
   assert.equal(await f.refresh(), undefined);
   const first = await f.prompt();
@@ -142,8 +140,7 @@ test('Windows hard crash expires at 30s by default, a new prompt starts a new ru
   assert.equal(await f.refresh(), undefined);
 });
 
-test('a quiet subagent wait resumes with a fresh presence lease only after same-writer evidence returns', async t => {
-  const f = await fixture(t);
+presenceTest('a quiet subagent wait resumes with a fresh presence lease only after same-writer evidence returns', async f => {
   const original = await f.prompt();
   f.now += 45_000;
   assert.equal((await f.refresh()).state, 'closed');
@@ -195,8 +192,7 @@ test('a missed Stop, interrupted turn or unexpected new turn ends activity even 
   }
 });
 
-test('Windows evidence cannot move to a changed writer, binding, path or rejected lease', async t => {
-  const f = await fixture(t);
+presenceTest('Windows evidence cannot move to a changed writer, binding, path or rejected lease', async f => {
   await f.prompt();
   f.state.runId = randomUUID();
   await f.renew();
@@ -222,8 +218,7 @@ test('Windows evidence cannot move to a changed writer, binding, path or rejecte
   assert.equal(f.reports.length, 3);
 });
 
-test('the same verified Approval waiter can sustain a quiet turn only until its fresh heartbeat expires', async t => {
-  const f = await fixture(t);
+presenceTest('the same verified Approval waiter can sustain a quiet turn only until its fresh heartbeat expires', async f => {
   await f.prompt();
   const report = await f.waitReporter();
   for (let i = 0; i < 5; i++) {
@@ -242,8 +237,7 @@ test('the same verified Approval waiter can sustain a quiet turn only until its 
   assert.equal((await f.refresh()).state, 'closed');
 });
 
-test('Windows desktop watcher recovers a missed prompt on its registered session and stops on abort', async t => {
-  const f = await fixture(t);
+presenceTest('Windows desktop watcher recovers a missed prompt on its registered session and stops on abort', async f => {
   const tick = () => refreshAllActivity(f.cfg, async (url, opts) => {
     assert.equal(url, f.cfg.baseUrl + '/api/v1/plugin/presence');
     assert.doesNotMatch(opts.body, /fixture-secret|rollout-|turn-one|ses_fixture/);
@@ -276,8 +270,7 @@ test('Windows desktop watcher recovers a missed prompt on its registered session
   assert.deepEqual(await json(join(f.cfg.stateDir, 'lifecycle', f.id + '.json')), f.state);
 });
 
-test('recovery ignores idle registrations, old markers, unbound sessions and replacement writers', async t => {
-  const f = await fixture(t);
+presenceTest('recovery ignores idle registrations, old markers, unbound sessions and replacement writers', async f => {
   await f.append({ type: 'task_started', turn_id: 'old' }, 'event_msg', f.now - 30_000);
   await f.append({ type: 'message', content: 'fixture-secret' }, 'response_item');
   assert.equal(await f.refresh(), undefined);
@@ -304,8 +297,7 @@ test('Windows evidence follows the server cutoff and rejects invalid values', as
   }
 });
 
-test('watcher restart during ongoing work requires a fresh event on that same turn', async t => {
-  const f = await fixture(t);
+presenceTest('watcher restart during ongoing work requires a fresh event on that same turn', async f => {
   await f.append({ type: 'task_started', turn_id: 'turn-one' }, 'event_msg', f.now - 90_000);
   await f.append({ type: 'token_count', turn_id: 'elsewhere' });
   assert.equal(await f.refresh(), undefined);
@@ -313,8 +305,7 @@ test('watcher restart during ongoing work requires a fresh event on that same tu
   assert.equal((await f.refresh()).activity, 'working');
 });
 
-test('Windows Desktop recovers a long turn with a stale file time and fresh native work', async t => {
-  const f = await fixture(t);
+presenceTest('Windows Desktop recovers a long turn with a stale file time and fresh native work', async f => {
   const ids = { thread_id: f.id, turn_id: 'turn-one-secret' };
   const start = new Date(f.now - 40 * 60_000);
   await f.append({ type: 'task_started', turn_id: ids.turn_id }, 'event_msg', start);
@@ -341,8 +332,7 @@ test('Windows Desktop recovers a long turn with a stale file time and fresh nati
   assert.equal(await f.refresh(), undefined);
 });
 
-test('only a matching recent thread and turn can recover an older native start', async t => {
-  const f = await fixture(t);
+presenceTest('only a matching recent thread and turn can recover an older native start', async f => {
   const ids = { thread_id: f.id, turn_id: 'turn-one' };
   const work = { ...ids, type: 'item_completed', item: { type: 'FileChange' } };
   await f.append({ type: 'task_started', turn_id: ids.turn_id }, 'event_msg', f.now - 90_000);
@@ -370,8 +360,7 @@ test('only a matching recent thread and turn can recover an older native start',
   assert.equal((await f.refresh()).state, 'closed');
 });
 
-test('a remote activity report cannot skip a stop or invent a turn start beyond the tail', async t => {
-  const f = await fixture(t);
+presenceTest('a remote activity report cannot skip a stop or invent a turn start beyond the tail', async f => {
   const ids = { thread_id: f.id, turn_id: 'turn-one' };
   const work = { ...ids, type: 'item_completed', item: { type: 'WebSearch' } };
   await f.append(work);
@@ -404,8 +393,9 @@ async function writerFixture(t) {
   return f;
 }
 
-test('native Windows work keeps the same writer through a 107 second sync delay and compaction', async t => {
-  const f = await writerFixture(t);
+const writerTest = testWith(writerFixture);
+
+writerTest('native Windows work keeps the same writer through a 107 second sync delay and compaction', async f => {
   const start = new Date(f.now - 2 * 60 * 60_000);
   await f.append({ type: 'task_started', turn_id: 'turn-one' }, 'event_msg', start);
   await f.event();
@@ -436,8 +426,7 @@ test('native Windows work keeps the same writer through a 107 second sync delay 
   assert.equal((await f.refresh()).state, 'closed');
 });
 
-test('the Windows watcher cannot renew on a prompt, presence, wait, foreign work or stale event', async t => {
-  const f = await writerFixture(t);
+writerTest('the Windows watcher cannot renew on a prompt, presence, wait, foreign work or stale event', async f => {
   await f.prompt();
   const wait = await f.waitReporter();
   await f.beat();
@@ -484,8 +473,7 @@ test('a Windows heartbeat cannot resuscitate expired, closing, rejected or chang
   }
 });
 
-test('a failed or mismatched Windows heartbeat cannot extend local authority or overwrite a newer registration', async t => {
-  const f = await writerFixture(t);
+writerTest('a failed or mismatched Windows heartbeat cannot extend local authority or overwrite a newer registration', async f => {
   await f.notify('UserPromptSubmit');
   f.now += 20_000;
   await f.event();

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { checkInWithRotation } from './lib/rotation.mjs';
 
-test('rotation recovers a lost response, persists the new secret and rejects stale writers',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'pcp-rotation-'));
+test('rotation recovers a lost response, persists the new secret and rejects stale writers', async t => {
+  const root=await temporaryDirectory(t, 'pcp-rotation-');
   const file=join(root,'instance.json'),old='pcpi_'+'a'.repeat(64);
   const cfg={baseUrl:'https://pcp.test',token:old,configFile:file};
   await writeFile(file,JSON.stringify({baseUrl:cfg.baseUrl,token:old}),{mode:0o600});

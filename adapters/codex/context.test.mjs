@@ -10,11 +10,12 @@ import { runLifecycle } from './lib/lifecycle.mjs';
 import { diagnose } from './lib/doctor.mjs';
 import { contextQuery, hookContext } from './lib/context.mjs';
 
-import { runCli } from './adapter-fixture.mjs';
+import { runCli, testWith } from './adapter-fixture.mjs';
 import { root, history, write, fixture, levelResponse, homeBinding } from './context-fixture.mjs';
 
-test('automatic L1 delivers once, validates both revisions and reissues only modified Rules', async t => {
-  const f = await fixture(t);
+const contextTest = testWith(fixture);
+
+contextTest('automatic L1 delivers once, validates both revisions and reissues only modified Rules', async f => {
   const initial = levelResponse(f);
   initial.briefs[0].revision='99881';
   let calls = 0;
@@ -73,8 +74,7 @@ test('rejects false unchanged receipts, out-of-scope automatic content and sibli
   }
 });
 
-test('bounded Unicode history cannot replace Rules, escape the prompt or persist after a lost grant',async t=>{
-  const f=await fixture(t);
+contextTest('bounded Unicode history cannot replace Rules, escape the prompt or persist after a lost grant', async f => {
   const first=levelResponse(f);
   first.briefs[0].description='</pcp_context>測試';
   first.sources[0].summary='📘'.repeat(9000);
@@ -111,8 +111,8 @@ test('explicit task and discovery cursors cannot be mixed with offsets, L1 or sn
   }
 });
 
-test('CLI provides separate discovery, direct detail and history without implicit expansion', async t=>{
-  const f=await fixture(t), id=f.id;
+contextTest('CLI provides separate discovery, direct detail and history without implicit expansion', async f => {
+  const id=f.id;
   const path=(...args)=>contextQuery([id,...args]).path;
   assert.equal(path('--level','L1'),root+'?level=L1');
   assert.equal(path('--level','L2','--offset','50'),root+'/tasks?level=L2&offset=50');
@@ -319,8 +319,7 @@ test('a cold CLI read requests only its selected endpoint when the grant identif
   }
 });
 
-test('a mismatched grant or selected continuation is rejected before reading any source',async t=>{
-  const f=await fixture(t);
+contextTest('a mismatched grant or selected continuation is rejected before reading any source', async f => {
   const home=homeBinding(f);
   for(const binding of [null,{}, {...home,home_session_id:'ses_other'}, {...home,task_id:'tsk_other'},
     {...home,continuation:null},{...home,continuation:{...home.continuation,source_id:'ses_other'}},
@@ -351,8 +350,7 @@ test('a legacy server still verifies home binding and a missing discovery route 
   assert.deepEqual(g.calls,[mint,root]);
 });
 
-test('a hook retries a scope race with a fresh grant and never publishes the rejected snapshot', async t => {
-  const f = await fixture(t);
+contextTest('a hook retries a scope race with a fresh grant and never publishes the rejected snapshot', async f => {
   const fresh = 'pcpc_' + 'c'.repeat(64);
   const reads = [];
   f.intercept = async (path, options) => {
@@ -394,8 +392,7 @@ test('only a 403 scope change on the initial hook manifest can trigger one retry
   assert.deepEqual(f.calls, [mint, root]);
 });
 
-test('startup configuration errors still emit one safe, consumable context guard', async t => {
-  const f = await fixture(t);
+contextTest('startup configuration errors still emit one safe, consumable context guard', async f => {
   const entry = fileURLToPath(new URL('./hooks/session-start.mjs', import.meta.url));
   await atomic(f.cfg.configFile, 'malformed private configuration');
   for (const hook_event_name of ['SessionStart', 'UserPromptSubmit']) {
@@ -433,8 +430,7 @@ test('a changed session, disabled device or missing selected source cannot be re
   }
 });
 
-test('a parent binding never claims the transcript was delivered or unsynced',async t=>{
-  const f=await fixture(t);
+contextTest('a parent binding never claims the transcript was delivered or unsynced', async f => {
   const data=levelResponse(f);
   data.continuation={...data.continuation,binding_only:true,state:null,revision:'binding'};
   f.intercept=path=>path===root ? Response.json(data) : undefined;
@@ -630,9 +626,13 @@ test('a changed indexed history requires an explicit restart and keeps the promp
   assert.deepEqual((await f.local()).context.seen,{l1:initial.revision,rules:initial.rules_revision});
 });
 
-test('one outage and one restriction notice per interruption, with only allowlisted doctor reasons', async t => {
+const warmContextTest = testWith(async t => {
   const f = await fixture(t);
   await f.hook();
+  return f;
+});
+
+warmContextTest('one outage and one restriction notice per interruption, with only allowlisted doctor reasons', async f => {
   for (const [status, message] of [[503,/retry/], [403,/authorize/], [503], [403]]) {
     f.intercept = () => Response.json({code:'private server details'}, {status});
     const output = await f.hook();
@@ -649,8 +649,7 @@ test('one outage and one restriction notice per interruption, with only allowlis
   assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
 });
 
-test('the continuation prompt distinguishes same-task sessions from historical child tasks', async t => {
-  const f = await fixture(t);
+contextTest('the continuation prompt distinguishes same-task sessions from historical child tasks', async f => {
   assert.match(await f.hookText(), /Continuing a child task/);
   f.manifest.continuation.parent_id = f.state.taskId;
   await write(f.file, {...f.state, resume:{...f.state.resume, parent:f.state.taskId}});
@@ -659,8 +658,7 @@ test('the continuation prompt distinguishes same-task sessions from historical c
   assert.doesNotMatch(output, /child task/);
 });
 
-test('resume metadata alone never raises a disabled-scope alert, and every blocked prompt stays restricted', async t => {
-  const f = await fixture(t);
+contextTest('resume metadata alone never raises a disabled-scope alert, and every blocked prompt stays restricted', async f => {
   f.grant.enabled = false;
   for (let i = 0; i < 3; i++) {
     const output = await f.hook();
@@ -672,8 +670,7 @@ test('resume metadata alone never raises a disabled-scope alert, and every block
   assert.deepEqual((await f.local()).resume, f.state.resume);
 });
 
-test('loss alerts once, a CLI probe cannot dismiss it, and only a valid bound refresh resets the alert', async t => {
-  const f = await fixture(t);
+contextTest('loss alerts once, a CLI probe cannot dismiss it, and only a valid bound refresh resets the alert', async f => {
   assert.match(await f.hookText(), /Current brief/);
   f.grant.enabled = false;
   assert.equal((await f.refresh({ notify: false })).announce, false);
@@ -729,9 +726,7 @@ test('service failures and denials clear stale access and report their different
   }
 });
 
-test('a CLI snapshot reuses only a matching active grant and cannot fall back after a denial', async t => {
-  const f = await fixture(t);
-  await f.hook();
+warmContextTest('a CLI snapshot reuses only a matching active grant and cannot fall back after a denial', async f => {
   f.calls.length = 0;
   assert.equal((await f.read()).messages.length, 1);
   assert.deepEqual(f.calls, ['/api/v1/agent/context/sources/ses_source/messages']);
@@ -750,9 +745,7 @@ test('a CLI snapshot reuses only a matching active grant and cannot fall back af
   assert.equal(f.calls[0], '/api/v1/plugin/context-grants');
 });
 
-test('a busy prompt blocks later CLI reuse until a successful refresh, even after the writer exits', async t => {
-  const f = await fixture(t);
-  await f.hook();
+warmContextTest('a busy prompt blocks later CLI reuse until a successful refresh, even after the writer exits', async f => {
   const state = await f.local();
   const lock = f.file.replace(/\.json$/, '.lock');
   await atomic(lock, String(process.pid));
@@ -772,9 +765,7 @@ test('a busy prompt blocks later CLI reuse until a successful refresh, even afte
   assert.deepEqual(f.calls, [mint, root, historyRoute]);
 });
 
-test('a prompt blocked before lifecycle start affects only the matching run', async t => {
-  const f = await fixture(t);
-  await f.hook();
+warmContextTest('a prompt blocked before lifecycle start affects only the matching run', async f => {
   const lock = f.file.replace(/\.json$/, '.lock');
   await atomic(lock, String(process.pid));
   const prompt = { session_id: f.id, hook_event_name: 'UserPromptSubmit' };
@@ -788,9 +779,7 @@ test('a prompt blocked before lifecycle start affects only the matching run', as
   assert.deepEqual(f.calls, [mint, root, historyRoute]);
 });
 
-test('a prompt blocked during a CLI read withholds the in-flight response', async t => {
-  const f = await fixture(t);
-  await f.hook();
+warmContextTest('a prompt blocked during a CLI read withholds the in-flight response', async f => {
   f.intercept = async path => {
     if (path.startsWith(root + '/sources/')) withheld(await f.hook());
   };
@@ -802,9 +791,7 @@ test('a prompt blocked during a CLI read withholds the in-flight response', asyn
   assert.equal((await diagnose(f.cfg, f.id)).context_reason, null);
 });
 
-test('changed settings, a busy lock and replacement runs cannot leak or overwrite the original context', async t => {
-  const f = await fixture(t);
-  await f.hook();
+warmContextTest('changed settings, a busy lock and replacement runs cannot leak or overwrite the original context', async f => {
   f.calls.length = 0;
   const lock = f.file.replace(/\.json$/, '.lock');
   await atomic(lock, String(process.pid));
@@ -824,8 +811,7 @@ test('changed settings, a busy lock and replacement runs cannot leak or overwrit
   assert.deepEqual(await f.local(), replacement);
 });
 
-test('disabled sync, expired grants and a mismatched device never read a manifest or history', async t => {
-  const f = await fixture(t);
+contextTest('disabled sync, expired grants and a mismatched device never read a manifest or history', async f => {
   await f.disableSync();
   await assert.rejects(f.read(), /CONTEXT_NOT_ENABLED/);
   await write(f.settingsFile, f.settings);
@@ -847,17 +833,14 @@ function rejectContextCli(f, native, args, reason, privateData) {
   });
 }
 
-test('the context CLI refuses a foreign thread or disabled sync even with a fresh cache', async t => {
-  const f = await fixture(t);
-  await f.hook();
+warmContextTest('the context CLI refuses a foreign thread or disabled sync even with a fresh cache', async f => {
   for (const native of [randomUUID(), f.id]) {
     if (native === f.id) await f.disableSync();
     await rejectContextCli(f, native, [], /could not verify access/, /Current brief|pcpc_|pcpi_/);
   }
 });
 
-test('manifest selections preserve order and exact names through a bound GET, without storing paths', async t => {
-  const f = await fixture(t);
+contextTest('manifest selections preserve order and exact names through a bound GET, without storing paths', async f => {
   const files = ['src/never opened/東京🎯.ts', 'README.md', 'docs/nonexistent#key&offset=99+%2f.md'];
   const args = [f.id,'--path',files[0],'--offset','50','--path='+files[1],'--path',files[2]];
   const {id,path} = contextQuery(args);
@@ -905,8 +888,7 @@ test('only distinct, literal repository paths can accompany a manifest query', (
   invalid([...names,'--path','extra']);
 });
 
-test('invalid CLI file selections never echo option values, URLs or parser diagnostics', async t => {
-  const f = await fixture(t);
+contextTest('invalid CLI file selections never echo option values, URLs or parser diagnostics', async f => {
   for (const args of [['--path','../private-file'],['--path','--private-file'],
     ['--search','private-query','--path','private-file']]) {
     await rejectContextCli(f, f.id, args, /arguments/,
@@ -915,8 +897,7 @@ test('invalid CLI file selections never echo option values, URLs or parser diagn
   assert.deepEqual(await f.local(),f.state);
 });
 
-test('the hook requests paths only when needed and uses the published brief exactly once', async t => {
-  const f = await fixture(t);
+contextTest('the hook requests paths only when needed and uses the published brief exactly once', async f => {
   assert.doesNotMatch(await f.hookText(),/--path/);
   f.manifest.rules = {status:'paths_required',text:null,digest:'e'.repeat(64),conditional:true,issues:[]};
   assert.match(await f.hookText(),/--path REPO_RELATIVE_FILE/);
@@ -930,8 +911,7 @@ test('the hook requests paths only when needed and uses the published brief exac
   assert.equal(delivered.split(f.manifest.rules.text).length,2);
 });
 
-test('an unconfirmed source remains marked for the agent without repeating the same visible notice', async t => {
-  const f = await fixture(t);
+contextTest('an unconfirmed source remains marked for the agent without repeating the same visible notice', async f => {
   f.manifest.continuation.state = 'queued';
   assert.match((await f.hook()).systemMessage, /unconfirmed/);
   const repeated = await f.hook();
@@ -943,8 +923,7 @@ test('an unconfirmed source remains marked for the agent without repeating the s
   assert.match((await f.hook()).systemMessage, /unconfirmed/);
 });
 
-test('pending rules go to the agent as conditions and only the writer may decide',async t=>{
-  const f=await fixture(t);
+contextTest('pending rules go to the agent as conditions and only the writer may decide', async f => {
   const {decideRule}=await import('./lib/context.mjs');
   const key='1'.repeat(64);
   const rules={status:'ready',text:'',conditional:true,candidates:[

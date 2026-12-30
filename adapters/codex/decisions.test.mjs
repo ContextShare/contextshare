@@ -1,9 +1,8 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json, load, VERSION } from './lib/instance.mjs';
 import { lifecycleFile } from './lib/lifecycle.mjs';
 import { visibleText } from './lib/transcript.mjs';
@@ -48,8 +47,9 @@ async function fixture(t) {
   return { cfg, settings, save, data, calls, prompt, request, args: { request, configFile, native } };
 }
 
-test('a new session and its untitled first prompt both carry the route, separately from title and history', async t => {
-  const f = await fixture(t);
+const decisionTest = testWith(fixture);
+
+decisionTest('a new session and its untitled first prompt both carry the route, separately from title and history', async f => {
   for (const event of ['SessionStart','UserPromptSubmit']) {
     const result = await promptContext(f.cfg, f.settings, { ...f.prompt, hook_event_name: event }, f.request);
     assert.equal(result.hookSpecificOutput.hookEventName, event);
@@ -73,8 +73,7 @@ test('a new session and its untitled first prompt both carry the route, separate
   assert.equal((await approvalStatus(['status'],f.args)).writer,'starting');
 });
 
-test('decision routing survives an empty refresh and preserves L1, warnings and access loss', async t => {
-  const f = await fixture(t);
+decisionTest('decision routing survives an empty refresh and preserves L1, warnings and access loss', async f => {
   const remote = await capabilities(f.cfg, f.settings, f.request);
   const original = { systemMessage: 'Sync warning', hookSpecificOutput: { additionalContext: '<pcp_context>Rules</pcp_context>' } };
   for (const previous of [undefined, original]) {
@@ -92,8 +91,7 @@ test('decision routing survives an empty refresh and preserves L1, warnings and 
   assert.match(text(disabled), /Disregard earlier routing/);
 });
 
-test('a public page, stale connection, disabled preference and failed probe cannot route user input', async t => {
-  const f = await fixture(t);
+decisionTest('a public page, stale connection, disabled preference and failed probe cannot route user input', async f => {
   const requests = [
     async () => new Response('<html>sign in</html>'),
     async () => { throw new DOMException('private location', 'TimeoutError'); },
@@ -118,8 +116,7 @@ test('a public page, stale connection, disabled preference and failed probe cann
   assert.equal(remote.approvals, 'unavailable');
 });
 
-test('only input tools redirect, without copying their arguments, and opt-out takes effect immediately', async t => {
-  const f = await fixture(t);
+decisionTest('only input tools redirect, without copying their arguments, and opt-out takes effect immediately', async f => {
   const payload = { session_id: f.prompt.session_id, hook_event_name: 'PreToolUse', tool_input: { text: 'DO NOT SEND' } };
   const hooks = JSON.parse(await readFile(new URL('./hooks/hooks.json',import.meta.url),'utf8')).hooks;
   const matcher = new RegExp(hooks.PreToolUse[0].matcher);
@@ -146,8 +143,7 @@ test('only input tools redirect, without copying their arguments, and opt-out ta
   assert.ok(f.calls.every(c => c.path.endsWith('/capabilities') && !c.options.body));
 });
 
-test('after missed hooks only an explicit prepare can register a fresh thread, with no transcript or replacement lease', async t => {
-  const f = await fixture(t);
+decisionTest('after missed hooks only an explicit prepare can register a fresh thread, with no transcript or replacement lease', async f => {
   const ready = () => approvalStatus(['prepare','Check remote approvals'], f.args);
   const status = () => approvalStatus(['status'],f.args);
   assert.equal((await status()).writer,'unregistered');
@@ -169,8 +165,7 @@ test('after missed hooks only an explicit prepare can register a fresh thread, w
     action:'start',title:'Check remote approvals'});
 });
 
-test('explicit prepare revalidates only the same expired writer without syncing a transcript', async t => {
-  const f = await fixture(t);
+decisionTest('explicit prepare revalidates only the same expired writer without syncing a transcript', async f => {
   const prepare = (args = f.args) => approvalStatus(['prepare','Check remote approvals'], args);
   assert.equal((await prepare()).writer,'ready');
   const file = lifecycleFile(f.cfg,f.prompt.session_id);
@@ -194,8 +189,7 @@ test('explicit prepare revalidates only the same expired writer without syncing 
   assert.deepEqual({...refreshed,expiresAt:state.expiresAt},state);
 });
 
-test('a worker identified by its registered parent cannot consume a main session update notice', async t => {
-  const f = await fixture(t);
+decisionTest('a worker identified by its registered parent cannot consume a main session update notice', async f => {
   f.data.release=release('9.0.0');
   const first = { ...f.prompt, parent_session_id: randomUUID(), task_title: 'Check worker registration' };
   for (const prompt of [first, f.prompt]) {
@@ -203,8 +197,7 @@ test('a worker identified by its registered parent cannot consume a main session
   }
 });
 
-test('update notices require a newer compatible release and explicit consent, once across competing chats', async t => {
-  const f = await fixture(t);
+decisionTest('update notices require a newer compatible release and explicit consent, once across competing chats', async f => {
   const notify = async (payload = f.prompt) => decisionContext(f.cfg, f.settings, payload,
     await capabilities(f.cfg, f.settings, f.request), {systemMessage:'Keep this warning'});
   for (const candidate of [release(VERSION),release('0.4.1'),release('9.0.0\nunsafe'),

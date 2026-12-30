@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { register } from './hooks/session-start.mjs';
 const event = { session_id: '00000000-0000-4000-8000-000000000001', cwd: '/private/project', transcript_path: '/private/transcript' };
 const cfg = { baseUrl: 'https://pcp.example.test', deviceId: 'device' };
-test('create once; resume only probes the canonical key', async () => {
-  const codexHome = await mkdtemp(join(tmpdir(),'pcp-title-'));
+test('create once; resume only probes the canonical key', async t => {
+  const codexHome = await temporaryDirectory(t, 'pcp-title-');
   const config = {...cfg,codexHome};
   let posts = 0;
   const request = async (url, opts) => {
@@ -19,7 +20,6 @@ test('create once; resume only probes the canonical key', async () => {
   assert.equal(await register(event,config,'example',request),'');
   await atomic(join(codexHome,'session_index.jsonl'),JSON.stringify({id:event.session_id,thread_name:'Repair PCP registration'}));
   for (let i=0; i<2; i++) assert.equal(await register(event, config, 'example', request), 'ses_1');
-  await rm(codexHome,{recursive:true});
   assert.equal(posts, 1);
 });
 test('failed lookup never creates a session', async () => {
@@ -62,8 +62,6 @@ test('OpenCode selection reuses imported Codex identity; disposal closes its lea
   assert.deepEqual(events.map(e=>[e.reporter,e.state,e.start]),[['opencode','unsynced',true],['opencode','closed',false]]);
 });
 
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomic } from './lib/instance.mjs';
 import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
@@ -72,8 +70,8 @@ import { refreshActivity, trackActivity } from './lib/bound-presence.mjs';
 // Windows prompt and recovery fixtures live in windows-presence.test.mjs.
 const writerPlatform = { platform: 'linux' };
 
-test('presence follows completed, resumed and aborted turns even when hooks are missed, then closes a vanished writer', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcp-turn-presence-'));
+test('presence follows completed, resumed and aborted turns even when hooks are missed, then closes a vanished writer', async t => {
+  const stateDir = await temporaryDirectory(t, 'pcp-turn-presence-');
   const config = { ...cfg, stateDir, token: 'fixture' };
   const id = event.session_id, file = join(stateDir, 'rollout.jsonl');
   const calls = [];
@@ -83,34 +81,30 @@ test('presence follows completed, resumed and aborted turns even when hooks are 
     return Response.json({ lease_accepted: true });
   }, { ...writerPlatform, writerIsLive: () => live });
   const marker = (type, at) => JSON.stringify({ type: 'event_msg', timestamp: new Date(at), payload: { type } });
-  try {
-    await atomic(join(stateDir, 'activity', `${id}.json`), JSON.stringify({ run: id, owner: {}, activity: 'working', changedAt: 2000 }));
-    await atomic(join(stateDir, 'sessions', `${id}.json`), JSON.stringify({ transcript_path: file }));
-    const rows = [];
-    for (const [index, type] of ['task_complete', 'task_complete', 'task_started', 'turn_aborted', 'turn_started', 'turn_completed'].entries()) {
-      rows.push(marker(type, 1000 + index * 2000));
-      await atomic(file, rows.join('\n') + '\n{"incomplete":');
-      await refresh();
-    }
-    assert.deepEqual(calls.map(c => c.activity), ['working', 'idle', 'working', 'idle', 'working', 'idle']);
-    live = false;
+  await atomic(join(stateDir, 'activity', `${id}.json`), JSON.stringify({ run: id, owner: {}, activity: 'working', changedAt: 2000 }));
+  await atomic(join(stateDir, 'sessions', `${id}.json`), JSON.stringify({ transcript_path: file }));
+  const rows = [];
+  for (const [index, type] of ['task_complete', 'task_complete', 'task_started', 'turn_aborted', 'turn_started', 'turn_completed'].entries()) {
+    rows.push(marker(type, 1000 + index * 2000));
+    await atomic(file, rows.join('\n') + '\n{"incomplete":');
     await refresh();
-    await refresh();
-    assert.equal(calls.length, 7);
-    assert.deepEqual(calls.at(-1), { run: id, start: false, state: 'closed' });
-    live = true;
-    await trackActivity(config, { ...event, hook_event_name: 'UserPromptSubmit' }, undefined, undefined, writerPlatform);
-    await refresh();
-    assert.notEqual(calls.at(-1).run, id);
-    assert.equal(calls.at(-1).start, true);
-    assert.equal(calls.at(-1).activity, 'working');
-  } finally {
-    await rm(stateDir, { recursive: true, force: true });
   }
+  assert.deepEqual(calls.map(c => c.activity), ['working', 'idle', 'working', 'idle', 'working', 'idle']);
+  live = false;
+  await refresh();
+  await refresh();
+  assert.equal(calls.length, 7);
+  assert.deepEqual(calls.at(-1), { run: id, start: false, state: 'closed' });
+  live = true;
+  await trackActivity(config, { ...event, hook_event_name: 'UserPromptSubmit' }, undefined, undefined, writerPlatform);
+  await refresh();
+  assert.notEqual(calls.at(-1).run, id);
+  assert.equal(calls.at(-1).start, true);
+  assert.equal(calls.at(-1).activity, 'working');
 });
 
-test('bound Codex publishes only verified live leases and retains a completion across a network failure', async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), 'pcp-bound-presence-'));
+test('bound Codex publishes only verified live leases and retains a completion across a network failure', async t => {
+  const stateDir = await temporaryDirectory(t, 'pcp-bound-presence-');
   const config = { ...cfg, stateDir, token: 'fixture' };
   const id = event.session_id;
   const activityFile = join(stateDir, 'activity', `${id}.json`);
@@ -123,31 +117,27 @@ test('bound Codex publishes only verified live leases and retains a completion a
     return fail ? new Response(null, { status: 503 }) : Response.json({ lease_accepted: true });
   };
   const refresh = () => refreshActivity(config, id, settings, request, { ...writerPlatform, writerIsLive: () => live });
-  try {
-    await atomic(activityFile, JSON.stringify({ run, owner: {}, activity: 'working' }));
-    await refresh();
-    assert.equal(calls.length, 0);
-    live = true;
-    await refresh();
-    assert.deepEqual(calls[0].lease, { run, start: true, state: 'unsynced', activity: 'working' });
-    await trackActivity(config, { ...event, hook_event_name: 'Stop', turn_id: 'turn-1' }, undefined, undefined, writerPlatform);
-    fail = true;
-    await assert.rejects(refresh(), /503/);
-    fail = false;
-    await refresh();
-    assert.deepEqual(calls[1], calls[2]);
-    assert.deepEqual(calls[2].completions, ['turn-1']);
-    assert.equal(calls[2].lease.activity, 'idle');
-    await trackActivity(config, { ...event, hook_event_name: 'SessionEnd' }, undefined, undefined, writerPlatform);
-    live = false;
-    await refresh();
-    assert.deepEqual(calls[3].lease, { run, start: false, state: 'closed' });
-    assert.deepEqual(calls[3].completions, []);
-    await refresh();
-    assert.equal(calls.length, 4);
-  } finally {
-    await rm(stateDir, { recursive: true, force: true });
-  }
+  await atomic(activityFile, JSON.stringify({ run, owner: {}, activity: 'working' }));
+  await refresh();
+  assert.equal(calls.length, 0);
+  live = true;
+  await refresh();
+  assert.deepEqual(calls[0].lease, { run, start: true, state: 'unsynced', activity: 'working' });
+  await trackActivity(config, { ...event, hook_event_name: 'Stop', turn_id: 'turn-1' }, undefined, undefined, writerPlatform);
+  fail = true;
+  await assert.rejects(refresh(), /503/);
+  fail = false;
+  await refresh();
+  assert.deepEqual(calls[1], calls[2]);
+  assert.deepEqual(calls[2].completions, ['turn-1']);
+  assert.equal(calls[2].lease.activity, 'idle');
+  await trackActivity(config, { ...event, hook_event_name: 'SessionEnd' }, undefined, undefined, writerPlatform);
+  live = false;
+  await refresh();
+  assert.deepEqual(calls[3].lease, { run, start: false, state: 'closed' });
+  assert.deepEqual(calls[3].completions, []);
+  await refresh();
+  assert.equal(calls.length, 4);
 });
 
 test('OpenCode reports work immediately and emits one completion for a busy-to-idle transition', async () => {

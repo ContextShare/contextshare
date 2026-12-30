@@ -4,8 +4,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+
+// Each named test owns its fixture and the cleanup registered with its test context.
+export function testWith(setup) {
+  return (name, run) => test(name, async t => run(await setup(t)));
+}
 
 export async function temporaryDirectory(t, prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix));

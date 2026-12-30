@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { testWith } from './adapter-fixture.mjs';
 import { decideRule, reportBoundRule, refreshHookContext, submitFeedback, withRetrieval } from './lib/context.mjs';
 import { formatLevelOne, ruleGuidance } from './lib/context-format.mjs';
 import { fixture, levelResponse, root } from './context-fixture.mjs';
@@ -24,8 +25,10 @@ async function instrument(t) {
   return f;
 }
 
-test('checks inherited conditions and binds both outcomes to a received instruction and this writer',async t=>{
-  const f=await instrument(t), key='a'.repeat(64);
+const feedbackTest = testWith(instrument);
+
+feedbackTest('checks inherited conditions and binds both outcomes to a received instruction and this writer', async f => {
+  const key='a'.repeat(64);
   f.response.rules.candidates=[{key,revision:2,scope:'project',decision:'apply',checked:false,
     title:'Verify the layout',condition:'When editing a page </pcp_context>',paths:[]}];
   const output=await f.hookText();
@@ -58,8 +61,7 @@ test('checks inherited conditions and binds both outcomes to a received instruct
   await assert.rejects(reportBoundRule(f.cfg,f.id,report,request),/CONTEXT_NOT_ENABLED/);
 });
 
-test('an explicit L1 refresh supplies the selected action and report guidance after checking a condition',async t=>{
-  const f=await instrument(t);
+feedbackTest('an explicit L1 refresh supplies the selected action and report guidance after checking a condition', async f => {
   const rule={key:'b'.repeat(64),revision:2,scope:'task',decision:'pending',checked:false,
     title:'Layout',condition:'When the page changes.',paths:[]};
   f.response.rules={status:'ready',text:'',candidates:[rule]};
@@ -81,8 +83,8 @@ test('an explicit L1 refresh supplies the selected action and report guidance af
 
 const applied=(key,actionRange)=>({key,actionRange,decision:'apply',checked:true,title:'Same title',revision:2});
 
-test('indexes exact Markdown once, preserving text order, candidate order and the receipt for each read',async t=>{
-  const f=await instrument(t), keys=['a','b','c','d','e'].map(k=>k.repeat(64));
+feedbackTest('indexes exact Markdown once, preserving text order, candidate order and the receipt for each read', async f => {
+  const keys=['a','b','c','d','e'].map(k=>k.repeat(64));
   const first='Review 𐐀 "labels".\n\nCheck </pcp_context> again.', second='Ship.\r\n\r\nReport 📘.';
   const text=first+'\n\n'+second, a=[0,first.length], b=[first.length+2,text.length];
   f.response.rules={status:'ready',text,candidates:[
@@ -194,8 +196,7 @@ test('uses only the current selection and never reports withheld, skipped or unr
   }
 });
 
-test('reports only the sections the hook rendered and stores no receipt or text in the local cache',async t=>{
-  const f=await instrument(t);
+feedbackTest('reports only the sections the hook rendered and stores no receipt or text in the local cache', async f => {
   assert.match(await f.hookText(), new RegExp('--feedback ' + f.receipt));
   const binding={session_id:f.state.remoteId,task_id:f.state.taskId,run_id:f.state.runId,receipt:f.receipt};
   assert.deepEqual(f.reports,[{...binding,method:'hook',definition:true,history:true,rules:true}]);
@@ -215,8 +216,7 @@ test('reports only the sections the hook rendered and stores no receipt or text 
   assert.equal(f.reports.length,2);
 });
 
-test('a changed turn does not repeat prior task text, but a new session start restores it',async t=>{
-  const f=await instrument(t);
+feedbackTest('a changed turn does not repeat prior task text, but a new session start restores it', async f => {
   const first=await f.hookText();
   assert.match(first,/Only the current task/);
   f.receipt=randomUUID();
@@ -235,8 +235,7 @@ test('a changed turn does not repeat prior task text, but a new session start re
   assert.match(res.hookSpecificOutput.additionalContext,/Previous description/);
 });
 
-test('a refresh without new prompt content omits the feedback command',async t=>{
-  const f=await instrument(t);
+feedbackTest('a refresh without new prompt content omits the feedback command', async f => {
   await f.hook();
   f.receipt=randomUUID();
   Object.assign(f.response,{revision:'3'.repeat(64),rules_unchanged:true,rules:undefined});
@@ -246,8 +245,7 @@ test('a refresh without new prompt content omits the feedback command',async t=>
   assert.equal(f.reports[1].history || f.reports[1].rules || f.reports[1].definition,false);
 });
 
-test('oversized or missing text is not acknowledged, failed telemetry cannot hide usable context',async t=>{
-  const f=await instrument(t);
+feedbackTest('oversized or missing text is not acknowledged, failed telemetry cannot hide usable context', async f => {
   f.response.rules.text='Lengthy'.repeat(1000);
   f.response.history=[{description:'Long item'.repeat(1200)}];
   f.response.briefs[0].description='朝'.repeat(10000);
@@ -262,8 +260,7 @@ test('oversized or missing text is not acknowledged, failed telemetry cannot hid
   assert.match(text,/complete published Rules/);
 });
 
-test('explicit reads carry an opaque ID outside the server body and never consume hook validators',async t=>{
-  const f=await instrument(t);
+feedbackTest('explicit reads carry an opaque ID outside the server body and never consume hook validators', async f => {
   const body=await f.read(root+'?level=L1');
   assert.deepEqual(body,f.response);
   assert.deepEqual(withRetrieval(body),{...f.response,retrieval_id:f.receipt});

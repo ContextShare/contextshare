@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, mkdir, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from './adapter-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { bind } from './lib/bind.mjs';
 const config={schema_version:1,model:null,reasoning_effort:null,sync_enabled:true,poll_seconds:30};
-test('browser approval activates a device-only secret, preserves local provider and survives poll outage',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'pcp-bind-')),file=join(root,'instance.json');
+test('browser approval activates a device-only secret, preserves local provider and survives poll outage', async t => {
+  const root=await temporaryDirectory(t, 'pcp-bind-'),file=join(root,'instance.json');
   const oldHome=process.env.CODEX_HOME,oldState=process.env.PCP_STATE_DIR;
   process.env.CODEX_HOME=join(root,'codex');process.env.PCP_STATE_DIR=join(root,'state');
   await mkdir(process.env.CODEX_HOME);await writeFile(join(process.env.CODEX_HOME,'config.toml'),'model = "fixture"\nmodel_reasoning_effort = "high"\nmodel_provider = "local"\n');

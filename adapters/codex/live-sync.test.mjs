@@ -1,9 +1,8 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { appendFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './adapter-fixture.mjs';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json } from './lib/instance.mjs';
 import { runLifecycle, lifecycleFile } from './lib/lifecycle.mjs';
 import { refreshLiveSync } from './lib/live-sync.mjs';
@@ -39,8 +38,9 @@ async function fixture(t) {
   return {cfg,request,append,calls,path,state,settings,save,saveSettings,receipt,id};
 }
 
-test('an expired Windows writer with fresh changed bytes uploads the same run before recovering activity',async t=>{
-  const f=await fixture(t);
+const liveSyncTest = testWith(fixture);
+
+liveSyncTest('an expired Windows writer with fresh changed bytes uploads the same run before recovering activity', async f => {
   f.state.expiresAt=new Date(0).toISOString();
   await f.save();
   await f.append({type:'task_started',turn_id:'current'},'event_msg');
@@ -60,8 +60,7 @@ test('an expired Windows writer with fresh changed bytes uploads the same run be
   assert.equal(f.calls.at(-1).lease.state,'synced');
 });
 
-test('an append during remote proof retries the verified prefix once without starting a replacement writer',async t=>{
-  const f=await fixture(t);
+liveSyncTest('an append during remote proof retries the verified prefix once without starting a replacement writer', async f => {
   await f.append({type:'message',role:'assistant',content:'First batch'});
   let growing=true;
   await refreshLiveSync(f.cfg,async(url,options)=>{
@@ -78,8 +77,7 @@ test('an append during remote proof retries the verified prefix once without sta
   assert.equal((await json(lifecycleFile(f.cfg,f.id))).runId,f.state.runId);
 });
 
-test('a live pass cannot cross a changed registration, session, connection or sync setting',async t=>{
-  const f=await fixture(t);
+liveSyncTest('a live pass cannot cross a changed registration, session, connection or sync setting', async f => {
   await f.append({type:'message',role:'assistant',content:'Local only'});
   for (const change of [{instanceId:'other'},{status:'blocked'},{status:'closed'},{remoteId:'ses_other'},
       {externalKey:'elsewhere'},{runId:randomUUID()},{transcript_path:'different'}]) {

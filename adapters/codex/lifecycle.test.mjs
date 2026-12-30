@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp,mkdir,writeFile,readFile,appendFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir,writeFile,readFile,appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { runLifecycle,lifecycleFile,withLifecycleLock } from './lib/lifecycle.mjs';
 import { refreshContext,hookContext,readBoundContext } from './lib/context.mjs';
 import { failedHook } from './hooks/instance-hook.mjs';
@@ -13,8 +13,8 @@ import { atomic, json, locked, observations } from './lib/instance.mjs';
 import { id, interceptUpload } from './transcript-fixture.mjs';
 
 const otherRun = '01a26797-4086-7f02-919f-aa29fb245141';
-async function fixture(){
-  const root=await mkdtemp(join(tmpdir(),'pcp-life-'));
+async function fixture(t){
+  const root=await temporaryDirectory(t, 'pcp-life-');
   const cfg={stateDir:join(root,'state'),codexHome:join(root,'codex'),baseUrl:'http://localhost:3000',instanceId:'pin_test',deviceId:'test',token:'pcpi_'+'a'.repeat(64)};
   const hook={session_id:id,hook_event_name:'SessionStart'};
   const calls=[];
@@ -37,8 +37,8 @@ async function fixture(){
   return { cfg, hook, calls, request, transcript, poll, wrongSession };
 }
 
-async function rolloutFixture(title) {
-  const f = await fixture();
+async function rolloutFixture(t, title) {
+  const f = await fixture(t);
   await f.transcript();
   if (title) f.hook.task_title = title;
   return f;
@@ -51,8 +51,8 @@ function assertClosed(closed, first, calls, count) {
   assert.equal(calls.at(-1).body.action, 'end');
 }
 
-test('a slow multi-batch upload persists same-writer renewals while it owns the lifecycle lock',async()=>{
-  const { cfg, hook, request } = await rolloutFixture('Batch heartbeat');
+test('a slow multi-batch upload persists same-writer renewals while it owns the lifecycle lock', async t => {
+  const { cfg, hook, request } = await rolloutFixture(t, 'Batch heartbeat');
   for(let i=1;i<42;i++)await appendFile(hook.transcript_path,JSON.stringify({
     type:'response_item',payload:{type:'message',role:'assistant',content:'Step '+i},
   })+'\n');
@@ -78,9 +78,9 @@ test('a slow multi-batch upload persists same-writer renewals while it owns the 
   assert.equal((await json(lifecycleFile(cfg,id))).expiresAt,expires.at(-1));
 });
 
-test('a transfer heartbeat cannot replace a writer or extend an unrelated lease',async()=>{
+test('a transfer heartbeat cannot replace a writer or extend an unrelated lease', async t => {
   for(const reason of ['session','run','key','stale','replaced','ending']){
-    const { cfg, hook, request } = await rolloutFixture('Bound heartbeat');
+    const { cfg, hook, request } = await rolloutFixture(t, 'Bound heartbeat');
     let original, replacement;
     const transfer=async(url,opts)=>{
       const body=JSON.parse(opts.body);
@@ -110,8 +110,8 @@ test('a transfer heartbeat cannot replace a writer or extend an unrelated lease'
   }
 });
 
-test('a failed prompt sync drops the grant under the lifecycle lock until a verified refresh', async () => {
-  const { cfg, hook, request } = await rolloutFixture('Recover a failed prompt');
+test('a failed prompt sync drops the grant under the lifecycle lock until a verified refresh', async t => {
+  const { cfg, hook, request } = await rolloutFixture(t, 'Recover a failed prompt');
   await runLifecycle(cfg,hook,request);
   await refreshContext(cfg,id,request);
   hook.hook_event_name='UserPromptSubmit';
@@ -133,8 +133,8 @@ test('a failed prompt sync drops the grant under the lifecycle lock until a veri
   assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id),'utf8')).contextLoss,undefined);
 });
 
-async function activeRollout() {
-  const f = await rolloutFixture('Retry active upload');
+async function activeRollout(t) {
+  const f = await rolloutFixture(t, 'Retry active upload');
   const { cfg, hook, request, calls } = f;
   f.first=await runLifecycle(cfg,hook,request);
   await refreshContext(cfg,id,request);
@@ -156,8 +156,9 @@ async function activeRollout() {
   return f;
 }
 
-test('an active poll keeps an append pending without reporting a failed sync or dropping the grant',async()=>{
-  const f=await activeRollout();
+const activeTest = testWith(activeRollout);
+
+activeTest('an active poll keeps an append pending without reporting a failed sync or dropping the grant', async f => {
   const { cfg, calls, request, poll } = f, before = await f.receipt(), grant = (await f.local()).context;
   assert.equal(await poll(f.duringProof(()=>f.append('Late bytes'))),undefined);
   const pending=await f.local();
@@ -176,8 +177,7 @@ test('an active poll keeps an append pending without reporting a failed sync or 
   assert.equal((await observations(cfg)).sync_pending,0);
 });
 
-test('one prompt retry checks the complete snapshot and compaction under the original start',async()=>{
-  const f=await activeRollout();
+activeTest('one prompt retry checks the complete snapshot and compaction under the original start', async f => {
   const {cfg,hook,calls,request}=f;
   let attempts=0;
   const stamp='2026-12-08T13:15:00Z';
@@ -198,8 +198,7 @@ test('one prompt retry checks the complete snapshot and compaction under the ori
   assert.equal((await f.local()).context.compaction,state.compaction);
 });
 
-test('a cached proof is rechecked after start and cannot follow a different destination',async()=>{
-  const f=await activeRollout();
+activeTest('a cached proof is rechecked after start and cannot follow a different destination', async f => {
   const {cfg,hook,calls,request}=f;
   await runLifecycle(cfg,hook,request);
   calls.length=0;
@@ -218,9 +217,9 @@ test('a cached proof is rechecked after start and cannot follow a different dest
   assert.equal((await f.local()).context,null);
 });
 
-test('repeated appends and an expired budget withhold context until a later successful prompt refresh',async()=>{
+test('repeated appends and an expired budget withhold context until a later successful prompt refresh', async t => {
   for(const expired of [false,true]){
-    const f=await activeRollout();
+    const f=await activeRollout(t);
     const {cfg,hook,calls,request}=f, before=await f.receipt();
     const clock=new AbortController();
     cfg.hookDeadline=clock.signal;
@@ -243,9 +242,9 @@ test('repeated appends and an expired budget withhold context until a later succ
   }
 });
 
-test('a busy sync lock, a changed prefix and a server error cannot authorize an append retry',async()=>{
+test('a busy sync lock, a changed prefix and a server error cannot authorize an append retry', async t => {
   for(const mode of ['busy','rewrite','server']){
-    const f=await activeRollout();
+    const f=await activeRollout(t);
     const {cfg,hook,calls,request}=f, before=await f.receipt();
     if(mode==='busy'){
       await locked(join(cfg.stateDir,id+'.lock'),()=>assert.rejects(runLifecycle(cfg,hook,request),/FINAL_SYNC_NOT_CONFIRMED/));
@@ -273,8 +272,7 @@ test('a busy sync lock, a changed prefix and a server error cannot authorize an 
   }
 });
 
-test('an append cannot carry a prompt retry into a replacement run',async()=>{
-  const f=await activeRollout();
+activeTest('an append cannot carry a prompt retry into a replacement run', async f => {
   const { cfg, hook, calls } = f;
   const replacement = await f.replacement();
   const race = f.duringProof(async () => {
@@ -286,9 +284,9 @@ test('an append cannot carry a prompt retry into a replacement run',async()=>{
   assert.equal(calls.filter(c=>c.body.expected_ids).length,1);
 });
 
-test('replacement during a retried proof preserves the new writer, grant and receipt on success or failure',async()=>{
+test('replacement during a retried proof preserves the new writer, grant and receipt on success or failure', async t => {
   for(const failed of [false,true]){
-    const f=await activeRollout();
+    const f=await activeRollout(t);
     const { cfg, hook, calls } = f;
     const replacement = await f.replacement({ context: { access_token: 'replacement-only' }, lastError: 'NEW_WRITER' });
     const receipt={...await f.receipt(),run_id:replacement.runId};
@@ -312,8 +310,7 @@ test('replacement during a retried proof preserves the new writer, grant and rec
   }
 });
 
-test('a credential rotation during a retried proof prevents publication and leaves enrollment intact',async()=>{
-  const f=await activeRollout();
+activeTest('a credential rotation during a retried proof prevents publication and leaves enrollment intact', async f => {
   const {cfg,hook,calls}=f, before=await f.receipt();
   cfg.configFile=join(cfg.stateDir,'instance.json');
   await atomic(cfg.configFile,JSON.stringify(cfg));
@@ -335,8 +332,7 @@ test('a credential rotation during a retried proof prevents publication and leav
   assert.deepEqual(await json(cfg.configFile),rotated);
 });
 
-test('a replacement during the retry heartbeat stops the next batch and proof',async()=>{
-  const f=await activeRollout();
+activeTest('a replacement during the retry heartbeat stops the next batch and proof', async f => {
   const { cfg, hook, calls } = f, before = await f.receipt();
   const replacement = await f.replacement();
   let proofs = 0;
@@ -352,9 +348,9 @@ test('a replacement during the retry heartbeat stops the next batch and proof',a
   assert.deepEqual(await f.receipt(),before);
 });
 
-test('a late Stats downgrade cannot overwrite a replacement receipt during a retry',async()=>{
+test('a late Stats downgrade cannot overwrite a replacement receipt during a retry', async t => {
   for(const code of ['STATS_UNVERIFIED','STATS_DISABLED','INVALID_SESSION_STATS']){
-    const f=await activeRollout();
+    const f=await activeRollout(t);
     const { cfg, hook, calls } = f;
     await atomic(join(cfg.stateDir,'settings.json'),JSON.stringify({
       config:{sync_enabled:true},instance_id:cfg.instanceId,device_id:cfg.deviceId,
@@ -400,15 +396,15 @@ test('failed startup and prompt hooks retain writer and resume guidance without 
   assert.equal(failedHook({hook_event_name:'Stop'},Error('offline')),undefined);
 });
 
-test('bounded contention retry never replays a lifecycle operation that returned no value',async()=>{
-  const {cfg}=await fixture();
+test('bounded contention retry never replays a lifecycle operation that returned no value', async t => {
+  const {cfg}=await fixture(t);
   let count=0;
   const value=await withLifecycleLock(cfg,id,true,async()=>{count++;});
   assert.equal(value,undefined);
   assert.equal(count,1);
 });
-test('retired tickets cannot register or track a session, even on retry',async()=>{
-  const { cfg, hook, calls, request } = await rolloutFixture('Check the sprint board');
+test('retired tickets cannot register or track a session, even on retry', async t => {
+  const { cfg, hook, calls, request } = await rolloutFixture(t, 'Check the sprint board');
   for (const field of ['launchTicket','launch_ticket']) {
     const ticket = { [field]: 'd'.repeat(64) };
     await assert.rejects(runLifecycle(cfg,hook,request,ticket),/REMOTE_LAUNCH_DISABLED/);
@@ -421,8 +417,8 @@ test('retired tickets cannot register or track a session, even on retry',async()
   assert.equal(state.taskId,'task_home');
   assert.ok(!Object.hasOwn(calls[0].body,'launch_ticket'));
 });
-test('forked subagents do not upload or resume from copied parent history',async()=>{
-  const { cfg, hook, calls, request } = await rolloutFixture();
+test('forked subagents do not upload or resume from copied parent history', async t => {
+  const { cfg, hook, calls, request } = await rolloutFixture(t);
   const parent='01a26797-4086-7f02-919f-aa29fb245141';
   const source={subagent:{thread_spawn:{parent_thread_id:parent,depth:2}}};
   const rows=[{type:'session_meta',payload:{id,source,forked_from_id:parent,subagent_history_start_ordinal:345}},
@@ -438,8 +434,8 @@ test('forked subagents do not upload or resume from copied parent history',async
   assert.equal(calls.at(-1).body.expected_ids.length,1);
   assert.ok(!JSON.stringify(calls).includes('ses_parent'));
 });
-test('resume precedes naming, survives retries and warns once per changed source revision',async()=>{
-  const {cfg,hook,request,calls}=await fixture();
+test('resume precedes naming, survives retries and warns once per changed source revision', async t => {
+  const {cfg,hook,request,calls}=await fixture(t);
   await mkdir(cfg.codexHome,{recursive:true});
   await writeFile(join(cfg.codexHome,'session_index.jsonl'),JSON.stringify({id,thread_name:'Automatic title'}));
   await runLifecycle(cfg,hook,request);
@@ -458,8 +454,8 @@ test('resume precedes naming, survives retries and warns once per changed source
   assert.equal((await refreshContext(cfg,id,read)).stale,false);
   await assert.rejects(runLifecycle(cfg,{...hook,prompt:'PCP-RESUME ses_different'},request),/FRESH_SESSION_REQUIRED/);
 });
-test('without a writer handle the watcher catches missed Stop, then lets idle leases expire',async()=>{
-  const { cfg, hook, request, calls, poll } = await rolloutFixture();
+test('without a writer handle the watcher catches missed Stop, then lets idle leases expire', async t => {
+  const { cfg, hook, request, calls, poll } = await rolloutFixture(t);
   await mkdir(cfg.stateDir,{recursive:true});
   await writeFile(join(cfg.stateDir,'settings.json'),JSON.stringify({instance_id:cfg.instanceId,config:{sync_enabled:true}}));
   assert.equal((await diagnose(cfg,id)).lifecycle,'unregistered');
@@ -476,8 +472,8 @@ test('without a writer handle the watcher catches missed Stop, then lets idle le
   await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
   assert.equal(calls.at(-1).body.action,'end');
 });
-test('a watcher carries the latest compacted rollout marker across tail sync and the next prompt',async()=>{
-  const { cfg, hook, request, calls, poll } = await rolloutFixture();
+test('a watcher carries the latest compacted rollout marker across tail sync and the next prompt', async t => {
+  const { cfg, hook, request, calls, poll } = await rolloutFixture(t);
   const append=rows=>appendFile(hook.transcript_path,rows.map(JSON.stringify).join('\n')+'\n');
   const message=content=>({type:'response_item',payload:{type:'message',role:'assistant',content}});
   const compact={type:'compacted',timestamp:'2026-12-08T12:03:00Z',
@@ -504,8 +500,8 @@ test('a watcher carries the latest compacted rollout marker across tail sync and
   await append([compact]);
   assert.notEqual((await runLifecycle(cfg,prompt,request)).compaction,observed.compaction);
 });
-test('a reopened lifecycle retains the continuation preview receipt but never the old grant',async()=>{
-  const { cfg, hook, request } = await rolloutFixture();
+test('a reopened lifecycle retains the continuation preview receipt but never the old grant', async t => {
+  const { cfg, hook, request } = await rolloutFixture(t);
   await runLifecycle(cfg,{...hook,task_title:'Check preview receipt'},request);
   const closed=await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
   const seenRevision='a'.repeat(64),seenPreview=true;
@@ -516,9 +512,9 @@ test('a reopened lifecycle retains the continuation preview receipt but never th
   assert.equal(reopened.seenPreview,seenPreview);
   assert.equal(reopened.context,undefined);
 });
-test('reopening a bound thread respects a retired source through retries while keeping valid handoffs',async()=>{
+test('reopening a bound thread respects a retired source through retries while keeping valid handoffs', async t => {
   for (const retired of [true,false]) {
-    const { cfg, hook, request, calls } = await rolloutFixture();
+    const { cfg, hook, request, calls } = await rolloutFixture(t);
     const marker='PCP-RESUME ses_old';
     const before=await readFile(hook.transcript_path,'utf8');
     await writeFile(hook.transcript_path,before.replace('Fix task names',marker));
@@ -545,8 +541,8 @@ test('reopening a bound thread respects a retired source through retries while k
     if(retired) await assert.rejects(runLifecycle(cfg,{...hook,prompt:marker},request),/FRESH_SESSION_REQUIRED/);
   }
 });
-test('reopening a known session cannot upload a transcript to a different destination',async()=>{
-  const { cfg, hook, request, calls, wrongSession } = await rolloutFixture();
+test('reopening a known session cannot upload a transcript to a different destination', async t => {
+  const { cfg, hook, request, calls, wrongSession } = await rolloutFixture(t);
   await runLifecycle(cfg,{...hook,task_title:'Reopen existing thread'},request);
   await runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request);
   calls.length=0;
@@ -554,8 +550,8 @@ test('reopening a known session cannot upload a transcript to a different destin
   assert.equal(calls.length,1);
   assert.ok(calls[0].url.endsWith('/lifecycle'));
 });
-test('a delayed title does not close an unknown writer; a rejected lease stops retries',async()=>{
-  const { cfg, hook, request, calls, poll } = await rolloutFixture();
+test('a delayed title does not close an unknown writer; a rejected lease stops retries', async t => {
+  const { cfg, hook, request, calls, poll } = await rolloutFixture(t);
   const start=await runLifecycle(cfg,hook,request);
   await writeFile(join(cfg.codexHome,'session_index.jsonl'),JSON.stringify({id,thread_name:'Fix Windows uploads'}));
   const resumed=await poll();
@@ -567,8 +563,8 @@ test('a delayed title does not close an unknown writer; a rejected lease stops r
   await runLifecycle(cfg,{...hook,hook_event_name:'Stop'},request);
   assert.equal(calls.length,0);
 });
-test('waits for the native thread title without publishing a prompt or directory',async()=>{
-  const {cfg,hook,request,calls,transcript}=await fixture();
+test('waits for the native thread title without publishing a prompt or directory', async t => {
+  const {cfg,hook,request,calls,transcript}=await fixture(t);
   const first=await runLifecycle(cfg,hook,request),retry=await runLifecycle(cfg,hook,request);assert.equal(first.runId,retry.runId);
   assert.equal(calls.length,0);assert.equal(first.needsTitle,true);
   await transcript();
@@ -580,8 +576,8 @@ test('waits for the native thread title without publishing a prompt or directory
   assert.equal(calls[0].body.title,'Repair PCP title allocation');
   assert.ok(calls.filter(c=>c.url.endsWith('/sync')).every(c=>c.body.run_id===first.runId));
 });
-test('the submitting agent can supply a missing title directly',async()=>{
-  const {cfg,hook,request,calls}=await fixture();
+test('the submitting agent can supply a missing title directly', async t => {
+  const {cfg,hook,request,calls}=await fixture(t);
   const git=async()=>({stdout:'https://private@example.test/Owner/PCP.git\n'});
   assert.ok((await runLifecycle(cfg,{...hook,cwd:'/repo'},request,{git})).needsTitle);
   await runLifecycle(cfg,{...hook,task_title:'Fix duplicate PCP session names'},request);
@@ -600,8 +596,8 @@ test('records the actual assistant model per turn without changing message IDs',
   assert.deepEqual(result.map(m=>m.base_model),[undefined,'gpt-6.3-astra','gpt-6.2-sol','explicit-model',undefined]);
   assert.deepEqual(result.map(m=>m.external_id),parse(rows.filter(r=>r.type!=='turn_context')).map(m=>m.external_id));
 });
-test('Stop retains lease; SessionEnd verifies final bytes before releasing; ended sessions do not reacquire on poll',async()=>{
-  const { cfg, hook, request, calls } = await rolloutFixture('Verify writer lease release');
+test('Stop retains lease; SessionEnd verifies final bytes before releasing; ended sessions do not reacquire on poll', async t => {
+  const { cfg, hook, request, calls } = await rolloutFixture(t, 'Verify writer lease release');
   const first=await runLifecycle(cfg,hook,request);
   await runLifecycle(cfg,{...hook,hook_event_name:'Stop'},request);
   assert.ok(!calls.some(c=>c.body.action==='end'));
@@ -610,16 +606,16 @@ test('Stop retains lease; SessionEnd verifies final bytes before releasing; ende
   const count=calls.length;await runLifecycle(cfg,hook,request,{poll:true});assert.equal(calls.length,count);
   assert.notEqual((await runLifecycle(cfg,hook,request)).runId,first.runId);
 });
-test('failed final upload retains closing state and retries without releasing or changing run',async()=>{
-  const { cfg, hook, request, calls } = await rolloutFixture('Retry failed transcript upload');
+test('failed final upload retains closing state and retries without releasing or changing run', async t => {
+  const { cfg, hook, request, calls } = await rolloutFixture(t, 'Retry failed transcript upload');
   const first=await runLifecycle(cfg,hook,request);
   await assert.rejects(()=>runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},async(url,opts)=>url.endsWith('/sync')?Response.json({}, {status:503}):request(url,opts)));
   assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id))).status,'closing');assert.ok(!calls.some(c=>c.body.action==='end'));
   const retried=await runLifecycle(cfg,hook,request,{poll:true,confirmWriter:async()=>false});
   assert.equal(retried.runId,first.runId);assert.equal(retried.status,'closed');
 });
-test('SessionEnd during an upload survives the lock and forces one final proof even when the file is unchanged',async()=>{
-  const { cfg, hook, request, calls, poll } = await rolloutFixture('Close a busy watcher');
+test('SessionEnd during an upload survives the lock and forces one final proof even when the file is unchanged', async t => {
+  const { cfg, hook, request, calls, poll } = await rolloutFixture(t, 'Close a busy watcher');
   const end={...hook,hook_event_name:'SessionEnd'};
   const first=await runLifecycle(cfg,hook,async(url,opts)=>{
     if(JSON.parse(opts.body).expected_ids){
@@ -637,8 +633,8 @@ test('SessionEnd during an upload survives the lock and forces one final proof e
   await poll();await runLifecycle(cfg,end,request);
   assert.equal(calls.filter(c=>c.body.action==='end').length,1);
 });
-test('late bytes during a deferred final sync keep the same run closing until a fresh proof succeeds',async()=>{
-  const { cfg, hook, request, calls, poll } = await rolloutFixture();
+test('late bytes during a deferred final sync keep the same run closing until a fresh proof succeeds', async t => {
+  const { cfg, hook, request, calls, poll } = await rolloutFixture(t);
   const first=await runLifecycle(cfg,{...hook,task_title:'Verify late messages'},request);
   await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request));
   const appendDuringProof=async(url,opts)=>{
@@ -653,8 +649,8 @@ test('late bytes during a deferred final sync keep the same run closing until a 
   const retried=await poll();
   assertClosed(retried, first, calls, 2);
 });
-test('SessionEnd never creates a run or closes a different enrollment, owner, session or run',async()=>{
-  const { cfg, hook, request, calls } = await rolloutFixture();
+test('SessionEnd never creates a run or closes a different enrollment, owner, session or run', async t => {
+  const { cfg, hook, request, calls } = await rolloutFixture(t);
   const end={...hook,hook_event_name:'SessionEnd'};
   await runLifecycle(cfg,end,request);
   await assert.rejects(readFile(lifecycleFile(cfg,id)),{code:'ENOENT'});
@@ -684,8 +680,8 @@ test('SessionEnd never creates a run or closes a different enrollment, owner, se
   }
   assert.ok(!calls.some(c=>c.body.action==='end'));
 });
-test('a new prompt supersedes a deferred close from an earlier writer without a process handle',async()=>{
-  const { cfg, hook, request, calls, poll } = await rolloutFixture();
+test('a new prompt supersedes a deferred close from an earlier writer without a process handle', async t => {
+  const { cfg, hook, request, calls, poll } = await rolloutFixture(t);
   const first=await runLifecycle(cfg,{...hook,task_title:'Reopen a Windows thread'},request);
   await withLifecycleLock(cfg,id,false,()=>runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request));
   const active=await runLifecycle(cfg,{...hook,hook_event_name:'UserPromptSubmit',prompt:'Continue'},request);
@@ -694,8 +690,8 @@ test('a new prompt supersedes a deferred close from an earlier writer without a 
   assert.equal(JSON.parse(await readFile(lifecycleFile(cfg,id))).status,'active');
   assert.ok(!calls.some(c=>c.body.action==='end'));
 });
-test('closing waits for a transcript and refuses a lease rebound to another remote session',async()=>{
-  const { cfg, hook, request, calls, transcript, wrongSession } = await fixture();
+test('closing waits for a transcript and refuses a lease rebound to another remote session', async t => {
+  const { cfg, hook, request, calls, transcript, wrongSession } = await fixture(t);
   const first=await runLifecycle(cfg,{...hook,task_title:'Wait for the rollout'},request);
   await assert.rejects(runLifecycle(cfg,{...hook,hook_event_name:'SessionEnd'},request),/FINAL_SYNC_NOT_CONFIRMED/);
   await transcript();
@@ -707,8 +703,8 @@ test('closing waits for a transcript and refuses a lease rebound to another remo
   const closed=await runLifecycle(cfg,poll,request,{poll:true});
   assertClosed(closed, first, calls, 1);
 });
-test('writer conflict stays blocked in background, separate read token stays out of hook output',async()=>{
-  const {cfg,hook,request,calls}=await fixture();
+test('writer conflict stays blocked in background, separate read token stays out of hook output', async t => {
+  const {cfg,hook,request,calls}=await fixture(t);
   hook.task_title='Prevent concurrent writes';
   await assert.rejects(()=>runLifecycle(cfg,hook,async()=>Response.json({code:'SESSION_LOCKED'},{status:409})));
   await runLifecycle(cfg,hook,request,{poll:true});assert.equal(calls.length,0);
