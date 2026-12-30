@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Folder, Globe, Inbox, KeyRound, Loader2, MessageSquare, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/modal';
+import { TokenRow, useTokenActions, type TokenRecord } from './token-row';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { uiAuthHeaders } from '@/lib/client-auth';
@@ -12,17 +13,11 @@ type Scope = 'global' | 'folder' | 'session';
 interface FolderNode { id: string; title: string; }
 interface SessionNode { id: string; title: string; topic_id: string | null; }
 
-interface ScopedTokenRecord {
-  id: string;
-  name: string;
+interface ScopedTokenRecord extends TokenRecord {
   scope: Scope;
   folder_id: string | null;
   session_id: string | null;
   permissions: Record<string, boolean>;
-  status: 'active' | 'expired' | 'revoked';
-  created_at: string | null;
-  expires_at: string | null;
-  last_used_at: string | null;
 }
 
 const PERMISSION_LABELS: Array<[keyof ScopedTokenRecord['permissions'], string]> = [
@@ -44,12 +39,6 @@ function defaultPermissions(scope: Scope): Record<string, boolean> {
   return base;
 }
 
-const STATUS_TONE: Record<ScopedTokenRecord['status'], string> = {
-  active: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
-  expired: 'bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
-  revoked: 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300',
-};
-
 function scopeLabel(t: ScopedTokenRecord) {
   if (t.scope === 'global') return 'Global (full)';
   if (t.scope === 'folder') return `Folder · ${t.folder_id}`;
@@ -62,7 +51,9 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
   const [tokens, setTokens] = useState<ScopedTokenRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const { endpoint, expired, pending, change, current } = useTokenActions(load, setError);
+  const busy = creating || pending.length > 0;
 
   // create form state
   const [name, setName] = useState('');
@@ -74,21 +65,18 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
   const [generated, setGenerated] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
-  function authHeaders(): Record<string, string> {
-    return uiAuthHeaders();
-  }
-
   async function load() {
     setLoading(true);
     try {
       const [topicsRes, sessionsRes, tokensRes] = await Promise.all([
-        fetch('/api/v1/topics', { headers: authHeaders() }),
-        fetch('/api/v1/sessions', { headers: authHeaders() }),
-        fetch('/api/v1/tokens', { headers: authHeaders() }),
+        fetch('/api/v1/topics', { headers: uiAuthHeaders() }),
+        fetch('/api/v1/sessions', { headers: uiAuthHeaders() }),
+        fetch(endpoint, { headers: uiAuthHeaders() }),
       ]);
       const topicsData = await readJsonResponse(topicsRes, { consequence: 'Unable to load folders', moduleProcess: 'scoped token manager / folder list', fallbackCause: 'topics endpoint did not return JSON' });
       const sessionsData = await readJsonResponse(sessionsRes, { consequence: 'Unable to load sessions', moduleProcess: 'scoped token manager / session list', fallbackCause: 'sessions endpoint did not return JSON' });
       const tokensData = await readJsonResponse(tokensRes, { consequence: 'Unable to load tokens', moduleProcess: 'scoped token manager / token list', fallbackCause: 'tokens endpoint did not return JSON' });
+      if (!current()) return;
       if (!topicsRes.ok || topicsData.error) { setError(topicsData.error || 'Unable to load folders'); return; }
       if (!sessionsRes.ok || sessionsData.error) { setError(sessionsData.error || 'Unable to load sessions'); return; }
       if (!tokensRes.ok || tokensData.error) { setError(tokensData.error || 'Unable to load tokens'); return; }
@@ -133,44 +121,27 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
   }
 
   async function createToken() {
-    setBusy(true);
+    if (!current()) return;
+    setCreating(true);
     setError('');
     setGenerated('');
     try {
       const body: Record<string, unknown> = { name: name.trim(), scope, permissions: perms, expires_in: expiresIn };
       if (scope === 'folder') body.folder_id = folderId;
       if (scope === 'session') body.session_id = sessionId;
-      const res = await fetch('/api/v1/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) });
+      const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) });
       const data = await readJsonResponse(res, { consequence: 'Unable to create scoped token', moduleProcess: 'scoped token manager / create token', fallbackCause: 'create token endpoint did not return JSON' });
+      if (!current()) return;
       if (!res.ok || data.error) { setError(data.error || 'Unable to create scoped token'); return; }
       setGenerated(data.access_token || data.token || '');
       setName('');
       await load();
     } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create scoped token', moduleProcess: 'scoped token manager / create token', cause: errorCause(err) })); }
-    finally { setBusy(false); }
+    finally { setCreating(false); }
   }
 
-  async function revokeToken(tokenId: string) {
-    setBusy(true);
-    try {
-      const res = await fetch('/api/v1/tokens', { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ token_id: tokenId, revoke: true }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to revoke token'); return; }
-      await load();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to revoke token', moduleProcess: 'scoped token manager / revoke', cause: errorCause(err) })); }
-    finally { setBusy(false); }
-  }
-
-  async function deleteToken(tokenId: string) {
-    if (!window.confirm('Permanently delete this token?')) return;
-    setBusy(true);
-    try {
-      const res = await fetch('/api/v1/tokens', { method: 'DELETE', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ token_id: tokenId }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) { setError(data.error || 'Unable to delete token'); return; }
-      await load();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to delete token', moduleProcess: 'scoped token manager / delete', cause: errorCause(err) })); }
-    finally { setBusy(false); }
+  function deleteToken(id: string) {
+    if (window.confirm('Permanently delete this token?')) void change(id, { type: 'delete' });
   }
 
   function sessionRow(s: SessionNode) {
@@ -187,6 +158,10 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
       </button>
     );
   }
+
+  if (expired) return <Modal title="Token manager" onClose={onClose}>
+    <p role="alert" className="px-5 py-4">Your sign-in changed. Reopen the token manager to continue.</p>
+  </Modal>;
 
   return (
     <Modal title="Token manager" onClose={onClose} widthClass="max-w-2xl" icon={<KeyRound size={18} className="text-sky-600 dark:text-sky-300" />}>
@@ -272,18 +247,10 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
             {loading ? <p className="text-sm text-slate-500">Loading…</p> : tokens.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No scoped tokens yet.</p> : (
               <div className="space-y-1.5">
                 {tokens.map((t) => (
-                  <div key={t.id} className="flex items-center justify-between gap-3 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-800">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-2 truncate text-sm font-medium text-slate-800 dark:text-slate-100">
-                        {t.name} <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_TONE[t.status]}`}>{t.status}</span>
-                      </p>
-                      <p className="truncate text-xs text-slate-500 dark:text-slate-400">{scopeLabel(t)}</p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {t.status === 'active' && <button type="button" className="rounded-md border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40" onClick={() => revokeToken(t.id)} disabled={busy}>Revoke</button>}
-                      <button type="button" className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => deleteToken(t.id)} disabled={busy} title="Delete permanently"><Trash2 size={14} /></button>
-                    </div>
-                  </div>
+                  <TokenRow key={t.id} token={t} detail={scopeLabel(t)}>
+                    {t.status === 'active' && <button type="button" className="rounded-md border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40" onClick={() => void change(t.id, { type: 'revoke' })} disabled={busy}>Revoke</button>}
+                    <button type="button" className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => deleteToken(t.id)} disabled={busy} title="Delete permanently" aria-label="Delete permanently"><Trash2 size={14} /></button>
+                  </TokenRow>
                 ))}
               </div>
             )}

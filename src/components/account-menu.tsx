@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useMenu } from './use-menu';
 import { formatSessionTime, SignedInUser } from '@/lib/client-auth';
 import { sanitizeReturnTo } from '@/lib/return-to';
 import { useDeviceDeadline } from './profile/device-activity';
@@ -45,27 +46,19 @@ function SessionTimer({ user }: { user: SignedInUser }) {
 
 const item = 'block w-full rounded px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800';
 export function AccountMenu({ user, logout }: { user: SignedInUser; logout: () => Promise<void> }) {
-  const [open, setOpen] = useState(false);
+  const { open, root, button, panel, close } = useMenu('account-options');
   const [error, setError] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    function outside(event: PointerEvent) { if (!root.current?.contains(event.target as Node)) setOpen(false); }
-    function escape(event: KeyboardEvent) { if (event.key === 'Escape') { setOpen(false); button.current?.focus(); } }
-    document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
-  }, [open]);
-  return <div ref={root} className="relative -my-1.5 flex flex-col items-center" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-    <button ref={button} type="button" className="block rounded-full" aria-label={`Account: ${user.display_name}`} aria-expanded={open} aria-controls="account-options" onClick={() => setOpen(!open)}><Avatar user={user} /></button>
+  return <div ref={root} className="relative -my-1.5 flex flex-col items-center"
+    onBlur={event => { if (!event.relatedTarget) close(); }}>
+    <button {...button} type="button" className="block rounded-full" aria-label={`Account: ${user.display_name}`}><Avatar user={user} /></button>
     {user.method !== 'break_glass' && user.session_expires_at && (
       <div className="flex w-14 justify-center text-[11px] font-medium leading-3 tabular-nums">
         <SessionTimer key={`${user.user_id}-${user.device_id}-${user.server_time}`} user={user} />
       </div>
     )}
-    {open && <div id="account-options" className="absolute right-0 top-full mt-2 w-40 rounded border bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
-      <Link className={item} href="/profile" onClick={() => setOpen(false)}>Profile</Link>
-      <Link className={item} href="/settings" onClick={() => setOpen(false)}>Settings</Link>
+    {open && <div {...panel} className="absolute right-0 top-full mt-2 w-40 rounded border bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+      <Link className={item} href="/profile">Profile</Link>
+      <Link className={item} href="/settings">Settings</Link>
       <button className={item} type="button" onClick={() => { setError(false); logout().catch(() => setError(true)); }}>Logout</button>
       {error && <p role="alert" className="px-3 py-2 text-sm">Sign-out failed. Reload and try again.</p>}
     </div>}

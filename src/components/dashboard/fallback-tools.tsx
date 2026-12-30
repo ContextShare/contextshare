@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useCopyFeedback } from '@/components/use-copy-feedback';
 import { ChevronRight, Download, FileJson, Clipboard, ShieldAlert, Shield } from 'lucide-react';
 import { Message } from './types';
 import { buildIngestExport, buildCompactExport, redactSecrets, ExportCompaction } from '@/lib/ingest-export';
@@ -59,7 +60,7 @@ export function FallbackTools({ sessionId, sessionTitle, mode, messages, onCopyM
   const [open, setOpen] = useState(false);
   const [exportMode, setExportMode] = useState<'wild' | 'strict'>(mode === 'wild' ? 'wild' : 'strict');
   const [compactions, setCompactions] = useState<ExportCompaction[]>([]);
-  const [copied, setCopied] = useState('');
+  const { copied, copy, failed } = useCopyFeedback();
 
   useEffect(() => { setExportMode(mode === 'wild' ? 'wild' : 'strict'); }, [mode, sessionId]);
 
@@ -68,9 +69,6 @@ export function FallbackTools({ sessionId, sessionTitle, mode, messages, onCopyM
     fetch(`/api/v1/sessions/${sessionId}/compactions`, { headers: { ...uiAuthHeaders() } })
       .then((r) => r.json()).then((d) => setCompactions(d.compactions || [])).catch(() => setCompactions([]));
   }, [open, sessionId]);
-
-  function flash(label: string) { setCopied(label); window.setTimeout(() => setCopied(''), 1500); }
-  function copy(text: string, label: string) { navigator.clipboard.writeText(text).catch(() => undefined); flash(label); }
 
   const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
   const ingestJson = () => `<PCP_INGEST>\n${JSON.stringify(buildIngestExport(messages, { sessionId, mode: exportMode, suggestedTitle: sessionTitle }), null, 2)}\n</PCP_INGEST>`;
@@ -104,6 +102,7 @@ export function FallbackTools({ sessionId, sessionTitle, mode, messages, onCopyM
           </div>
 
           <div>
+            {failed && <p role="alert" className="mb-2 text-xs text-amber-700 dark:text-amber-300">Clipboard access failed. Check your browser permissions and try again.</p>}
             <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Export JSON ({messages.length} messages, {compactions.length} compactions)</p>
             <div className="flex flex-wrap gap-2">
               <button className={btn} onClick={() => copy(toTranscript(messages, sessionTitle, exportMode), 'transcript')} type="button" title="Human-readable markdown transcript; paste into another session's Import box to sync"><Clipboard size={13} /> {copied === 'transcript' ? 'Copied' : 'Copy transcript (.md)'}</button>

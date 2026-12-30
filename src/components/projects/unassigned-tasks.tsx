@@ -1,73 +1,29 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { RotateCw } from 'lucide-react';
+import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
 import { BulkTable } from '@cdk/bulk-table';
-import { button, control, link, panel, quiet } from '@cdk/styles';
+import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import type { BoardView, TaskItem, TaskProjectRef } from '@/lib/task-types';
 import { projectScope, taskAcceptsProject, unassignedTasks } from './assignment-options';
 
-type Snapshot = Pick<BoardView, 'tasks' | 'projects'> & {current: () => boolean};
-type Notice = {message: string; error: boolean};
+type Snapshot = Pick<BoardView, 'tasks' | 'projects'>;
 const changed = 'Your sign-in changed. Refresh before reviewing more tasks.';
+const source = {
+  endpoint: '/api/v1/tasks',
+  changed,
+  failed: 'Unable to review tasks. The board request failed. Check your connection and refresh.',
+  async read(response: Response): Promise<Snapshot> {
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data.tasks) || !Array.isArray(data.projects)) throw new Error();
+    return { tasks: unassignedTasks(data.tasks), projects: data.projects };
+  },
+};
 const label = (project: TaskProjectRef) => project.display_name + ' · ' + (projectScope(project) ?? project.canonical_key);
 
 export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
-  const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [refresh, reload] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>();
-  const [query, search] = useState('');
-  const [target, choose] = useState('');
-  const [failed, fail] = useState('');
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const headers = uiAuthHeaders();
-    const current = () => {
-      const now = uiAuthHeaders();
-      return !controller.signal.aborted && now.Authorization === headers.Authorization &&
-        now['X-PCP-CSRF'] === headers['X-PCP-CSRF'];
-    };
-    const check = () => {
-      if (current()) return;
-      controller.abort();
-      setSnapshot(undefined);
-      setBusy(false);
-      setNotice(undefined);
-      choose('');
-      fail(changed);
-    };
-    window.addEventListener('focus',check);
-    window.addEventListener('storage',check);
-    fetch('/api/v1/tasks', {headers, cache:'no-store', redirect:'error', signal:controller.signal})
-      .then(async response => {
-        const data = await response.json();
-        if (controller.signal.aborted) return;
-        if (!current()) { fail(changed); return; }
-        if (!response.ok || !Array.isArray(data.tasks) || !Array.isArray(data.projects)) throw new Error();
-        setSnapshot({tasks:unassignedTasks(data.tasks), projects:data.projects, current});
-      }).catch(() => {
-        if (!controller.signal.aborted) fail('Unable to review tasks. The board request failed. Check your connection and refresh.');
-      });
-    return () => {
-      controller.abort();
-      window.removeEventListener('focus',check);
-      window.removeEventListener('storage',check);
-    };
-  }, [refresh]);
-
-  function reset(result?: Notice) {
-    setNotice(result);
-    setSnapshot(undefined);
-    fail('');
-    choose('');
-    reload(n => n+1);
-  }
-
-  const term = query.trim().toLowerCase();
+  const { snapshot, busy, setBusy, setNotice, reload, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
   const matches = snapshot?.tasks.filter(row =>
     [row.title,row.id,row.topic_title,row.maintenance_device_id].some(value => value?.toLowerCase().includes(term))) ?? [];
   const localProjects = new Set(matches.flatMap(task => task.maintenance_project_ids ?? []));
@@ -84,14 +40,13 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
     let error = '';
     try {
       for (const task of rows) {
-        if (signal.aborted) return;
-        if (!snapshot.current()) { error = changed; break; }
+        if (signal.aborted || !snapshot.current()) return;
         const response = await fetch('/api/v1/tasks/'+encodeURIComponent(task.id)+'/projects', {
           method:'PATCH', cache:'no-store', redirect:'error', signal,
           headers:{...uiAuthHeaders(), 'Content-Type':'application/json'},
           body:JSON.stringify({project_ids:[project.id], primary_project_id:project.id, only_if_unassigned:true}),
         });
-        if (!snapshot.current()) { error = changed; break; }
+        if (signal.aborted || !snapshot.current()) return;
         if (response.status === 409 || response.status === 404) { skipped++; continue; }
         const result = await response.json();
         if (!response.ok) { error = result.error || 'Unable to save the project. Refresh the task list.'; break; }
@@ -101,10 +56,10 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
     } catch {
       error = 'Could not verify the last assignment. Review the refreshed tasks before retrying.';
     } finally {
-      if (!signal.aborted) {
+      if (!signal.aborted && snapshot.current()) {
         setBusy(false);
         const message = saved+' assigned.'+(skipped ? ' '+skipped+' changed or unavailable. Review the remaining tasks.' : '');
-        reset({message:error ? message+' '+error : message,error:!!error || !!skipped});
+        reload({message:error ? message+' '+error : message,error:!!error || !!skipped});
       }
     }
   }
@@ -112,18 +67,10 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
   return <section aria-label="Unassigned tasks" className={panel+' space-y-3 p-3 text-sm'}>
     <p className={quiet}>These tasks have no linked project on the board. Select tasks to assign a primary project.
       Their sessions keep their current projects.</p>
-    {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
-    <div className="flex flex-wrap items-center gap-2">
-      <input type="search" aria-label="Search unassigned tasks" placeholder="Find a task, category or device"
-        value={query} disabled={busy} onChange={e => { search(e.target.value); choose(''); }} className={control+' flex-1 basis-52'} />
-      <button type="button" className={button} disabled={busy} onClick={() => reset()}>
-        <RotateCw aria-hidden size={15}/> Refresh
-      </button>
-    </div>
-    {failed ? <p role="alert">{failed}</p> : !snapshot ? <p role="status">Loading unassigned tasks…</p> :
-      !snapshot.tasks.length ? <p role="status">No unassigned tasks.</p> : <>
+    <AssignmentToolbar toolbar={toolbar} kind="tasks" total={snapshot?.tasks.length} placeholder="Find a task, category or device" />
+    {!!snapshot?.tasks.length && <>
         {!readOnly && <label className="flex flex-wrap items-center gap-2">Primary project
-          <select className={control+' flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
+          <select className={control+' min-w-0 flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
             <option value="">Choose a project</option>
             {destinations.map(p => <option key={p.id} value={p.id}>{label(p)}</option>)}
           </select>

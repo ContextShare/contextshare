@@ -1,6 +1,7 @@
 'use client';
 
 import { useSitePreferences } from '@/components/site-preferences';
+import { useMenu } from '../use-menu';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck, RefreshCw, Settings2 } from 'lucide-react';
@@ -138,42 +139,19 @@ export function NotificationBell() {
   const api = useNotificationApi();
   const inbox = useInbox(api, true);
   const count = api ? inbox.data?.unread : undefined;
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    function outside(event: Event) {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      setOpen(false);
-      trigger.current?.focus();
-    }
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('focusin', outside);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('focusin', outside);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-  return <div ref={root} className="shrink-0 sm:relative">
-    <button ref={trigger} aria-label="Notifications" title="Notifications" type="button"
-      aria-describedby="pcp-unread-count" aria-controls={open ? 'pcp-inbox' : undefined}
-      aria-expanded={open} data-unread={count}
+  const menu = useMenu('pcp-inbox', inbox.refresh);
+  const { open } = menu;
+  return <div ref={menu.root} className="shrink-0 sm:relative">
+    <button {...menu.button} aria-label="Notifications" title="Notifications" type="button"
+      aria-describedby="pcp-unread-count" data-unread={count}
       className={`relative flex h-10 w-9 items-center justify-center rounded-md border sm:w-10 ${focus} ${open
         ? 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-200'
-        : 'border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'}`}
-      onClick={() => { if (!open) inbox.refresh(); setOpen(!open); }}>
+        : 'border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'}`}>
       <Bell size={18} aria-hidden />
       {!!count && <span aria-hidden className="absolute -right-1 -top-1.5 min-w-4 rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-4 tabular-nums text-white">{unreadBadge(count)}</span>}
     </button>
     <span className="sr-only" id="pcp-unread-count">{count === undefined ? 'Unread count unavailable' : unreadText(count)}</span>
-    {open && <section id="pcp-inbox" aria-label="Notification inbox"
-      onClick={event => { if ((event.target as Element).closest('a')) setOpen(false); }}
+    {open && <section {...menu.panel} aria-label="Notification inbox"
       className="absolute inset-x-2 top-full z-30 mt-2 max-h-[calc(100dvh-5.5rem-var(--pcp-nav-bottom))] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white text-slate-950 shadow-xl sm:left-auto sm:right-0 sm:w-96 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
       {api ? <InboxItems inbox={inbox} compact /> :
         <p role="alert" className={muted + ' p-3'}>Session changed. Reload the page to check your inbox.</p>}

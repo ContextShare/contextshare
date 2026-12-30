@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { useDialog } from '../use-dialog';
 import { X } from 'lucide-react';
 import { button, control, divider, focus, link, panel, primary, quiet } from '@cdk/styles';
 import { SettingHelp, SettingRow } from '../setting-row';
@@ -40,7 +41,7 @@ type Props = {
 };
 
 export function ConnectionDialog({ row, disconnect, sessions, busy, error, close, save, authorize }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useDialog(close, busy);
   const alert = useRef<HTMLParagraphElement>(null);
   const title = useId();
   const [reporting, setReporting] = useState(false);
@@ -49,18 +50,9 @@ export function ConnectionDialog({ row, disconnect, sessions, busy, error, close
   const editable = canConfigure(row);
   const heading = disconnect ? 'Disconnect' : reporting ? 'Activity reports' : editable ? 'Edit connection' : 'Connection details';
 
-  useEffect(() => {
-    const element = dialog.current!;
-    const trigger = document.activeElement;
-    element.showModal();
-    return () => {
-      element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
-    };
-  }, []);
   useEffect(() => { if (error) alert.current?.scrollIntoView({ block: 'nearest' }); }, [error]);
 
-  return <dialog ref={dialog} aria-labelledby={title} onCancel={event => { event.preventDefault(); if (!busy) close(); }}
+  return <dialog {...dialog} aria-labelledby={title}
     className={panel + ' !m-auto max-h-[90dvh] w-[min(36rem,94vw)] space-y-4 overflow-y-auto overscroll-contain p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/50 [overflow-wrap:anywhere] sm:p-6 dark:text-slate-50'}>
     <header className="flex items-start justify-between gap-2">
       <div><h2 id={title} className="text-lg font-semibold">{heading} <span className="sr-only">for {row.label}</span></h2>

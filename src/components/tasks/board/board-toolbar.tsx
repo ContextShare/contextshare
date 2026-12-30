@@ -1,7 +1,10 @@
 'use client';
 
+import { InlineRename } from '@/components/inline-rename';
+
 import { useState } from 'react';
 import { LayoutGrid, List, ListTodo, Pencil, Plus } from 'lucide-react';
+import { taskControl } from '../styles';
 import { TASK_SORT_KEYS, type SortDir, type TaskSortKey } from '@/lib/task-types';
 import type { ViewMode } from './types';
 
@@ -38,37 +41,19 @@ export function BoardToolbar(props: {
   onSortChange: (sort: TaskSortKey, dir: SortDir) => void;
 }) {
   const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState(props.boardName);
-
-  function commitName() {
-    setEditingName(false);
-    const next = nameDraft.trim();
-    if (next && next !== props.boardName) props.onRenameBoard(next);
-  }
-
   return (
     <div className="mb-5 space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         {editingName ? (
-          <input
-            autoFocus
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-            onBlur={commitName}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitName();
-              else if (e.key === 'Escape') setEditingName(false);
-            }}
-            className="rounded-md border border-sky-400 bg-white px-2 py-1 text-2xl font-semibold outline-none dark:bg-slate-950"
-            aria-label="Board name"
+          <InlineRename
+            label="Board name" value={props.boardName}
+            save={props.onRenameBoard} close={() => setEditingName(false)}
+            className="border-sky-400 px-2 py-1 text-2xl font-semibold dark:bg-slate-950"
           />
         ) : (
           <button
             className="group inline-flex items-center gap-2 text-2xl font-semibold text-slate-950 hover:text-sky-600 dark:text-slate-50 dark:hover:text-sky-300"
-            onClick={() => {
-              setNameDraft(props.boardName);
-              setEditingName(true);
-            }}
+            onClick={() => setEditingName(true)}
             type="button"
           >
             {props.boardName}
@@ -96,6 +81,7 @@ export function BoardToolbar(props: {
             <button
               key={key}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm ${props.view === key ? BTN_ACTIVE : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+              aria-pressed={props.view === key}
               onClick={() => props.onViewChange(key)}
               type="button"
             >
@@ -103,9 +89,9 @@ export function BoardToolbar(props: {
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <select
-            className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
+            className={taskControl}
             value={props.sort}
             onChange={e => {
               const key = e.target.value as TaskSortKey;
@@ -120,7 +106,7 @@ export function BoardToolbar(props: {
             ))}
           </select>
           <select
-            className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
+            className={taskControl}
             value={props.dir}
             onChange={(e) => props.onSortChange(props.sort, e.target.value as SortDir)}
             aria-label="Sort direction"

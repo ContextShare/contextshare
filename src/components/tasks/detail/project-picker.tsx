@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Pencil, Star } from 'lucide-react';
+import { taskControl } from '../styles';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
 import { projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
 
@@ -53,7 +54,7 @@ export function ProjectPicker({ task, projects, onSave, busy }: {
         {available.length === 0 && <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">No compatible projects available.</p>}
         <label className="mb-3 flex flex-col gap-1">
           <span className="text-xs text-slate-500 dark:text-slate-400">Primary project</span>
-          <select className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900" value={primaryId ?? ''} onChange={(e) => setPrimaryId(e.target.value || null)}>
+          <select className={taskControl} value={primaryId ?? ''} onChange={(e) => setPrimaryId(e.target.value || null)}>
             <option value="">None</option>
             {projects.filter((p) => selected.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.display_name}</option>)}
           </select>

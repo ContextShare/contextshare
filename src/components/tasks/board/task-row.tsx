@@ -1,5 +1,7 @@
 'use client';
 
+import { InlineRename } from '@/components/inline-rename';
+
 import { useLights, PresenceLight } from '@/components/presence';
 
 import { useState } from 'react';
@@ -31,15 +33,8 @@ export function TaskRow(props: TaskRowProps) {
   const { task, depth, hasChildren, collapsed, sessionCount, selected, projects, draggedId } = props;
   const [editing, setEditing] = useState<'title' | 'due' | null>(null);
   const [editingPriority, setEditingPriority] = useState(false);
-  const [draft, setDraft] = useState('');
   const [dueDraft, setDueDraft] = useState('');
   const [overZone, setOverZone] = useState<DropZone | null>(null);
-
-  function commitTitle() {
-    setEditing(null);
-    const next = draft.trim();
-    if (next && next !== task.title) props.onRename(task, next);
-  }
 
   const highlight =
     overZone === 'child'
@@ -110,18 +105,10 @@ export function TaskRow(props: TaskRowProps) {
         )}
 
         {editing === 'title' ? (
-          <input
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitTitle}
-            onClick={stop}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitTitle();
-              else if (e.key === 'Escape') setEditing(null);
-            }}
-            className="min-w-0 flex-1 rounded-md border border-sky-400 bg-white px-2 py-0.5 text-sm outline-none dark:bg-slate-950"
-            aria-label="Task title"
+          <InlineRename
+            label="Task title" value={task.title}
+            save={(title) => props.onRename(task, title)} close={() => setEditing(null)}
+            className="flex-1 border-sky-400 px-2 py-0.5 text-sm dark:bg-slate-950"
           />
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -130,10 +117,9 @@ export function TaskRow(props: TaskRowProps) {
             </button>
             <CopyTaskId id={task.id} compact />
             <button
-              className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 hover:text-slate-600 group-hover:opacity-100 dark:hover:text-slate-300"
+              className="shrink-0 rounded p-0.5 text-slate-400 [@media(hover:hover)]:opacity-0 focus-visible:opacity-100 hover:text-slate-600 group-hover:opacity-100 dark:hover:text-slate-300"
               onClick={(e) => {
                 stop(e);
-                setDraft(task.title);
                 setEditing('title');
               }}
               aria-label="Rename task"

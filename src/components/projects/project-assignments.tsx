@@ -1,10 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { RotateCw } from 'lucide-react';
+import { useState } from 'react';
+import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
 import { BulkTable } from '@cdk/bulk-table';
-import { button, control, link, panel, quiet } from '@cdk/styles';
+import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { projectScope, sessionAcceptsProject } from './assignment-options';
 
@@ -22,9 +22,19 @@ type Session = {
   blocked:string | null;
   revision:string;
 };
-type Snapshot = { projects:Project[]; sessions:Session[]; current:() => boolean };
-type Notice = { error:boolean; message:string };
+type Snapshot = { projects: Project[]; sessions: Session[] };
 const endpoint = '/api/v1/projects/assignments';
+const source = {
+  endpoint,
+  changed: 'Your sign-in changed. Refresh to review sessions for the current account.',
+  failed: 'Could not load unassigned sessions. Check your connection and refresh.',
+  async read(response: Response): Promise<Snapshot | string> {
+    const result = await response.json();
+    if (!response.ok) return result.error || 'Could not load unassigned sessions.';
+    if (!Array.isArray(result.projects) || !Array.isArray(result.sessions)) throw new Error();
+    return { projects: result.projects, sessions: result.sessions };
+  },
+};
 const batchSize = 500;
 
 function readable(reason:string) {
@@ -36,58 +46,8 @@ function projectLabel(project:Project) {
 }
 
 export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
-  const [busy, setBusy] = useState(false);
-  const [version, refresh] = useState(0);
-  const [data, setData] = useState<Snapshot>();
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState<Notice>();
-  const [query, search] = useState('');
   const [filter, setFilter] = useState('all');
-  const [target, choose] = useState('');
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const headers = uiAuthHeaders();
-    const current = () => {
-      const next = uiAuthHeaders();
-      return headers.Authorization === next.Authorization && headers['X-PCP-CSRF'] === next['X-PCP-CSRF'];
-    };
-    const check = () => {
-      if (current()) return;
-      controller.abort();
-      setData(undefined);
-      setNotice(undefined);
-      setBusy(false);
-      setError('Your sign-in changed. Refresh to review sessions for the current account.');
-    };
-    window.addEventListener('focus',check);
-    window.addEventListener('storage',check);
-    fetch(endpoint,{headers,cache:'no-store',redirect:'error',signal:controller.signal})
-      .then(async response => {
-        const result = await response.json();
-        if (controller.signal.aborted) return;
-        if (!current()) return check();
-        if (!response.ok) { setError(result.error || 'Could not load unassigned sessions.'); return; }
-        if (!Array.isArray(result.projects) || !Array.isArray(result.sessions)) throw new Error();
-        setData({projects:result.projects,sessions:result.sessions,current});
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError('Could not load unassigned sessions. Check your connection and refresh.');
-      });
-    return () => {
-      controller.abort();
-      window.removeEventListener('focus',check);
-      window.removeEventListener('storage',check);
-    };
-  },[version]);
-
-  function reload(result?:Notice) {
-    setNotice(result);
-    setError('');
-    setData(undefined);
-    choose('');
-    refresh(v=>v+1);
-  }
+  const { snapshot: data, busy, setBusy, setNotice, reload, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
 
   const projects = new Map(data?.projects.map(project=>[project.id,project]));
   const compatible = (row:Session, id:string | null) => {
@@ -99,7 +59,6 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
   const suggested = (row:Session) => available(row) && !!suggestion(row);
   const destination = (row:Session, useSuggestion:boolean) => useSuggestion ? suggestion(row) : compatible(row,target);
   const candidates = (row:Session) => row.candidates.map(id=>compatible(row,id)).filter((p):p is Project=>!!p);
-  const term = query.trim().toLowerCase();
   const matches = data?.sessions.filter(row => {
     if (filter === 'suggested' && !suggested(row)) return false;
     if (filter === 'review' && suggested(row)) return false;
@@ -131,8 +90,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
     let problem = '';
     try {
       for (let i=0; i<rows.length; i+=batchSize) {
-        if (signal.aborted) return;
-        if (!data.current()) { problem='Your sign-in changed. Review the current sessions before trying again.'; break; }
+        if (signal.aborted || !data.current()) return;
         const assignments = rows.slice(i,i+batchSize).map(row=>({
           id:row.id, revision:row.revision, project_id:destination(row,useSuggestion)!.id,
         }));
@@ -142,8 +100,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
           body:JSON.stringify({suggested:useSuggestion,assignments}),
         });
         const result = await response.json();
-        if (signal.aborted) return;
-        if (!data.current()) { problem='Your sign-in changed. Refresh to check the result.'; break; }
+        if (signal.aborted || !data.current()) return;
         if (!response.ok) { problem=result.error || 'Could not save this batch.'; break; }
         // An incomplete or duplicated result must never look like a successful batch.
         if (!Array.isArray(result.assigned) || !Array.isArray(result.skipped)) throw new Error();
@@ -156,7 +113,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
     } catch {
       problem='Could not verify the last batch. Review the refreshed sessions before retrying.';
     } finally {
-      if (!signal.aborted) {
+      if (!signal.aborted && data.current()) {
         setBusy(false);
         const summary = assigned+' assigned'+(skipped ? ', '+skipped+' skipped. Review the remaining sessions.' : '.');
         reload({error:!!problem || !!skipped, message:problem ? (assigned || skipped ? summary+' ' : '')+problem : summary});
@@ -167,23 +124,16 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
   const localProjects = new Set(matches?.filter(available).map(row=>row.maintenance_project_id));
   return <section aria-label="Unassigned sessions" className={panel+' space-y-3 p-3 text-sm'}>
     <p className={quiet}>Review suggested projects or choose a project for several sessions.</p>
-    {notice && <p role={notice.error?'alert':'status'}>{notice.message}</p>}
-    <div className="flex flex-wrap items-center gap-2">
-      <input type="search" className={control+' flex-1 basis-52'} aria-label="Search unassigned sessions"
-        placeholder="Find a session, device or project" value={query} disabled={busy} onChange={e=>{search(e.target.value);choose('');}} />
+    <AssignmentToolbar toolbar={toolbar} kind="sessions" total={data?.sessions.length} placeholder="Find a session, device or project">
       <select className={control} aria-label="Filter unassigned sessions" value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);choose('');}}>
         <option value="all">All unassigned</option>
         <option value="suggested">Suggested</option>
         <option value="review">Needs review</option>
       </select>
-      <button type="button" className={button} disabled={busy} onClick={()=>reload()}>
-        <RotateCw aria-hidden size={15}/> Refresh
-      </button>
-    </div>
-    {error ? <p role="alert">{error}</p> : !data || !matches ? <p role="status">Loading unassigned sessions…</p>
-      : !data.sessions.length ? <p role="status">No unassigned sessions.</p> : <>
+    </AssignmentToolbar>
+    {!!data?.sessions.length && matches && <>
         {!readOnly && <label className="flex flex-wrap items-center gap-2">Manual destination
-          <select className={control+' flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
+          <select className={control+' min-w-0 flex-1 basis-52'} value={target} disabled={busy} onChange={e=>choose(e.target.value)}>
             <option value="">Choose a project</option>
             {data.projects.filter(p=>!p.maintenance_device_id || localProjects.has(p.id))
               .map(project=><option key={project.id} value={project.id}>{projectLabel(project)}</option>)}

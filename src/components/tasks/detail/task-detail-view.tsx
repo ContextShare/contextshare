@@ -1,11 +1,14 @@
 'use client';
 
+import { InlineRename } from '@/components/inline-rename';
+
 import { useLights, useLiveRefresh, PresenceLight } from '@/components/presence';
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Loader2, Plus, Trash2 } from 'lucide-react';
+import { propertyLabel, taskControl } from '../styles';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -44,7 +47,6 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   const [descriptionDraft, setDescriptionDraft] = useState(false);
 
   const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
   const [turnsDraft, setTurnsDraft] = useState('');
 
   const request = useRef(0);
@@ -94,6 +96,7 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   const turnsInput = useRef<HTMLInputElement>(null);
 
   async function mutate(url: string, method: string, body: unknown, consequence: string, moduleProcess: string, done: string): Promise<boolean> {
+    setBusy(true);
     try {
       const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) });
       const data = await readJsonResponse(res, { consequence, moduleProcess, fallbackCause: 'endpoint did not return JSON' });
@@ -104,13 +107,13 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
     } catch (err) {
       setError(diagnosticMessage({ consequence, moduleProcess, cause: errorCause(err) }));
       return false;
+    } finally {
+      setBusy(false);
     }
   }
 
   async function patchTask(fields: Record<string, unknown>, done: string) {
-    setBusy(true);
     await mutate(`/api/v1/tasks/${encodeURIComponent(id)}`, 'PATCH', fields, 'Unable to update task', 'task detail view / update task', done);
-    setBusy(false);
   }
 
   async function saveDescription(description: string, expected: string) {
@@ -146,13 +149,6 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
     } finally { setBusy(false); }
   }
 
-  async function saveTitle() {
-    const next = titleDraft.trim();
-    setEditingTitle(false);
-    if (!next || next === detail?.task.title) return;
-    await patchTask({ title: next }, 'Task title updated.');
-  }
-
   async function toggleCompleted() {
     if (!detail) return;
     const next = !detail.task.completed;
@@ -181,37 +177,24 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
     await patchTask({ due_at: fromDateInputValue(value) }, 'Due date updated.');
   }
 
-  async function saveProjects(projectIds: string[], primaryId: string | null) {
-    setBusy(true);
-    const ok = await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/projects`, 'PATCH', { project_ids: projectIds, primary_project_id: primaryId }, 'Unable to set task projects', 'task detail view / set projects', 'Projects updated.');
-    setBusy(false);
-    return ok;
+  function saveProjects(projectIds: string[], primaryId: string | null) {
+    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/projects`, 'PATCH', { project_ids: projectIds, primary_project_id: primaryId }, 'Unable to set task projects', 'task detail view / set projects', 'Projects updated.');
   }
 
-  async function addResource(input: ResourceInput) {
-    setBusy(true);
-    const ok = await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources`, 'POST', input, 'Unable to add resource', 'task detail view / add resource', 'Resource added.');
-    setBusy(false);
-    return ok;
+  function addResource(input: ResourceInput) {
+    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources`, 'POST', input, 'Unable to add resource', 'task detail view / add resource', 'Resource added.');
   }
 
   async function removeResource(resourceId: string) {
-    setBusy(true);
     await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`, 'DELETE', {}, 'Unable to remove resource', 'task detail view / remove resource', 'Resource removed.');
-    setBusy(false);
   }
 
-  async function linkSession(sessionId: string) {
-    setBusy(true);
-    const ok = await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions`, 'POST', { session_id: sessionId }, 'Unable to link session', 'task detail view / link session', 'Session linked.');
-    setBusy(false);
-    return ok;
+  function linkSession(sessionId: string) {
+    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions`, 'POST', { session_id: sessionId }, 'Unable to link session', 'task detail view / link session', 'Session linked.');
   }
 
   async function unlinkSession(sessionId: string) {
-    setBusy(true);
     await mutate(`/api/v1/tasks/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`, 'DELETE', {}, 'Unable to unlink session', 'task detail view / unlink session', 'Session unlinked.');
-    setBusy(false);
   }
 
   async function generateLink(sessionId: string) {
@@ -267,19 +250,18 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
             <div className="flex flex-wrap items-start gap-3">
               <div className="min-w-0 flex-1">
                 {editingTitle ? (
-                  <input
-                    autoFocus
-                    className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-2xl font-semibold outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
-                    value={titleDraft}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    onBlur={saveTitle}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
-                      else if (e.key === 'Escape') { setTitleDraft(task.title); setEditingTitle(false); }
-                    }}
+                  <InlineRename
+                    key={task.id} label="Task title" value={task.title}
+                    save={(title) => void patchTask({ title }, 'Task title updated.')}
+                    close={() => setEditingTitle(false)}
+                    className="w-full border-slate-200 px-2 py-1 text-2xl font-semibold focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
                   />
                 ) : (
-                  <h1 className="cursor-text break-words text-2xl font-semibold" title="Click to rename" onClick={() => { setTitleDraft(task.title); setEditingTitle(true); }}><PresenceLight task state={lights.tasks[task.id]} />{task.title}</h1>
+                  <h1 className="text-2xl font-semibold">
+                    <button type="button" title="Click to rename" className="max-w-full cursor-text break-words text-left" onClick={() => setEditingTitle(true)}>
+                      <PresenceLight task state={lights.tasks[task.id]} />{task.title}
+                    </button>
+                  </h1>
                 )}
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
                   <span>{task.topic_title ? <>In {task.topic_title} · </> : <>Unassigned · </>}
@@ -316,8 +298,8 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
 
             <div className="grid gap-4 rounded-md border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:grid-cols-3">
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Priority</span>
-                <select className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900" value={task.priority ?? ''} onChange={(e) => setPriority(e.target.value)} disabled={busy}>
+                <span className={propertyLabel}>Priority</span>
+                <select className={taskControl} value={task.priority ?? ''} onChange={(e) => setPriority(e.target.value)} disabled={busy}>
                   <option value="">—</option>
                   <option value={0}>0 · highest</option>
                   <option value={1}>1</option>
@@ -326,12 +308,12 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
                 </select>
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Expected turns</span>
+                <span className={propertyLabel}>Expected turns</span>
                 <input
                   ref={turnsInput}
                   type="number"
                   min={0}
-                  className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
+                  className={taskControl}
                   value={turnsDraft}
                   placeholder="—"
                   onChange={(e) => setTurnsDraft(e.target.value)}
@@ -340,10 +322,10 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Due</span>
+                <span className={propertyLabel}>Due</span>
                 <input
                   type="date"
-                  className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
+                  className={taskControl}
                   value={toDateInputValue(task.due_at)}
                   onChange={(e) => setDue(e.target.value)}
                   disabled={busy}

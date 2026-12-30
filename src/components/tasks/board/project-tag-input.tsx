@@ -4,6 +4,7 @@ import { CellMenu } from './board-columns';
 
 import { useState } from 'react';
 import { GitBranch, Plus, Star, X } from 'lucide-react';
+import { projectInput, taskControl } from '../styles';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
 import { projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
 import type { CreateProjectInput } from './types';
@@ -124,7 +125,7 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
           if (open) setOpen(false);
           else openEditor();
         }}
-        title={label}
+        title={label} aria-expanded={open}
       >
         <GitBranch size={12} />
         <span className="truncate">{label}</span>
@@ -138,9 +139,13 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
               <div className="mb-2 flex flex-wrap gap-1">
                 {selected.map((id) => (
                   <span key={id} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${id === primaryId ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200' : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>
-                    {id === primaryId ? <Star size={10} className="cursor-pointer" onClick={() => makePrimary(id)} /> : <Star size={10} className="cursor-pointer text-slate-300 hover:text-sky-500" onClick={() => makePrimary(id)} />}
+                    <button type="button" aria-pressed={id === primaryId} aria-label={`Make ${nameOf(id)} primary`}
+                      className="flex size-6 items-center justify-center rounded hover:text-sky-500" onClick={() => makePrimary(id)}>
+                      <Star size={12} className={id === primaryId ? '' : 'text-slate-400'} />
+                    </button>
                     <span className="max-w-[8rem] truncate">{nameOf(id)}</span>
-                    <X size={11} className="cursor-pointer hover:text-rose-500" onClick={() => remove(id)} />
+                    <button type="button" aria-label={`Remove ${nameOf(id)}`} onClick={() => remove(id)}
+                      className="flex size-6 items-center justify-center rounded hover:text-rose-500"><X size={12} /></button>
                   </span>
                 ))}
               </div>
@@ -151,29 +156,32 @@ export function ProjectTagInput({ task, projects, onSave, onCreate, busy }: {
               value={token}
               onChange={(e) => handleChange(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === 'Enter' || e.key === ',') {
                   e.preventDefault();
                   commitToken(token);
                 } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
                   setOpen(false);
                 }
               }}
               placeholder="Type project, comma to add…"
-              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+              className={projectInput}
               aria-label="Project tags"
             />
 
             {creating ? (
               <div className="mt-2 space-y-2 border-t border-slate-200 pt-2 dark:border-slate-800">
                 <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Create project “{creating.name}”</p>
-                <input value={form.remote} onChange={(e) => setForm({ ...form, remote: e.target.value })} placeholder="Git remote (optional, e.g. https://github.com/o/r.git)" className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950" />
+                <input value={form.remote} onChange={(e) => setForm({ ...form, remote: e.target.value })} aria-label="Git remote" placeholder="Git remote (optional, e.g. https://github.com/o/r.git)" className={projectInput} />
                 <div className="grid grid-cols-2 gap-2">
-                  <input value={form.deviceId} onChange={(e) => setForm({ ...form, deviceId: e.target.value })} placeholder="Device id" className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950" />
-                  <select value={form.deviceKind} onChange={(e) => setForm({ ...form, deviceKind: e.target.value })} className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-900">
+                  <input value={form.deviceId} onChange={(e) => setForm({ ...form, deviceId: e.target.value })} aria-label="Device id" placeholder="Device id" className={projectInput} />
+                  <select aria-label="Device kind" value={form.deviceKind} onChange={(e) => setForm({ ...form, deviceKind: e.target.value })} className={taskControl + ' w-full'}>
                     {DEVICE_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
                   </select>
                 </div>
-                <input value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} placeholder="Working directory on device (optional)" className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950" />
+                <input value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} aria-label="Working directory" placeholder="Working directory on device (optional)" className={projectInput} />
                 <div className="flex gap-2">
                   <button type="button" onClick={submitCreate} disabled={busy} className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-900/60 dark:bg-slate-900 dark:text-sky-300">Create & add</button>
                   <button type="button" onClick={() => setCreating(null)} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">Cancel</button>

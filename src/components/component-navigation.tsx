@@ -1,4 +1,5 @@
 import { standalone } from '@/lib/component-mode';
+import { useMenu } from './use-menu';
 import Link from 'next/link';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentId } from '@/lib/component-contract';
@@ -152,9 +153,7 @@ export function ComponentNavigation({ pathname, personal, owner }: {
   pathname: string; personal: boolean; owner: string;
 }) {
   const { settings, failed } = useComponentSettingsState();
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const { open, root, button, panel } = useMenu('pcp-page-switcher');
   const pages = useMemo(() => {
     const tools: Page[] = [];
     for (const entry of components) {
@@ -173,36 +172,13 @@ export function ComponentNavigation({ pathname, personal, owner }: {
   const previous = recent.flatMap(href => pages.filter(page => page.href === href && page !== current && !page.status)).slice(0, 3);
   const others = pages.filter(page => !previous.includes(page));
 
-  useEffect(() => {
-    if (!open) return;
-    function outside(event: Event) {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      setOpen(false);
-      trigger.current?.focus();
-    }
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('focusin', outside);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('focusin', outside);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-
   return <div ref={root} className="pcp-page-switcher fixed inset-x-0 bottom-0 flex items-stretch border-t border-slate-200 bg-white px-1 pt-1 dark:border-slate-800 dark:bg-slate-950 md:relative md:inset-auto md:w-fit md:max-w-full md:items-center md:gap-1 md:border-0 md:p-0">
     <PageShortcuts pages={shortcuts} pathname={pathname} />
-    <button ref={trigger} type="button" aria-label="Jump to a page" title="Jump to a page"
-      aria-expanded={open} aria-controls={open ? 'pcp-page-switcher' : undefined}
-      className={`${linkStyle} ${open ? activeStyle : defaultStyle} flex min-w-0 flex-1 flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium md:h-10 md:w-10 md:flex-none`}
-      onClick={() => setOpen(value => !value)}>
+    <button {...button} type="button" aria-label="Jump to a page" title="Jump to a page"
+      className={`${linkStyle} ${open ? activeStyle : defaultStyle} flex min-w-0 flex-1 flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium md:h-10 md:w-10 md:flex-none`}>
       <LayoutGrid size={17} aria-hidden /><span className="md:hidden">All</span>
     </button>
-    {open && <div id="pcp-page-switcher" role="group" aria-label="Page switcher"
-      onClick={event => { if ((event.target as Element).closest('a')) setOpen(false); }}
+    {open && <div {...panel} role="group" aria-label="Page switcher"
       className="absolute inset-x-2 bottom-full z-20 mb-2 max-h-[calc(100dvh-9rem-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900 md:inset-x-auto md:left-[max(0px,100%-25rem)] md:bottom-auto md:top-full md:mb-0 md:mt-2 md:max-h-[calc(100dvh-5rem)] md:w-[25rem]">
       <PageList title="Recent" pages={previous} pathname={pathname} />
       <PageList title={previous.length ? 'Other pages' : 'All pages'} pages={others} pathname={pathname} />

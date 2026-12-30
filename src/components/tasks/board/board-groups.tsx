@@ -1,5 +1,7 @@
 'use client';
 
+import { InlineRename } from '@/components/inline-rename';
+
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import Link from 'next/link';
@@ -57,14 +59,7 @@ function GroupSummary(props: {
 }) {
   const [over, setOver] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
   const droppable = Boolean(props.onDropCategory) && props.categoryId !== undefined && Boolean(props.draggedId);
-
-  function commit() {
-    setEditing(false);
-    const next = draft.trim();
-    if (next && next !== props.title) props.onRename?.(next);
-  }
 
   return (
     <summary
@@ -89,21 +84,10 @@ function GroupSummary(props: {
       {props.icon}
       {props.onRename ? (
         editing ? (
-          <input
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commit();
-              else if (e.key === 'Escape') setEditing(false);
-            }}
-            className="min-w-0 flex-1 rounded-md border border-sky-400 bg-white px-2 py-0.5 text-sm font-semibold outline-none dark:bg-slate-950"
-            aria-label="Category name"
+          <InlineRename
+            label="Category name" value={props.title}
+            save={props.onRename} close={() => setEditing(false)}
+            className="flex-1 border-sky-400 px-2 py-0.5 text-sm font-semibold dark:bg-slate-950"
           />
         ) : (
           <button
@@ -111,7 +95,6 @@ function GroupSummary(props: {
             onClick={(e) => {
               e.stopPropagation();
               e.preventDefault();
-              setDraft(props.title);
               setEditing(true);
             }}
             type="button"

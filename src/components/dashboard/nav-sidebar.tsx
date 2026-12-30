@@ -1,5 +1,7 @@
 'use client';
 
+import { InlineRename } from '@/components/inline-rename';
+
 import { useLights, PresenceLight } from '@/components/presence';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -52,7 +54,6 @@ export function NavSidebar({
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
-  const [editingTitle, setEditingTitle] = useState('');
   // Key of the group currently under the drag cursor (for the drop highlight).
   const [dropKey, setDropKey] = useState<string | null>(null);
   // One-shot "expand on hover" timer, plus a live mirror of `expanded` so the
@@ -126,18 +127,6 @@ export function NavSidebar({
     return [{ label: 'Move to trash', danger: true, onClick: () => onRemoveSession(s.id) }];
   }
 
-  function startEdit(topicId: string, title: string) {
-    setEditingTopicId(topicId);
-    setEditingTitle(title);
-  }
-
-  function commitRename() {
-    if (!editingTopicId) return;
-    const title = editingTitle.trim();
-    setEditingTopicId(null);
-    if (title) onRenameTopic(editingTopicId, title);
-  }
-
   function topicItems(t: Topic): ContextMenuItem[] {
     if (t.archived) {
       return [
@@ -146,7 +135,7 @@ export function NavSidebar({
       ];
     }
     return [
-      { label: 'Rename', onClick: () => startEdit(t.id, t.title) },
+      { label: 'Rename', onClick: () => setEditingTopicId(t.id) },
       { label: 'New session here', onClick: () => onCreateSession(t.id) },
       { label: 'Move to trash', danger: true, onClick: () => onRemoveTopic(t.id) },
     ];
@@ -218,44 +207,37 @@ export function NavSidebar({
         className={`mb-1 rounded-md ${isDropActive ? 'ring-2 ring-inset ring-sky-400 bg-sky-50 dark:bg-sky-950/40' : ''}`}
         {...dropProps}
       >
-        <button
-          className="group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-          onClick={() => onToggleExpand(key)}
-          type="button"
-          {...(menuItems ? pressHandlers(menuItems) : {})}
+        <div
+          className="group relative flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+          {...(menuItems && editingTopicId !== key ? pressHandlers(menuItems) : {})}
         >
-          <ChevronRight size={15} className={`shrink-0 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+          <button
+            className="absolute inset-0 rounded-md"
+            aria-expanded={isOpen} aria-label={`${label} (${groupSessions.length})`}
+            onClick={() => onToggleExpand(key)} type="button"
+          />
+          <ChevronRight size={15} className={`pointer-events-none shrink-0 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
           {icon}
           {editable && editingTopicId === key ? (
-            <input
-              autoFocus
-              value={editingTitle}
-              onChange={(e) => setEditingTitle(e.target.value)}
-              onBlur={commitRename}
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitRename();
-                else if (e.key === 'Escape') setEditingTopicId(null);
-              }}
-              className="min-w-0 flex-1 rounded-md border border-sky-400 bg-white px-1 py-0.5 text-sm font-medium outline-none dark:bg-slate-950"
-              aria-label="Rename category"
+            <InlineRename
+              label="Rename category" value={label}
+              save={(title) => onRenameTopic(key, title)} close={() => setEditingTopicId(null)}
+              className="relative flex-1 border-sky-400 px-1 py-0.5 text-sm font-medium dark:bg-slate-950"
             />
           ) : editable ? (
-            <span
-              className="group/rename inline-flex min-w-0 flex-1 cursor-text items-center gap-1"
-              onClick={(e) => {
-                e.stopPropagation();
-                startEdit(key, label);
-              }}
+            <button
+              type="button" aria-label={`Rename ${label}`}
+              className="group/rename relative inline-flex min-w-0 flex-1 cursor-text items-center gap-1"
+              onClick={() => setEditingTopicId(key)}
             >
               <span className="min-w-0 truncate">{label}</span>
-              <Pencil size={11} className="shrink-0 text-slate-400 opacity-0 transition-opacity group-hover/rename:opacity-100" />
-            </span>
+              <Pencil size={11} className="shrink-0 text-slate-400 opacity-0 transition-opacity group-hover/rename:opacity-100 group-focus-visible/rename:opacity-100" />
+            </button>
           ) : (
             <span className="min-w-0 flex-1 truncate">{label}</span>
           )}
           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500 group-hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400">{groupSessions.length}</span>
-        </button>
+        </div>
         {isOpen && (
           <div className="ml-3 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-slate-800">
             {groupSessions.length === 0 ? <p className="px-2 py-1.5 text-xs text-slate-400">No sessions</p> : groupSessions.map(renderSession)}

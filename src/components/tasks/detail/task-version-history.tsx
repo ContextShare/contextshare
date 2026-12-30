@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
+import { useDialog } from '@/components/use-dialog';
 import { HistoryConflictError, HistoryPopup } from '@cdk/history';
 import { button, control, primary, quiet } from '@cdk/styles';
 import { useTaskHistoryHeaders } from './use-task-history-headers';
@@ -43,7 +44,6 @@ function TaskVersionEditor({item,close,save,refresh}:{
   save:(revision:string,draft:TaskRevisionFields)=>Promise<boolean>;
   refresh:()=>Promise<TaskRevisionPage>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const label = useId();
   const [draft,setDraft] = useState(item.saved);
   const [review,setReview] = useState<Pick<TaskRevisionPage,'revision'|'current'>>(item);
@@ -51,15 +51,7 @@ function TaskVersionEditor({item,close,save,refresh}:{
   const [stale,setStale] = useState(false);
   const [error,setError] = useState('');
   const valid = taskRevisionSchema.safeParse(draft).success && changedTaskFields(review.current,draft).length>0;
-  useEffect(()=>{
-    const element = dialog.current!;
-    const trigger = document.activeElement;
-    element.showModal();
-    return ()=>{
-      element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-    };
-  },[]);
+  const dialog = useDialog(close, busy);
 
   async function submit() {
     if (busy || !valid || stale) return;
@@ -85,10 +77,9 @@ function TaskVersionEditor({item,close,save,refresh}:{
     } finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} aria-labelledby={label}
+  return <dialog {...dialog} aria-labelledby={label}
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl space-y-4 overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-50"
-    onKeyDown={event=>event.stopPropagation()}
-    onCancel={event=>{event.preventDefault(); if (!busy) close();}}>
+    onKeyDown={event=>event.stopPropagation()}>
     <h2 id={label} className="text-lg font-semibold">Edit task version</h2>
     <p className={quiet}>Based on <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time> · {item.actor}</p>
     <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">

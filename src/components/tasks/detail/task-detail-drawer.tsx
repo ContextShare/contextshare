@@ -16,69 +16,29 @@ const WIDTH_STORAGE_KEY = 'pcp_projects_detail_w';
 export function TaskDetailDrawer({ id, creation, onClose, onDeleted }: { id: string; creation: TaskCreation; onClose: () => void; onDeleted?: () => void }) {
   const presence = useLights().tasks[id];
   const [width, setWidth] = useState(DEFAULT_WIDTH);
-  const widthRef = useRef(DEFAULT_WIDTH);
+  const drag = useRef<{ id: number; offset: number; next: number } | null>(null);
 
   useEffect(() => {
     try {
       const saved = Number(window.localStorage.getItem(WIDTH_STORAGE_KEY));
-      if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) {
-        widthRef.current = saved;
-        setWidth(saved);
-      }
-    } catch {
-      // Width persistence is advisory and can be unavailable in private browsing.
-    }
+      if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) setWidth(saved);
+    } catch { /* Width persistence is optional. */ }
+  }, []);
 
+  useEffect(() => {
     function escape(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) onClose();
     }
     document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('keydown', escape);
-    };
+    return () => document.removeEventListener('keydown', escape);
   }, [onClose]);
 
-  function setPanelWidth(next: number) {
+  function resize(next: number, persist = true) {
     const clamped = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next));
-    widthRef.current = clamped;
     setWidth(clamped);
-  }
-
-  function startResize(event: React.PointerEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = widthRef.current;
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'col-resize';
-
-    function onMove(moveEvent: PointerEvent) {
-      // The divider is on the pane's left edge, so moving it left grows the pane.
-      setPanelWidth(startWidth + startX - moveEvent.clientX);
-    }
-
-    function onUp() {
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      document.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerup', onUp);
-      try {
-        window.localStorage.setItem(WIDTH_STORAGE_KEY, String(widthRef.current));
-      } catch {
-        // Width persistence is advisory and can be unavailable in private browsing.
-      }
-    }
-
-    document.addEventListener('pointermove', onMove);
-    document.addEventListener('pointerup', onUp, { once: true });
-  }
-
-  function adjustWidth(delta: number) {
-    setPanelWidth(widthRef.current + delta);
-    try {
-      window.localStorage.setItem(WIDTH_STORAGE_KEY, String(widthRef.current));
-    } catch {
-      // Width persistence is advisory and can be unavailable in private browsing.
-    }
+    if (!persist) return;
+    try { window.localStorage.setItem(WIDTH_STORAGE_KEY, String(clamped)); }
+    catch { /* Width persistence is optional. */ }
   }
 
   return (
@@ -95,15 +55,34 @@ export function TaskDetailDrawer({ id, creation, onClose, onDeleted }: { id: str
         aria-valuemax={MAX_WIDTH}
         aria-valuemin={MIN_WIDTH}
         aria-valuenow={width}
-        className="group absolute inset-y-0 left-0 z-10 hidden w-2 -translate-x-1/2 cursor-col-resize items-center justify-center lg:flex"
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowLeft') { event.preventDefault(); adjustWidth(16); }
-          if (event.key === 'ArrowRight') { event.preventDefault(); adjustWidth(-16); }
+        className="group absolute inset-y-0 left-0 z-10 hidden w-2 -translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center lg:flex"
+        onKeyDown={event => {
+          if (event.key === 'ArrowLeft') resize(width + 16);
+          else if (event.key === 'ArrowRight') resize(width - 16);
+          else if (event.key === 'Home') resize(DEFAULT_WIDTH);
+          else return;
+          event.preventDefault();
         }}
-        onPointerDown={startResize}
+        onDoubleClick={() => resize(DEFAULT_WIDTH)}
+        onPointerDown={event => {
+          if (event.button !== 0 || !event.isPrimary || drag.current) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { id: event.pointerId, offset: width + event.clientX, next: width };
+        }}
+        onPointerMove={event => {
+          if (drag.current?.id !== event.pointerId) return;
+          drag.current.next = drag.current.offset - event.clientX;
+          resize(drag.current.next, false);
+        }}
+        onLostPointerCapture={event => {
+          if (drag.current?.id !== event.pointerId) return;
+          resize(drag.current.next);
+          drag.current = null;
+        }}
         role="separator"
         tabIndex={0}
-        title="Drag to resize"
+        title="Drag or use arrow keys to resize. Double-click or press Home to reset."
       >
         <span className="h-16 w-1 rounded-full bg-slate-300 transition-colors group-hover:bg-sky-500 group-focus:bg-sky-500 dark:bg-slate-700 dark:group-hover:bg-sky-400 dark:group-focus:bg-sky-400" />
       </div>

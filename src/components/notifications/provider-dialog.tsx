@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useDialog } from '../use-dialog';
 import { X } from 'lucide-react';
 import type { NotificationsProviders } from '@/lib/notification-types';
 import { NotificationHistory } from '../notification-history';
@@ -41,7 +42,7 @@ export function ProviderDialog({ api, editor, providers, close, changed, tested 
   const [error, setError] = useState('');
   const [history, setHistory] = useState(false);
   const verifyForm = useId();
-  const modal = useRef<HTMLDialogElement>(null);
+  const modal = useDialog(dismiss);
   const feedback = useRef<HTMLDivElement>(null);
   const enableDelivery = useRef<HTMLInputElement>(null);
   const sameTarget = email ? target.trim() === recipient?.target : !deviceKey;
@@ -50,15 +51,6 @@ export function ProviderDialog({ api, editor, providers, close, changed, tested 
   const heading = provider === 'web' ? 'In-app' : subscriber ? 'Customize ' + subscriber.nickname :
     bark ? 'Add Bark device' : 'Add email recipient';
 
-  useEffect(() => {
-    const element = modal.current!;
-    const trigger = document.activeElement;
-    element.showModal();
-    return () => {
-      element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
-    };
-  }, []);
   useEffect(() => {
     if (status || error) feedback.current?.scrollIntoView({ block: 'nearest' });
   }, [status, error]);
@@ -126,7 +118,7 @@ export function ProviderDialog({ api, editor, providers, close, changed, tested 
 
   function showHistory(open: boolean) {
     setHistory(open);
-    if (modal.current) modal.current.scrollTop = 0;
+    if (modal.ref.current) modal.ref.current.scrollTop = 0;
   }
 
   function verify(event: FormEvent<HTMLFormElement>) {
@@ -134,8 +126,7 @@ export function ProviderDialog({ api, editor, providers, close, changed, tested 
     void update('verify', new FormData(event.currentTarget).get('code'));
   }
 
-  return <dialog ref={modal} className={dialog} aria-labelledby="pcp-provider-heading"
-    onCancel={event => { event.preventDefault(); dismiss(); }}>
+  return <dialog {...modal} className={dialog} aria-labelledby="pcp-provider-heading">
     <div className="sticky -top-4 z-10 mb-3 space-y-2 bg-white pb-1 sm:-top-5 dark:bg-slate-900">
       <div className="flex items-start justify-between gap-3">
         <h2 id="pcp-provider-heading" className="text-lg font-semibold">{heading}</h2>
