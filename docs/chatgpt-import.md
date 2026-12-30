@@ -110,8 +110,9 @@ page and check **Status** before starting history sync again.
 
 In version 1.1.17, if the next chat fails to open, the script tells you
 and stops the history run. It allows 30 seconds for a page change and
-stops immediately if the browser rejects the navigation. It clears only
-the matching queue. Normal sync can continue in the open chat once the
+stops immediately if the browser rejects the navigation. A random ID
+identifies each saved queue so cancelling a transfer or waiting too long
+for a save cannot clear a replacement. Normal sync can continue once the
 script verifies tab storage. If the new chat opens in a hidden tab,
 you’ll see the interruption when you return. Keep the tab visible and
 restart history sync. Previously confirmed messages stay in place.
