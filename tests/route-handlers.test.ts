@@ -7,17 +7,23 @@ import { POST as paste } from '../src/app/api/v1/sessions/[id]/import/route';
 import { POST as compact } from '../src/app/api/v1/agent/sessions/[id]/compact/route';
 import { POST as ingest } from '../src/app/api/v1/agent/sessions/[id]/ingest/route';
 import { POST as dryRun } from '../src/app/api/v1/agent/sessions/[id]/ingest-dry-run/route';
+import { PATCH as reviewConflict } from '../src/app/api/v1/conflicts/[id]/route';
+import { POST as managerSearch } from '../src/app/api/v1/manager/search/route';
+import { POST as managerMint } from '../src/app/api/v1/manager/sessions/[id]/tokens/route';
+import { POST as createCredential } from '../src/app/api/v1/service-credentials/route';
 import { DELETE, PATCH } from '../src/app/api/v1/tasks/[id]/route';
 import { POST as link } from '../src/app/api/v1/tasks/[id]/sessions/route';
 import { TaskDescriptionConflict, TaskError } from '../src/lib/task-store';
 import { sha256Hex } from '../src/lib/web-session';
 
 const stub = vi.hoisted(() => ({
+  scoped: vi.fn(), conflict: vi.fn(),
   verify: vi.fn(), append: vi.fn(), compact: vi.fn(), existing: vi.fn(), lookup: vi.fn(), write: vi.fn(),
   references: vi.fn(), session: vi.fn(), update: vi.fn(), remove: vi.fn(), link: vi.fn(),
 }));
 vi.mock('../src/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: stub.existing }) }) } }));
-vi.mock('../src/lib/middleware', () => ({ verifySessionToken: stub.verify }));
+vi.mock('../src/lib/middleware', () => ({ verifySessionToken: stub.verify, verifyScopedToken: stub.scoped }));
+vi.mock('../src/lib/conflict-access', () => ({ authorizeConflict: stub.conflict }));
 vi.mock('../src/lib/recording-store', () => ({ appendMessagesToSession: stub.append, recordCompaction: stub.compact }));
 vi.mock('../src/lib/web-session', async () => ({
   ...await vi.importActual<typeof import('../src/lib/web-session')>('../src/lib/web-session'), lookupWebSession: stub.lookup,
@@ -110,6 +116,43 @@ describe('agent recording routes', () => {
     const req = jsonRequest('/api/v1/sessions/one/import', 'POST', member(), {summary: 'Fixture summary'});
     expect((await expectJson(paste(req, context), 403)).code).toBe('SESSION_LOCKED');
     expect(stub.append).not.toHaveBeenCalled();
+  });
+});
+
+describe('route authorization before body parsing', () => {
+  it('checks admin membership and binds each resource check to its own request', async () => {
+    login();
+    const admin = jsonRequest('/api/v1/service-credentials', 'POST', member(), {});
+    expect((await expectJson(createCredential(admin), 403)).code).toBe('FORBIDDEN');
+    expect(admin.bodyUsed).toBe(false);
+
+    stub.conflict.mockImplementation(async (_actor: unknown, id: string) => ({ status: 404, code: 'NOT_FOUND', error: id }));
+    await Promise.all(['one', 'two'].map(async id => {
+      const request = jsonRequest('/api/v1/conflicts/' + id, 'PATCH', member(), {});
+      expect(await expectJson(reviewConflict(request, { params: { id } }), 404)).toEqual({ code: 'NOT_FOUND', error: id });
+      expect(stub.conflict).toHaveBeenCalledWith(expect.objectContaining({ userId: 'member' }), id, 'Unable to update sync conflict');
+      expect(request.bodyUsed).toBe(false);
+    }));
+  });
+
+  it('checks manager credentials, then capability, then session scope', async () => {
+    const search = jsonRequest('/api/v1/manager/search', 'POST', 'invalid', {});
+    stub.scoped.mockResolvedValueOnce({ status: 401, error: 'Expired', code: 'UNAUTHORIZED' });
+    expect(await expectJson(managerSearch(search), 401)).toEqual({ error: 'Expired', code: 'UNAUTHORIZED' });
+    expect(search.bodyUsed).toBe(false);
+
+    const mint = () => jsonRequest('/api/v1/manager/sessions/one/tokens', 'POST', 'manager', {});
+    const denied = mint();
+    stub.scoped.mockResolvedValueOnce({ token: { permissions: { read_all: true } } });
+    expect((await expectJson(managerMint(denied, context), 403)).error).toContain('token lacks mint_tokens');
+    expect(denied.bodyUsed).toBe(false);
+    expect(stub.existing).not.toHaveBeenCalled();
+
+    const outside = mint();
+    stub.scoped.mockResolvedValueOnce({ token: { permissions: { mint_tokens: true }, scope: 'folder', folderId: 'mine' } });
+    stub.existing.mockResolvedValueOnce([{ topicId: 'other' }]);
+    expect((await expectJson(managerMint(outside, context), 403)).error).toContain('session outside token scope');
+    expect(outside.bodyUsed).toBe(false);
   });
 });
 
