@@ -33,7 +33,6 @@ import * as Desktop from "./desktop.ts"
 import * as Registry from "./registry.ts"
 import * as PCP from "./pcp.ts"
 import * as Logs from "./logs.ts"
-import * as Archive from "./archive.ts"
 import * as Progress from "./progress.ts"
 import * as Transfer from "./session-transfer.ts"
 import * as DirectorySync from "./directory-sync.ts"
@@ -153,5 +152,10 @@ function splitInput(input?: string): [string, string] {
 }
 
 
-export { Index, DB, Identity, Desktop, Registry, PCP, Logs, Archive, Progress, Transfer, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice, DATA_DIR, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS, RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus, EXPORT_DIR, reviewState, normalize, splitInput }
+export {
+  Index, DB, Identity, Desktop, Registry, PCP, Logs, Progress, Transfer, DirectorySync,
+  LARGE_FILE_BYTES, readTurns, scanAll, localDevice, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS,
+  RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS,
+  projectStatus, EXPORT_DIR, reviewState, normalize, splitInput,
+}
 export type { Plugin, Logger, IndexEntry }

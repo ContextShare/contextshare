@@ -1,8 +1,32 @@
 import { pushTranscript } from "./pcp-project-sync.ts"
-import { Index, DB, Identity, Desktop, Registry, PCP, Logs, Archive, Progress, Transfer, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice, DATA_DIR, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS, RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus, EXPORT_DIR, reviewState, normalize, splitInput } from "./session-manager-common.ts"
-import type { Plugin, Logger, IndexEntry } from "./session-manager-common.ts"
+import { runSessionBatch, type BatchProgress } from "./session-manager-batches.ts"
+import {
+  Index, DB, Identity, Registry, PCP, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice,
+  path, PLUGIN_ID, MAX_TURNS, RESCAN_INTERVAL_MS, EXPORT_DIR, normalize,
+  type Logger, type IndexEntry,
+} from "./session-manager-common.ts"
 
 export function createSessionOperations(log: Logger, sweepState: { running: boolean; last: number; scheduled: boolean }, directory: string) {
+  // Callers decide when to persist. Imports and pushes save their first
+  // checkpoint together with the changes from the scan.
+  async function scanIndex() {
+    const device = await localDevice()
+    const index = await Index.load()
+    const scanned = await scanAll()
+    const diff = Index.reconcile(index, scanned, device.id)
+    return { device, index, scanned: scanned.length, diff }
+  }
+
+  /**
+   * How much each project still owes, taken from the index.
+   *
+   * A project is matched to index entries by working directory, because that is
+   * exactly what `importSession` registers against the project row — no git or
+   * remote resolution is repeated here, so this stays cheap enough for a panel
+   * the dashboard polls. A pending transcript in a directory no project owns
+   * yet belongs to no project until its first import, and is counted by the
+   * Settings tab's totals instead.
+   */
   async function projectBacklog(projects: DB.ProjectRow[]) {
     const state = new Map<string, { pending: number; conflicts: number; imported: number }>()
     const byDirectory = new Map<string, string>()
@@ -171,322 +195,51 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
       .sort((a, b) => b.modified - a.modified)
   }
 
-  /**
-   * Import a batch, reporting progress and persisting as it goes.
-   *
-   * Shared by the `session_sync_all` tool and the Settings button so the two
-   * cannot drift: the button is the same operation with no model in the loop.
-   */
-  async function importBatch(
-    index: Index.Index,
-    planned: IndexEntry[],
-    progress?: (done: number, total: number, tally: Record<string, number>) => void,
-    aborted?: () => boolean,
-  ) {
-    const tally = { imported: 0, merged: 0, branched: 0, skipped: 0, empty: 0, failed: 0 }
-    const failures: Array<{ key: string; error: string }> = []
-    const resolver = await resolverFor(index)
+  async function importSession(key: string, force: boolean) {
+    const index = await Index.load()
+    const entry = index.entries[key]
+    if (!entry) throw new Error(`Unknown session key: ${key}`)
+    if (entry.missing) throw new Error(`Source file for ${key} no longer exists`)
 
-    for (const [position, entry] of planned.entries()) {
-      if (aborted?.()) break
-      progress?.(position + 1, planned.length, tally)
-
-      try {
-        const result = await importOne(entry, resolver, false)
-        if (result.status === "empty") tally.empty++
-        else if (result.status === "merged") tally.merged++
-        else if (result.status === "branched") tally.branched++
-        else if (result.status === "imported") tally.imported++
-        else tally.skipped++
-      } catch (error) {
-        tally.failed++
-        const message = error instanceof Error ? error.message : String(error)
-        failures.push({ key: entry.key, error: message })
-        log("warn", `import failed for ${entry.key}: ${message}`)
-      }
-
-      // Persist incrementally so an interrupted run does not redo work.
-      if (position % 20 === 19) await Index.save(index)
-    }
-
+    const result = await importOne(entry, await resolverFor(index), force)
     await Index.save(index)
-    log("info", "sync complete", { ...tally })
+    return { entry, result }
+  }
+
+  async function importBatch(index: Index.Index, planned: IndexEntry[], progress?: BatchProgress, aborted?: () => boolean) {
+    const resolver = await resolverFor(index)
+    const { tally, failures } = await runSessionBatch("import", planned, {
+      run: entry => importOne(entry, resolver, false),
+      save: () => Index.save(index),
+      log, progress, aborted,
+    })
     return { tally, failures }
   }
 
-  /** Push a batch to PCP, resuming each session from its own remote cursor. */
-  async function pushBatch(
-    index: Index.Index,
-    config: PCP.Config,
-    planned: IndexEntry[],
-    progress?: (done: number, total: number, tally: Record<string, number>) => void,
-    aborted?: () => boolean,
-  ) {
-    const tally: Record<string, number> = { pushed: 0, "up-to-date": 0, empty: 0, failed: 0 }
-    const results: Array<Record<string, unknown>> = []
-
-    for (const [position, entry] of planned.entries()) {
-      if (aborted?.()) break
-      progress?.(position + 1, planned.length, tally)
-
-      try {
-        const result = await pushOne(entry, config, false)
-        tally[result.status] = (tally[result.status] ?? 0) + 1
-        results.push(result)
-      } catch (error) {
-        tally.failed++
-        const message = error instanceof Error ? error.message : String(error)
-        results.push({ key: entry.key, status: "failed", error: message })
-        log("warn", `PCP push failed for ${entry.key}: ${message}`)
-      }
-
-      // Persist incrementally so an interrupted run never re-uploads turns.
-      if (position % 20 === 19) await Index.save(index)
-    }
-
-    await Index.save(index)
-    log("info", "PCP sync complete", { ...tally })
+  async function pushBatch(index: Index.Index, config: PCP.Config, planned: IndexEntry[], progress?: BatchProgress, aborted?: () => boolean) {
+    const { tally, results } = await runSessionBatch("push", planned, {
+      run: entry => pushOne(entry, config, false),
+      save: () => Index.save(index),
+      log, progress, aborted,
+    })
     return { tally, results }
   }
 
-  /**
-   * Write transcripts to a local `.tar.gz`.
-   *
-   * The third destination, alongside opencode's database and PCP: a single file
-   * that needs no server and no database to read, which is what makes it the
-   * one usable for a backup or for moving work onto a machine that has neither.
-   *
-   * Each session becomes `sessions/<kind>/<nativeID>.json` holding its
-   * descriptor and its normalised turns, so an archive is self-describing —
-   * `manifest.json` lists what is inside but nothing depends on it. Turns are
-   * read one session at a time and handed straight to the writer, so the
-   * archive streams rather than being assembled in memory.
-   */
-  async function archiveBatch(
-    file: string,
-    planned: IndexEntry[],
-    progress?: (done: number, total: number) => void,
-    aborted?: () => boolean,
-  ) {
-    return Transfer.exportLocal(file, planned, progress, aborted)
-  }
-
-  async function legacyArchiveBatch(
-    file: string,
-    planned: IndexEntry[],
-    progress?: (done: number, total: number) => void,
-    aborted?: () => boolean,
-  ) {
-    const written: Array<{ key: string; name: string; turns: number }> = []
-    const failures: Array<{ key: string; error: string }> = []
-    const device = await localDevice()
-
-    const result = await Archive.writeTarGz(
-      file,
-      (async function* () {
-        for (const [position, entry] of planned.entries()) {
-          if (aborted?.()) break
-          progress?.(position + 1, planned.length)
-
-          let turns
-          try {
-            turns = (await readTurns(entry, LARGE_FILE_BYTES)).slice(0, MAX_TURNS)
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            failures.push({ key: entry.key, error: message })
-            log("warn", `archive failed for ${entry.key}: ${message}`)
-            continue
-          }
-          if (turns.length === 0) continue
-
-          const name = `sessions/${entry.kind}/${entry.nativeID}.json`
-          written.push({ key: entry.key, name, turns: turns.length })
-          yield {
-            name,
-            mtime: entry.modified,
-            data: JSON.stringify({ session: summarize(entry), turns }, null, 2),
-          }
-        }
-
-        // Last, so it can describe what was actually written rather than what
-        // was planned — a session that failed to read is absent from both.
-        yield {
-          name: "manifest.json",
-          data: JSON.stringify(
-            {
-              version: 1,
-              exportedAt: new Date().toISOString(),
-              device: { id: device.id, hostname: device.hostname },
-              sessions: written.length,
-              failures,
-              files: written,
-            },
-            null,
-            2,
-          ),
-        }
-      })(),
-    )
-
-    log("info", `archived ${written.length} sessions to ${file}`, { bytes: result.bytes })
-    return { file, ...result, sessions: written.length, failures }
-  }
-
-  /**
-   * Import sessions out of a `.tar.gz` written by the exporter.
-   *
-   * The inverse of `archiveBatch`, and the way work reaches a machine whose
-   * source stores do not hold it — a second device's transcripts, or a restore
-   * after the stores are gone.
-   *
-   * Duplicates merge on their own because identity is the archive's own
-   * `<kind>:<nativeID>` key, the same one the local scan produces. An archived
-   * session already in opencode is therefore recognised as that session:
-   * shorter or equal, it is skipped; longer, only its new tail is appended.
-   * Nothing is ever written twice, so importing the same archive repeatedly is
-   * a no-op rather than a pile of copies.
-   */
-  async function importArchive(file: string, handle: Progress.Handle) {
-    return Transfer.importLocal(file, handle)
-  }
-
-  async function legacyImportArchive(file: string, handle: Progress.Handle) {
-    const tally = { imported: 0, merged: 0, skipped: 0, empty: 0, failed: 0 }
-    const index = await Index.load()
-    const resolver = await resolverFor(index)
-
-    // Counted first so the bar has a denominator. The archive is read twice,
-    // which for a file of this size is far cheaper than holding every
-    // transcript in memory to count them.
-    let total = 0
-    for await (const entry of Archive.readTarGz(file)) {
-      if (entry.name !== "manifest.json") total++
-    }
-    handle.step(0, total, `Importing ${total} sessions from ${path.basename(file)}`)
-    handle.log(`reading ${file}`)
-
-    let done = 0
-    for await (const file_ of Archive.readTarGz(file)) {
-      if (file_.name === "manifest.json") continue
-      done++
-
-      let parsed: { session?: Record<string, unknown>; turns?: Array<{ role: string; text: string; time?: number }> }
-      try {
-        parsed = JSON.parse(file_.data.toString("utf8"))
-      } catch {
-        tally.failed++
-        handle.log(`${file_.name}: not valid JSON`, "warn")
-        continue
-      }
-
-      const descriptor = parsed.session ?? {}
-      const key = typeof descriptor.key === "string" ? descriptor.key : ""
-      const turns = (parsed.turns ?? []).filter(
-        (turn): turn is { role: "user" | "assistant"; text: string; time?: number } =>
-          (turn?.role === "user" || turn?.role === "assistant") && typeof turn.text === "string",
-      )
-
-      if (!key) {
-        tally.failed++
-        handle.log(`${file_.name}: no session key`, "warn")
-        continue
-      }
-      handle.step(done, total, `Importing ${done}/${total}: ${String(descriptor.title ?? key).slice(0, 60)}`)
-
-      if (turns.length === 0) {
-        tally.empty++
-        continue
-      }
-
-      // The archive's descriptor becomes an index entry when this device has
-      // never seen the session. Its `file` points into an archive rather than
-      // a live store, so it is marked missing: a later scan must not conclude
-      // the source vanished from a store it was never in.
-      const existing = index.entries[key]
-      const entry: IndexEntry = existing ?? {
-        key,
-        kind: (descriptor.kind as IndexEntry["kind"]) ?? "claude",
-        nativeID: String(descriptor.key ?? key).split(":").slice(1).join(":") || key,
-        file: `${file}!${file_.name}`,
-        directory: typeof descriptor.directory === "string" ? descriptor.directory : "",
-        remote: (descriptor.remote as string | null) ?? null,
-        branch: (descriptor.branch as string | null) ?? null,
-        device: typeof descriptor.device === "string" ? descriptor.device : "archive",
-        title: typeof descriptor.title === "string" ? descriptor.title : key,
-        sourceTitle: (descriptor.sourceTitle as string | null) ?? null,
-        model: typeof descriptor.model === "string" ? descriptor.model : "",
-        created: Date.parse(String(descriptor.created ?? "")) || file_.mtime || Date.now(),
-        modified: Date.parse(String(descriptor.modified ?? "")) || file_.mtime || Date.now(),
-        size: file_.data.length,
-        fingerprint: `${file_.data.length}:${file_.mtime ?? 0}`,
-        missing: true,
-      }
-
-      try {
-        const already = entry.imported
-        const db = DB.open()
-        try {
-          const live = already && DB.sessionExists(db, already.sessionID)
-
-          if (live && turns.length <= already!.turns) {
-            tally.skipped++
-            continue
-          }
-
-          if (live) {
-            // Known session, longer in the archive: append only what is new.
-            const added = DB.appendTurns(db, {
-              sessionID: already!.sessionID,
-              target: await resolver.identify(entry.directory || directory),
-              turns: turns.slice(already!.turns),
-              model: entry.model,
-              source: entry.kind,
-            })
-            already!.turns = turns.length
-            tally.merged++
-            handle.log(`merged ${added} new turns into ${already!.sessionID}`)
-          } else {
-            const target = await resolver.identify(entry.directory || directory)
-            const result = DB.importSession(db, {
-              target,
-              title: entry.sourceTitle || entry.title,
-              turns,
-              created: entry.created,
-              model: entry.model,
-              source: entry.kind,
-              sourceID: entry.nativeID,
-              device: entry.device,
-              branch: entry.branch,
-              sourceTitle: entry.sourceTitle,
-            })
-            entry.imported = {
-              sessionID: result.sessionID,
-              projectID: result.projectID,
-              projectSource: target.source,
-              fingerprint: entry.fingerprint,
-              turns: turns.length,
-              importedAt: Date.now(),
-              device: entry.device,
-            }
-            tally.imported++
-          }
-        } finally {
-          db.close()
-        }
-        index.entries[key] = entry
-      } catch (error) {
-        tally.failed++
-        const message = error instanceof Error ? error.message : String(error)
-        handle.log(`${key}: ${message}`, "error")
-        log("warn", `archive import failed for ${key}: ${message}`)
-      }
-
-      if (done % 20 === 0) await Index.save(index)
-    }
-
+  // The panel and tools use the same archive plan. The host owns the archive
+  // format and transfer, including the handling of retained source revisions.
+  async function planArchive(options: { file?: string; pendingOnly?: boolean; source?: string; limit?: number } = {}) {
+    const config = await PCP.resolveConfig()
+    const { device, index } = await scanIndex()
     await Index.save(index)
-    log("info", `archive import complete from ${file}`, { ...tally })
-    return tally
+    const candidates = options.pendingOnly
+      ? pendingImports(index, options.source)
+      : Object.values(index.entries)
+        .filter(entry => !entry.missing && (!options.source || entry.kind === options.source))
+        .sort((a, b) => b.modified - a.modified)
+    const planned = options.limit ? candidates.slice(0, options.limit) : candidates
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
+    const file = options.file || path.join(config.exportDir || EXPORT_DIR, `sessions-${device.id}-${stamp}.tar.gz`)
+    return { file, planned }
   }
 
   /**
@@ -510,10 +263,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
 
     sweepState.running = true
     try {
-      const device = await localDevice()
-      const index = await Index.load()
-      const scanned = await scanAll()
-      const diff = Index.reconcile(index, scanned, device.id)
+      const { index, scanned, diff } = await scanIndex()
       await Index.save(index)
       sweepState.last = Date.now()
 
@@ -523,7 +273,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
       if (changed > 0 || reason === "manual") {
         log(
           "info",
-          `${reason} scan: ${scanned.length} transcripts, ${diff.added.length} new, ` +
+          `${reason} scan: ${scanned} transcripts, ${diff.added.length} new, ` +
             `${diff.grown.length} grown, ${diff.rewritten.length} rewritten`,
         )
       }
@@ -533,7 +283,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
       if (pending > 0 && changed > 0) {
         log("info", `${pending} transcripts are not yet imported — run session_sync_all to bring them in`)
       }
-      return { scanned: scanned.length, ...diff }
+      return { scanned, ...diff }
     } catch (error) {
       log("warn", `scan failed: ${error instanceof Error ? error.message : String(error)}`)
       return null
@@ -542,6 +292,8 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
     }
   }
 
-
-  return { projectBacklog, resolverFor, importOne, pushOne, pendingImports, pendingPushes, importBatch, pushBatch, archiveBatch, legacyArchiveBatch, importArchive, legacyImportArchive, sweep }
+  return {
+    scanIndex, sweep, projectBacklog, importSession, pushOne, pendingImports, pendingPushes,
+    importBatch, pushBatch, planArchive,
+  }
 }

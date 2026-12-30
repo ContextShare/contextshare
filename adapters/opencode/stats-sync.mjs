@@ -134,3 +134,47 @@ export async function syncOpenCode(client, id, {configFile, request = fetch, act
     return {synced:true, stats:'confirmed'};
   });
 }
+
+// Both plugin APIs can report multiple completions during a single snapshot.
+// Run one job per session and coalesce additional requests into one refresh.
+export function createStatsRecorder(client, record = syncOpenCode) {
+  const jobs = new Map();
+  let disposed = false;
+
+  function schedule(id) {
+    if (disposed || !nativeSession(id)) return;
+    const current = jobs.get(id);
+    if (current) {
+      current.refresh = true;
+      return current.promise;
+    }
+    const job = {};
+    jobs.set(id, job);
+    const active = () => !disposed && jobs.get(id) === job;
+    job.promise = (async () => {
+      do {
+        job.refresh = false;
+        try {
+          await record(client, id, {active});
+        } catch {
+          // Network and SDK errors can contain auth headers or transcript
+          // content. Retry unfinished batches on the next idle notification.
+          if (active()) console.warn('ContextShare OpenCode sync incomplete. Will retry on the next idle event.');
+        }
+      } while (active() && job.refresh);
+    })().finally(() => {
+      if (active()) jobs.delete(id);
+    });
+    return job.promise;
+  }
+
+  return {
+    schedule,
+    cancel(id) { jobs.delete(id); },
+    flush: () => Promise.allSettled([...jobs.values()].map(job => job.promise)),
+    dispose() {
+      disposed = true;
+      jobs.clear();
+    },
+  };
+}

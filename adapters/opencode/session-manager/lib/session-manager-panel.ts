@@ -1,9 +1,12 @@
-import { Index, DB, Identity, Desktop, Registry, PCP, Logs, Archive, Progress, Transfer, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice, DATA_DIR, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS, RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus, EXPORT_DIR, reviewState, normalize, splitInput } from "./session-manager-common.ts"
-import type { Plugin, Logger, IndexEntry } from "./session-manager-common.ts"
+import {
+  Index, DB, Desktop, Registry, PCP, Progress, DirectorySync, Transfer, localDevice, path, fsp, PLUGIN_ID,
+  RESCAN_INTERVAL_MS, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus,
+  EXPORT_DIR, reviewState, splitInput, type Plugin, type Logger,
+} from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
 
 export function registerSessionPanel(operations: ReturnType<typeof createSessionOperations>, log: Logger, client: Parameters<Plugin>[0]["client"]) {
-  const { projectBacklog, resolverFor, importOne, pushOne, pendingImports, pendingPushes, importBatch, pushBatch, archiveBatch, legacyArchiveBatch, importArchive, legacyImportArchive, sweep } = operations
+  const { scanIndex, sweep, projectBacklog, importSession, pendingImports, pendingPushes, importBatch, pushBatch, planArchive } = operations
   Registry.register({
     id: "session-manager",
     title: "Session Manager",
@@ -437,10 +440,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
 
           const handle = Progress.start(PLUGIN_ID, "import-all", "Scanning the session stores…")
           try {
-            const device = await localDevice()
-            const index = await Index.load()
-            Index.reconcile(index, await scanAll(), device.id)
-
+            const { index } = await scanIndex()
             const planned = pendingImports(index)
             if (planned.length === 0) {
               await Index.save(index)
@@ -480,13 +480,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
           const [key] = splitInput(input)
           if (!key) throw new Error("Pick a session to import")
 
-          const index = await Index.load()
-          const entry = index.entries[key]
-          if (!entry) throw new Error(`Unknown session key: ${key}`)
-          if (entry.missing) throw new Error(`Source file for ${key} no longer exists`)
-
-          const result = await importOne(entry, await resolverFor(index), false)
-          await Index.save(index)
+          const { entry, result } = await importSession(key, false)
           log("info", `${result.status}: ${key}`)
           return `${result.status}: ${entry.sourceTitle || entry.title}`
         },
@@ -500,25 +494,11 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
 
           const handle = Progress.start(PLUGIN_ID, "archive-all", "Scanning the session stores…")
           try {
-            const config = await PCP.resolveConfig()
-            const device = await localDevice()
-            const index = await Index.load()
-            Index.reconcile(index, await scanAll(), device.id)
-            await Index.save(index)
-
-            // Everything present, not just what is pending: an archive is a
-            // copy of the transcripts, and one missing the sessions already
-            // imported would be useless as the backup it exists to be.
-            const planned = Object.values(index.entries)
-              .filter((entry) => !entry.missing)
-              .sort((a, b) => b.modified - a.modified)
-
-            const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
-            const file = path.join(config.exportDir || EXPORT_DIR, `sessions-${device.id}-${stamp}.tar.gz`)
+            const { file, planned } = await planArchive()
             handle.step(0, planned.length, `Exporting ${planned.length} sessions`)
             handle.log(`writing ${file}`)
 
-            const result = await archiveBatch(file, planned, (done, total) =>
+            const result = await Transfer.exportLocal(file, planned, (done, total) =>
               handle.step(done, total, `Exporting history ${done}/${total}`),
             )
             for (const failure of result.failures) handle.log(`${failure.key}: ${failure.error}`, "warn")
@@ -571,7 +551,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
             }
 
             await fsp.access(file)
-            const tally = await importArchive(file, handle)
+            const tally = await Transfer.importLocal(file, handle)
             const summary =
               `Imported ${tally.imported}, merged ${tally.merged}, skipped ${tally.skipped} already current` +
               (tally.failed ? `; ${tally.failed} failed.` : ".")
@@ -596,10 +576,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
           const handle = Progress.start(PLUGIN_ID, "export-all", "Scanning the session stores…")
           try {
             const config = await PCP.resolveConfig()
-            const device = await localDevice()
-            const index = await Index.load()
-            Index.reconcile(index, await scanAll(), device.id)
-
+            const { index } = await scanIndex()
             const planned = pendingPushes(index)
             if (planned.length === 0) {
               await Index.save(index)
@@ -771,16 +748,5 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
       },
     },
   })
-
-  /**
-   * How much each project still owes, taken from the index.
-   *
-   * A project is matched to index entries by working directory, because that is
-   * exactly what `importSession` registers against the project row — no git or
-   * remote resolution is repeated here, so this stays cheap enough for a panel
-   * the dashboard polls. A pending transcript in a directory no project owns
-   * yet belongs to no project until its first import, and is counted by the
-   * Settings tab's totals instead.
-   */
 
 }

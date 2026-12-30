@@ -1,10 +1,12 @@
 import { resumeRemote } from "../../../core/pcp-client.mjs"
-import { Index, DB, Identity, Desktop, Registry, PCP, Logs, Archive, Progress, Transfer, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice, DATA_DIR, path, fsp, tool, PLUGIN_ID, SWEEP_KEY, MAX_TURNS, RESCAN_INTERVAL_MS, summarize, SOURCE_LABEL, REVIEW_STATE, REVIEW_LIMIT, PROJECT_STATUS, projectStatus, EXPORT_DIR, reviewState, normalize, splitInput } from "./session-manager-common.ts"
-import type { Plugin, Logger, IndexEntry } from "./session-manager-common.ts"
+import {
+  Index, DB, Identity, Desktop, Registry, PCP, Transfer, LARGE_FILE_BYTES, readTurns, localDevice,
+  path, tool, PLUGIN_ID, summarize, type Plugin, type Logger,
+} from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
 
 export function createSessionHooks(operations: ReturnType<typeof createSessionOperations>, log: Logger): Awaited<ReturnType<Plugin>> {
-  const { projectBacklog, resolverFor, importOne, pushOne, pendingImports, pendingPushes, importBatch, pushBatch, archiveBatch, legacyArchiveBatch, importArchive, legacyImportArchive, sweep } = operations
+  const { scanIndex, sweep, importSession, pushOne, pendingImports, pendingPushes, importBatch, pushBatch, planArchive } = operations
   return {
     /**
      * A finished session is the moment its transcript stops changing, which is
@@ -24,10 +26,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           "This never writes to opencode's database — run session_import or session_sync_all to do that.",
         args: {},
         async execute() {
-          const device = await localDevice()
-          const index = await Index.load()
-          const scanned = await scanAll()
-          const diff = Index.reconcile(index, scanned, device.id)
+          const { device, index, scanned, diff } = await scanIndex()
           await Index.save(index)
 
           const counts = Index.stats(index)
@@ -38,7 +37,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
             output: JSON.stringify(
               {
                 device: { id: device.id, hostname: device.hostname },
-                scanned: scanned.length,
+                scanned,
                 // What this scan changed, kept separate from the index totals:
                 // spreading `counts` over these silently replaced `missing`
                 // with the index-wide figure, so the scan reported a number it
@@ -201,14 +200,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           force: tool.schema.boolean().optional().describe("Re-import even if unchanged, creating a new session."),
         },
         async execute(args) {
-          const index = await Index.load()
-          const entry = index.entries[args.key]
-          if (!entry) throw new Error(`Unknown session key: ${args.key}`)
-          if (entry.missing) throw new Error(`Source file for ${args.key} no longer exists`)
-
-          const result = await importOne(entry, await resolverFor(index), args.force === true)
-          await Index.save(index)
-
+          const { entry, result } = await importSession(args.key, args.force === true)
           return { title: `${result.status}: ${entry.title}`, output: JSON.stringify(result, null, 2) }
         },
       }),
@@ -266,22 +258,8 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           limit: tool.schema.number().int().min(1).optional().describe("Max sessions to write."),
         },
         async execute(args, context) {
-          const config = await PCP.resolveConfig()
-          const device = await localDevice()
-          const index = await Index.load()
-          Index.reconcile(index, await scanAll(), device.id)
-          await Index.save(index)
-
-          const candidates = (args.pendingOnly ? pendingImports(index, args.source) : Object.values(index.entries))
-            .filter((entry) => !entry.missing)
-            .filter((entry) => (args.source ? entry.kind === args.source : true))
-            .sort((a, b) => b.modified - a.modified)
-          const planned = args.limit ? candidates.slice(0, args.limit) : candidates
-
-          const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
-          const file = args.file || path.join(config.exportDir || EXPORT_DIR, `sessions-${device.id}-${stamp}.tar.gz`)
-
-          const result = await archiveBatch(
+          const { file, planned } = await planArchive(args)
+          const result = await Transfer.exportLocal(
             file,
             planned,
             (done, total) =>
@@ -307,10 +285,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
         },
         async execute(args, context) {
           const config = await PCP.resolveConfig()
-          const device = await localDevice()
-          const index = await Index.load()
-          Index.reconcile(index, await scanAll(), device.id)
-
+          const { index } = await scanIndex()
           const pending = pendingPushes(index)
           const planned = args.limit ? pending.slice(0, args.limit) : pending
 
@@ -352,11 +327,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           limit: tool.schema.number().int().min(1).optional().describe("Max sessions to import this pass."),
         },
         async execute(args, context) {
-          const device = await localDevice()
-          const index = await Index.load()
-          const scanned = await scanAll()
-          Index.reconcile(index, scanned, device.id)
-
+          const { index } = await scanIndex()
           const pending = pendingImports(index, args.source)
           const planned = args.limit ? pending.slice(0, args.limit) : pending
 
