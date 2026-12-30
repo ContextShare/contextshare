@@ -701,6 +701,8 @@ async function checkSessionHistory(page) {
   const panel=role(page,'region','Session rule activity');
   await panel.getByText(observation,{exact:true}).waitFor();
   await panel.getByText(evidenceText,{exact:true}).waitFor();
+  await help(page,button(panel,'About rule evidence'),['A receipt confirms delivery','Missing evidence stays unconfirmed'],
+    page.viewportSize().width<500 ? 'tap' : 'focus');
   await role(panel,'combobox','Filter rule scope').selectOption('task');
   await role(panel,'combobox','Filter rule project').selectOption(project);
   await role(panel,'combobox','Filter events').selectOption('reports');

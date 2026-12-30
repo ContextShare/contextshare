@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { role, button, fitsScreen, hash } from './browser_fixture.mjs';
+import { role, button, fitsScreen, hash, help } from './browser_fixture.mjs';
 
 const table = page => role(page,'table','Published rules');
 
@@ -29,6 +29,8 @@ export async function checkGrouping(page,sql,{root,globalRule,change}) {
   const settings=role(page,'region','PCP global settings');
   const disclosure=settings.locator('summary').filter({hasText:'Task grouping'});
   await disclosure.click();
+  await help(page,button(settings,'About task grouping'),['Group new tasks','An unknown label']);
+  await settings.getByText(/Agents with history access can discover/).waitFor();
   await role(settings,'combobox','Published rule').selectOption(globalRule+'/2');
   const save=button(settings,'Save task grouping');
   assert.ok(await save.isDisabled());

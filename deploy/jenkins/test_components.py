@@ -32,15 +32,22 @@ class Publication(unittest.TestCase):
         return components.inspect_archive(name, data, "a" * 40, list(expected),
                                           components.contracts[name]["contract"], "https://github.com/ContextShare/" + name)
 
-    def test_rules_require_the_host_that_supplies_shared_help(self):
-        def rules(version, core):
-            data = package(name="contextrules", version=version, host=f">=0.4.{core} <0.5.0")
-            return self.inspect(data, name="contextrules")
-
-        rules("0.4.10", 69)
-        rules("0.4.11", 74)
-        with self.assertRaisesRegex(ValueError, "contract"):
-            rules("0.4.11", 69)
+    def test_packages_require_the_host_that_supplies_their_shared_modules(self):
+        for name, previous, core, current in (
+            ("contextrules", "0.4.10", 69, "0.4.11"),
+            ("contextrules", "0.4.11", 74, "0.4.12"),
+            ("contextstats", "0.6.5", 69, "0.6.6"),
+            ("contextartifacts", "0.3.6", 69, "0.3.7"),
+            ("contextsearch", "0.2.0", 52, "0.2.1"),
+        ):
+            with self.subTest(name=name, version=current):
+                old = f">=0.4.{core} <0.5.0"
+                new = ">=0.4.74 <0.5.0" if current == "0.4.11" else ">=0.4.75 <0.5.0"
+                self.inspect(package(name=name, version=previous, host=old), name=name)
+                self.inspect(package(name=name, version=current, host=new), name=name)
+                with self.assertRaisesRegex(ValueError, "contract"):
+                    self.inspect(package(name=name, version=current, host=old), name=name)
+        self.inspect(package(version="0.2.10"))
 
     def test_expected_dynamic_route_and_library(self):
         _, pin, files = self.inspect(package())
