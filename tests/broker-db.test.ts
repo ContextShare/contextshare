@@ -10,8 +10,7 @@ import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
 import { describe, it, expect, beforeAll } from 'vitest';
-import { NextRequest } from 'next/server';
-import { expectStatus, loginPair, type Routes } from './route-request';
+import { expectStatus, loginPair, request, type Routes } from './route-request';
 import { postgresSuite } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
@@ -26,7 +25,7 @@ postgresSuite('broker', 'PCP broker: AstrBot identity, policy, grants and record
   let ingressId = '';
 
   function req(headers: Record<string, string>, body: string) {
-    return new NextRequest(new URL('/x', 'https://pcp.example.test'), { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+    return request('/x', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, rawBody: body });
   }
   async function call(route: string, headers: Record<string, string>, body: string) {
     const res = await routes[route].POST(req(headers, body), { params: {} });
@@ -276,7 +275,7 @@ postgresSuite('broker', 'PCP broker: AstrBot identity, policy, grants and record
       const { GET } = await import('../src/app/api/v1/attachments/[id]/content/route');
       const { createWebSession, SESSION_COOKIE } = await import('../src/lib/web-session');
       const [owner, alice] = await loginPair(createWebSession, 'usr_owner', 'usr_alice');
-      const get = (cookie = '') => GET(new NextRequest('https://pcp.example.test/media', { headers: { cookie } }), { params: { id: rows[0].id } });
+      const get = (cookie = '') => GET(request('/media', { headers: { cookie } }), { params: { id: rows[0].id } });
       await expectStatus(get(), 401);
       await expectStatus(get(`${SESSION_COOKIE}=${alice.sessionValue}`), 403);
       const response = await expectStatus(get(`${SESSION_COOKIE}=${owner.sessionValue}`), 200);

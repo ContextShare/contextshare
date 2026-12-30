@@ -1,12 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { NextRequest } from 'next/server';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
+import { authRequest, expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-const origin = 'https://pcp.test';
 const token = randomBytes(32).toString('hex');
 const migration = () => readFile('drizzle/060_service_diagnostics.sql', 'utf8');
 
@@ -24,10 +22,9 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
   let credentials: typeof import('../src/lib/admin-token');
 
   beforeAll(async () => {
-    await fixture.create({
+    client = await fixture.setup({
       PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_INSTANCE_SECRET: 'short-test-secret', PCP_OIDC_ISSUER: '', PCP_ADMIN_TOKEN: '',
-    });
-    client = fixture.connect();
+    }, {schema: 'empty'});
     setup = await import('../src/app/api/v1/setup/status/route');
     initialize = await import('../src/app/api/v1/setup/init/route');
     login = await import('../src/app/api/v1/auth/check/route');
@@ -57,15 +54,8 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
   });
 
   function request(route:string, actor?:Browser|string, patch?:unknown) {
-    const headers = new Headers();
-    if (typeof actor==='string') headers.set('authorization', 'Bearer '+actor);
-    else if (actor) {
-      headers.set('cookie', web.SESSION_COOKIE+'='+actor.sessionValue);
-      if (actor.csrfValue) headers.set(web.CSRF_HEADER,actor.csrfValue);
-    }
-    return new NextRequest(origin+'/api/v1/'+route, {
-      method:patch ? 'PUT' : 'GET', headers, body:patch ? JSON.stringify(patch) : undefined,
-    });
+    const csrf = typeof actor !== 'object' || !!actor.csrfValue;
+    return authRequest('/api/v1/' + route, patch ? 'PUT' : 'GET', actor, patch || undefined, {}, csrf);
   }
   const signIn = (value:string) => login.GET(request('auth/check', value));
   const report = (actor?:Browser|string) => diagnostics.GET(request('diagnostics',actor));

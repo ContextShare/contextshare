@@ -31,8 +31,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   }
 
   beforeAll(async () => {
-    await fixture.create({PCP_SEARCH_URL: 'http://search.test', PCP_BREAK_GLASS_ADMIN_LOGIN: undefined});
-    raw = fixture.connect(2);
+    raw = await fixture.setup({PCP_SEARCH_URL: 'http://search.test', PCP_BREAK_GLASS_ADMIN_LOGIN: undefined}, {schema: 'empty', max: 2});
 
     // A v0.2.1 database: the schema before migration 013, with imported data.
     const { SCHEMA_STATEMENTS, PROJECT_SCHEMA_STATEMENTS } = await import('../src/lib/setup-schema');

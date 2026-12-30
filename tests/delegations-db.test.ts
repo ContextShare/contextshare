@@ -18,9 +18,7 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
   let complete:typeof import('../src/app/api/v1/plugin/delegations/complete/route');
   let sync:typeof import('../src/app/api/v1/plugin/sync/route');
   beforeAll(async()=>{
-    await fixture.create();
-    raw = fixture.connect();
-    fixture.deploy();
+    raw = await fixture.setup({}, {schema: 'deploy'});
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','https://id.test','one','Owner'),('other','https://id.test','two','Other')`;
     await seedSyncPlugin(raw, 'pin_worker', 'owner', 'desktop', 'Desktop', token);

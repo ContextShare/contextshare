@@ -39,8 +39,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     return {id:approved.instance_id,token:secret};
   }
   beforeAll(async()=>{
-    await fixture.create({PCP_INSTANCE_SECRET: 'plugin-test-instance-secret-0123456789abcdef'});
-    raw = fixture.connect(2);
+    raw = await fixture.setup({PCP_INSTANCE_SECRET: 'plugin-test-instance-secret-0123456789abcdef'}, {schema: 'empty', max: 2});
     for (let i = 0; i < 2; i++) fixture.deploy();
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();
     await raw`INSERT INTO users (id,oidc_issuer,oidc_sub,display_name) VALUES ('usr_plugin','https://idp.test','plugin','Plugin test'),('usr_other','https://idp.test','other','Other test')`;

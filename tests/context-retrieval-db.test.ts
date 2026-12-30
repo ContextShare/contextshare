@@ -1,10 +1,9 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { expectJsonExcludes, expectStatus, authRequest, expectJson, jsonRequest } from './route-request';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 
 const secret=()=>'pcpi_'+randomBytes(32).toString('hex');
-const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 const cred=secret(), foreign=secret();
 const run=randomUUID(), home='work', session='writer';
 const ack={method:'hook',definition:true,history:true,rules:true};
@@ -54,10 +53,8 @@ postgresSuite('receipts', 'writer-confirmed context retrievals (disposable Postg
       ('writer','Home run','self','work',NULL),('peer','Hidden title','self','work','A previous step')`;
     await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
       VALUES('m','peer',1,'user','Earlier request',now())`;
-    const config=sql.json({schema_version:1,sync_enabled:true,poll_seconds:30});
-    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-      VALUES('device','self','pc','Local',${digest(cred)},${config},now()+interval '1 day'),
-        ('another','self','other','Second',${digest(foreign)},${config},now()+interval '1 day')`;
+    await seedSyncPlugin(sql, 'device', 'self', 'pc', 'Local', cred);
+    await seedSyncPlugin(sql, 'another', 'self', 'other', 'Second', foreign);
     await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
       VALUES('device','writer','upload'),('another','writer','upload')`;
     await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)

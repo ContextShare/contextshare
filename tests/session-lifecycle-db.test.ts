@@ -24,8 +24,7 @@ postgresSuite('session_lifecycle', 'session lifecycle and task context (PostgreS
   const policyFor = (id: string) => policy.GET(req(undefined, browser, 'GET'), {params:{id}});
   const source = (id: string, query = '') => history.GET(req(undefined, readToken, 'GET', query), {params:{id}});
   beforeAll(async()=>{
-    await fixture.create();
-    raw = fixture.connect(5);
+    raw = await fixture.setup({}, {schema: 'empty', max: 5});
     for (let i = 0; i < 2; i++) fixture.deploy();
     expect((await raw`SELECT column_name FROM information_schema.columns WHERE table_name='topics' AND column_name='external_key'`)).toHaveLength(1);
     const {ensureDatabaseSchema}=await import('../src/lib/setup-schema');await ensureDatabaseSchema();

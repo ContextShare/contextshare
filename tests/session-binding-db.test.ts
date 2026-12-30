@@ -21,9 +21,7 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
     await seedSyncPlugin(raw, id, owner, label, label, token(id));
   }
   beforeAll(async()=>{
-    await fixture.create();
-    raw = fixture.connect();
-    fixture.deploy();
+    raw = await fixture.setup({}, {schema: 'deploy'});
     // Recreate the pre-042 state in this disposable database even after the
     // shared bootstrap starts installing the guard automatically.
     await raw`DROP TRIGGER IF EXISTS pcp_session_binding_guard ON sessions`;

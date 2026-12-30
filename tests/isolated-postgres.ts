@@ -59,10 +59,12 @@ export function isolatedPostgres(suite: string) {
     return { db, sql, ensureDatabaseSchema };
   }
 
-  async function setup(env: Record<string, string> = {}) {
+  async function setup(env: Record<string, string | undefined> = {},
+    { schema = 'runtime', max }: { schema?: 'runtime' | 'deploy' | 'empty'; max?: number } = {}) {
     await create(env);
-    const sql = connect();
-    await (await import('../src/lib/setup-schema')).ensureDatabaseSchema();
+    const sql = connect(max);
+    if (schema === 'deploy') deploy();
+    if (schema === 'runtime') await (await import('../src/lib/setup-schema')).ensureDatabaseSchema();
     return sql;
   }
 

@@ -1,8 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { NextRequest } from 'next/server';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectJsonExcludes, expectStatus } from './route-request';
+import { expectJsonExcludes, expectStatus, request } from './route-request';
 import { beforeAll, expect, it } from 'vitest';
 import { ABSOLUTE_TTL_MS, HOUR_MS } from '../src/lib/browser-retention';
 
@@ -30,13 +29,11 @@ postgresSuite('devices', 'remembered sign-ins in isolated PostgreSQL', fixture =
     return { ...browser, id: String(row.device_id) };
   }
   function call(session?: Session, action?: Record<string, unknown>, csrf = session?.csrfValue, bearer?: string) {
-    const headers = new Headers();
-    if (session) headers.set('cookie', web.SESSION_COOKIE + '=' + session.sessionValue);
-    if (csrf) headers.set(web.CSRF_HEADER, csrf);
-    if (bearer) headers.set('authorization', 'Bearer ' + bearer);
-    const req = new NextRequest('https://pcp.test/api/v1/profile/devices', {
-      method: action ? 'POST' : 'GET', headers,
-      body: action ? JSON.stringify({ current_device_id: session?.id, ...action }) : undefined,
+    const req = request('https://pcp.test/api/v1/profile/devices', {
+      method: action ? 'POST' : 'GET', bearer,
+      cookies: session ? { [web.SESSION_COOKIE]: session.sessionValue } : undefined,
+      headers: csrf ? { [web.CSRF_HEADER]: csrf } : undefined,
+      rawBody: action ? JSON.stringify({ current_device_id: session?.id, ...action }) : undefined,
     });
     return action ? api.POST(req) : api.GET(req);
   }

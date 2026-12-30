@@ -1,8 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { NextRequest } from 'next/server';
 import { oidcIssuer } from './oidc-fixture';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectJsonExcludes, expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
+import { authRequest, expectJsonExcludes, expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { OidcConfig } from '../src/lib/oidc-config';
 
@@ -20,8 +19,7 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
   let alice: Browser, bob: Browser;
 
   beforeAll(async () => {
-    await fixture.create({PCP_BREAK_GLASS_ADMIN_LOGIN: '0'});
-    client = fixture.connect();
+    client = await fixture.setup({PCP_BREAK_GLASS_ADMIN_LOGIN: '0'}, {schema: 'empty'});
     await client`CREATE TABLE sessions(id text PRIMARY KEY)`;
     await client`CREATE TABLE schema_migrations (version text PRIMARY KEY, checksum text)`;
     await client`CREATE TABLE events (id text PRIMARY KEY, session_id text, topic_id text,
@@ -48,16 +46,13 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
 
   function manage(browser: Browser, body?: unknown, headers?: Record<string,string>) {
     const method = body ? 'POST' : 'GET';
-    return profile[method](new NextRequest(origin + '/api/v1/profile/recovery', {
-      method, headers: { origin, 'content-type': 'application/json',
-        cookie: `${sessions.SESSION_COOKIE}=${browser.sessionValue}`, 'x-pcp-csrf': browser.csrfValue, ...headers },
-      body: body ? JSON.stringify(body) : undefined,
+    return profile[method](authRequest('/api/v1/profile/recovery', method, browser, body || undefined, {
+      origin, 'content-type': 'application/json', ...headers,
     }));
   }
   function redeem(token: string, headers?: Record<string,string>, fields?: object) {
-    return login.POST(new NextRequest(origin + '/auth/recovery', {
-      method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-contextshare-recovery': '1', ...headers },
-      body: JSON.stringify({ token, ...fields }),
+    return login.POST(authRequest('/auth/recovery', 'POST', undefined, { token, ...fields }, {
+      origin, 'content-type': 'application/json', 'x-contextshare-recovery': '1', ...headers,
     }));
   }
   async function issue(browser = alice, days = 7) {
