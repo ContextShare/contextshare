@@ -381,11 +381,111 @@ test('a rejected metadata update requires fresh confirmation even for a previous
   app.render([{...reply,attributes:{'data-model':'late'}}]);app.tick();await flushDigests();
   assert.equal(app.requests[1].data.active_leaf_id,undefined);
   app.respond(409,1,{code:'MESSAGE_CONFLICT'});
-  app.action('Retry paused history sync');app.tick(5000);
+  app.action('Retry paused history sync');app.tick(5000);await flushDigests();
   assert.deepEqual(app.state.navigations,[]);
   assert.deepEqual(app.requests[2].data.messages,app.requests[1].data.messages);
   app.acknowledgeDuplicate(2);app.tick(3000);
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+async function pendingMetadata() {
+  const app=browser({subtle}), reply=message(2,'Reply','assistant');
+  const late={...reply,attributes:{'data-model':'late','data-duration-ms':'125'}};
+  app.render([reply]);confirmHistory(app);app.tick();app.respond();await flushDigests();
+  app.render([late]);app.tick();await flushDigests();
+  assert.equal(app.requests[1].data.active_leaf_id,undefined);
+  assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:'Reply',model:'late',duration_ms:125}]);
+  return {app,reply,late};
+}
+
+test('a metadata retry needs its own receipt after a failure, timeout or aborted upload',async()=>{
+  for (const reason of ['503','timeout','abort','hidden','bad receipt']) {
+    const {app}=await pendingMetadata();
+    if (reason==='hidden') {
+      app.hide(true);
+      assert.ok(app.requests[1].aborted);
+      app.tick(65000);
+      app.hide(false);
+    } else if (reason==='timeout') app.tick(30000);
+    else if (reason==='abort') app.requests[1].details.onabort();
+    else if (reason==='bad receipt') app.respond(200,1,{ok:true,session_id:'synthetic',accepted:2});
+    else app.respond(503);
+    app.tick(7000);await flushDigests();
+    assert.equal(app.requests.length,3,reason);
+    assert.equal(app.requests[2].details.data,app.requests[1].details.data);
+    app.acknowledgeDuplicate(1);
+    app.tick(5000);
+    assert.deepEqual(app.state.navigations,[]);
+    assert.deepEqual(app.state.tab,{});
+    app.acknowledgeDuplicate(2);app.tick(3000);
+    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  }
+});
+
+test('a repeated metadata upload cannot lose fields, change values, or replay edited text',async()=>{
+  for (const change of [
+    late=>({...late,attributes:{'data-model':'late'}}),
+    late=>({...late,attributes:{...late.attributes,'data-duration-ms':'126'}}),
+    late=>({...late,text:'Changed'}),
+    late=>({...late,role:'user'}),
+  ]) {
+    const {app,late}=await pendingMetadata();
+    app.respond(503);
+    app.render([change(late)]);
+    app.tick(10000);await flushDigests();
+    assert.equal(app.requests.length,2);
+    assert.deepEqual(app.state.navigations,[]);
+    app.assertStatus(/unconfirmed message update/);
+    app.render([late]);
+    app.tick(3000);await flushDigests();
+    assert.equal(app.requests.length,3);
+    assert.equal(app.requests[2].details.data,app.requests[1].details.data);
+    app.acknowledgeDuplicate(2);app.tick(3000);
+    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  }
+});
+
+test('missing metadata pauses history and only the previously attempted addition can retry after one minute',async()=>{
+  const {app,reply,late}=await pendingMetadata();
+  app.respond(503);
+  app.render([reply]);
+  app.tick(65000);
+  app.assertStatus(/History sync paused.*unconfirmed message update.*Retry paused history sync/);
+  assert.deepEqual(app.state.navigations,[]);
+  assert.equal(app.requests.length,2);
+  app.render([late]);
+  app.action('Retry paused history sync');
+  app.tick();await flushDigests();
+  assert.equal(app.requests[2].details.data,app.requests[1].details.data);
+  app.acknowledgeDuplicate(2);app.tick(3000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('manual sync preserves a pending metadata retry even if unrelated fields appear',async()=>{
+  const {app,late}=await pendingMetadata();
+  app.render([{...late,attributes:{...late.attributes,'data-total-tokens':'42'}}]);
+  app.action('Sync this chat now');
+  assert.ok(app.requests[1].aborted);
+  app.tick();await flushDigests();
+  assert.equal(app.requests.length,3);
+  assert.equal(app.requests[2].details.data,app.requests[1].details.data);
+  app.acknowledgeDuplicate(1);app.tick(3000);
+  assert.deepEqual(app.state.navigations,[]);
+  app.acknowledgeDuplicate(2);app.tick(3000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('a previously verified metadata retry cannot outlive the chat deadline',async()=>{
+  const {app}=await pendingMetadata();
+  app.hide(true);
+  app.tick(30*60*1000);
+  app.hide(false);
+  app.acknowledgeDuplicate(1);
+  app.tick(5000);await flushDigests();
+  assert.match(app.alerts.at(-1),/30-minute deadline/);
+  assert.equal(app.requests.length,2);
+  assert.deepEqual(app.state.navigations,[]);
+  assert.deepEqual(app.state.tab,{});
 });
 
 test('the complete JSON request can fill 500 KiB and late metadata must fit too',async()=>{

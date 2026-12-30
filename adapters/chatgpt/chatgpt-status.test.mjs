@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  browser, confirmHistory, historyLink, id, mainPath, message, setup, token,
+  browser, confirmHistory, historyLink, id, mainPath, message, origin, setup, token,
 } from './chatgpt-fixture.mjs';
 
 const config={...setup,revision:'active'};
@@ -112,6 +112,43 @@ test('manual sync forgets the old receipts until the server confirms the recheck
   app.tick();
   app.acknowledgeDuplicate(2);
   assertSummary(app,one);
+});
+
+test('a branch change cannot replace the receipt for an interrupted or rejected active leaf',()=>{
+  for (const reason of ['503','409','hidden','timeout']) {
+    const app=browser({config});
+    app.render(turns);
+    confirmHistory(app);
+    app.tick();app.respond();
+    app.render([turns[0]]);
+    app.tick();
+    assert.equal(app.requests[1].data.active_leaf_id,id(1));
+    if (reason==='hidden') app.hide(true);
+    else if (reason==='timeout') app.tick(30000);
+    else app.respond(Number(reason));
+    // The original ID is still present as a non-leaf on this other branch.
+    app.render([turns[0],message(3,'Other branch','assistant')]);
+    if (reason==='hidden') app.hide(false);
+    if (reason==='409') app.action('Retry paused history sync');
+    app.tick(7000);
+    assert.deepEqual(app.requests[2].data.messages.map(item=>item.id),[id(3)]);
+    assert.equal(app.requests[2].data.active_leaf_id,id(3));
+    app.respond();
+    app.acknowledgeDuplicate(1);
+    app.tick(40000);
+    assert.equal(app.requests.length,3);
+    assert.deepEqual(app.state.tab,{});
+    assert.deepEqual(app.state.navigations,[]);
+    app.assertStatus(/History sync paused.*unconfirmed message update.*2 messages confirmed in this chat/);
+    app.render([turns[0]]);
+    app.action('Retry paused history sync');
+    app.tick();
+    assert.equal(app.requests[3].details.data,app.requests[1].details.data);
+    app.acknowledgeDuplicate(3);
+    assertSummary(app,'Chat 1 of 2. 3 messages confirmed in this chat.');
+    app.tick(3000);
+    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+  }
 });
 
 test('a completed history count survives harmless renders on the same chat and appears only once',()=>{

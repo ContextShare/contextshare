@@ -84,7 +84,7 @@ async function openChat(page,source,n,{tab={},accepted=[],alternate=false}={}) {
         const post = {valid,body,top:main.scrollTop};
         log.posts.push(post);
         const finish = (status=200)=>{
-          if (status===409) return request.onload({status,response:{code:'SESSION_LOCKED',error:'Private diagnostic'}});
+          if (status!==200) return request.onload({status,response:{code:status===409?'SESSION_LOCKED':'UNAVAILABLE',error:'Private diagnostic'}});
           const before = seen.size;
           for (const message of body.messages) seen.add(message.id);
           post.accepted = seen.size-before;
@@ -153,13 +153,40 @@ async function verifyDelayedSidebar(page,source) {
   handoff(done,[path(8),path(1),path(2)],3);
 }
 
+async function verifyInterruptedBranch(page,leaf) {
+  const selectReply = key=>page.evaluate(key=>{
+    document.querySelector('[data-response-body]').dataset.responseBody = key;
+    document.querySelector('[data-chatgpt-selection-message-id]').dataset.chatgptSelectionMessageId = key;
+  },key);
+  // An acknowledgement of a different branch cannot resolve a failed update.
+  await page.evaluate(()=>{ window.holdLeaf = false; window.finishLeaf(503); });
+  await selectReply(id(20));
+  await page.clock.runFor(60000);
+  const stopped = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(stopped.routes,[]);
+  assert.deepEqual(stopped.saved,[{}]);
+  assert.match(stopped.alerts.at(-1),/Chat 1 of 2.*paused.*unconfirmed message update.*Retry paused history sync/);
+  await selectReply(leaf.body.active_leaf_id);
+  await page.evaluate(()=>window.command('Retry paused history sync'));
+  await page.clock.runFor(20000);
+  const recovered = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(recovered.posts.at(-1),leaf);
+  assert.deepEqual(recovered.alerts,stopped.alerts);
+  handoff(recovered,[path(2)]);
+}
+
 async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
   // A later branch update for an already saved reply still requires a receipt.
   // Reuse the successful pass as the exact expected transcript and metadata.
-  for (const cancel of [true,false]) {
+  for (const action of ['replace','cancel','retry']) {
     await openChat(page,source,1,{tab:queue,accepted});
     await page.evaluate(()=>{ window.holdLeaf = true; });
     await page.clock.runFor(20000);
+    if (action==='replace') {
+      await verifyInterruptedBranch(page,leaf);
+      continue;
+    }
+    const cancel = action==='cancel';
     await page.evaluate(()=>window.finishLeaf(409));
     await page.clock.runFor(35000);
     const paused = await page.evaluate(()=>window.fixture);
