@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { button, control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { usePersonalRead } from '../account-snapshot';
 import type { Session } from '../dashboard/types';
 import { HealthSummary } from './summary';
 import { useHealth } from './use-health';
@@ -54,37 +55,16 @@ function RecordingHealth({ session }: {session: Recording}) {
 
 /** Show one selected recording. Never fetch transcripts or submit outcomes here. */
 export function SessionDiagnostics({ owner, visible }: {owner: string; visible: boolean}) {
-  const [sessions, setSessions] = useState<Recording[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const {data: sessions, failed, refresh} = usePersonalRead(visible ? owner : null, 15_000, async signal => {
+    const res = await fetch('/api/v1/sessions', {
+      cache: 'no-store', redirect: 'error', headers: uiAuthHeaders(), signal,
+    });
+    if (!res.ok) throw new Error();
+    return personalRecordings((await res.json()).sessions, owner);
+  });
   const [selected, setSelected] = useState(() => typeof window === 'undefined' ? '' :
     new URLSearchParams(window.location.search).get('session') ?? '');
   const [query, setQuery] = useState('');
-  useEffect(() => {
-    setFailed(false);
-    setSessions(null);
-    if (!visible) return;
-    const controller = new AbortController();
-    const auth = uiAuthHeaders();
-    if (!auth['X-PCP-CSRF'] || auth.Authorization) {
-      setFailed(true);
-      return;
-    }
-    const timeout = window.setTimeout(() => controller.abort(), 15_000);
-    let active = true;
-    async function load() {
-      const res = await fetch('/api/v1/sessions', {
-        cache:'no-store', redirect:'error', headers:auth, signal:controller.signal,
-      });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      const current = uiAuthHeaders();
-      if (current.Authorization || current['X-PCP-CSRF'] !== auth['X-PCP-CSRF']) throw new Error();
-      if (active) setSessions(personalRecordings(data.sessions, owner));
-    }
-    void load().catch(() => { if (active) setFailed(true); }).finally(() => window.clearTimeout(timeout));
-    return () => { active = false; controller.abort(); window.clearTimeout(timeout); };
-  }, [owner, attempt, visible]);
 
   const needle = query.trim().toLowerCase();
   const matches = sessions?.filter(s => [s.title, s.device_id, s.agent_name, s.id].join(' ').toLowerCase().includes(needle));
@@ -93,7 +73,7 @@ export function SessionDiagnostics({ owner, visible }: {owner: string; visible: 
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 id="session-health-heading" className="text-base font-semibold">Session health</h2>
       <button className={button} type="button" aria-label="Refresh session health"
-        disabled={!sessions && !failed} onClick={() => setAttempt(value => value + 1)}>
+        disabled={!sessions && !failed} onClick={refresh}>
         <RefreshCw size={14} aria-hidden /> Refresh
       </button>
     </div>
