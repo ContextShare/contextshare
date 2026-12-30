@@ -237,6 +237,7 @@
       "src/components/stats/forest/routing.ts",
       "src/components/stats/forest/scene.ts",
       "src/components/stats/forest/use-camera.ts",
+      "src/components/stats/observe-size.ts",
       "src/components/stats/overview.tsx",
       "src/components/stats/partial-usage.tsx",
       "src/components/stats/project-trend.tsx",

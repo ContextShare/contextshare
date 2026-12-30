@@ -167,6 +167,9 @@ during the upgrade.
 Deploy core 0.4.84 with CDK 0.4.11 before upgrading the
 [sorting and search components](deployment-jenkins.md#controller-source-and-private-env).
 The earlier packages continue to work while the host rolls out.
+Use the 0.4.87 deployment manifest for Approval 0.2.16 and Stats 0.6.12.
+It checks the new Approval minimum and installs the Stats sizing helper.
+
 For core 0.4.69 and later, verify [migrations 066–070](migrations.md#core-0466),
 [project links for approval previews](migrations.md#core-0468),
 [history, folder and policy records](migrations.md#core-0469) and

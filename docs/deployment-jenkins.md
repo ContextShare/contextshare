@@ -53,6 +53,12 @@ Stats 0.6.11 and Artifacts 0.3.12. These packages share table sorting.
 Search 0.2.5 uses the same host for account-bound reads. Approval
 0.2.15 keeps the 0.4.82 minimum for shared account checks.
 
+Approval 0.2.16 uses the page identity watcher introduced in core 0.4.86.
+Use the 0.4.87 deployment manifest with Stats 0.6.12. It includes the
+shared chart sizing helper. When a package changes its host minimum
+or file list, review both the host contract and the allowed paths before
+publishing. Keep the previous verified bundle for rollback.
+
 Run the browser checks with the packaged Codex 0.4.31 adapter. Verify
 the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner

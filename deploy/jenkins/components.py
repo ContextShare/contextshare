@@ -18,10 +18,11 @@ contracts = json.loads(Path('deploy/component-files.json').read_text())
 integration = 'contextshare.host.v1'
 # The host deploys first. Retain the exact contracts of packages that can
 # still be selected while the matching CDK and fixture upgrades are published.
-current_hosts = {'contextapproval': 82, 'contextrules': 84, 'contextstats': 84,
+current_hosts = {'contextapproval': 86, 'contextrules': 84, 'contextstats': 84,
                  'contextsearch': 84, 'contextartifacts': 84}
 previous_hosts = {
-    'contextapproval': {'0.2.7': 69, '0.2.8': 69, '0.2.9': 69, '0.2.10': 69, '0.2.11': 78, '0.2.12': 80},
+    'contextapproval': {'0.2.7': 69, '0.2.8': 69, '0.2.9': 69, '0.2.10': 69, '0.2.11': 78, '0.2.12': 80,
+                        '0.2.13': 82, '0.2.14': 82, '0.2.15': 82},
     'contextsearch': {'0.2.0': 52, '0.2.1': 75, '0.2.2': 78, '0.2.3': 80, '0.2.4': 80},
     'contextartifacts': {'0.3.5': 69, '0.3.6': 69, '0.3.7': 75, '0.3.8': 75, '0.3.9': 78,
                          '0.3.10': 80, '0.3.11': 80},

@@ -63,3 +63,15 @@ and 578 database checks passed. Jenkins verified the shared routes,
 account forms, ChatGPT source controls, keyboard sorting, nested history
 dialogs and phone workflows. The app and broker reported the pushed
 revision and all three services were healthy.
+
+## 0.4.86 · December 30, 2026
+
+Push `d986a31` started Jenkins 266. The 81 standalone, 872 application
+and 578 database checks passed, including the new private page checks.
+The browser workflows and restore passed. The app and broker matched
+the push and PostgreSQL was healthy.
+
+Approval 22, Rules 25, Stats 23, Search 11 and Artifacts 17 published
+their packages. Jenkins 267–269 stopped before deployment because the
+host still expected Approval's previous minimum. The new Stats sizing
+helper also needed a reviewed path in the component manifest.
