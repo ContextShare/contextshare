@@ -1,12 +1,14 @@
-import { NextResponse, NextRequest } from 'next/server';
-import { buildDiscovery } from '@/lib/agent-discovery';
+import { NextResponse, type NextRequest } from 'next/server';
+import { buildDiscovery, discoveryFailure, discoveryJson } from '@/lib/agent-discovery';
 import { buildInstructionMarkdown } from '@/lib/agent-markdown';
 import { resolveAppBaseUrl } from '@/lib/recording-url';
 import { normalizeRecordingMode } from '@/lib/agent-protocol';
-import { logError } from '@/lib/logging';
-import { agentErrorBody } from '@/lib/agent-errors';
 
 export const dynamic = 'force-dynamic';
+
+function markdownResponse(markdown: string, status: number) {
+  return new NextResponse(markdown, { status, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } });
+}
 
 /** True when the caller explicitly asked for the JSON protocol descriptor. */
 function wantsJson(request: NextRequest): boolean {
@@ -29,16 +31,12 @@ export async function GET(
   { params }: { params: { sessionId: string } },
 ) {
   try {
-    const { status, body } = await buildDiscovery(params.sessionId, request.nextUrl.origin);
-    if (wantsJson(request)) {
-      return NextResponse.json(body, { status });
-    }
+    const result = await buildDiscovery(params.sessionId, request.nextUrl.origin);
+    if (wantsJson(request)) return discoveryJson(result);
+    const { status, body } = result;
     if (status !== 200) {
       const message = 'message' in body && typeof body.message === 'string' ? body.message : 'Recording session not found.';
-      return new NextResponse(`# ContextShare\n\n${message}\n`, {
-        status,
-        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
-      });
+      return markdownResponse(`# ContextShare\n\n${message}\n`, status);
     }
     const discovery = body as Record<string, unknown>;
     const markdown = buildInstructionMarkdown({
@@ -47,18 +45,8 @@ export async function GET(
       mode: normalizeRecordingMode(discovery.recording_mode),
       existingMessageCount: typeof discovery.existing_message_count === 'number' ? discovery.existing_message_count : 0,
     });
-    return new NextResponse(markdown, {
-      status: 200,
-      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
-    });
+    return markdownResponse(markdown, status);
   } catch (error) {
-    logError({
-      consequence: 'Unable to resolve recording URL',
-      moduleProcess: 'agent protocol discovery / recording URL lookup',
-      cause: 'session lookup or protocol construction failed',
-      error,
-    });
-    const { status, body } = agentErrorBody('INTERNAL_ERROR');
-    return NextResponse.json(body, { status });
+    return discoveryFailure(error, 'Unable to resolve recording URL', 'recording URL lookup');
   }
 }

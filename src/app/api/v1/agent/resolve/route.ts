@@ -1,8 +1,7 @@
-import { NextResponse, NextRequest } from 'next/server';
-import { buildDiscovery } from '@/lib/agent-discovery';
+import type { NextRequest } from 'next/server';
+import { buildDiscovery, discoveryFailure, discoveryJson } from '@/lib/agent-discovery';
 import { parseRecordingUrl } from '@/lib/recording-url';
 import { agentErrorBody } from '@/lib/agent-errors';
-import { logError } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,28 +12,21 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(request: NextRequest) {
   try {
-    const url = request.nextUrl.searchParams.get('url');
-    const parsed = parseRecordingUrl(url);
+    const parsed = parseRecordingUrl(request.nextUrl.searchParams.get('url'));
 
     if (!parsed) {
-      const { status, body } = agentErrorBody('NOT_FOUND', {
+      return discoveryJson(agentErrorBody('NOT_FOUND', {
         message:
           'Unable to resolve recording URL: agent protocol discovery / url parameter parsing — the url query parameter was missing or not a /r/<sessionId> recording URL.',
         next_steps: ['Pass ?url=<recording-url> where the recording URL looks like https://<domain>/r/<sessionId>.'],
-      });
-      return NextResponse.json(body, { status });
+      }));
     }
 
-    const { status, body } = await buildDiscovery(parsed.sessionId, request.nextUrl.origin);
-    return NextResponse.json(body, { status });
+    return discoveryJson(await buildDiscovery(parsed.sessionId, request.nextUrl.origin));
   } catch (error) {
-    logError({
-      consequence: 'Unable to resolve recording URL',
-      moduleProcess: 'agent protocol discovery / resolve recording URL',
-      cause: 'url parsing, session lookup, or protocol construction failed',
-      error,
-    });
-    const { status, body } = agentErrorBody('INTERNAL_ERROR');
-    return NextResponse.json(body, { status });
+    return discoveryFailure(
+      error, 'Unable to resolve recording URL', 'resolve recording URL',
+      'url parsing, session lookup, or protocol construction failed',
+    );
   }
 }

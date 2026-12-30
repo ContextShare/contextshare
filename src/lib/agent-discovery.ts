@@ -8,16 +8,31 @@
  */
 
 import { eq, sql } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
 import { db } from './db';
+import { logError } from './logging';
 import { messages, sessions } from './schema';
 import { buildAgentProtocol, normalizeRecordingMode } from './agent-protocol';
 import { buildRecordingUrl, resolveAppBaseUrl } from './recording-url';
 import { agentErrorBody, type AgentErrorBody } from './agent-errors';
 
+type Discovery = { status: number; body: AgentErrorBody | Record<string, unknown> };
+
+export function discoveryJson({ status, body }: Discovery) {
+  return NextResponse.json(body, { status });
+}
+
+export function discoveryFailure(
+  error: unknown, consequence: string, operation: string, cause = 'session lookup or protocol construction failed',
+) {
+  logError({ consequence, moduleProcess: `agent protocol discovery / ${operation}`, cause, error });
+  return discoveryJson(agentErrorBody('INTERNAL_ERROR'));
+}
+
 export async function buildDiscovery(
   sessionId: string,
   requestOrigin?: string | null,
-): Promise<{ status: number; body: AgentErrorBody | Record<string, unknown> }> {
+): Promise<Discovery> {
   const [session] = await db
     .select({ id: sessions.id, mode: sessions.mode })
     .from(sessions)

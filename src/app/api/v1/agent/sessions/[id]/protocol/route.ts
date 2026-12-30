@@ -1,7 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
-import { buildDiscovery } from '@/lib/agent-discovery';
-import { agentErrorBody } from '@/lib/agent-errors';
-import { logError } from '@/lib/logging';
+import type { NextRequest } from 'next/server';
+import { buildDiscovery, discoveryFailure, discoveryJson } from '@/lib/agent-discovery';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,16 +13,8 @@ export async function GET(
   { params }: { params: { id: string } },
 ) {
   try {
-    const { status, body } = await buildDiscovery(params.id, request.nextUrl.origin);
-    return NextResponse.json(body, { status });
+    return discoveryJson(await buildDiscovery(params.id, request.nextUrl.origin));
   } catch (error) {
-    logError({
-      consequence: 'Unable to return protocol',
-      moduleProcess: 'agent protocol discovery / protocol endpoint',
-      cause: 'session lookup or protocol construction failed',
-      error,
-    });
-    const { status, body } = agentErrorBody('INTERNAL_ERROR');
-    return NextResponse.json(body, { status });
+    return discoveryFailure(error, 'Unable to return protocol', 'protocol endpoint');
   }
 }
