@@ -293,10 +293,14 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     details.onload({status,finalUrl:details.url,
       response:result ?? {ok:true,session_id:'synthetic',accepted:data.messages.length}});
   }
-  return {state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,
-    action:label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label).fn(),
+  const action=label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label).fn();
+  const change=()=>records?.([{type:'characterData'}]);
+  return {state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,action,change,
+    acknowledgeDuplicate:index=>respond(200,index,{ok:true,session_id:'synthetic',accepted:0}),
+    assertStatus:pattern=>{action('Status');assert.match(alerts.at(-1),pattern);},
     render:turns=>{state.turns=turns.map(turn);records?.([{type:'childList'}]);},
-    change:()=>records?.([{type:'characterData'}]),navigate:path=>{location.pathname=path;watch?.();},
+    remountPanels:panels=>{state.panels=panels;change();},
+    navigate:path=>{location.pathname=path;watch?.();},
     hide:hidden=>{document.hidden=hidden;events.visibilitychange();},
     leave:()=>events.pagehide({persisted:true}),restore:()=>events.pageshow({persisted:true}),
     remote:value=>{const old=state.config;state.config=value;listener('test',old,value,true);}};

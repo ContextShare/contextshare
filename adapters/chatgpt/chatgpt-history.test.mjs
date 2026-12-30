@@ -6,20 +6,44 @@ import {
   mathSample, message, origin, panel, setup, textNode, token,
 } from './chatgpt-fixture.mjs';
 
+function singleScreen(turns) {
+  const main=panel(id(91),turns,{atEnd:false});
+  main.scrollHeight=main.clientHeight;
+  return main;
+}
+
+function confirmHistory(app,links=[historyLink('/c/'+id(50)),historyLink(mainPath)]) {
+  app.state.history=links;
+  app.answers.push(true);
+  app.action(batchCommand);
+}
+
+function historyPage(...panels) {
+  const app=browser({panels});
+  confirmHistory(app);
+  return app;
+}
+
+function assertNoUploadOrNavigation(app) {
+  assert.deepEqual(app.requests,[]);
+  assert.deepEqual(app.state.navigations,[]);
+}
+
+function assertNoQueuedNavigation(app) {
+  assert.deepEqual(app.state.navigations,[]);
+  assert.deepEqual(app.state.tab,{});
+}
+
 test('a final transcript remounting during acknowledgement prevents premature history navigation',()=>{
   const user={...message(1,'Question'),turn:1};
   const reply={...message(2,'Finished','assistant'),turn:1,localFinal:true};
-  const main=panel(id(91),[user,reply],{atEnd:false});
-  main.scrollHeight=main.clientHeight;
-  const app=browser({panels:[main]});
-  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-  app.answers.push(true);app.action(batchCommand);
+  const main=singleScreen([user,reply]);
+  const app=historyPage(main);
   app.tick();app.respond();app.tick(600);
-  app.state.panels=[panel(id(91),[user,{...reply,text:'Loading',annotated:true}])];
-  app.change();app.tick(5000);
+  app.remountPanels([panel(id(91),[user,{...reply,text:'Loading',annotated:true}])]);app.tick(5000);
   assert.deepEqual(app.state.navigations,[]);
   assert.equal(app.requests.length,1);
-  app.state.panels=[main];app.change();app.tick(3500);
+  app.remountPanels([main]);app.tick(3500);
   assert.equal(app.requests.length,1);
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
@@ -28,17 +52,14 @@ test('confirmed history pauses on an ambiguous prompt before scrolling and remai
   for (const cancel of [false,true]) {
     const turns=[{...message(1,'Prompt'),turn:1},{...message(2,'Answer','assistant'),turn:1}];
     const main=panel(id(91),[{...turns[0],searchIds:id(1)+' '+id(3)},turns[1]]);
-    const app=browser({panels:[main]});
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);app.tick(4000);
+    const app=historyPage(main);app.tick(4000);
     assert.equal(main.scrollTop,300);
     assert.deepEqual(app.requests,[]);
-    app.action('Status');assert.match(app.alerts.at(-1),/unique message ID/);
+    app.assertStatus(/unique message ID/);
     if (cancel) app.action('Cancel history sync');
     app.tick(32000);
     assert.deepEqual(app.requests,[]);
-    assert.deepEqual(app.state.navigations,[]);
-    assert.deepEqual(app.state.tab,{});
+    assertNoQueuedNavigation(app);
     if (!cancel) assert.match(app.alerts.at(-1),/History sync stopped.*unique message ID/);
   }
 });
@@ -46,10 +67,8 @@ test('confirmed history pauses on an ambiguous prompt before scrolling and remai
 test('history waits for a legacy prompt with no message ID before sending the reply',()=>{
   const app=browser();
   app.render([{role:'user',text:'Waiting'},message(2,'Answer','assistant')]);
-  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-  app.answers.push(true);app.action(batchCommand);app.tick(4000);
-  assert.deepEqual(app.requests,[]);
-  assert.deepEqual(app.state.navigations,[]);
+  confirmHistory(app);app.tick(4000);
+  assertNoUploadOrNavigation(app);
   app.render([message(1,'Prompt'),message(2,'Answer','assistant')]);app.tick(3000);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
   app.respond();app.tick(3000);
@@ -60,12 +79,9 @@ for (const [shape,second] of [['distinct search IDs',id(3)],['a repeated respons
   test('history filters hidden replies, reasoning and secrets with '+shape,()=>{
     const reply={...message(2,'','assistant'),turn:1,selection:null,searchIds:[id(2),second,id(4)].join(' '),
       nodes:[textNode('Final '+token),element({matches:key=>key.includes('[data-reasoning]'),childNodes:[textNode('private')]})]};
-    const main=panel(id(91),[{...message(1,'Question'),turn:1},reply,
-      {...message(5,'Other branch','assistant'),turn:1,hidden:true}],{atEnd:false});
-    main.scrollHeight=main.clientHeight;
-    const app=browser({panels:[main]});
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);app.tick(3000);
+    const main=singleScreen([{...message(1,'Question'),turn:1},reply,
+      {...message(5,'Other branch','assistant'),turn:1,hidden:true}]);
+    const app=historyPage(main);app.tick(3000);
     assert.deepEqual(app.requests[0].data.messages,[
       {id:id(1),role:'user',content:'Question'},{id:id(2),role:'assistant',content:'Final [credential removed]'},
     ]);
@@ -75,41 +91,45 @@ for (const [shape,second] of [['distinct search IDs',id(3)],['a repeated respons
   });
 }
 
+function verifyRecoveredTurn(app,expectedIds) {
+  assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),expectedIds);
+  assert.deepEqual(app.requests[1].data.following_message_ids,[id(5)]);
+  assert.deepEqual(app.state.navigations,[]);
+  acknowledgeOrder(app);
+  app.tick(4000);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+}
+
+function assertMissingTurnTimeout(app) {
+  app.tick(32000);
+  assert.match(app.alerts.at(-1),/History sync stopped.*previously visible messages/);
+  assert.deepEqual(app.state.navigations,[]);
+}
+
 test('history requires a receipt for a middle turn seen during the probe or only while uploading',()=>{
   function layout(middle) {
     const turns=[1,...(middle?[2]:[]),3].flatMap(turn=>[
       {...message(turn*2-1,'Prompt '+turn),turn},{...message(turn*2,'Answer '+turn,'assistant'),turn},
     ]);
-    const main=panel(id(91),turns,{atEnd:false});
-    main.scrollHeight=main.clientHeight;
-    return main;
+    return singleScreen(turns);
   }
   for (const scenario of ['probe','upload','missing']) {
-    const app=browser({panels:[layout(scenario!=='upload')]});
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);app.tick(100);
-    app.state.panels=[layout(false)];app.change();app.tick(3000);
+    const app=historyPage(layout(scenario!=='upload'));app.tick(100);
+    app.remountPanels([layout(false)]);app.tick(3000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2),id(5),id(6)]);
     if (scenario==='upload') {
-      app.state.panels=[layout(true)];app.change();
-      app.state.panels=[layout(false)];app.change();
+      app.remountPanels([layout(true)]);
+      app.remountPanels([layout(false)]);
     }
     if (scenario==='missing') app.respond();
     else acknowledgeOrder(app);
     app.tick(5200);
-    assert.deepEqual(app.state.navigations,[]);
-    assert.deepEqual(app.state.tab,{});
+    assertNoQueuedNavigation(app);
     if (scenario!=='missing') {
-      app.state.panels=[layout(true)];app.change();app.tick(3500);
-      assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(3),id(4)]);
-      assert.deepEqual(app.requests[1].data.following_message_ids,[id(5)]);
-      assert.deepEqual(app.state.navigations,[]);
-      acknowledgeOrder(app);app.tick(4000);
-      assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+      app.remountPanels([layout(true)]);app.tick(3500);
+      verifyRecoveredTurn(app,[id(3),id(4)]);
     } else {
-      app.tick(32000);
-      assert.match(app.alerts.at(-1),/History sync stopped.*previously visible messages/);
-      assert.deepEqual(app.state.navigations,[]);
+      assertMissingTurnTimeout(app);
       assert.equal(app.requests.length,1);
     }
   }
@@ -117,15 +137,13 @@ test('history requires a receipt for a middle turn seen during the probe or only
 
 test('an unverified body that vanishes during upload must return in its own turn and role',()=>{
   function layout(extra) {
-    const main=panel(id(91),[
+    return singleScreen([
       {...message(1,'First'),turn:1},
       {...message(2,'Reply','assistant'),turn:1},
       ...(extra?[{turn:1,...extra}]:[]),
       {...message(5,'Last'),turn:2},
       {...message(6,'Final','assistant'),turn:2},
-    ],{atEnd:false});
-    main.scrollHeight=main.clientHeight;
-    return main;
+    ]);
   }
   const prompt=message(3,'Another prompt'), reply=message(4,'Another reply','assistant');
   for (const [preview,complete] of [
@@ -134,27 +152,19 @@ test('an unverified body that vanishes during upload must return in its own turn
     [{...reply,annotated:true},reply],
     [{...prompt,searchIds:''},null],
   ]) {
-    const app=browser({panels:[layout()]});
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);app.tick(3000);
+    const app=historyPage(layout());app.tick(3000);
     assert.equal(app.requests.length,1);
-    app.state.panels=[layout(preview)];app.change();
-    app.state.panels=[layout()];app.change();
+    app.remountPanels([layout(preview)]);
+    app.remountPanels([layout()]);
     acknowledgeOrder(app);app.tick(5200);
     assert.deepEqual(app.state.navigations,[]);
     assert.equal(app.requests.length,1);
     if (!complete) {
-      app.tick(32000);
-      assert.match(app.alerts.at(-1),/History sync stopped.*previously visible messages/);
-      assert.deepEqual(app.state.navigations,[]);
+      assertMissingTurnTimeout(app);
       continue;
     }
-    app.state.panels=[layout(complete)];app.change();app.tick(4000);
-    assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[complete.id]);
-    assert.deepEqual(app.requests[1].data.following_message_ids,[id(5)]);
-    assert.deepEqual(app.state.navigations,[]);
-    acknowledgeOrder(app);app.tick(4000);
-    assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+    app.remountPanels([layout(complete)]);app.tick(4000);
+    verifyRecoveredTurn(app,[complete.id]);
   }
 });
 
@@ -187,7 +197,7 @@ test('ordinary sync never moves a chat or sends a collapsed prompt as its perman
   app.tick(5000);
   assert.equal(app.requests.length,0);
   assert.equal(main.scrollTop,300);
-  app.action('Status');assert.match(app.alerts.at(-1),/Show more/);
+  app.assertStatus(/Show more/);
   prompt.nodeValue+=' complete';more.innerText='Show less';
   app.change();app.tick();
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
@@ -196,14 +206,10 @@ test('ordinary sync never moves a chat or sends a collapsed prompt as its perman
 
 function mathPage(samples,confirm=true,options={}) {
   const nodes=[textNode('Before'),...samples.map(sample=>sample.block),textNode('After')];
-  const main=panel(id(91),[{...message(2,'','assistant'),nodes,localFinal:true}],{atEnd:false});
-  main.scrollHeight=main.clientHeight;
+  const main=singleScreen([{...message(2,'','assistant'),nodes,localFinal:true}]);
   for (const {block} of samples) block.parentElement=main.querySelectorAll(bodiesSelector)[0];
   const app=browser({panels:[main],...options});
-  if (confirm) {
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);
-  }
+  if (confirm) confirmHistory(app);
   return app;
 }
 
@@ -218,7 +224,7 @@ test('only confirmed history reveals each math source once and waits for the vis
   const [main]=app.state.panels;
   const body=main.querySelectorAll(bodiesSelector)[0];
   body.childNodes.splice(1,1);app.change();app.tick(2000);
-  app.action('Status');assert.match(app.alerts.at(-1),/math block to return/);
+  app.assertStatus(/math block to return/);
   body.childNodes.splice(1,2);app.change();app.tick(3000);
   assert.deepEqual(app.requests,[]);
   assert.deepEqual([a.clicks,b.clicks],[1,0]);
@@ -226,8 +232,7 @@ test('only confirmed history reveals each math source once and waits for the vis
   assert.equal(a.clicks,1);
   a.reveal();app.tick(3000);
   assert.deepEqual([a.clicks,b.clicks],[1,1]);
-  assert.deepEqual(app.requests,[]);
-  assert.deepEqual(app.state.navigations,[]);
+  assertNoUploadOrNavigation(app);
   b.reveal();app.tick(4000);
   assert.equal(app.requests[0].data.messages[0].content,'Before\n  x^2\ny + z\nWrapped\nAfter');
   app.respond();app.tick(4000);
@@ -241,8 +246,7 @@ test('ordinary sync and old queues require manual Show source',()=>{
   }}}]) {
     const sample=mathSample('x^3');
     const app=mathPage([sample],false,options);
-    app.tick(3000);app.action('Status');
-    assert.match(app.alerts.at(-1),/Choose Show source/);
+    app.tick(3000);app.assertStatus(/Choose Show source/);
     assert.equal(sample.clicks,0);
     assert.deepEqual(app.requests,[]);
     sample.reveal();app.change();app.tick(5000);
@@ -268,23 +272,18 @@ test('an unsafe, hidden or unrecognized source toolbar blocks history without cl
     const app=mathPage([sample]);
     app.tick(35000);
     assert.equal(sample.clicks,0);
-    assert.deepEqual(app.requests,[]);
-    assert.deepEqual(app.state.navigations,[]);
+    assertNoUploadOrNavigation(app);
     assert.match(app.alerts.at(-1),/History sync stopped.*Show source/);
   }
 });
 
 function promptPage(node,buttons,history) {
-  const main=panel(id(91),[
+  const main=singleScreen([
     {...message(1),turn:1,nodes:[node],buttons},
     {...message(2,'Answer','assistant'),turn:1},
-  ],{atEnd:false});
-  main.scrollHeight=main.clientHeight;
+  ]);
   const app=browser({panels:[main]});
-  if (history) {
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);
-  }
+  if (history) confirmHistory(app);
   return app;
 }
 
@@ -300,8 +299,7 @@ test('removing Show more before the expanded text arrives cannot commit the prev
     assert.equal(clicks,history?1:0);
     if (!history) { more.innerText='Show less';app.change(); }
     app.tick(4500);
-    assert.deepEqual(app.requests,[]);
-    assert.deepEqual(app.state.navigations,[]);
+    assertNoUploadOrNavigation(app);
     prompt.nodeValue+=' complete';
     app.change();app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
@@ -329,8 +327,7 @@ test('an empty visible prompt blocks its answer until the text arrives',()=>{
     const prompt=textNode('  ');
     const app=promptPage(prompt,[],history);
     app.tick(4500);
-    assert.deepEqual(app.requests,[]);
-    assert.deepEqual(app.state.navigations,[]);
+    assertNoUploadOrNavigation(app);
     prompt.nodeValue='Loaded';
     app.change();app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Loaded','Answer']);
@@ -361,9 +358,7 @@ test('confirmed history follows overlapping turns from the top and expands only 
     position=value===0?[4200,0.5,0][Math.min(resets++,2)]:value;
   }});
   const other=panel(id(91),[{...message(20,'Other'),buttons:[unsafe]},message(21,'Hidden','assistant')],{hidden:true});
-  const app=browser({panels:[main,other]});
-  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-  app.answers.push(true);app.action(batchCommand);
+  const app=historyPage(main,other);
   assert.match(app.state.confirmations.at(-1),/scrolls.*Show more/);
   app.tick(2400);
   assert.equal(position,19988);
@@ -392,14 +387,12 @@ test('confirmed history rechecks the beginning when older turns mount while stil
   let loaded=false;
   const older={turn:1,offset:40,mounted:()=>loaded};
   const later={turn:2,offset:148};
-  const main=panel(id(91),[
+  const main=singleScreen([
     {...message(1,'Earlier prompt'),...older},{...message(2,'Earlier reply','assistant'),...older},
     {...message(3,'Later prompt'),...later},{...message(4,'Later reply','assistant'),...later},
-  ],{atEnd:false});
-  main.scrollHeight=main.clientHeight;
+  ]);
   const app=browser({panels:[main]});
-  app.state.history=[historyLink(mainPath)];
-  app.answers.push(true);app.action(batchCommand);app.tick(400);
+  confirmHistory(app,[historyLink(mainPath)]);app.tick(400);
   loaded=true;
   main.scrollHeight+=108;
   app.tick(2000);
@@ -435,9 +428,7 @@ function delayedHistory({first,home=(_,start)=>start,forward=(_,start)=>start,mo
       return {top,bottom:top+88,height:88};
     };
   }
-  const app=browser({panels:[main]});
-  app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-  app.answers.push(true);app.action(batchCommand);
+  const app=historyPage(main);
   return {...app,main,visits:()=>visits};
 }
 
@@ -532,22 +523,18 @@ test('a growing transcript can displace both the original beginning and the over
 
 test('remounting the same verified Home does not restart collection on every render',()=>{
   function mount() {
-    const main=panel(id(91),[message(1,'Question'),message(2,'Answer','assistant')],{atEnd:false});
-    main.scrollHeight=main.clientHeight;
-    return main;
+    return singleScreen([message(1,'Question'),message(2,'Answer','assistant')]);
   }
   const app=browser({panels:[mount()]});
-  app.state.history=[historyLink(mainPath)];
-  app.answers.push(true);app.action(batchCommand);
+  confirmHistory(app,[historyLink(mainPath)]);
   for (let render=0;render<7;render++) {
     app.tick(400);
-    app.state.panels=[mount()];
-    app.change();
+    app.remountPanels([mount()]);
   }
   assert.equal(app.requests.length,1);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
   app.respond();app.tick();
-  app.action('Status');assert.match(app.alerts.at(-1),/finished for 1 chats/);
+  app.assertStatus(/finished for 1 chats/);
 });
 
 test('cycling Home identities stop without sending, advancing or resuming from an unrelated render',()=>{
@@ -556,8 +543,7 @@ test('cycling Home identities stop without sending, advancing or resuming from a
   assert.equal(app.visits(),3);
   assert.match(app.alerts.at(-1),/History sync stopped.*oldest.*retry/);
   app.change();app.tick(5000);
-  assert.deepEqual(app.requests,[]);
-  assert.deepEqual(app.state.navigations,[]);
+  assertNoUploadOrNavigation(app);
 });
 
 test('lost overlap or failed expansion stops the queue with guidance instead of skipping a gap',()=>{
@@ -571,63 +557,60 @@ test('lost overlap or failed expansion stops the queue with guidance instead of 
       {...message(3,'Pinned','assistant'),turn:3,offset:blocked==='expansion'?296:20328,height:130},
     ]);
     main.scrollHeight=blocked==='expansion'?main.clientHeight:20488;
-    const app=browser({panels:[main]});
-    app.state.history=[historyLink('/c/'+id(50)),historyLink(mainPath)];
-    app.answers.push(true);app.action(batchCommand);
+    const app=historyPage(main);
     if (blocked==='cancel') app.action('Cancel history sync');
     app.tick(3500);
     app.tick(33000);
     assert.equal(clicks,blocked==='expansion'?1:0);
-    assert.deepEqual(app.state.navigations,[]);
-    assert.deepEqual(app.state.tab,{});
+    assertNoQueuedNavigation(app);
     assert.deepEqual(app.requests,[]);
     if (blocked==='cancel') assert.equal(main.scrollTop,300);
     else assert.match(app.alerts.at(-1),/History sync stopped.*retry/);
   }
 });
 
+function syncedChat(options) {
+  const app=browser(options);
+  app.tick();
+  app.respond();
+  app.tick();
+  return app;
+}
+
 test('large histories keep the regular row for pinned duplicates and recheck an already open first chat',()=>{
   const paths=Array.from({length:611},(_,i)=>'/c/'+id(i+1));
   const project='/g/g-p-'+id(23)+'-example'+paths[1];
-  const app=browser({path:paths[0]});
-  app.tick();app.respond();app.tick();
-  app.state.history=[historyLink(project),historyLink(paths[0]),...paths.slice().reverse().map(path=>historyLink(path))];
-  app.answers.push(true);app.action(batchCommand);
+  const app=syncedChat({path:paths[0]});
+  confirmHistory(app,[historyLink(project),historyLink(paths[0]),
+    ...paths.slice().reverse().map(path=>historyLink(path))]);
   assert.match(app.state.confirmations.at(-1),/611 visible history chats/);
   assert.deepEqual(app.state.navigations,[]);
   app.tick();
   assert.equal(app.requests.length,2);
   assert.deepEqual(app.requests[0].data,app.requests[1].data);
-  app.respond(200,1,{ok:true,session_id:'synthetic',accepted:0});app.tick();
+  app.acknowledgeDuplicate(1);app.tick();
   assert.deepEqual(app.state.navigations,[origin+project]);
   const {config,tab}=app.state;
   assert.equal(tab.contextShareHistory.total,611);
   assert.deepEqual(tab.contextShareHistory.paths,[project,...paths.slice(2)]);
   const deadline=tab.contextShareHistory.until;
-  const next=browser({config,tab,path:project,start:deadline-10000});
-  next.tick();next.respond();next.tick();
+  const next=syncedChat({config,tab,path:project,start:deadline-10000});
   assert.deepEqual(next.state.navigations,[origin+paths[2]]);
   assert.ok(next.state.tab.contextShareHistory.until>deadline);
-  const later=browser({config,tab:next.state.tab,path:paths[2],start:deadline+1000});
-  later.tick();later.respond();later.tick();
+  const later=syncedChat({config,tab:next.state.tab,path:paths[2],start:deadline+1000});
   assert.deepEqual(later.state.navigations,[origin+paths[3]]);
-  const expired=browser({config,tab,path:project,start:deadline+1000});
-  expired.tick();expired.respond();expired.tick();
-  assert.deepEqual(expired.state.navigations,[]);
-  assert.deepEqual(expired.state.tab,{});
+  const expired=syncedChat({config,tab,path:project,start:deadline+1000});
+  assertNoQueuedNavigation(expired);
   const older=structuredClone(tab);
   delete older.contextShareHistory.scroll;
-  const previousVersion=browser({config,tab:older,path:project});
-  previousVersion.tick();previousVersion.respond();previousVersion.tick();
-  assert.deepEqual(previousVersion.state.navigations,[]);
-  assert.deepEqual(previousVersion.state.tab,{});
+  const previousVersion=syncedChat({config,tab:older,path:project});
+  assertNoQueuedNavigation(previousVersion);
 });
 
 test('one-tab history sorts dated chats and advances only after every stable chunk is acknowledged',()=>{
   const first='/c/'+id(55);
   const app=browser({path:'/'});
-  app.state.history=[historyLink(first,'2026-01-01T00:00:00Z'),historyLink(mainPath,'2026-01-02T00:00:00Z')];
-  app.answers.push(true);app.action(batchCommand);
+  confirmHistory(app,[historyLink(first,'2026-01-01T00:00:00Z'),historyLink(mainPath,'2026-01-02T00:00:00Z')]);
   assert.deepEqual(app.state.navigations,[origin+first]);
   const config=app.state.config;
   const initial=browser({config,path:first,tab:app.state.tab});
@@ -637,7 +620,7 @@ test('one-tab history sorts dated chats and advances only after every stable chu
     tab.render(messages);tab.tick();tab.respond();tab.tick();
     assert.deepEqual(tab.state.navigations,[]);
     assert.equal(tab.requests.length,2);
-    tab.respond(200,1,{ok:true,session_id:'synthetic',accepted:0});
+    tab.acknowledgeDuplicate(1);
     tab.tick(1000);
     assert.deepEqual(tab.state.navigations,[]);
     tab.tick();
@@ -645,18 +628,15 @@ test('one-tab history sorts dated chats and advances only after every stable chu
   assert.deepEqual(initial.requests.map(r=>r.data),single.requests.map(r=>r.data));
   assert.deepEqual(initial.state.navigations,[origin+mainPath]);
   assert.deepEqual(single.state.navigations,[]);
-  const final=browser({config,tab:initial.state.tab});
-  final.tick();final.respond();final.tick();
-  assert.deepEqual(final.state.navigations,[]);
-  assert.deepEqual(final.state.tab,{});
-  final.action('Status');assert.match(final.alerts.at(-1),/finished for 2 chats/);
+  const final=syncedChat({config,tab:initial.state.tab});
+  assertNoQueuedNavigation(final);
+  final.assertStatus(/finished for 2 chats/);
 });
 
 test('cancel, pause, account rotation, a different chat or an import conflict stops history traversal',()=>{
   const first='/c/'+id(52);
   const app=browser({path:'/'});
-  app.state.history=[historyLink(mainPath),historyLink(first)];
-  app.answers.push(true);app.action(batchCommand);
+  confirmHistory(app,[historyLink(mainPath),historyLink(first)]);
   const {config,tab}=app.state;
   for (const action of ['cancel','pause','rotate','navigate','conflict','hidden','empty']) {
     const current=browser({config,tab,path:first});
@@ -669,12 +649,10 @@ test('cancel, pause, account rotation, a different chat or an import conflict st
     if (action==='hidden') current.hide(true);
     if (action!=='empty') current.respond(action==='conflict'?409:200,0);
     current.tick(5000);
-    assert.deepEqual(current.state.navigations,[]);
-    assert.deepEqual(current.state.tab,{});
+    assertNoQueuedNavigation(current);
   }
   for (const options of [{config:{...config,revision:randomUUID()},path:first},{config,path:mainPath}]) {
-    const current=browser({tab,...options});
-    current.tick();current.respond();current.tick();
+    const current=syncedChat({tab,...options});
     assert.deepEqual(current.state.navigations,[]);
   }
 });

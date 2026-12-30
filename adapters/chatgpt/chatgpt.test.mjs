@@ -122,7 +122,7 @@ test('a rejected token pauses, conflicts stop the chat and retryable failures re
   app.tick(4000);assert.equal(app.requests.length,3);
   app.tick(4000);assert.equal(app.requests.length,4);
   assert.deepEqual(app.requests[3].data,app.requests[2].data);
-  app.respond(200,3,{ok:true,session_id:'synthetic',accepted:0});
+  app.acknowledgeDuplicate(3);
   app.tick(30000);assert.equal(app.requests.length,4);
 });
 
@@ -223,7 +223,7 @@ test('restoring a frozen page checks for remote pause and disconnect even withou
     assert.equal(app.requests.length,0);
     app.state.config=changed;app.restore();app.tick();
     assert.equal(app.requests.length,0);
-    app.action('Status');assert.match(app.alerts.at(-1),/paused|Not configured/);
+    app.assertStatus(/paused|Not configured/);
     const hidden=browser();
     hidden.hide(true);hidden.state.config=changed;hidden.hide(false);hidden.tick();
     assert.equal(hidden.requests.length,0);
@@ -258,8 +258,7 @@ test('explicit sync rechecks acknowledged IDs for conflicts without resending un
   assert.equal(app.requests.length,2);
   app.action('Sync this chat now');app.tick();
   assert.equal(app.requests[2].data.messages[0].content,'Changed answer');
-  app.respond(409);app.tick(6000);app.action('Status');
-  assert.match(app.alerts.at(-1),/409/);
+  app.respond(409);app.tick(6000);app.assertStatus(/409/);
   app.navigate(mainPath);app.render([message(1,'Question')]);app.tick();
   assert.equal(app.requests.length,3);
 });
@@ -337,7 +336,7 @@ test('one stable replay adds only missing metadata to identical redacted text',a
     usage:{total_tokens:25},duration_ms:900,tool_calls:[{name:'web.search'}]}]);
   assert.equal(replay.data.active_leaf_id,undefined);
   assert.ok(!replay.details.data.includes('private'));
-  app.respond(200,1,{ok:true,session_id:'synthetic',accepted:0});
+  app.acknowledgeDuplicate(1);
   app.render([{...late,attributes:{'data-parent-id':id(1)}}]);app.tick(5000);await flushDigests();
   assert.equal(app.requests.length,2);
   assert.deepEqual(app.state.tab,{});
@@ -423,8 +422,7 @@ test('modern ChatGPT imports the matching main pane, final response and breadcru
   assert.equal(app.requests.length,1);
   app.navigate('/g/g-p-'+id(33)+'-another/c/'+id(93));app.tick();
   assert.equal(app.requests.length,1);
-  app.state.panels=[panel(id(93),[message(30,'New','assistant')])];
-  app.change();app.tick();
+  app.remountPanels([panel(id(93),[message(30,'New','assistant')])]);app.tick();
   assert.equal(app.requests[1].data.project_id,'g-p-'+id(33));
   assert.equal(app.requests[1].data.project_label_unavailable,true);
   assert.equal(app.requests[1].data.title,undefined);
@@ -444,7 +442,7 @@ test('assistant code stays identical across editor hydration, acknowledgements a
   }
   const app=browser({panels:layout(false)});
   app.tick(600);
-  app.state.panels=layout(true);app.change();app.tick(1900);
+  app.remountPanels(layout(true));app.tick(1900);
   assert.equal(app.requests.length,1);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[
     'Before\n'+code.replace(token,'[credential removed]')+'Between\n'+short+'\nAfter',
@@ -452,7 +450,7 @@ test('assistant code stays identical across editor hydration, acknowledgements a
   ]);
   assert.ok(!app.requests[0].details.data.includes(token));
   app.respond();
-  app.state.panels=layout(false);app.change();app.tick();
+  app.remountPanels(layout(false));app.tick();
   assert.equal(app.requests.length,1);
   app.action('Sync this chat now');app.tick();
   assert.deepEqual(app.requests[1].data,app.requests[0].data);
@@ -469,8 +467,8 @@ test('hidden or unrelated copy attributes are ignored and incomplete visible edi
     {language:false,markdownCopy:true,hiddenButton:true},{language:false,markdownCopy:true,hydrated:false,foreign:true}]) {
     const app=browser({panels:render(options)});app.tick(5000);
     assert.deepEqual(app.requests,[]);
-    app.action('Status');assert.match(app.alerts.at(-1),/complete code block/);
-    app.state.panels=render({untrusted:false});app.change();app.tick(3500);
+    app.assertStatus(/complete code block/);
+    app.remountPanels(render({untrusted:false}));app.tick(3500);
     assert.equal(app.requests[0].data.messages[0].content,'Visible\nUnverified source');
   }
 });
@@ -481,7 +479,7 @@ test('Markdown copy blocks without a language omit the toolbar before and after 
     textNode('Before'),codeSample(code,{hydrated,language:false,markdownCopy:true}),textNode('After'),
   ]}])];
   const app=browser({panels:layout(false)});
-  app.tick(600);app.state.panels=layout(true);app.change();app.tick(1900);
+  app.tick(600);app.remountPanels(layout(true));app.tick(1900);
   assert.equal(app.requests.length,1);
   assert.equal(app.requests[0].data.messages[0].content,'Before\n'+code+'\nAfter');
   app.respond();
@@ -498,7 +496,7 @@ test('an annotated preview never establishes the reply ID, even when its search 
     const app=browser({panels:[panel(id(91),[user,preview])]});
     app.tick(5500);
     assert.deepEqual(app.requests,[]);
-    app.action('Status');assert.match(app.alerts.at(-1),/loading a final assistant reply/);
+    app.assertStatus(/loading a final assistant reply/);
     app.state.panels=[panel(id(91),[user,{...complete,selection:id(42)}])];
     app.tick(2500);
     assert.deepEqual(app.requests,[]);
@@ -557,7 +555,7 @@ test('a visible prompt must have one verified ID before ordinary sync can send i
     app.tick(5000);
     assert.deepEqual(app.requests,[]);
     assert.equal(main.scrollTop,300);
-    app.action('Status');assert.match(app.alerts.at(-1),/unique message ID/);
+    app.assertStatus(/unique message ID/);
     app.state.panels=[panel(id(91),turns)];
     app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
@@ -636,8 +634,7 @@ test('an empty final response never claims an active branch or submits a blank a
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
   app.respond();app.tick();
   assert.equal(app.requests.length,1);
-  app.state.panels=[panel(id(91),[message(1,'Question'),message(2,'Final','assistant')])];
-  app.change();app.tick();
+  app.remountPanels([panel(id(91),[message(1,'Question'),message(2,'Final','assistant')])]);app.tick();
   assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:'Final'}]);
   assert.equal(app.requests[1].data.active_leaf_id,id(2));
 });
@@ -646,8 +643,7 @@ test('modern turns retained after a temporary or shared view stay excluded',()=>
   const app=browser({path:'/share/'+id(91),panels:[panel(id(91),[message(1,'Hidden','assistant')])]});
   app.navigate(mainPath);app.tick();
   assert.equal(app.requests.length,0);
-  app.state.panels=[panel(id(91),[message(1,'Hidden','assistant'),message(2,'New','assistant')])];
-  app.change();app.tick();
+  app.remountPanels([panel(id(91),[message(1,'Hidden','assistant'),message(2,'New','assistant')])]);app.tick();
   assert.deepEqual(app.requests[0].data.messages,[{id:id(2),role:'assistant',content:'New'}]);
 });
 
@@ -658,8 +654,7 @@ test('only a confirmed visible tail updates the active branch, including a retur
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
   app.respond();
   for (const leaf of [2,3,2]) {
-    app.state.panels=[panel(id(91),[turns[0],message(leaf,'Answer','assistant')])];
-    app.change();app.tick();
+    app.remountPanels([panel(id(91),[turns[0],message(leaf,'Answer','assistant')])]);app.tick();
     assert.equal(app.requests.at(-1).data.active_leaf_id,id(leaf));
     assert.deepEqual(app.requests.at(-1).data.messages.map(m=>m.id),[id(leaf)]);
     app.respond();
