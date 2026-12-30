@@ -207,12 +207,13 @@ export function ChatGPTImportSettings() {
   </section>;
 }
 
-type Plan = ReturnType<typeof import('@/lib/chatgpt-history').historyPlan>;
+type HistoryTools = typeof import('@/lib/chatgpt-history');
+type Review = { plan: ReturnType<HistoryTools['historyPlan']>; upload: HistoryTools['historyUploadBatches'] };
 
 const quantity = (n:number, unit:string) => n+' '+unit+(n===1 ? '' : unit==='batch' ? 'es' : 's');
 
 function HistoryImport() {
-  const [plan,setPlan] = useState<Plan>();
+  const [reviewed,setReviewed] = useState<Review>();
   const [batchCount,setBatchCount] = useState(0);
   const [status,setStatus] = useState('');
   const [busy,setBusy] = useState(false);
@@ -225,7 +226,7 @@ function HistoryImport() {
     run.current?.abort();
     if (input.current) input.current.value = '';
     if (file.current) file.current.value = '';
-    setPlan(undefined);
+    setReviewed(undefined);
     setStatus('');
     setBusy(false);
     owner.current = '';
@@ -242,12 +243,18 @@ function HistoryImport() {
     setBusy(true);
     setStatus('Reading history…');
     try {
-      const {historyPlan} = await import('@/lib/chatgpt-history');
+      // An open Settings tab can outlive the deployment that provided its scripts.
+      const tools = await import('@/lib/chatgpt-history').catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!tools) {
+        setStatus('No import started. The history importer could not load. Reload Settings, then choose the file or paste the JSON again.');
+        return;
+      }
       const source = await file.current?.files?.[0]?.text() ?? input.current?.value ?? '';
       if (controller.signal.aborted) return;
-      const result = historyPlan(source);
-      setPlan(result);
-      setBatchCount(result.batches.length);
+      const plan = tools.historyPlan(source);
+      setReviewed({ plan, upload: tools.historyUploadBatches });
+      setBatchCount(plan.batches.length);
       setStatus('');
     } catch (cause) {
       if (!controller.signal.aborted) setStatus(cause instanceof Error && cause.message === 'Message exceeds batch limit'
@@ -259,14 +266,14 @@ function HistoryImport() {
   }
 
   async function submit() {
-    if (!plan || busy) return;
+    if (!reviewed || busy) return;
+    const { plan, upload } = reviewed;
     const controller = run.current = new AbortController();
     let accepted = 0, done = 0;
     setBusy(true);
     try {
       if (plan.orderRanges.length) setStatus('Checking message order in long conversations…');
-      const {historyUploadBatches} = await import('@/lib/chatgpt-history');
-      const batches = await historyUploadBatches(plan,body=>
+      const batches = await upload(plan,body=>
         request('POST',controller.signal,body,'/history',owner.current));
       if (controller.signal.aborted) return;
       setBatchCount(batches.length);
@@ -293,6 +300,7 @@ function HistoryImport() {
     }
   }
 
+  const plan = reviewed?.plan;
   return <details className={group+' mt-4 text-sm'} onToggle={e=>{ if (!e.currentTarget.open) clear(); }}>
     <summary className="cursor-pointer py-3 font-semibold">Import history</summary>
     <div className="space-y-3 py-3">
