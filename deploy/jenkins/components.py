@@ -13,6 +13,14 @@ registry = Path('/var/lib/jenkins/pcp-packages')
 stage = Path('.pcp-components')
 contracts = json.loads(Path('deploy/component-files.json').read_text())
 integration = 'contextshare.host.v1'
+# The host deploys first. Retain the exact contracts of packages that can
+# still be selected while their shared formatter upgrades are published.
+previous_hosts = {
+    'contextsearch': {'0.2.0': 52},
+    'contextartifacts': {'0.3.5': 69, '0.3.6': 69},
+    'contextstats': {'0.6.4': 69, '0.6.5': 69},
+    'contextrules': {'0.4.9': 69, '0.4.10': 69, '0.4.11': 74},
+}
 
 
 def require(valid, cause):
@@ -59,11 +67,7 @@ def inspect_archive(name, data, commit, files, contract, repository):
             contents[entry.name] = package.extractfile(entry).read()
     meta = json.loads(contents['package/component.json'])
     npm = json.loads(contents['package/package.json'])
-    # Rules 0.4.11 uses the shared task path and CDK help. Allow the previous
-    # published package during rollout, with its original host contract.
-    minimum = 52 if name == 'contextsearch' else 69
-    if name == 'contextrules' and meta['version'] not in ('0.4.9', '0.4.10'):
-        minimum = 74
+    minimum = 69 if name == 'contextapproval' else previous_hosts[name].get(meta['version'], 75)
     require(meta['id'] == name and meta['contract'] == contract and meta['scopes'] == []
             and npm['name'] == '@contextshare/' + name and npm['version'] == meta['version']
             and meta['core'] == '>=0.4.34 <0.5.0'
