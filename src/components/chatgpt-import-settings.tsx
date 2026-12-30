@@ -213,6 +213,7 @@ const quantity = (n:number, unit:string) => n+' '+unit+(n===1 ? '' : unit==='bat
 
 function HistoryImport() {
   const [plan,setPlan] = useState<Plan>();
+  const [batchCount,setBatchCount] = useState(0);
   const [status,setStatus] = useState('');
   const [busy,setBusy] = useState(false);
   const run = useRef<AbortController>();
@@ -246,6 +247,7 @@ function HistoryImport() {
       if (controller.signal.aborted) return;
       const result = historyPlan(source);
       setPlan(result);
+      setBatchCount(result.batches.length);
       setStatus('');
     } catch {
       if (!controller.signal.aborted) setStatus('No import started. Check the JSON file, branch and message sizes.');
@@ -260,8 +262,14 @@ function HistoryImport() {
     let accepted = 0, done = 0;
     setBusy(true);
     try {
-      for (const batch of plan.batches) {
-        setStatus('Importing batch '+(done+1)+' of '+plan.batches.length+'…');
+      if (plan.orderRanges.length) setStatus('Checking message order in long conversations…');
+      const {historyUploadBatches} = await import('@/lib/chatgpt-history');
+      const batches = await historyUploadBatches(plan,body=>
+        request('POST',controller.signal,body,'/history',owner.current));
+      if (controller.signal.aborted) return;
+      setBatchCount(batches.length);
+      for (const batch of batches) {
+        setStatus('Importing batch '+(done+1)+' of '+batches.length+'…');
         const result = await request<{ok:boolean;accepted:number;session_id:string}>(
           'POST',controller.signal,batch,'/history',owner.current);
         if (!result.ok || !result.session_id || !Number.isInteger(result.accepted)) throw Error();
@@ -273,7 +281,10 @@ function HistoryImport() {
     } catch (cause) {
       if (!controller.signal.aborted) {
         const message = cause instanceof Error && cause.message==='409'
-          ? 'An existing message changed or the session is locked.' : 'Check your sign-in and the data.';
+          ? 'An existing message changed or the session is locked.'
+          : cause instanceof Error && cause.message==='HISTORY_ORDER_SIZE'
+            ? 'A single message leaves too little space to preserve its place in the conversation.'
+            : 'Check your sign-in and the data.';
         setStatus('Stopped after '+done+' batches. '+message+' Confirmed messages will be kept on retry.');
         setBusy(false);
       }
@@ -284,7 +295,7 @@ function HistoryImport() {
     <summary className="cursor-pointer py-3 font-semibold">Import history</summary>
     <div className="space-y-3 py-3">
       {plan ? <>
-        <p>{quantity(plan.conversations,'conversation')} · {quantity(plan.turns,'message')} · {quantity(plan.batches.length,'batch')}</p>
+        <p>{quantity(plan.conversations,'conversation')} · {quantity(plan.turns,'message')} · {quantity(batchCount,'batch')}</p>
         {!!plan.skipped && <p>{plan.skipped} chats without visible text skipped.</p>}
         {!!plan.redactions && <p>{plan.redactions} fields redacted.</p>}
         <p className={muted}>Oldest first. Matching message IDs are checked for updates.</p>
