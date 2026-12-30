@@ -101,6 +101,10 @@ postgresSuite('session_document', 'session JSON file transfer (disposable databa
     expect(roundTrip.body).toEqual({ ...source, title: `${source.title} 2`, sid: 'target', messages: source.messages.map((m, i) => ({ ...m, ordinal: i + 1 })) });
     expect((await call('POST', 'target', source)).body).toMatchObject({ imported: 0, skipped: 3, metadata_initialized: false });
     expect((await call('POST', 'source', source)).body).toMatchObject({ imported: 0, skipped: 3 });
+    const aliases = await raw`SELECT k.message_id FROM message_sync_keys k
+      JOIN messages m ON m.external_message_id=k.external_id
+      WHERE k.session_id='source' AND m.session_id='target' ORDER BY m.ordinal`;
+    expect(aliases.map(row => row.message_id)).toEqual(['source-1','source-2','source-4']);
     expect((await call('GET', 'source')).body).toEqual(source);
   });
 

@@ -351,7 +351,16 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
   it('shows projects to admins, and to members only through their own sessions', async () => {
     await raw`UPDATE sessions SET project_id = ${projectId} WHERE id = 'ses_win_dsh'`;
     const adminList = await expectStatus(call('projects', 'GET', { browser: adminBrowser }), 200);
-    expect(adminList.body.projects.find((p: { id: string }) => p.id === projectId)).toMatchObject({ session_count: 2, workspace_count: 2 });
+    expect(adminList.body.projects).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:projectId, session_count:2, workspace_count:2, device_kinds:['linux','windows']}),
+      expect.objectContaining({canonical_key:'name:cashflow', session_count:0, workspace_count:0, device_kinds:[]}),
+    ]));
+    const managerList = await expectStatus(call('mProjects', 'GET', { bearer: tokens.reader }), 200);
+    expect(managerList.body.projects).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:projectId, workspaces:['linux','windows'].map(device_kind =>
+        expect.objectContaining({project_id:projectId, device_kind}))}),
+      expect.objectContaining({canonical_key:'name:cashflow', workspaces:[]}),
+    ]));
     const aliceList = await call('projects', 'GET', { browser: aliceBrowser });
     expect(aliceList.body.projects.map((p: { id: string }) => p.id)).not.toContain(projectId);
     await expectStatus(call('project', 'GET', { browser: aliceBrowser }, { id: projectId }), 403);

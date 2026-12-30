@@ -147,21 +147,34 @@ describe('Project settings', () => {
     expect(warn([loose])).toContain('href="/settings#projects"');
   });
 
-  it('groups assigned children under each matching project with a gear only in project view', () => {
-    const tasks=[row('No assignment',[]),row('Tagged child',['p1','p2'],'No assignment')];
+  it('keeps children under their parent by category and shows them under each matching project', () => {
+    const tasks=[
+      {...row('First root',[]),topic_id:'work'},
+      row('Tagged child',['p1','p2'],'First root'),
+      row('Loose task',[]),
+      {...row('Second root',[]),topic_id:'work'},
+    ];
     const projects=['p1','p2'].map(id=>({id,canonical_key:id,display_name:id}));
-    const render=(view:'category'|'project') => renderHtml(BoardGroups, {
-      view, chronological:false, forest:buildForest(tasks), allTasks:tasks, categories:[], selectedKey:null,
-      state:{collapsed:{},selectedId:null,rowProps:{projects} as RowContext},
+    const categories=['work','empty'].map(id=>({id,title:id,open_count:0,completed_count:0}));
+    const render=(view:'category'|'project',collapsed=true) => renderHtml(BoardGroups, {
+      view, chronological:false, forest:buildForest(tasks), allTasks:tasks, categories, selectedKey:null,
+      state:{collapsed:{'First root':collapsed},selectedId:null,rowProps:{projects} as RowContext},
       onSelectCategory:vi.fn(),onRenameCategory:vi.fn(),onDropCategory:vi.fn(),
     });
     const project=render('project');
     expect(project.match(/>Tagged child</g)).toHaveLength(2);
-    expect(project).not.toContain('No assignment');
+    expect(project).not.toContain('First root');
+    expect(project).not.toContain('Loose task');
     for(const id of ['p1','p2']) expect(project).toContain('href="/projects/'+id+'#definition"');
-    const category=render('category');
+    expect(render('category')).not.toContain('Tagged child');
+    const category=render('category',false);
     expect(category).not.toContain('#definition');
-    expect(category).toContain('No assignment');
+    expect(category.match(/>Tagged child</g)).toHaveLength(1);
+    const sections=category.split('</details>');
+    const section=(title:string) => sections.find(html=>html.includes('>'+title+'</span>')) ?? '';
+    expectFragments(section('empty'), '0 tasks', 'No tasks.');
+    expectFragments(section('Unassigned'), '1 task', '>Loose task<');
+    expect(section('work')).toMatch(/2 tasks.*>First root<.*>Tagged child<.*>Second root</);
   });
 
   it('limits maintenance choices to the reviewed project even if different accounts share a device name', () => {
