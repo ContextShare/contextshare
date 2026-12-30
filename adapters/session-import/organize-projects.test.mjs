@@ -20,6 +20,32 @@ test('same repository on two machines merges by remote; placeholder dirs are not
   ]);
 });
 
+test('a single-label Git host and repeated path separators resolve to one checkout', () => {
+  const plan = planProjects([
+    s('win-1:codex:a', { directories: ['d:/work//Repo/'], remote: 'Git:8443/Team/Repo.git' }),
+    s('win-1:dsh:b', { directories: ['D:/work/Repo'] }),
+  ]);
+  assert.equal(plan.projects.length, 1);
+  const [project] = plan.projects;
+  assert.equal(project.canonical_key, 'git:git/team/repo');
+  assert.deepEqual(project.git_remotes, ['git/Team/Repo']);
+  assert.deepEqual(project.workspaces.map(w => w.directory), ['D:/work/Repo']);
+  assert.deepEqual(plan.assignments.map(a => a.source), ['session-remote', 'directory-remote']);
+});
+
+test('unsupported or malformed remotes provide no project identity or clone target', () => {
+  for (const remote of [
+    'ftp://git.example.test/Team/Repo.git',
+    'https://git.example.test/Team/../Repo.git',
+    'git.example.test/Team/Repo?test',
+    'git.example.test/Team/Repo;other',
+  ]) {
+    const plan = planProjects([s('win-1:codex:a', { directories: ['D:/work/Other'], remote })]);
+    assert.equal(plan.projects[0].canonical_key, 'name:other', remote);
+    assert.deepEqual(plan.projects[0].git_remotes, [], remote);
+  }
+});
+
 test('a session without a remote joins the project of its directory, and its name becomes an alias', () => {
   const plan = planProjects([
     s('win-1:codex:a', { directories: ['D:/Nextcloud/marketing-roi-analysis'], remote: 'https://github.com/Trance-0/MTA-strategy-optimizer.git' }),
