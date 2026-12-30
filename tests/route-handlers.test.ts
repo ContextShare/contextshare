@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectJson, expectStatus } from './route-request';
 import { POST as append } from '../src/app/api/v1/agent/sessions/[id]/messages/route';
 import { POST as compact } from '../src/app/api/v1/agent/sessions/[id]/compact/route';
 import { POST as ingest } from '../src/app/api/v1/agent/sessions/[id]/ingest/route';
@@ -64,9 +65,8 @@ describe('agent recording routes', () => {
 
   it('preserves validation guidance, actor and rename scope, and locked-session failures', async () => {
     stub.verify.mockResolvedValue({ success: true, tokenId: 'key', canRenameSession: false });
-    const invalid = await compact(post({}), context);
-    expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toMatchObject({ code: 'VALIDATION_ERROR', next_steps: [expect.stringContaining('summary')], details: expect.any(Array) });
+    const invalid = await expectJson(compact(post({}), context), 400);
+    expect(invalid).toMatchObject({ code: 'VALIDATION_ERROR', next_steps: [expect.stringContaining('summary')], details: expect.any(Array) });
     expect(stub.compact).not.toHaveBeenCalled();
     stub.append.mockResolvedValue({ ok: false, code: 'SESSION_LOCKED' });
     const messages = [{ role: 'user', content: 'fixture' }];
@@ -96,7 +96,7 @@ describe('task write routes', () => {
     expect(stub.references).not.toHaveBeenCalled();
     stub.write.mockResolvedValue({ error: 'Missing', code: 'NOT_FOUND', status: 404 });
     const denied = request({});
-    expect((await PATCH(denied, context)).status).toBe(404);
+    await expectStatus(PATCH(denied, context), 404);
     expect(denied.bodyUsed).toBe(false);
     expect(stub.update).not.toHaveBeenCalled();
   });
@@ -104,8 +104,7 @@ describe('task write routes', () => {
   it('requires separate access to the linked session', async () => {
     login();
     stub.session.mockResolvedValue({ error: 'Denied', code: 'FORBIDDEN', status: 403 });
-    const response = await link(request({ session_id: 'two' }, 'POST'), context);
-    expect(response.status).toBe(403);
+    await expectStatus(link(request({ session_id: 'two' }, 'POST'), context), 403);
     expect(stub.write).toHaveBeenCalledWith(expect.objectContaining({ userId: 'member' }), 'one', expect.any(String));
     expect(stub.session).toHaveBeenCalledWith(expect.objectContaining({ userId: 'member' }), 'two', expect.any(String));
     expect(stub.link).not.toHaveBeenCalled();
@@ -116,9 +115,7 @@ describe('task write routes', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       stub.update.mockRejectedValue(new Error('private detail'));
-      const failed = await PATCH(request({ title: 'new' }), context);
-      expect(failed.status).toBe(500);
-      expect(await failed.json()).toEqual({
+      expect(await expectJson(PATCH(request({ title: 'new' }), context), 500)).toEqual({
         code: 'INTERNAL_ERROR', error: 'Unable to update task: task administration / update task - internal error occurred',
       });
       expect(log).toHaveBeenCalledWith(expect.stringContaining('task update failed; Error: private detail'));
@@ -130,13 +127,9 @@ describe('task write routes', () => {
   it('keeps private description conflicts and delete errors distinct', async () => {
     login();
     stub.update.mockRejectedValue(new TaskDescriptionConflict('newer'));
-    const conflict = await PATCH(request({ description: 'older' }), context);
-    expect(conflict.status).toBe(409);
-    expect(conflict.headers.get('cache-control')).toBe('private, no-store');
-    expect(await conflict.json()).toMatchObject({ code: 'TASK_DESCRIPTION_CONFLICT', current_description: 'newer' });
+    const conflict = await expectJson(PATCH(request({ description: 'older' }), context), 409, 'private, no-store');
+    expect(conflict).toMatchObject({ code: 'TASK_DESCRIPTION_CONFLICT', current_description: 'newer' });
     stub.remove.mockRejectedValue(new TaskError('has children', 409));
-    const blocked = await DELETE(request({}, 'DELETE'), context);
-    expect(blocked.status).toBe(409);
-    expect(await blocked.json()).toMatchObject({ code: 'TASK_NOT_EMPTY' });
+    expect(await expectJson(DELETE(request({}, 'DELETE'), context), 409)).toMatchObject({ code: 'TASK_NOT_EMPTY' });
   });
 });

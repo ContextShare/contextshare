@@ -6,7 +6,7 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { browserFor, request, routeCaller, type Browser, type Routes } from './route-request';
+import { browserFor, expectStatus, request, routeCaller, type Browser, type Routes } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createRequire } from 'module';
 import { standalone } from '../src/lib/component-mode';
@@ -127,7 +127,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
         status: 400, body: { code: 'VALIDATION_ERROR', error: expect.stringContaining('external key validation') },
       });
     }
-    expect((await call('mTasks', 'GET', { bearer: tokens.reader })).status).toBe(403);
+    await expectStatus(call('mTasks', 'GET', { bearer: tokens.reader }), 403);
   });
 
   it('shares undirected links without exposing an inaccessible endpoint or deleting through another path', async () => {
@@ -135,15 +135,15 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const admin = { browser: adminBrowser }, alice = { browser: aliceBrowser };
     const manager = { bearer: tokens.legacy }, folder = { bearer: tokens.folder };
     const link = { to_session_id: b.id, label: 'Original' };
-    expect((await call('browserLinks', 'DELETE', { ...admin, body: null }, a)).status).toBe(400);
-    expect((await call('managerLinks', 'POST', { ...manager, body: { to_session_id: a.id } }, a)).status).toBe(400);
+    await expectStatus(call('browserLinks', 'DELETE', { ...admin, body: null }, a), 400);
+    await expectStatus(call('managerLinks', 'POST', { ...manager, body: { to_session_id: a.id } }, a), 400);
     const create = await call('browserLinks', 'POST', { ...admin, body: link }, a);
     expect(create).toMatchObject({ status: 200, body: { success: true, label: link.label, duplicate: false } });
     const body = { link_id: create.body.id };
     const reverse = await call('managerLinks', 'POST', { ...manager, body: { to_session_id: a.id } }, b);
     expect(reverse.body).toEqual({ ...create.body, duplicate: true });
     expect((await call('browserLinks', 'GET', alice, a)).body.links).toEqual([]);
-    expect((await call('browserLinks', 'POST', { ...alice, body: link }, a)).status).toBe(403);
+    await expectStatus(call('browserLinks', 'POST', { ...alice, body: link }, a), 403);
     await call('browserLinks', 'DELETE', { ...alice, body }, a);
     await call('managerLinks', 'DELETE', { ...manager, body }, other);
     await call('managerLinks', 'DELETE', { ...folder, body }, b);
@@ -156,8 +156,8 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
   });
 
   it('mints a short-lived transcript token for cross-device resume', async () => {
-    const result = await call('managerToken', 'POST', { bearer: tokens.legacy, body: { purpose: 'resume' } }, { id: 'ses_win_codex' });
-    expect(result.status).toBe(200);
+    const result = await expectStatus(call('managerToken', 'POST',
+      { bearer: tokens.legacy, body: { purpose: 'resume' } }, { id: 'ses_win_codex' }), 200);
     expect(result.body).toMatchObject({ purpose: 'resume', session_id: 'ses_win_codex', transcript_url: expect.stringContaining('/r/ses_win_codex/transcript') });
     expect(result.body.expires_at).toBeTruthy();
     const [row] = await raw`SELECT expires_at, can_rename_session FROM session_tokens WHERE id = ${result.body.token_id}`;
@@ -167,8 +167,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     expect(await verifySessionToken(req, 'ses_win_codex')).toMatchObject({status:403});
     expect(await verifySessionToken(req, 'ses_alice','transcript')).toMatchObject({status:403});
     const { GET: transcript } = await import('../src/app/r/[sessionId]/transcript/route');
-    const response = await transcript(req,{params:{sessionId:'ses_win_codex'}});
-    expect(response.status).toBe(200);
+    const response = await expectStatus(transcript(req,{params:{sessionId:'ses_win_codex'}}), 200);
     expect(await response.text()).toContain('deploy via actions');
     expect(new Date(row.expires_at).getTime()).toBeGreaterThan(Date.now());
   });
@@ -180,17 +179,17 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const beat = (bearer: string, start: boolean, state: string, id = run) => call('beat','POST',
       {bearer,body:{reporter:'codex',run:id,start,state}},{key});
     // This route returns 204 without a response body on success.
-    expect((await beat(tokens.reader,true,'synced')).status).toBe(403);
-    expect((await beat(tokens.legacy,true,'synced')).status).toBe(204);
+    await expectStatus(beat(tokens.reader,true,'synced'), 403);
+    await expectStatus(beat(tokens.legacy,true,'synced'), 204);
     expect((await call('presence','GET',{browser:adminBrowser})).body.sessions.ses_win_codex).toBe('live');
     expect((await call('presence','GET',{browser:aliceBrowser})).body).toEqual({sessions:{},connection:{},sync:{},tasks:{},sessionSeenAt:{},taskSeenAt:{},asOf:expect.any(Number),cutoffSeconds:30,refreshSeconds:5,leases:[]});
     await raw`UPDATE session_presence SET seen_at=now()-interval '31 seconds' WHERE session_id='ses_win_codex'`;
     expect((await call('presence','GET',{browser:adminBrowser})).body.sessions.ses_win_codex).toBe('problem');
-    expect((await beat(tokens.legacy,true,'unsynced',second)).status).toBe(204);
-    expect((await beat(tokens.legacy,false,'closed')).status).toBe(409);
-    expect((await beat(tokens.legacy,false,'synced',second)).status).toBe(204);
-    expect((await beat(tokens.legacy,false,'closed',second)).status).toBe(204);
-    expect((await beat(tokens.legacy,false,'synced',second)).status).toBe(409);
+    await expectStatus(beat(tokens.legacy,true,'unsynced',second), 204);
+    await expectStatus(beat(tokens.legacy,false,'closed'), 409);
+    await expectStatus(beat(tokens.legacy,false,'synced',second), 204);
+    await expectStatus(beat(tokens.legacy,false,'closed',second), 204);
+    await expectStatus(beat(tokens.legacy,false,'synced',second), 409);
     expect((await call('presence','GET',{browser:adminBrowser})).body.sessions.ses_win_codex).toBeUndefined();
   });
 
@@ -209,27 +208,26 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
 
   it('gates project APIs on a global scoped token; writes need manage_projects; nothing else is accepted', async () => {
     const body = { git_remotes: ['git@github.com:Trance-0/circtime.git'] };
-    expect((await call('mProjects', 'POST', { body })).status).toBe(401);
-    expect((await call('mProjects', 'POST', { bearer: 'f'.repeat(64), body })).status).toBe(401);
+    await expectStatus(call('mProjects', 'POST', { body }), 401);
+    await expectStatus(call('mProjects', 'POST', { bearer: 'f'.repeat(64), body }), 401);
     for (const scope of ['legacy', 'reader', 'folder']) {
-      expect((await call('mProjects', 'POST', { bearer: tokens[scope], body })).status, scope).toBe(403);
+      await expectStatus(call('mProjects', 'POST', { bearer: tokens[scope], body }), 403, scope);
     }
     // A web admin session is not an agent credential.
-    expect((await call('mProjects', 'POST', { browser: adminBrowser, body })).status).toBe(401);
+    await expectStatus(call('mProjects', 'POST', { browser: adminBrowser, body }), 401);
     // Reads are fine with read_all.
-    expect((await call('mProjects', 'GET', { bearer: tokens.reader })).status).toBe(200);
+    await expectStatus(call('mProjects', 'GET', { bearer: tokens.reader }), 200);
     // The web UI never accepts a scoped token.
-    expect((await call('projects', 'GET', { bearer: tokens.manager })).status).toBe(401);
+    await expectStatus(call('projects', 'GET', { bearer: tokens.manager }), 401);
   });
 
   let projectId = '';
 
   it('retains the UI project permission when creating, verifying and revoking a scoped token', async () => {
-    const created = await call('scopedTokens', 'POST', { browser: adminBrowser, body: {
+    const created = await expectStatus(call('scopedTokens', 'POST', { browser: adminBrowser, body: {
       name: 'UI session sync', scope: 'global', expires_in: '1h',
       permissions: { read_all: true, create_sessions: true, mint_tokens: true, manage_projects: true },
-    } });
-    expect(created.status).toBe(200);
+    } }), 200);
     expect(created.body.permissions.manage_projects).toBe(true);
     const token = created.body.access_token;
     const [stored] = await raw`SELECT token_hash, salt, permissions_json FROM scoped_tokens WHERE id = ${created.body.id}`;
@@ -237,31 +235,27 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     expect(stored.token_hash).not.toBe(token);
     expect(await verifyToken(token, stored.token_hash, stored.salt)).toBe(true);
     expect(stored.permissions_json.manage_projects).toBe(true);
-    const project = await call('mProjects', 'POST', { bearer: token, body: {
+    await expectStatus(call('mProjects', 'POST', { bearer: token, body: {
       canonical_key: 'name:ui-token-regression', display_name: 'UI token regression',
-    } });
-    expect(project.status).toBe(201);
-    const revoked = await call('scopedTokens', 'PATCH', { browser: adminBrowser, body: {
+    } }), 201);
+    await expectStatus(call('scopedTokens', 'PATCH', { browser: adminBrowser, body: {
       token_id: created.body.id, revoke: true,
-    } });
-    expect(revoked.status).toBe(200);
-    expect((await call('mProjects', 'GET', { bearer: token })).status).toBe(401);
+    } }), 200);
+    await expectStatus(call('mProjects', 'GET', { bearer: token }), 401);
   });
 
   it('creates one project per canonical identity, idempotently, and merges remotes and aliases', async () => {
     const create = (body: object) => call('mProjects', 'POST', {bearer: tokens.manager, body});
-    const created = await create({
+    const created = await expectStatus(create({
       git_remotes: ['git@github.com:Trance-0/circtime.git'], display_name: 'circtime', aliases: ['name:circtime'],
       workspace: { device_id: 'win-384de1b4', device_kind: 'windows', directory: 'D:\\Documents\\Github\\circtime\\', default_branch: 'main', seen_at: '2026-10-01T10:00:00Z' },
-    });
-    expect(created.status).toBe(201);
+    }), 201);
     projectId = created.body.project.id;
     expect(created.body.project).toMatchObject({ canonical_key: 'git:github.com/trance-0/circtime', git_remotes: ['github.com/Trance-0/circtime'] });
     expect(created.body.workspace).toMatchObject({ directory: 'D:/Documents/Github/circtime', created: true });
 
     // Same repo seen from Linux through the https form: same project, no duplicate.
-    const again = await create({ git_remotes: ['https://github.com/Trance-0/circtime'], display_name: 'circtime' });
-    expect(again.status).toBe(200);
+    const again = await expectStatus(create({ git_remotes: ['https://github.com/Trance-0/circtime'], display_name: 'circtime' }), 200);
     expect(again.body).toMatchObject({ created: false, remotes_added: [], aliases_added: [] });
     expect(again.body.project.id).toBe(projectId);
 
@@ -279,8 +273,8 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     expect(other.body.project.canonical_key).toBe('name:cashflow');
     expect(other.body.alias_conflicts).toEqual([{ alias: 'name:circtime', project_id: projectId }]);
 
-    expect((await create({ git_remotes: ['not a url'] })).status).toBe(400);
-    expect((await create({ display_name: 'x', workspace: { device_id: 'w', device_kind: 'windows', directory: 'relative/dir' } })).status).toBe(400);
+    await expectStatus(create({ git_remotes: ['not a url'] }), 400);
+    await expectStatus(create({ display_name: 'x', workspace: { device_id: 'w', device_kind: 'windows', directory: 'relative/dir' } }), 400);
   });
 
   it('resolves a project by remote, by workspace directory on a device, and by alias', async () => {
@@ -293,22 +287,21 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const byName = await resolve('?name=CircTime');
     expect(byName.body).toMatchObject({ found: true, matched_by: 'name', project: { id: projectId } });
     expect((await resolve('?name=nothing-here')).body).toEqual({ found: false });
-    expect((await resolve()).status).toBe(400);
+    await expectStatus(resolve(), 400);
   });
 
   it('registers workspaces per machine; last_seen only moves forward; branch is last-writer-wins', async () => {
     const register = (body: object, id = projectId) => call('mWorkspaces', 'POST', {bearer: tokens.manager, body}, {id});
     const machine = {device_id: 'linux-1048b0a6', device_kind: 'linux', directory: '/home/me/workspace/circtime'};
-    const linux = await register({...machine, default_branch:'main', seen_at:'2026-10-02T10:00:00Z'});
-    expect(linux.status).toBe(201);
+    await expectStatus(register({...machine, default_branch:'main', seen_at:'2026-10-02T10:00:00Z'}), 201);
     const newer = await register({...machine, directory: machine.directory + '/', default_branch:'dev', seen_at:'2026-10-03T10:00:00Z'});
     expect(newer.body).toMatchObject({ created: false, changed: ['default_branch'], workspace: { default_branch: 'dev' } });
     const older = await register({...machine, default_branch:'old', seen_at:'2026-09-01T10:00:00Z'});
     expect(older.body.workspace).toMatchObject({ default_branch: 'dev', last_seen_at: '2026-10-03T10:00:00.000Z' });
     const count = await raw`SELECT count(*)::int AS n FROM project_workspaces WHERE project_id = ${projectId}`;
     expect(count[0].n).toBe(2);
-    expect((await register({device_id:'x', device_kind:'toaster', directory:'/x'})).status).toBe(400);
-    expect((await register({device_id:'x', device_kind:'linux', directory:'/x'}, 'prj_missing')).status).toBe(404);
+    await expectStatus(register({device_id:'x', device_kind:'toaster', directory:'/x'}), 400);
+    await expectStatus(register({device_id:'x', device_kind:'linux', directory:'/x'}, 'prj_missing'), 404);
   });
 
   let conflictId = '';
@@ -340,9 +333,9 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     // Raw transcript and title untouched.
     const [m] = await raw`SELECT content FROM messages WHERE id = 'msg_1'`;
     expect(m.content).toBe('deploy via actions');
-    expect((await patch({ project_id: 'prj_missing', updated_at: '2026-11-01T10:00:00Z', device_id: 'w' })).status).toBe(404);
-    expect((await patch({ context_title: 'x', updated_at: '2026-11-01T10:00:00Z', device_id: 'w' }, 'no:such:key')).status).toBe(404);
-    expect((await patch({ context_title: 'x', updated_at: 'yesterday', device_id: 'w' })).status).toBe(400);
+    await expectStatus(patch({ project_id: 'prj_missing', updated_at: '2026-11-01T10:00:00Z', device_id: 'w' }), 404);
+    await expectStatus(patch({ context_title: 'x', updated_at: '2026-11-01T10:00:00Z', device_id: 'w' }, 'no:such:key'), 404);
+    await expectStatus(patch({ context_title: 'x', updated_at: 'yesterday', device_id: 'w' }), 400);
   });
 
   it('merges message streams from two machines append-only by message id', async () => {
@@ -361,21 +354,19 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
 
   it('shows projects to admins, and to members only through their own sessions', async () => {
     await raw`UPDATE sessions SET project_id = ${projectId} WHERE id = 'ses_win_dsh'`;
-    const adminList = await call('projects', 'GET', { browser: adminBrowser });
-    expect(adminList.status).toBe(200);
+    const adminList = await expectStatus(call('projects', 'GET', { browser: adminBrowser }), 200);
     expect(adminList.body.projects.find((p: { id: string }) => p.id === projectId)).toMatchObject({ session_count: 2, workspace_count: 2 });
     const aliceList = await call('projects', 'GET', { browser: aliceBrowser });
     expect(aliceList.body.projects.map((p: { id: string }) => p.id)).not.toContain(projectId);
-    expect((await call('project', 'GET', { browser: aliceBrowser }, { id: projectId })).status).toBe(403);
-    expect((await call('project', 'GET', { browser: adminBrowser }, { id: 'prj_missing' })).status).toBe(404);
+    await expectStatus(call('project', 'GET', { browser: aliceBrowser }, { id: projectId }), 403);
+    await expectStatus(call('project', 'GET', { browser: adminBrowser }, { id: 'prj_missing' }), 404);
     // Alice's own session in a project makes that project (and only her session) visible.
     await call('sessionContext', 'PATCH', { browser: adminBrowser, body: { project_id: projectId } }, { id: 'ses_alice' });
-    const detail = await call('project', 'GET', { browser: aliceBrowser }, { id: projectId });
-    expect(detail.status).toBe(200);
+    const detail = await expectStatus(call('project', 'GET', { browser: aliceBrowser }, { id: projectId }), 200);
     expect(detail.body).toMatchObject({project:{editable:false},workspaces:[]});
     expect(detail.body.revision).toBeUndefined();
     expect(detail.body.instances).toBeUndefined();
-    expect((await call('project','PUT',{browser:aliceBrowser,body:{}},{id:projectId})).status).toBe(403);
+    await expectStatus(call('project','PUT',{browser:aliceBrowser,body:{}},{id:projectId}), 403);
     expect(detail.body.sessions.map((s: { id: string }) => s.id)).toEqual(['ses_alice']);
     expect(detail.body.conflicts).toEqual([]);
     const adminDetail = await call('project', 'GET', { browser: adminBrowser }, { id: projectId });
@@ -383,31 +374,30 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     expect(adminDetail.body.conflicts.length).toBeGreaterThanOrEqual(2);
     expect(adminDetail.body.project.aliases).toEqual(['name:circtime']);
     // Creating and editing personal work does not grant write access to someone else's project.
-    expect((await call('projects', 'POST', { browser: aliceBrowser, body: { display_name: 'mine' } })).status).toBe(201);
-    expect((await call('project', 'PATCH', { browser: aliceBrowser, body: { display_name: 'x' } }, { id: projectId })).status).toBe(403);
-    expect((await call('sessionContext', 'PATCH', { browser: aliceBrowser, body: { project_id: null } }, { id: 'ses_alice' })).status).toBe(200);
+    await expectStatus(call('projects', 'POST', { browser: aliceBrowser, body: { display_name: 'mine' } }), 201);
+    await expectStatus(call('project', 'PATCH', { browser: aliceBrowser, body: { display_name: 'x' } }, { id: projectId }), 403);
+    await expectStatus(call('sessionContext', 'PATCH', { browser: aliceBrowser, body: { project_id: null } }, { id: 'ses_alice' }), 200);
     expect((await call('conflicts', 'GET', { browser: aliceBrowser })).body.conflicts).toEqual([]);
-    expect((await call('mergeRequest', 'POST', { browser: aliceBrowser }, { id: conflictId })).status).toBe(404);
+    await expectStatus(call('mergeRequest', 'POST', { browser: aliceBrowser }, { id: conflictId }), 404);
     // CSRF still applies to the new UI writes.
-    expect((await call('project', 'PATCH', { browser: { ...adminBrowser, csrf: 'wrong' }, body: { display_name: 'x' } }, { id: projectId })).status).toBe(403);
+    await expectStatus(call('project', 'PATCH', { browser: { ...adminBrowser, csrf: 'wrong' }, body: { display_name: 'x' } }, { id: projectId }), 403);
   });
 
   it('turns a conflict into a pending AI merge task that an agent completes', async () => {
     const open = await call('conflicts', 'GET', { browser: adminBrowser });
     expect(open.body.conflicts.find((c: { id: string }) => c.id === conflictId)).toMatchObject({ field: 'context_summary', kept: { value: 'linux summary' }, lost: { value: 'windows summary' } });
-    const requested = await call('mergeRequest', 'POST', { browser: adminBrowser }, { id: conflictId });
-    expect(requested.status).toBe(201);
+    const requested = await expectStatus(call('mergeRequest', 'POST', { browser: adminBrowser }, { id: conflictId }), 201);
     expect((await call('mergeRequest', 'POST', { browser: adminBrowser }, { id: conflictId })).body.created).toBe(false);
     const taskId = requested.body.merge_task.id;
     expect(requested.body.merge_task.versions.map((v: { value: string }) => v.value)).toEqual(['linux summary', 'windows summary']);
     // Agents see it with manage_projects only.
-    expect((await call('mTasks', 'GET', { bearer: tokens.reader })).status).toBe(403);
+    await expectStatus(call('mTasks', 'GET', { bearer: tokens.reader }), 403);
     const pending = await call('mTasks', 'GET', { bearer: tokens.manager });
     expect(pending.body.merge_tasks.map((t: { id: string }) => t.id)).toContain(taskId);
-    const done = await call('mComplete', 'POST', { bearer: tokens.manager, body: { value: 'merged: linux + windows summary' } }, { id: taskId });
-    expect(done.status).toBe(200);
+    const complete = (value: string) => call('mComplete', 'POST', { bearer: tokens.manager, body: { value } }, { id: taskId });
+    const done = await expectStatus(complete('merged: linux + windows summary'), 200);
     expect(done.body.applied).toEqual(['context_summary']);
-    expect((await call('mComplete', 'POST', { bearer: tokens.manager, body: { value: 'again' } }, { id: taskId })).status).toBe(409);
+    await expectStatus(complete('again'), 409);
     const [row] = await raw`SELECT context_summary FROM sessions WHERE id = 'ses_win_codex'`;
     expect(row.context_summary).toBe('merged: linux + windows summary');
     const [c] = await raw`SELECT status FROM sync_conflicts WHERE id = ${conflictId}`;
@@ -420,10 +410,10 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
   it('lets an admin dismiss a conflict and edit a project under the same policy', async () => {
     const [other] = await raw`SELECT id FROM sync_conflicts WHERE status = 'open' LIMIT 1`;
     const dismiss = () => call('conflict', 'PATCH', {browser: adminBrowser, body: {status: 'dismissed'}}, {id: other.id});
-    expect((await dismiss()).status).toBe(200);
-    expect((await dismiss()).status).toBe(404);
-    const edit = await call('project', 'PATCH', { browser: adminBrowser, body: { display_name: 'circtime (site)', description: 'Personal homepage', add_aliases: ['name:circtime-site'] } }, { id: projectId });
-    expect(edit.status).toBe(200);
+    await expectStatus(dismiss(), 200);
+    await expectStatus(dismiss(), 404);
+    const body = { display_name: 'circtime (site)', description: 'Personal homepage', add_aliases: ['name:circtime-site'] };
+    const edit = await expectStatus(call('project', 'PATCH', { browser: adminBrowser, body }, { id: projectId }), 200);
     expect(edit.body.project).toMatchObject({ display_name: 'circtime (site)', description: 'Personal homepage' });
     expect(edit.body.fields.conflicts).toEqual([]);
     expect(edit.body.extended.aliases_added).toEqual(['name:circtime-site']);
@@ -490,8 +480,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     });
     const search = (scope: string, browser = aliceBrowser, q = 'cipher') => call('search', 'POST', { browser, body: { scope, q, mode: 'keyword' } });
     try {
-      const { status, body } = await search('all');
-      expect(status).toBe(200);
+      const { body } = await expectStatus(search('all'), 200);
       expect(body.projects).toEqual([{ id: 'prj_search', title: 'Example', snippet: 'name:cipher-tag' }]);
       expect(body.tasks).toEqual([]);
       expect(body.counts).toEqual({...categoryCounts,projects:1,tasks:0,sessions:1,all:2});
@@ -507,7 +496,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
       expect(admin.results).toBeUndefined();
       expect((await search('projects', adminBrowser, '%')).body.projects).toEqual([]);
       upstream.mockClear();
-      expect((await search('invalid')).status).toBe(400);
+      await expectStatus(search('invalid'), 400);
       expect(upstream).not.toHaveBeenCalled();
       await raw`update messages set content='redacted' where id='msg_search'`;
       const afterEdit = (await search('sessions')).body.results;
@@ -518,8 +507,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
       upstream.mockRejectedValue(new Error('offline'));
       expect((await search('all')).body).toMatchObject({ projects: [{ id: 'prj_search' }], results: [{id: 'ses_search', snippet: 'Cipher summary'}] });
       for (const scope of ['all', 'projects', 'sessions']) {
-        const offline = await search(scope);
-        expect(offline.status).toBe(200);
+        const offline = await expectStatus(search(scope), 200);
         expect(offline.body.counts).toEqual({...categoryCounts,projects:1,tasks:0,sessions:1,all:2});
         if (scope === 'projects') expect(offline.body.results).toBeUndefined();
         else expect(offline.body.results[0].snippet).toBe('Cipher summary');
@@ -542,8 +530,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     });
     try {
       for (const scope of ['all', 'projects', 'tasks', 'sessions', undefined]) {
-        const { status, body } = await call('search', 'POST', {browser:adminBrowser, body:scope ? {q,scope,mode:'keyword'} : {q}});
-        expect(status).toBe(200);
+        const { body } = await expectStatus(call('search', 'POST', {browser:adminBrowser, body:scope ? {q,scope,mode:'keyword'} : {q}}), 200);
         expect(body.counts).toEqual({...categoryCounts,projects:23,tasks:27,sessions:38,all:88});
         for (const [category, key] of [['projects','projects'],['tasks','tasks'],['sessions','results']]) {
           if (scope === 'all' || !scope || scope === category) expect(body[key]).toHaveLength(20);
@@ -559,8 +546,8 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({hits:{hits:[],total:{value:0,relation:'eq'}}}));
     try {
       for (const scope of ['tasks', 'projects']) {
-        const {status,body} = await call('search', 'POST', {browser:adminBrowser,body:{q:'no-such-record',scope,mode:'keyword'}});
-        expect(status).toBe(scope === 'projects' ? 503 : 200);
+        const query = { q:'no-such-record', scope, mode:'keyword' };
+        const { body } = await expectStatus(call('search', 'POST', {browser:adminBrowser, body:query}), scope === 'projects' ? 503 : 200);
         expect(body.counts).toEqual({...categoryCounts,projects:null,tasks:0,sessions:0,all:null});
         expect(body.categoryErrors).toEqual({projects:expect.any(String)});
       }
@@ -606,7 +593,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     });
     try {
       const q = 'project:quartz-alias task:"Quartz rollout" device:lap';
-      expect((await search('project:')).status).toBe(400);
+      await expectStatus(search('project:'), 400);
       expect((await search(q)).body).toMatchObject({counts:{projects:1,tasks:1,sessions:1,all:3},results:[{id:'s_lap',device:'lap_1'}]});
       expect((await search('project:p_filter -device:desk')).body.results).toHaveLength(1);
       expect((await search('project:p_filter device:lap device:desk')).body.counts.sessions).toBe(2);
@@ -627,25 +614,23 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
 
   it('opens the member board, persists their tasks, and refuses foreign task and session IDs', async () => {
     const opts = { browser: aliceBrowser };
-    const mine = await call('board', 'POST', { ...opts, body: {title:'Member checklist'} });
-    expect(mine.status).toBe(201);
+    const mine = await expectStatus(call('board', 'POST', { ...opts, body: {title:'Member checklist'} }), 201);
     const id = mine.body.id;
-    const list = await call('board','GET',opts);
-    expect(list.status).toBe(200);
+    const list = await expectStatus(call('board','GET',opts), 200);
     expect(list.body.tasks.map((t: {id:string}) => t.id)).toContain(id);
     expect(list.body.tasks.map((t: {id:string}) => t.id)).not.toContain('tsk_search');
     expect((await call('task','GET',opts,{id})).body.task.title).toBe('Member checklist');
     if (!standalone) expect((await call('suggest','POST',{...opts,body:{q:'checkl',scope:'tasks'}})).body.suggestions).toEqual([{text:'checklist',count:1}]);
-    expect((await call('task','PATCH',{...opts,body:{parent_id:id}},{id})).status).toBe(400);
-    expect((await call('task','PATCH',{...opts, body:{completed:true}},{id})).status).toBe(200);
-    expect((await call('task','GET',opts,{id:'tsk_search'})).status).toBe(404);
-    expect((await call('task','DELETE',opts,{id:'tsk_search'})).status).toBe(404);
-    expect((await call('link','POST',{...opts,body:{session_id:'ses_win_codex'}},{id})).status).toBe(403);
-    expect((await call('board','POST',{...opts,body:{parent_id:'tsk_search'}})).status).toBe(404);
-    expect((await call('board','GET')).status).toBe(401);
-    expect((await call('board','POST',{browser:{...aliceBrowser,csrf:'wrong'},body:{}})).status).toBe(403);
-    expect((await call('scopedTokens','POST',{...opts,body:{scope:'global',name:'too broad'}})).status).toBe(403);
-    expect((await call('scopedTokens','POST',{...opts,body:{scope:'session',session_id:'ses_search',name:'mine'}})).status).toBe(200);
+    await expectStatus(call('task','PATCH',{...opts,body:{parent_id:id}},{id}), 400);
+    await expectStatus(call('task','PATCH',{...opts, body:{completed:true}},{id}), 200);
+    await expectStatus(call('task','GET',opts,{id:'tsk_search'}), 404);
+    await expectStatus(call('task','DELETE',opts,{id:'tsk_search'}), 404);
+    await expectStatus(call('link','POST',{...opts,body:{session_id:'ses_win_codex'}},{id}), 403);
+    await expectStatus(call('board','POST',{...opts,body:{parent_id:'tsk_search'}}), 404);
+    await expectStatus(call('board','GET'), 401);
+    await expectStatus(call('board','POST',{browser:{...aliceBrowser,csrf:'wrong'},body:{}}), 403);
+    await expectStatus(call('scopedTokens','POST',{...opts,body:{scope:'global',name:'too broad'}}), 403);
+    await expectStatus(call('scopedTokens','POST',{...opts,body:{scope:'session',session_id:'ses_search',name:'mine'}}), 200);
   });
 
   if (!standalone) it('completes live words and counts records, without suggesting private or stale text', async () => {
@@ -675,7 +660,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
       expect((await suggest('tasks',adminBrowser)).body.suggestions).toEqual([{text:'nebclassified',count:1},{text:'nebulous',count:1}]);
       expect((await suggest('projects',aliceBrowser,'nothing neb')).body.suggestions).toEqual([]);
       expect((await suggest('all',aliceBrowser,'hello.*')).body.suggestions).toEqual([]);
-      expect((await call('suggest','POST',{ body:{q:'neb'} })).status).toBe(401);
+      await expectStatus(call('suggest','POST',{ body:{q:'neb'} }), 401);
       expect(upstream).not.toHaveBeenCalled();
       await raw`update messages set content='redacted' where id='msg_sug'`;
       expect((await suggest('sessions')).body.suggestions).toEqual([]);
@@ -686,8 +671,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const browser = aliceBrowser;
     const local = {device_id:'win-app',device_kind:'windows',directory:'D:/work/editor',device_label:'Laptop',default_branch:'main'};
     const old = 'github.com/org/editor-old';
-    const created = await call('projects','POST',{browser,body:{git_remotes:[old],workspace:local}});
-    expect(created.status).toBe(201);
+    const created = await expectStatus(call('projects','POST',{browser,body:{git_remotes:[old],workspace:local}}), 201);
     const id = created.body.project.id;
     await raw`INSERT INTO sessions (id,title,owner_user_id,project_id) VALUES ('ses_edit','editing','usr_alice',${id})`;
     const read = async () => (await call('project','GET',{browser},{id})).body;
@@ -697,25 +681,25 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const body = {revision:first.revision,display_name:'Editor',description:'Desktop and server',git_remotes:['github.com/org/editor','git.local/org/editor'],
       workspaces:[{...local,device_label:'Desktop'},remote,{...remote,directory:'/srv/second-copy'}]};
     const put = (data:unknown, signedIn=browser)=>call('project','PUT',{browser:signedIn,body:data},{id});
-    expect((await put(body,{...browser,csrf:'bad'})).status).toBe(403);
-    expect((await put({...body,owner_user_id:'usr_admin'})).status).toBe(400);
-    expect((await put({...body,workspaces:[local,local]})).status).toBe(400);
+    await expectStatus(put(body,{...browser,csrf:'bad'}), 403);
+    await expectStatus(put({...body,owner_user_id:'usr_admin'}), 400);
+    await expectStatus(put({...body,workspaces:[local,local]}), 400);
     expect((await read()).revision).toEqual(first.revision);
-    expect((await put(body)).status).toBe(200);
+    await expectStatus(put(body), 200);
     const saved=await read();
     expect(saved).toMatchObject({curated_remotes:true,curated_workspaces:true,project:{display_name:'Editor',canonical_key:'git:'+old,
       git_remotes:body.git_remotes,description:body.description},sessions:[{id:'ses_edit'}]});
     expect(saved.workspaces).toHaveLength(3);
     expect(saved.workspaces).toContainEqual(expect.objectContaining({id:first.workspaces[0].id,device_label:'Desktop'}));
-    expect((await put({...body,display_name:'stale'},adminBrowser)).status).toBe(409);
+    await expectStatus(put({...body,display_name:'stale'},adminBrowser), 409);
     const resolve = async (query:string)=>(await call('mResolve','GET',{bearer:tokens.reader,query:'?'+query})).body;
     expect(await resolve('remote='+old)).toEqual({found:false});
     expect(await resolve('remote=git.local/org/editor&device_id=win-app&directory=D:/wrong')).toEqual({found:false});
     expect(await resolve('remote=git.local/org/editor&device_id=win-app&directory=D:/work/editor/sub')).toMatchObject({found:true,project:{id}});
     const manager = (data:unknown)=>call('mProjects','POST',{bearer:tokens.manager,body:data});
-    expect((await manager({canonical_key:'git:'+old,git_remotes:[old]})).status).toBe(409);
-    expect((await manager({git_remotes:[old]})).status).toBe(409);
-    expect((await manager({canonical_key:'git:'+old,aliases:['name:should-rollback'],workspace:{...local,directory:'D:/other'}})).status).toBe(409);
+    await expectStatus(manager({canonical_key:'git:'+old,git_remotes:[old]}), 409);
+    await expectStatus(manager({git_remotes:[old]}), 409);
+    await expectStatus(manager({canonical_key:'git:'+old,aliases:['name:should-rollback'],workspace:{...local,directory:'D:/other'}}), 409);
     const refreshed = await call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id});
     expect(refreshed.body.workspace).toMatchObject({id:first.workspaces[0].id,device_label:'Desktop'});
     expect((await read()).revision).toBe(saved.revision);
@@ -723,7 +707,7 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const race = await Promise.all([put(clear,adminBrowser),put(clear,browser)]);
     expect(race.map(r=>r.status).sort()).toEqual([200,409]);
     expect(await read()).toMatchObject({project:{git_remotes:[]},workspaces:[],sessions:[{id:'ses_edit'}]});
-    expect((await call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id})).status).toBe(409);
+    await expectStatus(call('mWorkspaces','POST',{bearer:tokens.manager,body:local},{id}), 409);
     expect(await resolve('remote=git.local/org/editor')).toEqual({found:false});
   });
 
@@ -741,12 +725,12 @@ describe.skipIf(!fixture.enabled)('projects, workspaces and sync conflicts (data
     const save = async (directory:string) => {
       const detail = (await call('project','GET',{browser},{id})).body;
       const body = {revision:detail.revision,display_name:detail.project.display_name,description:null,git_remotes:[remote],workspaces:[{...workspace,directory}]};
-      expect((await call('project','PUT',{browser,body},{id})).status).toBe(200);
+      await expectStatus(call('project','PUT',{browser,body},{id}), 200);
     };
     await save('/srv/work/nested');
     const resolve=async (query:string)=>(await call('mResolve','GET',{bearer:tokens.reader,query:'?remote='+remote+query})).body;
     expect(await resolve('')).toEqual({found:false});
-    expect((await call('mProjects','POST',{bearer:tokens.manager,body:{canonical_key:'git:'+remote,git_remotes:[remote]}})).status).toBe(409);
+    await expectStatus(call('mProjects','POST',{bearer:tokens.manager,body:{canonical_key:'git:'+remote,git_remotes:[remote]}}), 409);
     expect(await resolve('&device_id=linux-dev&directory=/srv/work/nested/app')).toMatchObject({project:{id}});
     expect(await resolve('&device_id=linux-dev&directory=/srv/work/app')).toMatchObject({project:{id:one.body.project.id}});
     await save('/srv/work');

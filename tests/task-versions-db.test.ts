@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { authRequest, expectJson, loginFor, type Login } from './route-request';
+import { authRequest, expectJson, expectStatus, loginFor, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 
@@ -50,17 +50,16 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(second.items.map((item:{saved:{title:string}})=>item.saved.title)).toEqual(['Field 1','First']);
     expect(second.items[1].action).toBe('task.created');
     expect(second.next).toBeNull();
-    expect((await revisions('fields',owner,'&before=bad')).status).toBe(400);
+    await expectStatus(revisions('fields',owner,'&before=bad'), 400);
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('fields-linked','Work','member','fields')`;
-    const linked = await task.GET(authRequest('/api/v1/tasks/fields', 'GET', member), {params:{id:'fields'}});
-    expect(linked.status).toBe(200);
+    const linked = await expectStatus(task.GET(authRequest('/api/v1/tasks/fields', 'GET', member), {params:{id:'fields'}}), 200);
     expect(linked.headers.get('cache-control')).toContain('no-store');
     expect(await linked.json()).toMatchObject({viewer_is_owner:false});
-    expect((await revisions('fields',member)).status).toBe(404);
+    await expectStatus(revisions('fields',member), 404);
     expect((await (await revisions('fields')).json()).read_only).toBe(true);
     const restore = {confirm:true,version_id:first.items[1].id,expected_revision:first.revision};
-    expect((await saveRevision('fields',restore,member)).status).toBe(404);
-    expect((await saveRevision('fields',restore)).status).toBe(404);
+    await expectStatus(saveRevision('fields',restore,member), 404);
+    await expectStatus(saveRevision('fields',restore), 404);
   });
 
   it('requires review, refuses foreign revisions and appends a restore without changing placement, ownership or links',async()=>{
@@ -73,13 +72,13 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     const restore = {confirm:true,version_id:page.items[1].id,expected_revision:page.revision};
     for (const extra of [{confirm:false},{expected_revision:null},{owner_user_id:'other'},
       {draft:{...page.current,topic_id:'other'}},{draft:{...page.current,description:'a'.repeat(4001)}}]) {
-      expect((await saveRevision('restore',{...restore,...extra})).status).toBe(400);
+      await expectStatus(saveRevision('restore',{...restore,...extra}), 400);
     }
     const other = (await (await revisions('b')).json()).items[0].id;
-    expect((await saveRevision('restore',{...restore,version_id:other})).status).toBe(404);
-    expect((await saveRevision('restore',{...restore,version_id:page.items[0].id})).status).toBe(409);
-    expect((await saveRevision('restore',restore)).status).toBe(200);
-    expect((await saveRevision('restore',restore)).status).toBe(409);
+    await expectStatus(saveRevision('restore',{...restore,version_id:other}), 404);
+    await expectStatus(saveRevision('restore',{...restore,version_id:page.items[0].id}), 409);
+    await expectStatus(saveRevision('restore',restore), 200);
+    await expectStatus(saveRevision('restore',restore), 409);
     const next = await (await revisions('restore')).json();
     expect(next.items).toHaveLength(3);
     expect(next.current).toEqual(page.items[1].saved);
@@ -104,8 +103,8 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     const current = await (await revisions('draft')).json();
     expect(current.items).toHaveLength(2);
     expect(current.items[0]).toMatchObject({action:'task.updated',saved:{completed:true,description:'Edited'}});
-    expect((await saveRevision('draft',{...save,expected_revision:current.revision})).status).toBe(200);
-    expect((await saveRevision('draft',{...save,draft:{...page.current,title:'Late'}})).status).toBe(409);
+    await expectStatus(saveRevision('draft',{...save,expected_revision:current.revision}), 200);
+    await expectStatus(saveRevision('draft',{...save,draft:{...page.current,title:'Late'}}), 409);
     expect((await (await revisions('draft')).json()).items).toHaveLength(3);
   });
 
@@ -117,9 +116,7 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(await (await page()).json()).toEqual({changes:[],next:null});
     for (let i=1; i<=7; i++) await raw`UPDATE tasks SET description=${'revision '+i} WHERE id='desc'`;
     await raw`UPDATE tasks SET priority=1 WHERE id='desc'`;
-    const ordinary = await task.GET(authRequest('/api/v1/tasks/desc', 'GET', owner), {params});
-    expect(ordinary.status).toBe(200);
-    const detail = await ordinary.json();
+    const detail = await expectJson(task.GET(authRequest('/api/v1/tasks/desc', 'GET', owner), {params}));
     expect(detail.viewer_is_owner).toBe(true);
     expect(detail).not.toHaveProperty('versions');
     const response = await page();
@@ -135,10 +132,10 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(second.changes[1]).toMatchObject({previous:'Start',saved:'revision 1'});
     expect(second.next).toBeNull();
     expect((await (await page()).json()).changes[0]).toMatchObject({previous:'revision 7',saved:null});
-    expect((await page(owner,'&before=bad')).status).toBe(400);
+    await expectStatus(page(owner,'&before=bad'), 400);
     await raw`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES ('desc-linked','Work','member','desc')`;
-    expect((await page(member)).status).toBe(404);
-    expect((await page(member,'&before='+first.next)).status).toBe(404);
+    await expectStatus(page(member), 404);
+    await expectStatus(page(member,'&before='+first.next), 404);
     expect((await (await page()).json()).read_only).toBe(true);
   });
 
@@ -154,10 +151,8 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
     expect(await conflict.json()).toMatchObject({code:'TASK_DESCRIPTION_CONFLICT',current_description:winner});
     expect(conflict.headers.get('cache-control')).toContain('no-store');
     const stale = {expected_description:'',description:'Lost update',completed:true,title:'Unexpected'};
-    expect((await patch('race',stale)).status).toBe(409);
-    const denied = await patch('race',stale,member);
-    expect(denied.status).toBe(404);
-    expect(await denied.json()).not.toHaveProperty('current_description');
+    await expectStatus(patch('race',stale), 409);
+    expect(await expectJson(patch('race',stale,member), 404)).not.toHaveProperty('current_description');
     expect(await raw`SELECT description,title,completed FROM tasks WHERE id='race'`)
       .toEqual([{description:winner,title:'Checklist',completed:false}]);
     expect(await raw`SELECT actor FROM task_versions WHERE task_id='race' AND action='task.updated'`)
@@ -169,9 +164,9 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
   it('lets editors shorten long imported briefs while preserving the write limit and the original version', async () => {
     const legacy = 'x'.repeat(4238);
     await raw`INSERT INTO tasks(id,title,owner_user_id,description) VALUES ('long','Imported','owner',${legacy})`;
-    expect((await patch('long',{expected_description:legacy,description:'x'.repeat(4001)})).status).toBe(400);
-    expect((await patch('long',{expected_description:legacy.slice(0,4000),description:'Short'})).status).toBe(409);
-    expect((await patch('long',{expected_description:legacy,description:'Short'})).status).toBe(200);
+    await expectStatus(patch('long',{expected_description:legacy,description:'x'.repeat(4001)}), 400);
+    await expectStatus(patch('long',{expected_description:legacy.slice(0,4000),description:'Short'}), 409);
+    await expectStatus(patch('long',{expected_description:legacy,description:'Short'}), 200);
     expect(await raw`SELECT description FROM tasks WHERE id='long'`).toEqual([{description:'Short'}]);
     expect(await raw`SELECT before_snapshot_json->>'description' AS previous FROM task_versions
       WHERE task_id='long' AND action='task.updated'`).toEqual([{previous:legacy}]);
@@ -180,16 +175,15 @@ describe.skipIf(!fixture.enabled)('task history (PostgreSQL)', () => {
   it('accepts legacy clients and unrelated changes while comparing the exact original text', async () => {
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('compat','Compatibility','owner')`;
     const original = '  First\r\n[ ] Second  ';
-    expect((await patch('compat',{description:original})).status).toBe(200);
-    expect((await patch('compat',{priority:1})).status).toBe(200);
-    expect((await patch('compat',{expected_description:original})).status).toBe(400);
-    expect((await patch('compat',{expected_description:original,priority:0})).status).toBe(400);
-    expect((await patch('compat',{expected_description:42,description:''})).status).toBe(400);
-    expect((await patch('compat',{expected_description:original.trim(),description:''})).status).toBe(409);
-    expect((await patch('compat',{expected_description:original,description:''})).status).toBe(200);
-    const conflict = await patch('compat',{expected_description:original,description:'Stale'});
-    expect(conflict.status).toBe(409);
-    expect(await conflict.json()).toMatchObject({current_description:null});
+    await expectStatus(patch('compat',{description:original}), 200);
+    await expectStatus(patch('compat',{priority:1}), 200);
+    await expectStatus(patch('compat',{expected_description:original}), 400);
+    await expectStatus(patch('compat',{expected_description:original,priority:0}), 400);
+    await expectStatus(patch('compat',{expected_description:42,description:''}), 400);
+    await expectStatus(patch('compat',{expected_description:original.trim(),description:''}), 409);
+    await expectStatus(patch('compat',{expected_description:original,description:''}), 200);
+    const conflict = await expectJson(patch('compat',{expected_description:original,description:'Stale'}), 409);
+    expect(conflict).toMatchObject({current_description:null});
     expect(await raw`SELECT priority,description FROM tasks WHERE id='compat'`)
       .toEqual([{priority:1,description:null}]);
   });

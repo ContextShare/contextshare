@@ -1,5 +1,5 @@
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { expectJson, jsonRequest, loginFor, type Login } from './route-request';
+import { expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 const fixture = isolatedPostgres('session_lifecycle');
@@ -74,12 +74,10 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
       {external_id:'later',role:'user',content:'Later prompt'},
     ];
     for (const title of [undefined,'Codex session','Codex #abcdef01','Codex: project','New Session 2','Untitled','https://example.com','token=secret123']) {
-      const response=await start(run,{native_id,title});
-      expect(response.status).toBe(422);
-      expect((await response.json()).code).toBe('TASK_TITLE_REQUIRED');
+      expect((await expectJson(start(run,{native_id,title}), 422)).code).toBe('TASK_TITLE_REQUIRED');
     }
-    expect((await start(run,{native_id,title:'please help me',summary:'Goal: please help me fix this'})).status).toBe(422);
-    expect((await send({messages})).status).toBe(422);
+    await expectStatus(start(run,{native_id,title:'please help me',summary:'Goal: please help me fix this'}), 422);
+    await expectStatus(send({messages}), 422);
     const key=`life:codex:${native_id}`;
     expect(await raw`SELECT id FROM tasks WHERE external_key=${key}`).toHaveLength(0);
     expect(await raw`SELECT id FROM sessions WHERE external_key=${key}`).toHaveLength(0);
@@ -88,10 +86,10 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     const named=await pair();
     expect(named).toMatchObject({title:'Validate password handling',task:'Validate password handling'});
     const verify={messages:[],expected_ids:messages.map(m=>m.external_id),expected_hash:hash(JSON.stringify(messages.map(m=>[m.external_id,m.role,m.content])))};
-    expect((await send(verify)).status).toBe(200);
+    await expectStatus(send(verify), 200);
     expect(await pair()).toEqual(named);
     await raw`UPDATE sessions SET title='Owner label' WHERE id=${session_id}`;
-    expect((await send({messages})).status).toBe(200);
+    await expectStatus(send({messages}), 200);
     expect(await pair()).toEqual({...named,title:'Owner label'});
     expect([...await raw`SELECT provider,base_model FROM messages WHERE session_id=${session_id} AND role='assistant'`]).toEqual([{provider:'codex',base_model:'gpt-6.3-astra'}]);
   });
@@ -99,14 +97,13 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     const key={native_id:randomUUID(),run_id:randomUUID()};
     const initial=await (await start(run,{...key,title:'Investigate shared task'})).json();
     await raw`INSERT INTO sessions(id,title,task_id) VALUES ('extra','Other thread',${initial.task_id})`;
-    const response=await sync.POST(req({...key,fingerprint:'c'.repeat(64),messages:[{external_id:'first',role:'user',content:'Other thread'}]}));
-    expect(response.status).toBe(200);
-    expect((await start(run,{...key,title:'Other thread'})).status).toBe(200);
+    await expectStatus(sync.POST(req({...key,fingerprint:'c'.repeat(64),messages:[{external_id:'first',role:'user',content:'Other thread'}]})), 200);
+    await expectStatus(start(run,{...key,title:'Other thread'}), 200);
     expect((await raw`SELECT title FROM sessions WHERE id=${initial.session_id}`)[0].title).toBe('Other thread 2');
     expect((await raw`SELECT title FROM tasks WHERE id=${initial.task_id}`)[0].title).toBe(initial.title);
   });
   it('generates task names and summaries but preserves human naming and consolidated tasks',async()=>{
-    expect((await start(run,{title:'Implement shared goals',summary:'Read parent goals safely'})).status).toBe(200);
+    await expectStatus(start(run,{title:'Implement shared goals',summary:'Read parent goals safely'}), 200);
     expect((await raw`SELECT title,description FROM tasks WHERE id=${taskId}`)[0]).toMatchObject({title:'Implement shared goals',description:'Read parent goals safely'});
     await raw`UPDATE tasks SET title='Human task',description='Owner goal' WHERE id=${taskId}`;
     await raw`UPDATE sessions SET title='Human session' WHERE id=${sessionId}`;
@@ -116,10 +113,10 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
   });
   it('requires writer run for sync; SQL fence rejects alternative ingestion; verified retry is idempotent',async()=>{
     const body={native_id:native,fingerprint:'b'.repeat(64),messages:[{external_id:'m1',role:'user',content:'Lifecycle test'}]};
-    expect((await sync.POST(req(body))).status).toBe(409);
-    expect((await sync.POST(req({...body,run_id:randomUUID()}))).status).toBe(409);
-    expect((await sync.POST(req({...body,run_id:run}))).status).toBe(200);
-    expect((await sync.POST(req({...body,run_id:run}))).status).toBe(200);
+    await expectStatus(sync.POST(req(body)), 409);
+    await expectStatus(sync.POST(req({...body,run_id:randomUUID()})), 409);
+    await expectStatus(sync.POST(req({...body,run_id:run})), 200);
+    await expectStatus(sync.POST(req({...body,run_id:run})), 200);
     const checked=await sync.POST(req({...body,run_id:run,messages:[],expected_ids:['m1'],expected_hash:hash(JSON.stringify([['m1','user','Lifecycle test']]))}));
     expect((await checked.json()).verified).toBe(true);
     await expect(raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES ('bypass',${sessionId},2,'user','unauthorized',now())`).rejects.toThrow('SESSION_LOCK_REQUIRED');
@@ -135,8 +132,8 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     const [stored]=await raw`SELECT token_hash,policy_task_id FROM task_context_grants`;expect(stored.token_hash).toBe(hash(readToken));
     expect(stored.policy_task_id).toBeNull();
     expect(await raw`SELECT task_id FROM task_context_policies`).toHaveLength(0);
-    expect((await loadContext(token)).status).toBe(401);
-    expect((await sync.POST(req({native_id:native,run_id:run,messages:[],fingerprint:'a'.repeat(64)},readToken))).status).toBe(401);
+    await expectStatus(loadContext(token), 401);
+    await expectStatus(sync.POST(req({native_id:native,run_id:run,messages:[],fingerprint:'a'.repeat(64)},readToken)), 401);
     const manifest = await expectJson(loadContext(readToken));
     expect(manifest.briefs.map((b:{task_id:string})=>b.task_id)).toEqual(['parent',taskId]);
     expect(manifest.siblings.map((b:{id:string})=>b.id)).toEqual(['sibling']);
@@ -147,13 +144,13 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     await raw`DELETE FROM messages WHERE id='s2'`;
     const second = await expectJson(source('sib', '?after=1&snapshot=' + first.snapshot));
     expect(second.messages[0].content).toBe('Keep reads separate');
-    expect((await source('foreign_source')).status).toBe(404);
+    await expectStatus(source('foreign_source'), 404);
   });
   it('does not implicitly authorize a session-scoped upload credential',async()=>{
     const secret='pcpi_'+'d'.repeat(64),identity={session_id:'sib',run_id:randomUUID()};
     await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type,scope_session_id)
       SELECT 'pin_scope','u1','scoped','Scoped',${hash(secret)},desired_config,credential_expires_at,'manual','sib' FROM plugin_instances WHERE id='pin_life'`;
-    expect((await lifecycle.POST(req({...identity,action:'start'},secret))).status).toBe(200);
+    await expectStatus(lifecycle.POST(req({...identity,action:'start'},secret)), 200);
     expect(await expectJson(grants.POST(req(identity,secret)))).toEqual({enabled:false});
   });
   it('includes new account devices until an explicit owner policy limits access',async()=>{
@@ -171,11 +168,12 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     const read = () => loadContext(access_token);
     expect((await expectJson(read())).briefs[0].task_id).toBe('parent');
     const body={enabled:true,instance_ids:['pin_life'],revision:0},params={params:{id:'parent'}};
-    expect((await policy.PUT(req(body,other,'PUT'),params)).status).toBe(404);
-    expect((await policy.PUT(req(body,{...browser,csrfValue:'bad'},'PUT'),params)).status).toBe(403);
-    expect((await policy.PUT(req(body,browser,'PUT'),params)).status).toBe(200);
-    expect((await policy.PUT(req(body,browser,'PUT'),params)).status).toBe(409);
-    expect((await read()).status).toBe(403);
+    const update = (user = browser) => policy.PUT(req(body,user,'PUT'),params);
+    await expectStatus(update(other), 404);
+    await expectStatus(update({...browser,csrfValue:'bad'}), 403);
+    await expectStatus(update(), 200);
+    await expectStatus(update(), 409);
+    await expectStatus(read(), 403);
     expect(await grant()).toEqual({enabled:false});
     expect(await settings()).toMatchObject({inherited:true,policy:{enabled:true,instance_ids:['pin_life'],revision:0}});
     await raw`UPDATE task_context_policies SET owner_user_id='u2' WHERE task_id='parent'`;
@@ -183,7 +181,7 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
       // A leftover policy belonging to another account cannot be skipped
       // to fall back to broad account-device inheritance.
       expect(await grant()).toEqual({enabled:false});
-      expect((await policyFor(child.task_id)).status).toBe(404);
+      await expectStatus(policyFor(child.task_id), 404);
     } finally {
       await raw`UPDATE task_context_policies SET owner_user_id='u1' WHERE task_id='parent'`;
     }
@@ -193,24 +191,28 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     await raw`UPDATE tasks SET description='Updated parent goal' WHERE id='parent'`;
     expect((await expectJson(loadContext(readToken))).briefs[0].description).toBe('Updated parent goal');
     await raw`UPDATE tasks SET parent_id=NULL WHERE id=${taskId}`;
-    expect((await loadContext(readToken)).status).toBe(401);
+    await expectStatus(loadContext(readToken), 401);
     await raw`UPDATE tasks SET parent_id='parent' WHERE id=${taskId}`;readToken=await issue();
     await raw`UPDATE task_context_grants SET expires_at=now()-interval '1 second'`;
-    expect((await loadContext(readToken)).status).toBe(401);readToken=await issue();
-    expect((await policy.PUT(req({enabled:false,instance_ids:[],revision:1},browser,'PUT'),{params:{id:'parent'}})).status).toBe(200);
-    expect((await loadContext(readToken)).status).toBe(403);
+    await expectStatus(loadContext(readToken), 401);
+    readToken=await issue();
+    await expectStatus(policy.PUT(req({enabled:false,instance_ids:[],revision:1},browser,'PUT'),{params:{id:'parent'}}), 200);
+    await expectStatus(loadContext(readToken), 403);
     expect(await issue()).toBeUndefined();
   });
   it('expiry and takeover fence the old run; end retires the writer permanently',async()=>{
     await raw`UPDATE session_writer_locks SET expires_at=now()-interval '1 second' WHERE session_id=${sessionId}`;
-    expect((await lifecycle.POST(req({native_id:native,run_id:run,action:'heartbeat'}))).status).toBe(409);
-    const old=run;run=randomUUID();expect((await start()).status).toBe(200);
-    expect((await start(old)).status).toBe(409);
-    expect((await lifecycle.POST(req({native_id:native,run_id:old,action:'end'}))).status).toBe(200);
-    expect((await lifecycle.POST(req({native_id:native,run_id:run,action:'heartbeat'}))).status).toBe(200);
-    expect((await lifecycle.POST(req({native_id:native,run_id:run,action:'end'}))).status).toBe(200);
-    expect((await start()).status).toBe(409);
-    expect((await sync.POST(req({native_id:native,messages:[],fingerprint:'a'.repeat(64)}))).status).toBe(409);
+    const event = (action: 'heartbeat' | 'end', run_id = run) => lifecycle.POST(req({native_id:native,run_id,action}));
+    await expectStatus(event('heartbeat'), 409);
+    const old=run;
+    run=randomUUID();
+    await expectStatus(start(), 200);
+    await expectStatus(start(old), 409);
+    await expectStatus(event('end', old), 200);
+    await expectStatus(event('heartbeat'), 200);
+    await expectStatus(event('end'), 200);
+    await expectStatus(start(), 409);
+    await expectStatus(sync.POST(req({native_id:native,messages:[],fingerprint:'a'.repeat(64)})), 409);
   });
   it('resolves a repository before creation, reopens within policy and inherits a published brief',async()=>{
     const project_key='git:github.com/owner/pcp';
@@ -220,10 +222,10 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     await raw`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at) VALUES ('ref','parent_s',1,'user','Goal',now())`;
     const brief=await import('../src/app/api/v1/tasks/[id]/brief/route');
     const data={revision:0,goal:'Preserve context',constraints:'Read only',acceptance:'Verified',sources:['ref']};
-    expect((await brief.PUT(req({...data,sources:['s1']},browser,'PUT'),params)).status).toBe(404);
-    expect((await brief.PUT(req(data,browser,'PUT'),params)).status).toBe(200);
-    expect((await brief.PUT(req(data,browser,'PUT'),params)).status).toBe(409);
-    expect((await policy.PUT(req({enabled:true,revision:2,instance_ids:['pin_life'],launch_key:project_key},browser,'PUT'),params)).status).toBe(200);
+    await expectStatus(brief.PUT(req({...data,sources:['s1']},browser,'PUT'),params), 404);
+    await expectStatus(brief.PUT(req(data,browser,'PUT'),params), 200);
+    await expectStatus(brief.PUT(req(data,browser,'PUT'),params), 409);
+    await expectStatus(policy.PUT(req({enabled:true,revision:2,instance_ids:['pin_life'],launch_key:project_key},browser,'PUT'),params), 200);
     const identity={native_id:randomUUID(),run_id:randomUUID()};
     const child = await expectJson(lifecycle.POST(req({...identity,action:'start',project_key,title:'Fix PCP notifications'})));
     const id = child.task_id;
@@ -311,9 +313,8 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
       (${'evt_launch_'+hash(ticket)},'human:u1','task.launch_requested',${raw.json({task_id:id,instance_id:'pin_life'})})`;
     const before=await raw`SELECT (SELECT count(*) FROM tasks) AS tasks,count(*) AS sessions FROM sessions`;
     for (const action of ['start','heartbeat','end']) {
-      const response=await start(randomUUID(),{action,native_id:randomUUID(),launch_ticket:ticket,title:'Remote start'});
-      expect(response.status).toBe(400);
-      expect((await response.json()).code).toBe('INVALID_LIFECYCLE_REQUEST');
+      const attempt = start(randomUUID(),{action,native_id:randomUUID(),launch_ticket:ticket,title:'Remote start'});
+      expect((await expectJson(attempt, 400)).code).toBe('INVALID_LIFECYCLE_REQUEST');
     }
     expect(await raw`SELECT (SELECT count(*) FROM tasks) AS tasks,count(*) AS sessions FROM sessions`).toEqual(before);
     expect(await raw`SELECT id FROM events WHERE action='task.launch_bound'`).toHaveLength(0);
@@ -341,7 +342,7 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
     await raw`UPDATE sessions SET mode='locked' WHERE id=${home.id}`;
     expect(await read(beforeLock)).toBe(401);
     expect(await raw`SELECT 1 FROM context_history_snapshots WHERE grant_hash=${hash(beforeLock)}`).toHaveLength(0);
-    expect((await grants.POST(req(home.identity))).status).toBe(409);
+    await expectStatus(grants.POST(req(home.identity)), 409);
     const {contextScope}=await import('../src/lib/task-context');
     const {authenticatePlugin}=await import('../src/lib/plugin-auth');
     const instance=await authenticatePlugin(req());
@@ -410,7 +411,7 @@ describe.skipIf(!fixture.enabled)('session lifecycle and task context (PostgreSQ
       VALUES ('u1',${conversation},'chat_record')`;
     await check(browser,true);
     expect(await (await info(browser,'')).text()).not.toContain(conversation);
-    expect((await info(other)).status).toBe(403);
+    await expectStatus(info(other), 403);
     await check(admin,false);
     await raw`UPDATE sessions SET mode='locked' WHERE id='chat_record'`;
     await check(browser,false);

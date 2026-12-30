@@ -64,6 +64,13 @@ export function routeCaller(routes: Routes) {
   };
 }
 
+// Keep the full response for header, text, binary and already parsed route assertions.
+export async function expectStatus<T extends {status: number}>(pending: Promise<T>, status: number, label?: string) {
+  const response = await pending;
+  expect(response.status, label).toBe(status);
+  return response;
+}
+
 export async function expectJson(pending: Promise<Response>, status = 200, cacheControl?: string) {
   const response = await pending;
   if (cacheControl) expect(response.headers.get('cache-control')).toBe(cacheControl);

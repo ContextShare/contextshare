@@ -4,7 +4,7 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { browserFor, routeCaller, type Browser, type Routes } from './route-request';
+import { browserFor, expectStatus, routeCaller, type Browser, type Routes } from './route-request';
 import { isolatedPostgres } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
@@ -22,6 +22,8 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
   let adminBrowser: Browser, aliceBrowser: Browser;
 
   const grant = (bearer: string, body: Record<string, unknown>) => call('grants', 'POST', { bearer, body });
+  const directGrant = (bearer: string, session_key: string, principal: string) => grant(bearer, { session_key, principal, chat: 'direct' });
+  const channel = (route: 'sync' | 'search' | 'recall', body: object) => call(route, 'POST', { bearer: openclaw, body });
 
   beforeAll(async () => {
     await fixture.create({PCP_BREAK_GLASS_ADMIN_LOGIN: undefined});
@@ -69,11 +71,11 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
   afterAll(fixture.close);
 
   it('only admins can mint service credentials; the token is shown once', async () => {
-    expect((await call('creds', 'POST', { body: { name: 'x', principal_prefixes: ['telegram:'] } })).status).toBe(401);
-    expect((await call('creds', 'POST', { browser: aliceBrowser, body: { name: 'x', principal_prefixes: ['telegram:'] } })).status).toBe(403);
-    expect((await call('creds', 'POST', { browser: adminBrowser, body: { name: 'x', principal_prefixes: ['tele'] } })).status).toBe(400);
-    const minted = await call('creds', 'POST', { browser: adminBrowser, body: { name: 'openclaw-pcp', principal_prefixes: ['telegram:', 'openclaw-weixin:'] } });
-    expect(minted.status).toBe(200);
+    await expectStatus(call('creds', 'POST', { body: { name: 'x', principal_prefixes: ['telegram:'] } }), 401);
+    await expectStatus(call('creds', 'POST', { browser: aliceBrowser, body: { name: 'x', principal_prefixes: ['telegram:'] } }), 403);
+    await expectStatus(call('creds', 'POST', { browser: adminBrowser, body: { name: 'x', principal_prefixes: ['tele'] } }), 400);
+    const body = { name: 'openclaw-pcp', principal_prefixes: ['telegram:', 'openclaw-weixin:'] };
+    const minted = await expectStatus(call('creds', 'POST', { browser: adminBrowser, body }), 200);
     openclaw = minted.body.token;
     expect(openclaw).toMatch(/^pcps_[0-9a-f]{64}$/);
     const list = await call('creds', 'GET', { browser: adminBrowser });
@@ -87,21 +89,20 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     const principal = 'telegram:stale';
     await db.execute(sql`INSERT INTO identities (principal, user_id, link_method) VALUES ('telegram:stale','usr_alice','admin')`);
     const current = async () => {
-      const response = await call('identities', 'GET', { browser: adminBrowser });
-      expect(response.status).toBe(200);
+      const response = await expectStatus(call('identities', 'GET', { browser: adminBrowser }), 200);
       const link = response.body.identities.find((row: {principal: string}) => row.principal === principal);
       expect(link.revision).toEqual(expect.any(String));
       return { principal, expected_user_id: link.user_id, expected_revision: link.revision };
     };
     const first = await current();
     await db.execute(sql`UPDATE identities SET linked_at=linked_at+interval '1 microsecond' WHERE principal='telegram:stale'`);
-    expect((await call('identities', 'DELETE', { browser: adminBrowser, body: first })).status).toBe(409);
+    await expectStatus(call('identities', 'DELETE', { browser: adminBrowser, body: first }), 409);
     const second = await current();
     await db.execute(sql`UPDATE identities SET user_id='usr_bob' WHERE principal='telegram:stale'`);
-    expect((await call('identities', 'DELETE', { browser: adminBrowser, body: second })).status).toBe(409);
+    await expectStatus(call('identities', 'DELETE', { browser: adminBrowser, body: second }), 409);
     const latest = await current();
-    expect((await call('identities', 'DELETE', { browser: aliceBrowser, body: latest })).status).toBe(409);
-    expect((await call('identities', 'DELETE', { browser: adminBrowser, body: latest })).status).toBe(200);
+    await expectStatus(call('identities', 'DELETE', { browser: aliceBrowser, body: latest }), 409);
+    await expectStatus(call('identities', 'DELETE', { browser: adminBrowser, body: latest }), 200);
     const audit = await db.execute(sql`SELECT details_json->>'user_id' AS owner FROM events
       WHERE action='identity.unlinked' AND details_json->>'principal'='telegram:stale'`);
     expect(audit).toHaveLength(1);
@@ -109,29 +110,27 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
   });
 
   it('service routes need a valid service credential, and service credentials are nothing else', async () => {
-    expect((await grant('', { session_key: 'k', principal: 'telegram:111', chat: 'direct' })).status).toBe(401);
-    expect((await grant('pcps_' + '0'.repeat(64), { session_key: 'k', principal: 'telegram:111', chat: 'direct' })).status).toBe(401);
+    await expectStatus(directGrant('', 'k', 'telegram:111'), 401);
+    await expectStatus(directGrant('pcps_' + '0'.repeat(64), 'k', 'telegram:111'), 401);
     // Not a web UI login (admin) ...
-    expect((await call('sessions', 'GET', { bearer: openclaw })).status).toBe(401);
+    await expectStatus(call('sessions', 'GET', { bearer: openclaw }), 401);
     // ... and not an agent recording token.
-    expect((await call('agentMessages', 'POST', { bearer: openclaw, body: { messages: [{ role: 'user', content: 'x' }] } }, { id: 'ses_alice_notes' })).status).toBe(401);
+    await expectStatus(call('agentMessages', 'POST', { bearer: openclaw, body: { messages: [{ role: 'user', content: 'x' }] } }, { id: 'ses_alice_notes' }), 401);
   });
 
   it('a credential may only assert principals of its own platforms', async () => {
-    const res = await grant(openclaw, { session_key: 'agent:main:qq', principal: 'astrbot:qq:1', chat: 'direct' });
-    expect(res.status).toBe(403);
+    const res = await expectStatus(directGrant(openclaw, 'agent:main:qq', 'astrbot:qq:1'), 403);
     expect(res.body.code).toBe('PRINCIPAL_NOT_ALLOWED');
-    expect((await grant(other, { session_key: 'k', principal: 'telegram:111', chat: 'direct' })).status).toBe(403);
-    expect((await grant(openclaw, { session_key: 'k', principal: 'telegram:group:-100', chat: 'direct' })).status).toBe(400);
+    await expectStatus(directGrant(other, 'k', 'telegram:111'), 403);
+    await expectStatus(directGrant(openclaw, 'k', 'telegram:group:-100'), 400);
     // The AstrBot ingress credential is not a channel credential: /service/* refuses it outright.
-    expect((await grant(astrbot, { session_key: 'k', principal: 'astrbot:qq:1', chat: 'direct' })).status).toBe(401);
+    await expectStatus(directGrant(astrbot, 'k', 'astrbot:qq:1'), 401);
     // astrbot: is reserved for the ingress kind: the admin API will not mint it as a channel prefix.
-    expect((await call('creds', 'POST', { browser: adminBrowser, body: { name: 'fake astrbot', principal_prefixes: ['astrbot:'] } })).status).toBe(400);
+    await expectStatus(call('creds', 'POST', { browser: adminBrowser, body: { name: 'fake astrbot', principal_prefixes: ['astrbot:'] } }), 400);
   });
 
   it('a linked DM principal reads the owner\'s sessions across channels, never other users\' or group sessions', async () => {
-    const tg = await grant(openclaw, { session_key: 'agent:main:telegram:111', principal: 'telegram:111', chat: 'direct' });
-    expect(tg.status).toBe(200);
+    const tg = await expectStatus(directGrant(openclaw, 'agent:main:telegram:111', 'telegram:111'), 200);
     expect(tg.body.linked).toBe(true);
     expect(tg.body.claim).toBeNull();
     const tgHome = tg.body.session_id as string;
@@ -141,23 +140,21 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     expect(tg.body.readable_session_ids).not.toContain('ses_bob_notes');
     expect(tg.body.readable_session_ids).not.toContain('ses_unowned');
 
-    const synced = await call('sync', 'POST', { bearer: openclaw, body: {
+    const synced = await expectStatus(channel('sync', {
       session_key: 'agent:main:telegram:111', external_key: 'tg-turn-1',
       messages: [{ role: 'user', content: 'the launch codename is HERON' }, { role: 'assistant', content: 'noted' }],
-    } });
-    expect(synced.status).toBe(200);
+    }), 200);
     expect(synced.body).toMatchObject({ duplicate: false, session_id: tgHome, first_ordinal: 1, message_count: 2 });
 
     // OpenClaw-WeChat DM of the same person recalls the Telegram topic.
-    const wx = await grant(openclaw, { session_key: 'agent:main:weixin:aaa', principal: 'openclaw-weixin:aaa', chat: 'direct' });
+    const wx = await directGrant(openclaw, 'agent:main:weixin:aaa', 'openclaw-weixin:aaa');
     expect(wx.body.readable_session_ids).toContain(tgHome);
-    const recalled = await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa' } });
-    expect(recalled.status).toBe(200);
+    const recalled = await expectStatus(channel('recall', { session_key: 'agent:main:weixin:aaa' }), 200);
     expect(JSON.stringify(recalled.body.messages)).toContain('HERON');
     expect(JSON.stringify(recalled.body.messages)).not.toContain('bob secret plan');
-    const found = await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa', query: 'heron' } });
+    const found = await channel('search', { session_key: 'agent:main:weixin:aaa', query: 'heron' });
     expect(found.body.results.map((r: { session_id: string }) => r.session_id)).toEqual([tgHome]);
-    expect((await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa', query: 'secret plan' } })).body.results).toEqual([]);
+    expect((await channel('search', { session_key: 'agent:main:weixin:aaa', query: 'secret plan' })).body.results).toEqual([]);
   });
 
   it('owner-bound WeChat: the linked owner reads Telegram, QQ (relay-owner) and WeChat turns both ways; another WeChat principal reads only its own', async () => {
@@ -168,34 +165,32 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     await lib.db.execute(lib.sql`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at) VALUES
       ('msg_q1', 'ses_alice_qq', 1, 'user', 'qq owner turn: the parcel code is OSPREY', now())`);
 
-    const wx = await grant(openclaw, { session_key: 'agent:main:direct:owner', principal: 'openclaw-weixin:aaa', chat: 'direct' });
-    expect(wx.status).toBe(200);
+    const wx = await expectStatus(directGrant(openclaw, 'agent:main:direct:owner', 'openclaw-weixin:aaa'), 200);
     expect(wx.body).toMatchObject({ linked: true, claim: null });
     const wxHome = wx.body.session_id as string;
     const wxRow = await lib.db.execute(lib.sql`SELECT owner_user_id, principal FROM sessions WHERE id = ${wxHome}`);
     expect(wxRow[0]).toMatchObject({ owner_user_id: 'usr_alice', principal: 'openclaw-weixin:aaa' });
     expect(wx.body.readable_session_ids).toEqual(expect.arrayContaining([wxHome, 'ses_alice_qq']));
-    const fromWx = await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:direct:owner', limit: 50 } });
+    const fromWx = await channel('recall', { session_key: 'agent:main:direct:owner', limit: 50 });
     expect(JSON.stringify(fromWx.body.messages)).toContain('HERON');
     expect(JSON.stringify(fromWx.body.messages)).toContain('OSPREY');
     expect(JSON.stringify(fromWx.body.messages)).not.toContain('bob secret plan');
-    expect((await call('sync', 'POST', { bearer: openclaw, body: {
+    expect((await channel('sync', {
       session_key: 'agent:main:direct:owner', external_key: 'wx-turn-1', messages: [{ role: 'user', content: 'wechat owner turn: KESTREL' }],
-    } })).body.session_id).toBe(wxHome);
+    })).body.session_id).toBe(wxHome);
 
     // Telegram owner (same OpenClaw key, next turn) sees the WeChat turn.
-    const tg = await grant(openclaw, { session_key: 'agent:main:direct:owner', principal: 'telegram:111', chat: 'direct' });
-    const fromTg = await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:direct:owner', query: 'kestrel' } });
+    const tg = await directGrant(openclaw, 'agent:main:direct:owner', 'telegram:111');
+    const fromTg = await channel('search', { session_key: 'agent:main:direct:owner', query: 'kestrel' });
     expect(fromTg.body.results.map((r: { session_id: string }) => r.session_id)).toEqual([wxHome]);
 
     // The shared OpenClaw routing key must not make the two receipts collide.
     const tgHome = tg.body.session_id as string;
     expect(tgHome).not.toBe(wxHome);
     for (const duplicate of [false, true]) {
-      const synced = await call('sync', 'POST', { bearer: openclaw, body: {
+      const synced = await expectStatus(channel('sync', {
         session_key: 'agent:main:direct:owner', external_key: 'tg-owner-turn', messages: [{ role: 'user', content: 'telegram owner turn' }],
-      } });
-      expect(synced.status).toBe(200);
+      }), 200);
       expect(synced.body).toMatchObject({ session_id: tgHome, duplicate });
     }
     const receipts = await lib.db.execute(lib.sql`SELECT session_id FROM sync_receipts
@@ -203,34 +198,32 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     expect(receipts).toHaveLength(2);
 
     // Any other openclaw-weixin principal is an ordinary unlinked sender.
-    const stranger = await grant(openclaw, { session_key: 'agent:main:direct:bbb', principal: 'openclaw-weixin:bbb', chat: 'direct' });
+    const stranger = await directGrant(openclaw, 'agent:main:direct:bbb', 'openclaw-weixin:bbb');
     expect(stranger.body.linked).toBe(false);
     expect(stranger.body.readable_session_ids).toEqual([stranger.body.session_id]);
     for (const query of ['kestrel', 'osprey', 'heron']) {
-      expect((await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:direct:bbb', query } })).body.results).toEqual([]);
+      expect((await channel('search', { session_key: 'agent:main:direct:bbb', query })).body.results).toEqual([]);
     }
   });
 
   it('sync is idempotent by external key', async () => {
     const body = { session_key: 'agent:main:telegram:111', external_key: 'tg-turn-1', messages: [{ role: 'user', content: 'the launch codename is HERON' }] };
-    const again = await call('sync', 'POST', { bearer: openclaw, body });
-    expect(again.status).toBe(200);
+    const again = await expectStatus(channel('sync', body), 200);
     expect(again.body).toMatchObject({ duplicate: true, first_ordinal: 1, message_count: 2 });
     const count = await lib.db.execute(lib.sql`SELECT count(*)::int AS n FROM messages WHERE content LIKE '%HERON%'`);
     expect(count[0].n).toBe(1);
   });
 
   it('a group turn reads only the group\'s own session', async () => {
-    const g = await grant(openclaw, { session_key: 'agent:relay:telegram:group:-100', principal: 'telegram:111', chat: 'group', group_id: '-100' });
-    expect(g.status).toBe(200);
+    const session_key = 'agent:relay:telegram:group:-100';
+    const g = await expectStatus(grant(openclaw, { session_key, principal: 'telegram:111', chat: 'group', group_id: '-100' }), 200);
     expect(g.body.readable_session_ids).toEqual([g.body.session_id]);
     expect(g.body.claim).toBeNull();
     const cls = await lib.db.execute(lib.sql`SELECT class, principal, owner_user_id FROM sessions WHERE id = ${g.body.session_id}`);
     expect(cls[0]).toMatchObject({ class: 'group', principal: 'telegram:group:-100', owner_user_id: null });
 
-    const recallDm = await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:relay:telegram:group:-100', session_id: 'ses_alice_notes' } });
-    expect(recallDm.status).toBe(403);
-    expect((await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:relay:telegram:group:-100', query: 'HERON' } })).body.results).toEqual([]);
+    await expectStatus(channel('recall', { session_key, session_id: 'ses_alice_notes' }), 403);
+    expect((await channel('search', { session_key, query: 'HERON' })).body.results).toEqual([]);
     // Alice (non-admin) cannot see the group session in the web UI either.
     const aliceList = await call('sessions', 'GET', { browser: aliceBrowser });
     expect(aliceList.body.sessions.map((s: { id: string }) => s.id)).not.toContain(g.body.session_id);
@@ -241,20 +234,19 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     await lib.db.execute(lib.sql`INSERT INTO sessions (id, title, class, archived) VALUES
       ('ses_admin_group', 'group archive', 'group', false),
       ('ses_archived', 'archived', 'unattributed', true)`);
-    const dm = await grant(openclaw, { session_key: 'agent:main:telegram:direct:333', principal: 'telegram:333', chat: 'direct' });
-    expect(dm.status).toBe(200);
+    const dm = await expectStatus(directGrant(openclaw, 'agent:main:telegram:direct:333', 'telegram:333'), 200);
     expect(dm.body.readable_session_ids).toEqual(expect.arrayContaining(['ses_alice_notes', 'ses_bob_notes', 'ses_unowned', 'ses_admin_group']));
     expect(dm.body.readable_session_ids).not.toContain('ses_archived');
-    const found = await call('search', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:telegram:direct:333', query: 'bob secret plan' } });
+    const found = await channel('search', { session_key: 'agent:main:telegram:direct:333', query: 'bob secret plan' });
     expect(found.body.results.map((r: { session_id: string }) => r.session_id)).toContain('ses_bob_notes');
     const group = await grant(openclaw, { session_key: 'agent:main:telegram:group:admin-test', principal: 'telegram:333', chat: 'group', group_id: 'admin-test' });
     expect(group.body.readable_session_ids).toEqual([group.body.session_id]);
-    expect((await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:telegram:group:admin-test', session_id: 'ses_bob_notes' } })).status).toBe(403);
+    await expectStatus(channel('recall', { session_key: 'agent:main:telegram:group:admin-test', session_id: 'ses_bob_notes' }), 403);
   });
 
   it('an unlinked DM reads only its own session and can get a claim code', async () => {
-    const u = await grant(openclaw, { session_key: 'agent:main:telegram:999', principal: 'telegram:999', chat: 'direct', issue_claim: true });
-    expect(u.status).toBe(200);
+    const body = { session_key: 'agent:main:telegram:999', principal: 'telegram:999', chat: 'direct', issue_claim: true };
+    const u = await expectStatus(grant(openclaw, body), 200);
     expect(u.body.linked).toBe(false);
     expect(u.body.readable_session_ids).toEqual([u.body.session_id]);
     expect(u.body.claim.code).toMatch(/^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$/);
@@ -263,22 +255,21 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
 
   it('grants are bound to the credential and expire', async () => {
     // Another credential cannot use OpenClaw's grant.
-    expect((await call('recall', 'POST', { bearer: other, body: { session_key: 'agent:main:telegram:111' } })).status).toBe(403);
-    expect((await call('recall', 'POST', { bearer: astrbot, body: { session_key: 'agent:main:telegram:111' } })).status).toBe(401);
+    await expectStatus(call('recall', 'POST', { bearer: other, body: { session_key: 'agent:main:telegram:111' } }), 403);
+    await expectStatus(call('recall', 'POST', { bearer: astrbot, body: { session_key: 'agent:main:telegram:111' } }), 401);
 
     await lib.db.execute(lib.sql`UPDATE turn_grants SET expires_at = now() - interval '1 second' WHERE session_key = 'agent:main:telegram:111'`);
-    const expired = await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:telegram:111' } });
-    expect(expired.status).toBe(403);
+    const expired = await expectStatus(channel('recall', { session_key: 'agent:main:telegram:111' }), 403);
     expect(expired.body.code).toBe('GRANT_REQUIRED');
-    expect((await call('sync', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:telegram:111', external_key: 'late', messages: [{ role: 'user', content: 'x' }] } })).status).toBe(403);
+    await expectStatus(channel('sync', { session_key: 'agent:main:telegram:111', external_key: 'late', messages: [{ role: 'user', content: 'x' }] }), 403);
   });
 
   it('a new grant replaces the previous one and grants can be ended', async () => {
-    await grant(openclaw, { session_key: 'agent:main:weixin:aaa', principal: 'openclaw-weixin:aaa', chat: 'direct' });
+    await directGrant(openclaw, 'agent:main:weixin:aaa', 'openclaw-weixin:aaa');
     const live = await lib.db.execute(lib.sql`SELECT count(*)::int AS n FROM turn_grants WHERE session_key = 'agent:main:weixin:aaa' AND revoked_at IS NULL`);
     expect(live[0].n).toBe(1);
     expect((await call('grants', 'DELETE', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa' } })).body.ended).toBe(1);
-    expect((await call('recall', 'POST', { bearer: openclaw, body: { session_key: 'agent:main:weixin:aaa' } })).status).toBe(403);
+    await expectStatus(channel('recall', { session_key: 'agent:main:weixin:aaa' }), 403);
   });
 
   describe('OpenClaw channel measurements', () => {
@@ -294,8 +285,8 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     ];
     const direct = { principal: 'telegram:222', chat: 'direct' };
     const sync = (session_key: string, external_key: string, measurements: unknown = report) =>
-      call('sync', 'POST', { bearer: openclaw, body: { session_key, external_key, measurements,
-        messages: [{ role: 'user', content: 'question' }, { role: 'assistant', content: 'answer' }] } });
+      channel('sync', { session_key, external_key, measurements,
+        messages: [{ role: 'user', content: 'question' }, { role: 'assistant', content: 'answer' }] });
     const counts = (key: string) => lib.db.execute(lib.sql`
       SELECT count(DISTINCT m.id)::int AS messages, count(DISTINCT k.message_id)::int AS anchors,
         count(s.event_key)::int AS measurements FROM messages m
@@ -307,8 +298,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
     it('assigns offsets to the new private messages and ignores a changed replay', async () => {
       const session_key = 'agent:main:telegram:direct:222';
       const key = 'oc:linked:1';
-      const g = await grant(openclaw, { ...direct, session_key });
-      expect(g.status).toBe(200);
+      const g = await expectStatus(grant(openclaw, { ...direct, session_key }), 200);
       expect(g.body.stats_version).toBe(standalone ? undefined : 1);
       const first = await sync(session_key, key);
       expect(first.body).toMatchObject({ duplicate: false, session_id: g.body.session_id, message_count: 2 });
@@ -336,25 +326,22 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
         { principal: 'telegram:222', chat: 'group', group_id: 'stats-group' },
       ]) {
         const key = 'oc:excluded:' + sender.chat;
-        const g = await grant(openclaw, { ...sender, session_key: key });
-        expect(g.status).toBe(200);
+        const g = await expectStatus(grant(openclaw, { ...sender, session_key: key }), 200);
         expect(g.body.stats_version).toBeUndefined();
-        expect((await sync(key, key)).status).toBe(200);
+        await expectStatus(sync(key, key), 200);
         expect((await counts(key))[0]).toEqual(messagesOnly);
       }
     });
 
     it('checks the owner preference at both grant and upload, including an existing grant', async () => {
       const key = 'oc:disabled:1';
-      const g = await grant(openclaw, { ...direct, session_key: key });
-      expect(g.status).toBe(200);
+      await expectStatus(grant(openclaw, { ...direct, session_key: key }), 200);
       const { db, sql } = lib;
       try {
         await db.execute(sql`UPDATE users SET component_preferences='{"contextstats":false}' WHERE id='usr_bob'`);
-        const next = await grant(openclaw, { ...direct, session_key: key + ':new' });
-        expect(next.status).toBe(200);
+        const next = await expectStatus(grant(openclaw, { ...direct, session_key: key + ':new' }), 200);
         expect(next.body.stats_version).toBeUndefined();
-        expect((await sync(key, key)).status).toBe(200);
+        await expectStatus(sync(key, key), 200);
         expect((await counts(key))[0]).toEqual(messagesOnly);
       } finally {
         await db.execute(sql`UPDATE users SET component_preferences='{}' WHERE id='usr_bob'`);
@@ -363,7 +350,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
 
     it('rejects the entire optional report for malformed, oversized or client-linked data while retaining the turn', async () => {
       const session_key = 'oc:bad-metadata';
-      expect((await grant(openclaw, { ...direct, session_key })).status).toBe(200);
+      await expectStatus(grant(openclaw, { ...direct, session_key }), 200);
       const invalid = [
         { unexpected: 'payload' }, Array(201).fill(report[1]), [report[0], { ...report[3], index: 2 }],
         [report[0], { ...report[1], message_id: 'msg_b1' }],
@@ -373,7 +360,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
       ];
       for (const [i, malformed] of invalid.entries()) {
         const key = session_key + ':' + i;
-        expect((await sync(session_key, key, malformed)).status).toBe(200);
+        await expectStatus(sync(session_key, key, malformed), 200);
         expect((await counts(key))[0]).toEqual(messagesOnly);
       }
     });
@@ -382,7 +369,7 @@ describe.skipIf(!fixture.enabled)('service credentials, turn grants, sync and re
   it('a revoked credential stops working immediately', async () => {
     const list = await call('creds', 'GET', { browser: adminBrowser });
     const id = list.body.credentials.find((c: { name: string }) => c.name === 'openclaw-pcp').id;
-    expect((await call('creds', 'DELETE', { browser: adminBrowser, body: { id } })).status).toBe(200);
-    expect((await grant(openclaw, { session_key: 'k2', principal: 'telegram:111', chat: 'direct' })).status).toBe(401);
+    await expectStatus(call('creds', 'DELETE', { browser: adminBrowser, body: { id } }), 200);
+    await expectStatus(directGrant(openclaw, 'k2', 'telegram:111'), 401);
   });
 });

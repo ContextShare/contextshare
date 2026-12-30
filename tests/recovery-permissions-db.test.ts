@@ -1,17 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import { expectJson, expectStatus, jsonRequest, type Login } from './route-request';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const fixture = isolatedPostgres('permissions');
-const origin = 'https://pcp.test';
-type Browser = { sessionValue: string; csrfValue: string };
 
 describe.skipIf(!fixture.enabled)('recovery session authority', () => {
   let client: TestSql;
   let web: typeof import('../src/lib/web-session');
   let ui: typeof import('../src/lib/ui-auth');
-  let recovery: Browser, member: Browser, oidc: Browser;
+  let recovery: Login, member: Login, oidc: Login;
   const expected = {code:'OIDC_SIGN_IN_REQUIRED'};
 
   beforeAll(async () => {
@@ -27,17 +25,8 @@ describe.skipIf(!fixture.enabled)('recovery session authority', () => {
 
   afterAll(fixture.close);
 
-  function request(method:string, path:string, session:Browser|string = recovery, body:unknown = {}) {
-    const headers = new Headers({'content-type':'application/json'});
-    if (typeof session === 'string') {
-      headers.set('authorization','Bearer '+session);
-    } else {
-      headers.set('cookie',web.SESSION_COOKIE+'='+session.sessionValue);
-      headers.set(web.CSRF_HEADER,session.csrfValue);
-    }
-    return new NextRequest(origin+ (path.startsWith('/') ? path : '/api/v1/'+path), {
-      method, headers, body:method==='GET' ? undefined : JSON.stringify(body),
-    });
+  function request(method: string, path: string, session: Login | string = recovery, body: unknown = {}) {
+    return jsonRequest(path.startsWith('/') ? path : '/api/v1/'+path, method, session, method === 'GET' ? undefined : body);
   }
 
   it('cannot rotate the deployment credential even with valid CSRF and an administrator role', async () => {
@@ -47,19 +36,17 @@ describe.skipIf(!fixture.enabled)('recovery session authority', () => {
     const next = randomBytes(32).toString('hex');
     await storeAdminToken(current,'user');
     const before = await client`SELECT token_hash,salt FROM ui_auth`;
-    const rotate = (browser:Browser|string, new_token:string) =>
+    const rotate = (browser: Login | string, new_token: string) =>
       PATCH(request('PATCH','auth/token',browser,{new_token}));
-    const result = await rotate(recovery,next);
-    expect(result.status).toBe(403);
-    expect(await result.json()).toMatchObject(expected);
+    expect(await expectJson(rotate(recovery,next), 403)).toMatchObject(expected);
     expect(await client`SELECT token_hash,salt FROM ui_auth`).toEqual(before);
-    expect((await rotate(oidc,next)).status).toBe(200);
-    expect((await rotate(current,current)).status).toBe(401);
-    expect((await rotate(next,current)).status).toBe(200);
+    await expectStatus(rotate(oidc,next), 200);
+    await expectStatus(rotate(current,current), 401);
+    await expectStatus(rotate(next,current), 200);
     vi.stubEnv('PCP_ADMIN_TOKEN',current);
     try {
-      expect((await rotate(recovery,next)).status).toBe(403);
-      expect((await rotate(oidc,next)).status).toBe(409);
+      await expectStatus(rotate(recovery,next), 403);
+      await expectStatus(rotate(oidc,next), 409);
     } finally { vi.stubEnv('PCP_ADMIN_TOKEN',''); }
   });
 
@@ -110,21 +97,15 @@ describe.skipIf(!fixture.enabled)('recovery session authority', () => {
     const task = await import('../src/app/api/v1/tasks/[id]/route');
     const sessions = await import('../src/app/api/v1/sessions/route');
     const session = await import('../src/app/api/v1/sessions/[id]/route');
-    const created = await tasks.POST(request('POST','tasks',member,{title:'Draft'}));
-    expect(created.status).toBe(201);
-    const {id:taskId} = await created.json();
+    const {id:taskId} = await expectJson(tasks.POST(request('POST','tasks',member,{title:'Draft'})), 201);
     const editTask = (body:unknown) => task.PATCH(request('PATCH','tasks/'+taskId,member,body),{params:{id:taskId}});
-    expect((await editTask({description:'Reviewed',completed:true})).status).toBe(200);
+    await expectStatus(editTask({description:'Reviewed',completed:true}), 200);
     for (const body of [{topic_id:null},{parent_id:null}]) expect((await editTask(body)).status).toBe(403);
-    const createdSession = await sessions.POST(request('POST','sessions',recovery,{title:'Test'}));
-    expect(createdSession.status).toBe(200);
-    const {id} = await createdSession.json();
+    const {id} = await expectJson(sessions.POST(request('POST','sessions',recovery,{title:'Test'})));
     const edit = (body:unknown) => session.PATCH(request('PATCH','sessions/'+id,recovery,body),{params:{id}});
-    expect((await edit({title:'Renamed'})).status).toBe(200);
+    await expectStatus(edit({title:'Renamed'}), 200);
     for (const patch of [{public:true},{principal:'platform:person'},{class:'group'},{mode:'wild'},{topic_id:null}]) {
-      const denied = await edit({title:'Should not change',...patch});
-      expect(denied.status).toBe(403);
-      expect(await denied.json()).toMatchObject(expected);
+      expect(await expectJson(edit({title:'Should not change',...patch}), 403)).toMatchObject(expected);
     }
     const [row] = await client`SELECT title,public,principal,class FROM sessions WHERE id=${id}`;
     expect(row).toEqual({title:'Renamed',public:false,principal:null,class:'trusted'});
@@ -133,8 +114,8 @@ describe.skipIf(!fixture.enabled)('recovery session authority', () => {
   it('keeps sign-out available and immediately retires the browser session', async () => {
     const logout = await import('../src/app/auth/logout/route');
     const browser = await web.createWebSession('owner',new Date(),{method:'recovery'});
-    expect((await logout.POST(request('POST','/auth/logout',{...browser,csrfValue:'wrong'}))).status).toBe(403);
-    expect((await logout.POST(request('POST','/auth/logout',browser))).status).toBe(200);
+    await expectStatus(logout.POST(request('POST','/auth/logout',{...browser,csrfValue:'wrong'})), 403);
+    await expectStatus(logout.POST(request('POST','/auth/logout',browser)), 200);
     expect(await web.lookupWebSession(browser.sessionValue)).toEqual({found:false});
     expect(await ui.authenticateUi(request('GET','auth/me',browser))).toMatchObject({status:401});
   });
