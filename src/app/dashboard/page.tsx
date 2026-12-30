@@ -8,13 +8,13 @@ import { useLiveRefresh } from '@/components/presence';
 import { NavSidebar } from '@/components/dashboard/nav-sidebar';
 import { SessionWorkspace } from '@/components/dashboard/session-workspace';
 import { useDashboardStats } from '@features/stats/dashboard';
-import { TokenModal } from '@/components/dashboard/token-modal';
+import { TokenDisplay } from '@/components/dashboard/token-display';
+import { watchAccount } from '@/components/account-snapshot';
 import { CreateModal, TopicCreateValues, SessionCreateValues } from '@/components/dashboard/create-modal';
 import { Modal } from '@/components/modal';
 import { Session, Topic } from '@/components/dashboard/types';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { buildExportInstruction, buildImportInstruction, buildMinimalInstruction } from '@/lib/agent-protocol';
 import { buildMcpInstruction } from '@/lib/agent-schema';
 import { DEFAULT_SESSION_TITLE, DEFAULT_TOPIC_TITLE, generateUniqueTitle } from '@/lib/naming';
 import { BREAK_GLASS_STORAGE_KEY, breakGlassToken, csrfCookie, fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
@@ -41,13 +41,13 @@ function DashboardContent() {
   const [showArchived, setShowArchived] = useState(false);
   const [query, setQuery] = useState('');
   const [uiTokenInput, setUiTokenInput] = useState('');
-  const [generatedToken, setGeneratedToken] = useState('');
+  const [prompt, setPrompt] = useState<{ sessionId: string; content: string; current: () => boolean } | null>(null);
+  const promptRequest = useRef<{ sessionId: string; account: ReturnType<typeof watchAccount>; busy: boolean } | null>(null);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [hasUiToken, setHasUiToken] = useState(false);
   const [uiTokenSource, setUiTokenSource] = useState<string | null>(null);
-  const [tokenModalSession, setTokenModalSession] = useState<Session | null>(null);
   const [createModal, setCreateModal] = useState<{ kind: 'topic' } | { kind: 'session'; topicId: string | null } | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(320);
   const sidebarWidthRef = useRef(320);
@@ -90,7 +90,6 @@ function DashboardContent() {
   }, [urlSessionId]);
 
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) || null;
-  const selectedTopic = topics.find((topic) => topic.id === selectedSession?.topic_id) || null;
   const {enabled: statsEnabled, open: statsOpen, change: changeStats, reset: resetStats} =
     useDashboardStats(urlSessionId, selectedSession?.id, hasUiToken);
 
@@ -381,56 +380,52 @@ function DashboardContent() {
   }
   async function restoreSelectedSession() { if (!selectedSession) return; if (await updateSession(selectedSession.id, { archived: false })) setStatus('Session restored'); }
 
-  async function generateToken(session: Session) {
-    try {
-      const res = await fetch(`/api/v1/sessions/${session.id}/tokens`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ expires_in: '7d' }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create token', moduleProcess: 'session token administration / create token request', fallbackCause: 'create token endpoint did not return JSON' });
-      if (!res.ok || data.error || !data.access_token) { setError(data.error || 'Unable to create token'); return; }
-      const url = `${window.location.origin}/r/${session.id}`;
-      const instruction = buildMinimalInstruction(url, data.access_token);
-      setGeneratedToken(instruction);
-      setStatus('Recording URL + access token created (minimal prompt — the URL carries the full instructions). Copy now; the token will not be shown again.');
-      await navigator.clipboard.writeText(instruction).catch(() => undefined);
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create token', moduleProcess: 'session token administration / create token request', cause: `browser could not reach the token endpoint; ${errorCause(err)}` })); }
-  }
-
-  async function createImportToken(session: Session) {
-    try {
-      const res = await fetch(`/api/v1/sessions/${session.id}/tokens`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ expires_in: '7d' }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create token', moduleProcess: 'session token administration / create import token request', fallbackCause: 'create token endpoint did not return JSON' });
-      if (!res.ok || data.error || !data.access_token) { setError(data.error || 'Unable to create import token'); return; }
-      const url = `${window.location.origin}/r/${session.id}`;
-      const instruction = data.import_instruction || buildImportInstruction(url, data.access_token, session.mode || 'wild');
-      setGeneratedToken(instruction);
-      setStatus('Import token created. Agent will recall its past history and upload to PCP.');
-      await navigator.clipboard.writeText(instruction).catch(() => undefined);
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create import token', moduleProcess: 'session token administration / create import token', cause: errorCause(err) })); }
-  }
+  const promptSessionId = selectedSession?.id;
+  useEffect(() => {
+    setPrompt(null);
+    if (!promptSessionId || identityChanged) return;
+    const account = watchAccount(() => setPrompt(null));
+    promptRequest.current = { sessionId: promptSessionId, account, busy: false };
+    return () => {
+      account.close();
+      promptRequest.current = null;
+    };
+  }, [promptSessionId, identityChanged]);
 
   async function copyMcpPrompt(session: Session) {
+    const request = promptRequest.current;
+    if (!request || request.sessionId !== session.id || request.busy || !request.account.current()) return;
+    const { headers, signal, current } = request.account;
+    const unavailable = diagnosticMessage({
+      consequence: 'Unable to create MCP token', moduleProcess: 'dashboard / copy MCP prompt',
+      cause: 'The token service did not return a usable access token.',
+    });
+    request.busy = true;
+    setStatus('');
+    setError('');
     try {
-      const res = await fetch(`/api/v1/sessions/${session.id}/tokens`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ expires_in: '7d' }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create token', moduleProcess: 'session token administration / create MCP token request', fallbackCause: 'create token endpoint did not return JSON' });
-      if (!res.ok || data.error || !data.access_token) { setError(data.error || 'Unable to create MCP token'); return; }
-      const url = `${window.location.origin}/r/${session.id}`;
-      const instruction = buildMcpInstruction(url, data.access_token, (session.mode as 'wild' | 'exact') || 'wild');
-      setGeneratedToken(instruction);
-      setStatus('MCP/tool prompt created (contains the one-time token). For agents with an installed PCP tool.');
-      await navigator.clipboard.writeText(instruction).catch(() => undefined);
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create MCP token', moduleProcess: 'session token administration / create MCP token', cause: errorCause(err) })); }
-  }
-
-  async function createExportToken(session: Session) {
-    try {
-      const res = await fetch(`/api/v1/sessions/${session.id}/tokens`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ expires_in: '7d' }) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create token', moduleProcess: 'session token administration / create export token request', fallbackCause: 'create token endpoint did not return JSON' });
-      if (!res.ok || data.error || !data.access_token) { setError(data.error || 'Unable to create export token'); return; }
-      const url = `${window.location.origin}/r/${session.id}`;
-      const instruction = data.export_instruction || buildExportInstruction(url, data.access_token, session.mode || 'wild');
-      setGeneratedToken(instruction);
-      setStatus('Export token created. Agent will read PCP history and record all new context.');
-      await navigator.clipboard.writeText(instruction).catch(() => undefined);
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create export token', moduleProcess: 'session token administration / create export token', cause: errorCause(err) })); }
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session.id)}/tokens`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, signal,
+        body: JSON.stringify({ expires_in: '7d' }),
+      });
+      const data = await res.json();
+      if (!current()) return;
+      if (!res.ok || data.error || typeof data.access_token !== 'string' || !data.access_token) {
+        setError(unavailable);
+        return;
+      }
+      const content = buildMcpInstruction(`${window.location.origin}/r/${session.id}`, data.access_token, session.mode || 'wild');
+      try {
+        await navigator.clipboard.writeText(content);
+        if (current()) setStatus('MCP/tool prompt copied. It contains a private access token.');
+      } catch {
+        if (current()) setPrompt({ sessionId: session.id, content, current });
+      }
+    } catch {
+      if (current()) setError(unavailable);
+    } finally {
+      request.busy = false;
+    }
   }
 
   if (identityChanged) return <main role="status" className="p-5">Checking session access…</main>;
@@ -483,7 +478,7 @@ function DashboardContent() {
           statsEnabled={statsEnabled} statsOpen={statsOpen} onStatsChange={changeStats}
           onDenied={denyReview}
           error={error} status={status} hasUiToken={hasUiToken} uiTokenInput={uiTokenInput}
-          selectedTopic={selectedTopic} selectedSession={selectedSession}
+          selectedSession={selectedSession}
           topics={topics.filter(t => !t.archived)} sessions={sessions}
           editingSession={editingSession} editTitle={editTitle} editTopicId={editTopicId}
           onUiTokenInputChange={setUiTokenInput} onSaveUiToken={saveUiToken}
@@ -494,7 +489,9 @@ function DashboardContent() {
           onSetMode={setMode} onCopyMcpPrompt={copyMcpPrompt} onCreateAccessLink={createAccessLink}
         />
       </div>
-      {tokenModalSession && <TokenModal sessionId={tokenModalSession.id} sessionTitle={tokenModalSession.title} onClose={() => setTokenModalSession(null)} />}
+      {prompt && prompt.sessionId === promptSessionId && (
+        <TokenDisplay content={prompt.content} current={prompt.current} onClose={() => setPrompt(null)} />
+      )}
       {createModal?.kind === 'topic' && (
         <CreateModal
           kind="topic"

@@ -1,24 +1,34 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Folder, Globe, Inbox, KeyRound, Loader2, MessageSquare, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/modal';
-import { TokenRow, useTokenActions, type TokenRecord } from './token-row';
+import { watchAccount } from '@/components/account-snapshot';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { uiAuthHeaders } from '@/lib/client-auth';
 
+const endpoint = '/api/v1/tokens';
 type Scope = 'global' | 'folder' | 'session';
+type TokenAction = { type: 'create' } | { type: 'revoke' | 'delete'; id: string };
 
-interface FolderNode { id: string; title: string; }
-interface SessionNode { id: string; title: string; topic_id: string | null; }
+interface FolderNode { id: string; title: string; archived?: boolean; }
+interface SessionNode extends FolderNode { topic_id: string | null; }
 
-interface ScopedTokenRecord extends TokenRecord {
+interface ScopedTokenRecord {
+  id: string;
+  name: string;
+  status: 'active' | 'expired' | 'revoked';
   scope: Scope;
   folder_id: string | null;
   session_id: string | null;
   permissions: Record<string, boolean>;
 }
+
+const STATUS_TONE: Record<ScopedTokenRecord['status'], string> = {
+  active: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+  expired: 'bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
+  revoked: 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300',
+};
 
 const PERMISSION_LABELS: Array<[keyof ScopedTokenRecord['permissions'], string]> = [
   ['create_folders', 'Create folders'],
@@ -33,7 +43,7 @@ const PERMISSION_LABELS: Array<[keyof ScopedTokenRecord['permissions'], string]>
 
 const EXPIRATIONS = ['1h', '24h', '7d', '30d', 'never'] as const;
 
-function defaultPermissions(scope: Scope): Record<string, boolean> {
+function defaultPermissions(): Record<string, boolean> {
   const base: Record<string, boolean> = {};
   for (const [key] of PERMISSION_LABELS) base[key] = false;
   return base;
@@ -51,49 +61,56 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
   const [tokens, setTokens] = useState<ScopedTokenRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [creating, setCreating] = useState(false);
-  const { endpoint, expired, pending, change, current } = useTokenActions(load, setError);
-  const busy = creating || pending.length > 0;
+  const [busy, setBusy] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const account = useRef<ReturnType<typeof watchAccount> | null>(null);
 
   // create form state
   const [name, setName] = useState('');
   const [scope, setScope] = useState<Scope>('session');
   const [folderId, setFolderId] = useState('');
   const [sessionId, setSessionId] = useState('');
-  const [perms, setPerms] = useState<Record<string, boolean>>(defaultPermissions(allowGlobal ? 'global' : 'session'));
+  const [perms, setPerms] = useState<Record<string, boolean>>(defaultPermissions);
   const [expiresIn, setExpiresIn] = useState<string>('7d');
   const [generated, setGenerated] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
-  async function load() {
+  async function load(owner: ReturnType<typeof watchAccount>) {
+    const options = { headers: owner.headers, signal: owner.signal };
     setLoading(true);
     try {
       const [topicsRes, sessionsRes, tokensRes] = await Promise.all([
-        fetch('/api/v1/topics', { headers: uiAuthHeaders() }),
-        fetch('/api/v1/sessions', { headers: uiAuthHeaders() }),
-        fetch(endpoint, { headers: uiAuthHeaders() }),
+        fetch('/api/v1/topics', options),
+        fetch('/api/v1/sessions', options),
+        fetch(endpoint, options),
       ]);
       const topicsData = await readJsonResponse(topicsRes, { consequence: 'Unable to load folders', moduleProcess: 'scoped token manager / folder list', fallbackCause: 'topics endpoint did not return JSON' });
       const sessionsData = await readJsonResponse(sessionsRes, { consequence: 'Unable to load sessions', moduleProcess: 'scoped token manager / session list', fallbackCause: 'sessions endpoint did not return JSON' });
       const tokensData = await readJsonResponse(tokensRes, { consequence: 'Unable to load tokens', moduleProcess: 'scoped token manager / token list', fallbackCause: 'tokens endpoint did not return JSON' });
-      if (!current()) return;
+      if (!owner.current()) return;
       if (!topicsRes.ok || topicsData.error) { setError(topicsData.error || 'Unable to load folders'); return; }
       if (!sessionsRes.ok || sessionsData.error) { setError(sessionsData.error || 'Unable to load sessions'); return; }
       if (!tokensRes.ok || tokensData.error) { setError(tokensData.error || 'Unable to load tokens'); return; }
-      setFolders((topicsData.topics || []).filter((t: FolderNode & { archived?: boolean }) => !t.archived));
+      setFolders((topicsData.topics || []).filter((t: FolderNode) => !t.archived));
       setSessions(sessionsData.sessions || []);
       setTokens(tokensData.tokens || []);
       setError('');
     } catch (err) {
-      setError(diagnosticMessage({ consequence: 'Unable to load token manager', moduleProcess: 'scoped token manager / initial load', cause: `browser could not reach the token manager endpoints; ${errorCause(err)}` }));
-    } finally { setLoading(false); }
+      if (owner.current()) setError(diagnosticMessage({ consequence: 'Unable to load token manager', moduleProcess: 'scoped token manager / initial load', cause: `browser could not reach the token manager endpoints; ${errorCause(err)}` }));
+    } finally { if (owner.current()) setLoading(false); }
   }
 
   useEffect(() => {
-    load();
+    const owner = watchAccount(() => {
+      setGenerated('');
+      setExpired(true);
+    });
+    account.current = owner;
+    void load(owner);
+    return owner.close;
   }, []);
 
-  const activeSessions = useMemo(() => sessions.filter((s) => (s as unknown as { archived?: boolean }).archived !== true), [sessions]);
+  const activeSessions = useMemo(() => sessions.filter((s) => s.archived !== true), [sessions]);
   const byFolder = useMemo(() => {
     const map = new Map<string, SessionNode[]>();
     for (const s of activeSessions) {
@@ -106,7 +123,7 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
 
   function selectScope(next: Scope) {
     setScope(next);
-    setPerms(defaultPermissions(next));
+    setPerms(defaultPermissions());
     setFolderId('');
     setSessionId('');
   }
@@ -120,28 +137,46 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
     });
   }
 
-  async function createToken() {
-    if (!current()) return;
-    setCreating(true);
+  async function change(action: TokenAction) {
+    const owner = account.current;
+    if (busy || !owner?.current()) return;
+    if (action.type === 'delete' && (!window.confirm('Permanently delete this token?') || !owner.current())) return;
+    setBusy(true);
     setError('');
-    setGenerated('');
+    const creating = action.type === 'create';
+    const consequence = creating ? 'Unable to create scoped token' : `Unable to ${action.type} token`;
+    const moduleProcess = `scoped token manager / ${creating ? 'create token' : action.type}`;
     try {
-      const body: Record<string, unknown> = { name: name.trim(), scope, permissions: perms, expires_in: expiresIn };
-      if (scope === 'folder') body.folder_id = folderId;
-      if (scope === 'session') body.session_id = sessionId;
-      const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...uiAuthHeaders() }, body: JSON.stringify(body) });
-      const data = await readJsonResponse(res, { consequence: 'Unable to create scoped token', moduleProcess: 'scoped token manager / create token', fallbackCause: 'create token endpoint did not return JSON' });
-      if (!current()) return;
-      if (!res.ok || data.error) { setError(data.error || 'Unable to create scoped token'); return; }
-      setGenerated(data.access_token || data.token || '');
-      setName('');
-      await load();
-    } catch (err) { setError(diagnosticMessage({ consequence: 'Unable to create scoped token', moduleProcess: 'scoped token manager / create token', cause: errorCause(err) })); }
-    finally { setCreating(false); }
-  }
-
-  function deleteToken(id: string) {
-    if (window.confirm('Permanently delete this token?')) void change(id, { type: 'delete' });
+      let body: Record<string, unknown>;
+      if (action.type === 'create') {
+        setGenerated('');
+        body = { name: name.trim(), scope, permissions: perms, expires_in: expiresIn };
+        if (scope === 'folder') body.folder_id = folderId;
+        if (scope === 'session') body.session_id = sessionId;
+      } else {
+        body = { token_id: action.id };
+        if (action.type === 'revoke') body.revoke = true;
+      }
+      const res = await fetch(endpoint, {
+        method: creating ? 'POST' : action.type === 'delete' ? 'DELETE' : 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...owner.headers }, signal: owner.signal,
+        body: JSON.stringify(body),
+      });
+      const data = creating
+        ? await readJsonResponse(res, { consequence, moduleProcess, fallbackCause: 'create token endpoint did not return JSON' })
+        : await res.json().catch(() => ({}));
+      if (!owner.current()) return;
+      if (!res.ok || data.error) { setError(data.error || consequence); return; }
+      if (creating) {
+        setGenerated(data.access_token || data.token || '');
+        setName('');
+      }
+      await load(owner);
+    } catch (err) {
+      if (owner.current()) setError(diagnosticMessage({ consequence, moduleProcess, cause: errorCause(err) }));
+    } finally {
+      if (owner.current()) setBusy(false);
+    }
   }
 
   function sessionRow(s: SessionNode) {
@@ -236,7 +271,7 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
               <select className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" value={expiresIn} onChange={(e) => setExpiresIn(e.target.value)}>
                 {EXPIRATIONS.map((x) => <option key={x} value={x}>{x === 'never' ? 'Never expires' : `Expires ${x}`}</option>)}
               </select>
-              <button type="button" className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300" onClick={createToken} disabled={busy || !name.trim() || (scope === 'folder' && !folderId) || (scope === 'session' && !sessionId)}>
+              <button type="button" className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300" onClick={() => void change({ type: 'create' })} disabled={busy || !name.trim() || (scope === 'folder' && !folderId) || (scope === 'session' && !sessionId)}>
                 {busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />} Create token
               </button>
             </div>
@@ -247,10 +282,19 @@ export function ScopedTokenManager({ onClose, allowGlobal }: { allowGlobal: bool
             {loading ? <p className="text-sm text-slate-500">Loading…</p> : tokens.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No scoped tokens yet.</p> : (
               <div className="space-y-1.5">
                 {tokens.map((t) => (
-                  <TokenRow key={t.id} token={t} detail={scopeLabel(t)}>
-                    {t.status === 'active' && <button type="button" className="rounded-md border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40" onClick={() => void change(t.id, { type: 'revoke' })} disabled={busy}>Revoke</button>}
-                    <button type="button" className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => deleteToken(t.id)} disabled={busy} title="Delete permanently" aria-label="Delete permanently"><Trash2 size={14} /></button>
-                  </TokenRow>
+                  <div key={t.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-800">
+                    <div className="min-w-0 flex-1 basis-40">
+                      <p className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-100">
+                        <span className="truncate">{t.name}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_TONE[t.status]}`}>{t.status}</span>
+                      </p>
+                      <p className="mt-0.5 break-words text-xs text-slate-500 dark:text-slate-400">{scopeLabel(t)}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {t.status === 'active' && <button type="button" className="rounded-md border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-300 dark:hover:bg-red-950/40" onClick={() => void change({ type: 'revoke', id: t.id })} disabled={busy}>Revoke</button>}
+                      <button type="button" className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => void change({ type: 'delete', id: t.id })} disabled={busy} title="Delete permanently" aria-label="Delete permanently"><Trash2 size={14} /></button>
+                    </div>
+                  </div>
                 ))}
               </div>
             )}

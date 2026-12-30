@@ -43,7 +43,6 @@ interface SessionWorkspaceProps {
   status: string;
   hasUiToken: boolean;
   uiTokenInput: string;
-  selectedTopic: Topic | null;
   selectedSession: Session | null;
   topics: Topic[];
   sessions: Session[];
@@ -80,7 +79,6 @@ export function SessionWorkspace({
   status,
   hasUiToken,
   uiTokenInput,
-  selectedTopic,
   selectedSession,
   topics,
   sessions,

@@ -6,11 +6,12 @@ import { Modal } from '@/components/modal';
 
 interface TokenDisplayProps {
   content: string;
+  current: () => boolean;
   onClose: () => void;
 }
 
 /** Modal overlay showing the generated token + instruction block for copying. */
-export function TokenDisplay({ content, onClose }: TokenDisplayProps) {
+export function TokenDisplay({ content, current, onClose }: TokenDisplayProps) {
   const { copied, copy } = useCopyFeedback();
 
   const copyButton = (
@@ -20,7 +21,7 @@ export function TokenDisplay({ content, onClose }: TokenDisplayProps) {
           ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
           : 'border-amber-200 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-slate-950 dark:text-amber-200'
       }`}
-      onClick={() => void copy(content)}
+      onClick={() => { if (current()) void copy(content); }}
       type="button"
       data-autofocus
     >
@@ -30,14 +31,15 @@ export function TokenDisplay({ content, onClose }: TokenDisplayProps) {
 
   return (
     <Modal
-      title="Copy this token block now. It will not be shown again."
+      title="Private MCP prompt. It will not be shown again."
       onClose={onClose}
       actions={copyButton}
       widthClass="max-w-2xl"
       panelClass="border-amber-200 dark:border-amber-900/60"
       headerClass="border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40"
     >
-      <pre className="whitespace-pre-wrap break-words bg-white p-4 text-xs text-slate-800 dark:bg-slate-950 dark:text-slate-200">{content}</pre>
+      <p role="status" className="px-4 pt-4 text-sm">The browser blocked the first copy. Use Copy or select the prompt and copy it manually.</p>
+      <pre className="select-all whitespace-pre-wrap break-words bg-white p-4 text-xs text-slate-800 dark:bg-slate-950 dark:text-slate-200">{content}</pre>
     </Modal>
   );
 }
