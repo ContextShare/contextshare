@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   attributes, bodiesSelector, browser, codeSample, element, id, mainPath, message,
   metadata, panel, setup, textNode, token, tool,
@@ -129,16 +130,34 @@ test('sends ordered bounded batches, skips local duplicates and never truncates 
   const app=browser();
   app.render(Array.from({length:23},(_,i)=>message(i,'Hello '+i)));
   app.tick();assert.equal(app.requests[0].data.messages.length,20);
+  assert.equal(app.requests[0].data.active_leaf_id,undefined);
   app.respond();app.tick();assert.equal(app.requests[1].data.messages.length,3);
-  assert.ok(app.requests.every(request=>request.data.active_leaf_id===id(22)));
+  assert.equal(app.requests[1].data.active_leaf_id,id(22));
   app.respond();app.tick();assert.equal(app.requests.length,2);
   assert.deepEqual(app.requests.flatMap(r=>r.data.messages.map(m=>m.id)),Array.from({length:23},(_,i)=>id(i)));
   app.render([message(40,'字'.repeat(99000)),message(41,'字'.repeat(99000))]);
   app.tick();assert.equal(app.requests[2].data.messages.length,1);
+  assert.equal(app.requests[2].data.active_leaf_id,undefined);
   assert.ok(Buffer.byteLength(app.requests[2].details.data)<500*1024);
   app.respond();app.tick();assert.equal(app.requests[3].data.messages[0].id,id(41));
+  assert.equal(app.requests[3].data.active_leaf_id,id(41));
   app.respond();app.render([message(42,'x'.repeat(100001))]);app.tick();
   assert.equal(app.requests.length,4);
+});
+
+test('a rejected first batch never points at the unsent final reply',()=>{
+  const turns=Array.from({length:22},(_,i)=>({...message(i+1,'Turn '+i,i%2?'assistant':'user'),turn:i>>1}));
+  const app=browser({panels:[panel(id(91),turns)]});
+  app.tick();
+  assert.equal(app.requests[0].data.messages.length,20);
+  assert.equal(app.requests[0].data.active_leaf_id,undefined);
+  app.respond(409);app.tick(4000);
+  assert.equal(app.requests.length,1);
+  app.action('Sync this chat now');app.tick();
+  assert.equal(app.requests[1].data.active_leaf_id,undefined);
+  app.respond();app.tick();
+  assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(21),id(22)]);
+  assert.equal(app.requests[2].data.active_leaf_id,id(22));
 });
 
 test('retained or remounted shared and temporary turns stay excluded after navigation',()=>{
@@ -296,6 +315,62 @@ test('captures only supplied model, usage, timing and safe tool activity and nev
   assert.ok(!app.requests[0].details.data.includes('private'));
 });
 
+const subtle = {digest:async (algorithm,data)=>{
+  assert.equal(algorithm,'SHA-256');
+  return createHash('sha256').update(data).digest();
+}};
+const flushDigests = ()=>new Promise(resolve=>setImmediate(resolve));
+
+test('one stable replay adds only missing metadata to identical redacted text',async()=>{
+  const app=browser({subtle});
+  const reply={...message(2,'Answer '+token,'assistant'),attributes:{'data-model':'initial'}};
+  app.render([reply]);app.tick();app.respond();
+  const late={...reply,attributes:{'data-model':'different','data-total-tokens':'25','data-duration-ms':'900'},
+    tools:[tool({'data-tool-name':'web.search','data-tool-arguments':'private'}),
+      tool({'data-tool-name':'unknown'}),tool({'data-tool-name':'python'},true)]};
+  app.render([late]);
+  await flushDigests();app.tick(1000);
+  assert.equal(app.requests.length,1);
+  app.tick(1800);await flushDigests();
+  const replay=app.requests[1];
+  assert.deepEqual(replay.data.messages,[{id:id(2),role:'assistant',content:'Answer [credential removed]',
+    usage:{total_tokens:25},duration_ms:900,tool_calls:[{name:'web.search'}]}]);
+  assert.equal(replay.data.active_leaf_id,undefined);
+  assert.ok(!replay.details.data.includes('private'));
+  app.respond(200,1,{ok:true,session_id:'synthetic',accepted:0});
+  app.render([{...late,attributes:{'data-parent-id':id(1)}}]);app.tick(5000);await flushDigests();
+  assert.equal(app.requests.length,2);
+  assert.deepEqual(app.state.tab,{});
+});
+
+test('late metadata cannot replay edited, stale or unverifiable text',async()=>{
+  for (const scenario of ['edited','changed role','expired','unsupported','failed']) {
+    const app=browser({subtle:scenario==='unsupported'?undefined:
+      scenario==='failed'?{digest:async()=>{throw Error('unavailable');}}:subtle});
+    const reply=message(2,'Answer','assistant');
+    app.render([reply]);app.tick();app.respond();await flushDigests();
+    if (scenario==='expired') app.tick(61000);
+    app.render([{...reply,role:scenario==='changed role'?'user':'assistant',text:scenario==='edited'?'Edited':'Answer',
+      attributes:{'data-parent-id':id(1),'data-model':'late'}}]);
+    app.tick(4000);await flushDigests();app.tick(4000);
+    assert.equal(app.requests.length,1,scenario);
+  }
+});
+
+test('navigation during the digest check cancels the metadata replay',async()=>{
+  let finish,first=true;
+  const app=browser({subtle:{digest:(...args)=>{
+    if (first) { first=false;return subtle.digest(...args); }
+    return new Promise(resolve=>{finish=()=>resolve(subtle.digest(...args));});
+  }}});
+  const reply=message(2,'Answer','assistant');
+  app.render([reply]);app.tick();app.respond();await flushDigests();
+  app.render([{...reply,attributes:{'data-model':'late'}}]);app.tick(4000);
+  assert.equal(typeof finish,'function');
+  app.navigate('/c/'+id(99));finish();await flushDigests();app.tick(4000);
+  assert.equal(app.requests.length,1);
+});
+
 test('malformed metadata cannot spoil a valid turn, expose credentials or report invented usage',()=>{
   const app=browser();
   app.state.mainAttributes={'data-conversation-created-at':'2026-02-30T00:00:00Z',
@@ -440,31 +515,34 @@ test('an annotated preview never establishes the reply ID, even when its search 
   }
 });
 
-test('a final body without a selection message ID needs one matching conversation and an unambiguous owner',()=>{
-  const ids=[id(2).toUpperCase(),id(41),id(43)];
-  const reply={...message(2,'Final answer','assistant'),turn:1,localFinal:true,selection:null,searchIds:ids.join(' ')};
-  const layout=overrides=>[panel(id(91),[{...message(1,'Prompt'),turn:1},{...reply,...overrides}])];
-  const app=browser({panels:layout({})});
-  app.tick();
-  assert.deepEqual(app.requests[0].data.messages,[
-    {id:id(1),role:'user',content:'Prompt'},{id:id(2),role:'assistant',content:'Final answer'},
-  ]);
-  assert.equal(app.requests[0].data.active_leaf_id,id(2));
-  assert.equal(app.state.panels[0].scrollTop,300);
-  for (const invalid of [{searchIds:undefined},{searchIds:id(2)},{searchIds:[id(41),id(42),id(43)].join(' ')},
-    {searchIds:[id(2),id(2),id(43)].join(' ')},{searchIds:[id(2),'invalid',id(43)].join(' ')},
-    {searchIds:[id(41),id(2),id(43)].join(' ')},{searchIds:[...ids,id(45)].join(' ')},{searchIds:ids.join('\t')},
-    {extraBody:true},{foreignBody:true},{extraSelection:true},{nestedGroup:true},
-    {foreignTurn:true},{foreignSelection:true},{hiddenSelection:true},{conversation:id(41)},{selection:id(43)},{selection:''}]) {
-    const blocked=browser({panels:layout(invalid)});
-    blocked.tick(5000);
-    assert.deepEqual(blocked.requests,[]);
-  }
-  const shared=browser({path:'/share/'+id(91),panels:[panel(id(91),[reply])]});
-  shared.state.panels=[panel(id(91),[{...reply}])];
-  shared.navigate(mainPath);shared.tick(5000);
-  assert.deepEqual(shared.requests,[]);
-});
+for (const [shape,second] of [['distinct search IDs',id(41)],['a repeated response ID',id(2)]]) {
+  test('a final body without a selection message ID verifies its owner with '+shape,()=>{
+    const ids=[id(2).toUpperCase(),second,id(43)];
+    const reply={...message(2,'Final answer','assistant'),turn:1,localFinal:true,selection:null,searchIds:ids.join(' ')};
+    const layout=overrides=>[panel(id(91),[{...message(1,'Prompt'),turn:1},{...reply,...overrides}])];
+    const app=browser({panels:layout({})});
+    app.tick();
+    assert.deepEqual(app.requests[0].data.messages,[
+      {id:id(1),role:'user',content:'Prompt'},{id:id(2),role:'assistant',content:'Final answer'},
+    ]);
+    assert.equal(app.requests[0].data.active_leaf_id,id(2));
+    assert.equal(app.state.panels[0].scrollTop,300);
+    for (const invalid of [{searchIds:undefined},{searchIds:id(2)},{searchIds:[id(41),id(42),id(43)].join(' ')},
+      {searchIds:[id(2),second,id(2)].join(' ')},{searchIds:[id(2),second,second].join(' ')},
+      {searchIds:[id(2),'invalid',id(43)].join(' ')},
+      {searchIds:[id(41),id(2),id(43)].join(' ')},{searchIds:[...ids,id(45)].join(' ')},{searchIds:ids.join('\t')},
+      {extraBody:true},{foreignBody:true},{extraSelection:true},{nestedGroup:true},
+      {foreignTurn:true},{foreignSelection:true},{hiddenSelection:true},{conversation:id(41)},{selection:id(43)},{selection:''}]) {
+      const blocked=browser({panels:layout(invalid)});
+      blocked.tick(5000);
+      assert.deepEqual(blocked.requests,[]);
+    }
+    const shared=browser({path:'/share/'+id(91),panels:[panel(id(91),[reply])]});
+    shared.state.panels=[panel(id(91),[{...reply}])];
+    shared.navigate(mainPath);shared.tick(5000);
+    assert.deepEqual(shared.requests,[]);
+  });
+}
 
 test('a visible prompt must have one verified ID before ordinary sync can send its answer',()=>{
   const turns=[{...message(1,'Prompt'),turn:1},{...message(2,'Answer','assistant'),turn:1}];

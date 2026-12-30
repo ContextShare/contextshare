@@ -1,7 +1,8 @@
 // Only the job-private synthetic application. Never open a provider page or access a real conversation.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { assembleUserscript } from './chatgpt-userscript/assemble.mjs';
 import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signedPage, role, button, selectedSettings, settingsNav, fitsScreen, waitForResponse,
@@ -33,7 +34,8 @@ try {
   assert.equal(script.status,200);
   assert.match(script.headers.get('content-type'),/^text\/javascript/);
   assert.equal(script.headers.get('x-content-type-options'),'nosniff');
-  const source = readFileSync(new URL('./contextshare-chatgpt.user.js',import.meta.url),'utf8');
+  const source = assembleUserscript(fileURLToPath(new URL('./chatgpt-userscript/',import.meta.url)));
+  assert.ok(source.startsWith('// ==UserScript==\n'));
   assert.ok((await script.text())===source,'The installation route must serve the reviewed script exactly.');
   assert.equal((await get(endpoint)).status,401);
   assert.equal((await mutate(endpoint,'POST',{cookie:headers.cookie},{})).status,403);

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { Script, createContext } from 'node:vm';
 import { randomUUID } from 'node:crypto';
+import { assembleUserscript } from './userscript/assemble.mjs';
 
-const source = readFileSync(new URL('./contextshare-chatgpt.user.js',import.meta.url),'utf8');
+const source = assembleUserscript(fileURLToPath(new URL('./userscript/',import.meta.url)));
 const adapter = new Script(source);
 const token = 'pcp_cgpt_'+'e'.repeat(64);
 const origin = 'https://chatgpt.com';
@@ -189,7 +190,7 @@ function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) 
   return root;
 }
 
-function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},panels=[],start=1000}={}) {
+function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},panels=[],start=1000,subtle}={}) {
   const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
   let counter=0, listener, records, watch, now=start;
   const state={account:true,streaming:false,turns:[turn(message(1,'Question'))],label:null,config,
@@ -225,7 +226,7 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
   const location={origin:host,pathname:path,search:'',assign:url=>state.navigations.push(url)};
   const context = createContext({
     window,location,document,TextEncoder,URLSearchParams,Date:class extends Date {static now(){return now;}},
-    crypto:{randomUUID},
+    crypto:{randomUUID,subtle},
     getComputedStyle:node=>({display:'block',visibility:'visible',opacity:'1',...node.style}),
     MutationObserver:class {
       constructor(fn){this.fn=fn;}
