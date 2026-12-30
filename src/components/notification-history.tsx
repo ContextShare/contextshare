@@ -3,6 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, RefreshCw } from 'lucide-react';
+import { cursorPages, Pager } from '@cdk/pager';
 import type { NotificationApi } from './notifications/client';
 import { deliverySource, deliverySummary, upgradeVersion } from './notifications/model';
 import { button as BUTTON, link } from './notifications/styles';
@@ -76,7 +77,7 @@ type HistoryPage = { history: NotificationHistoryGroup[]; next_cursor: string | 
 
 export function NotificationHistory({ api, deviceId, revision = 0 }: { api: NotificationApi; deviceId?: string; revision?: number }) {
   const heading = useId();
-  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [cursors, setCursors] = useState<string[]>([]);
   const scroll = useRef<HTMLDivElement>(null);
   const params = new URLSearchParams({ group_by: 'event' });
   const before = cursors.at(-1);
@@ -84,19 +85,19 @@ export function NotificationHistory({ api, deviceId, revision = 0 }: { api: Noti
   if (deviceId) params.set('device_id', deviceId);
   const { data, loading, failed } = useNotificationRead<HistoryPage>(api, 'history?' + params, cursors);
   const history = data?.history ?? [];
-  const nextCursor = data?.next_cursor;
+  const paging = cursorPages(cursors, data?.next_cursor ?? null, setCursors);
 
   useLayoutEffect(() => {
     if (data && scroll.current) scroll.current.scrollTop = 0;
   }, [data]);
 
   // Start the next fetch at the newest page after a test is sent.
-  useEffect(() => { if (revision) setCursors([null]); }, [revision]);
+  useEffect(() => { if (revision) setCursors([]); }, [revision]);
 
   return <section className="min-w-0" aria-busy={loading} aria-labelledby={heading}>
     <div className="mb-2 flex items-center justify-end gap-3">
       <h2 className={deviceId ? 'sr-only' : 'mr-auto font-semibold'} id={heading}>Delivery history</h2>
-      <button type="button" onClick={() => setCursors([null])} disabled={loading} aria-label="Refresh notification history" className={BUTTON}>
+      <button type="button" onClick={() => setCursors([])} disabled={loading} aria-label="Refresh notification history" className={BUTTON}>
         <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
       </button>
     </div>
@@ -112,10 +113,9 @@ export function NotificationHistory({ api, deviceId, revision = 0 }: { api: Noti
         </ul>
       </div>
     )}
-    {(cursors.length > 1 || nextCursor) && <div className="mt-2 flex items-center justify-between gap-2">
-      <button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors(current => current.slice(0, -1))} className={BUTTON}>Newer</button>
-      <span className="text-xs text-slate-500 dark:text-slate-400">Page {cursors.length}</span>
-      <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors(current => [...current, nextCursor])} className={BUTTON}>Older</button>
+    {(paging.page > 1 || paging.hasMore) && <div className="mt-2 text-xs">
+      <Pager label="Delivery history" previousText="Newer" nextText="Older" compact={false}
+        buttonClassName={BUTTON} busy={loading} {...paging} />
     </div>}
   </section>;
 }

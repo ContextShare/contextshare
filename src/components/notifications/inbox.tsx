@@ -5,6 +5,7 @@ import { useMenu } from '../use-menu';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck, RefreshCw, Settings2 } from 'lucide-react';
+import { cursorPages, Pager } from '@cdk/pager';
 import type { NotificationInbox } from '@/lib/notification-types';
 import { inboxChange, type NotificationApi, useNotificationApi } from './client';
 import { sourceLink, unreadBadge, unreadText } from './model';
@@ -69,18 +70,17 @@ function useInbox(api: NotificationApi | null, compact: boolean) {
     } catch { setError('Read status could not be saved. Refresh the inbox and try again.'); }
     finally { setSaving(false); }
   }
-  function page(older: boolean) {
-    const next = data?.next_cursor;
+  const paging = cursorPages(cursors, data?.next_cursor ?? null, next => {
     pending.current?.abort();
     setData(null);
     setLoading(true);
-    setCursors(old => older && next ? [...old, next] : old.slice(0, -1));
-  }
-  return { data, loading, saving, error, refresh, mark, page, canGoBack: !!before };
+    setCursors(next);
+  });
+  return { data, loading, saving, error, refresh, mark, paging };
 }
 
 function InboxItems({ inbox, compact = false }: { inbox: ReturnType<typeof useInbox>; compact?: boolean }) {
-  const { data, loading, saving, error, refresh, mark, page, canGoBack } = inbox;
+  const { data, loading, saving, error, refresh, mark, paging } = inbox;
   return <div className="min-w-0 text-sm [overflow-wrap:anywhere]" aria-busy={loading || saving}>
     <div className="flex flex-wrap items-center justify-between gap-2 p-3">
       <div>
@@ -100,7 +100,7 @@ function InboxItems({ inbox, compact = false }: { inbox: ReturnType<typeof useIn
     </div>
     {error && <p role="alert" className={warning + ' px-3 pb-3'}>{error}</p>}
     {data && !data.items.length && <p className={muted + ' px-3 pb-4'}>
-      {canGoBack ? 'No older notifications.' : 'Your inbox is empty. Choose which events appear here in notification settings.'}
+      {paging.page > 1 ? 'No older notifications.' : 'Your inbox is empty. Choose which events appear here in notification settings.'}
     </p>}
     {!!data?.items.length && <ul className="divide-y divide-slate-200 border-t border-slate-200 dark:divide-slate-800 dark:border-slate-800">
       {data.items.map(item => {
@@ -123,9 +123,9 @@ function InboxItems({ inbox, compact = false }: { inbox: ReturnType<typeof useIn
         </li>;
       })}
     </ul>}
-    {!compact && (canGoBack || data?.next_cursor) && <div className="flex justify-between gap-2 p-3">
-      <button type="button" className={button} disabled={!canGoBack || loading || saving} onClick={() => page(false)}>Newer</button>
-      <button type="button" className={button} disabled={!data?.next_cursor || loading || saving} onClick={() => page(true)}>Older</button>
+    {!compact && (paging.page > 1 || paging.hasMore) && <div className="p-3">
+      <Pager label="Inbox" previousText="Newer" nextText="Older" compact={false}
+        buttonClassName={button} busy={loading || saving} {...paging} />
     </div>}
   </div>;
 }
