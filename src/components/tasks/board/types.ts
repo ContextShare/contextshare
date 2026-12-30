@@ -26,7 +26,6 @@ export interface TaskRowProps {
   onSetPriority: (task: TaskItem, priority: number | null) => void;
   onSetProjects: (task: TaskItem, projectIds: string[], primaryId: string | null) => Promise<boolean>;
   onCreateProject: (input: CreateProjectInput) => Promise<TaskProjectRef | null>;
-  onSelect: (task: TaskItem) => void;
   onOpen: (task: TaskItem) => void;
   onToggleCollapsed: (task: TaskItem) => void;
   onDragStart: (task: TaskItem) => void;

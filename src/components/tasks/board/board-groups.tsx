@@ -2,8 +2,7 @@
 
 import { InlineRename } from '@/components/inline-rename';
 
-import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { ChevronRight, Folder, GitBranch, Inbox, Pencil, Settings } from 'lucide-react';
 import type { TaskCategory, TaskItem } from '@/lib/task-types';
@@ -16,33 +15,26 @@ import type { RowContext, ViewMode } from './types';
 /** Sentinel for the "Unassigned" pseudo-category (which has no topic id). */
 export const UNASSIGNED_GROUP_KEY = '__unassigned__';
 
-export function TaskBranch(props: {
-  item: TaskItem;
-  depth: number;
-  collapsedMap: Record<string, boolean>;
+type TreeState = {
+  collapsed: Record<string, boolean>;
   selectedId: string | null;
-  children: Map<string, TaskItem[]>;
-  ctx: RowContext;
-}) {
-  const { item, depth, collapsedMap, selectedId, children, ctx } = props;
-  const isCollapsed = collapsedMap[item.id] ?? true;
-  return (
-    <>
-      <TaskRow
-        task={item}
-        depth={depth}
-        hasChildren={children.has(item.id)}
-        collapsed={isCollapsed}
-        sessionCount={visibleSessionCount(item, children, isCollapsed)}
-        selected={selectedId === item.id}
-        {...ctx}
-      />
-      {!isCollapsed &&
-        (children.get(item.id) ?? []).map((child) => (
-          <TaskBranch key={child.id} item={child} depth={depth + 1} collapsedMap={collapsedMap} selectedId={selectedId} children={children} ctx={ctx} />
-        ))}
-    </>
-  );
+  rowProps: RowContext;
+};
+
+/** Flat pages and groups share the same branch expansion, counts and row actions. */
+export function TaskTree({ forest, state, depth = 0 }: { forest: Forest; state: TreeState; depth?: number }) {
+  const { roots, children } = forest;
+  return <>
+    {roots.map(task => {
+      const collapsed = state.collapsed[task.id] ?? true;
+      const subtasks = children.get(task.id);
+      return <Fragment key={task.id}>
+        <TaskRow {...state.rowProps} task={task} depth={depth} selected={state.selectedId === task.id}
+          hasChildren={!!subtasks} collapsed={collapsed} sessionCount={visibleSessionCount(task, children, collapsed)} />
+        {!collapsed && subtasks && <TaskTree forest={{ roots: subtasks, children }} state={state} depth={depth + 1} />}
+      </Fragment>;
+    })}
+  </>;
 }
 
 function GroupSummary(props: {
@@ -123,48 +115,6 @@ function GroupSummary(props: {
   );
 }
 
-function Group(props: {
-  title: string;
-  icon: ReactNode;
-  groupKey: string;
-  roots: TaskItem[];
-  count: number;
-  children: Map<string, TaskItem[]>;
-  collapsedMap: Record<string, boolean>;
-  selectedId: string | null;
-  selectedKey: string | null;
-  ctx: RowContext;
-  categoryId?: string | null;
-  projectId?: string;
-  onSelectCategory: (categoryId: string | null) => void;
-  onRename?: (title: string) => void;
-  onDropCategory?: (draggedId: string, categoryId: string | null) => void;
-}) {
-  const { roots, children, collapsedMap, selectedId, ctx } = props;
-  return (
-    <details open className="group rounded-md bg-white ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
-      <GroupSummary
-        title={props.title}
-        icon={props.icon}
-        count={props.count}
-        draggedId={ctx.draggedId}
-        selected={props.selectedKey === props.groupKey}
-        onSelect={props.categoryId === undefined ? undefined : () => props.onSelectCategory(props.categoryId ?? null)}
-        projectId={props.projectId}
-        onRename={props.onRename}
-        categoryId={props.categoryId}
-        onDropCategory={props.onDropCategory}
-      />
-      <div className="pb-2">
-        {roots.length === 0 && <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No tasks.</p>}
-        {roots.map((root) => (
-          <TaskBranch key={root.id} item={root} depth={0} collapsedMap={collapsedMap} selectedId={selectedId} children={children} ctx={ctx} />
-        ))}
-      </div>
-    </details>
-  );
-}
-
 /** Grouped (category or project) rendering of the given tasks. */
 export function BoardGroups(props: {
   view: Exclude<ViewMode, 'list'>;
@@ -172,21 +122,19 @@ export function BoardGroups(props: {
   forest: Forest;
   categories: TaskCategory[];
   allTasks: TaskItem[];
-  collapsedMap: Record<string, boolean>;
-  selectedId: string | null;
+  state: TreeState;
   selectedKey: string | null;
-  ctx: RowContext;
   onSelectCategory: (categoryId: string | null) => void;
   onRenameCategory: (categoryId: string, title: string) => void;
   onDropCategory: (draggedId: string, categoryId: string | null) => void;
 }) {
-  const { forest } = props;
+  const { forest, state } = props;
 
   const lights = useLights();
   const category = props.view === 'category';
   const definitions = category
     ? [...props.categories, { id: UNASSIGNED_GROUP_KEY, title: 'Unassigned' }]
-    : props.ctx.projects.map(p => ({ id: p.id, title: p.display_name }));
+    : state.rowProps.projects.map(p => ({ id: p.id, title: p.display_name }));
   const groups = activityGroups(definitions, props.allTasks,
     task => category ? [task.topic_id ?? UNASSIGNED_GROUP_KEY] : task.project_ids,
     task => Math.max(task.last_activity_at ? Date.parse(task.last_activity_at) : -Infinity, lights.taskSeenAt[task.id] ?? -Infinity));
@@ -201,17 +149,23 @@ export function BoardGroups(props: {
         const unassigned = category && group.id === UNASSIGNED_GROUP_KEY;
         // A child with its own project must remain visible when the parent is
         // unassigned or belongs elsewhere. Preserve the branch within each project.
-        const {roots,children} = category
+        const branch = category
           ? {roots:forest.roots.filter(task => (task.topic_id ?? UNASSIGNED_GROUP_KEY) === group.id), children:forest.children}
           : buildForest(group.items, props.chronological);
         const Icon = unassigned ? Inbox : category ? Folder : GitBranch;
-        return <Group key={group.id} groupKey={group.id} title={group.title} icon={<Icon size={14} className="shrink-0 text-slate-400" />}
-          roots={roots} count={roots.length} children={children} collapsedMap={props.collapsedMap}
-          selectedId={props.selectedId} selectedKey={props.selectedKey} ctx={props.ctx} onSelectCategory={props.onSelectCategory}
-          categoryId={category ? (unassigned ? null : group.id) : undefined}
-          projectId={category ? undefined : group.id}
-          onRename={category && !unassigned ? title => props.onRenameCategory(group.id, title) : undefined}
-          onDropCategory={category ? props.onDropCategory : undefined} />;
+        const categoryId = unassigned ? null : group.id;
+        return <details key={group.id} open className="group rounded-md bg-white ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+          <GroupSummary title={group.title} icon={<Icon size={14} className="shrink-0 text-slate-400" />}
+            count={branch.roots.length} selected={props.selectedKey === group.id} draggedId={state.rowProps.draggedId}
+            categoryId={category ? categoryId : undefined} projectId={category ? undefined : group.id}
+            onSelect={category ? () => props.onSelectCategory(categoryId) : undefined}
+            onRename={category && !unassigned ? title => props.onRenameCategory(group.id, title) : undefined}
+            onDropCategory={category ? props.onDropCategory : undefined} />
+          <div className="pb-2">
+            {!branch.roots.length && <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No tasks.</p>}
+            <TaskTree forest={branch} state={state} />
+          </div>
+        </details>;
       })}
     </div>
   );

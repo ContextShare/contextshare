@@ -13,7 +13,7 @@ import { jsonMutation, requestContext, submitChange } from '@/lib/client-request
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import type { BoardView, SortDir, TaskItem, TaskProjectRef, TaskSortKey } from '@/lib/task-types';
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
-import { BoardGroups, TaskBranch, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
+import { BoardGroups, TaskTree, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
 import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns';
 import { splitBranches, isDescendant, siblingKey, type Forest } from '@/components/tasks/board/forest';
 import type { CreateProjectInput, DropZone, RowContext, ViewMode } from '@/components/tasks/board/types';
@@ -191,20 +191,8 @@ export default function ProjectsPage() {
     await mutate(`/api/v1/topics/${encodeURIComponent(categoryId)}/rename`, 'POST', { title }, 'Unable to rename category');
   }
 
-  function toggleSelect(sel: Selection) {
-    setSelection((prev) => (prev?.kind === sel?.kind && prev?.id === sel?.id ? null : sel));
-  }
-
-  function openTask(task: TaskItem) {
-    setSelection({ kind: 'task', id: task.id });
-  }
-
-  function handleDragStart(task: TaskItem) {
-    setDraggedId(task.id);
-  }
-
-  function handleDragEnd() {
-    setDraggedId(null);
+  function toggleCategory(id: string | null) {
+    setSelection(prev => prev?.kind === 'category' && prev.id === id ? null : { kind: 'category', id });
   }
 
   async function handleDropCategory(dragged: string, categoryId: string | null) {
@@ -268,10 +256,9 @@ export default function ProjectsPage() {
   const chronological = sort === 'started';
   const { activeTasks, archivedTasks, activeForest, archivedForest } = splitBranches(tasks, chronological);
 
-  const selectedId = selection?.kind === 'task' ? selection.id : null;
   const selectedKey = selection?.kind === 'category' ? (selection.id ?? UNASSIGNED_GROUP_KEY) : null;
 
-  const ctx: RowContext = {
+  const rowProps: RowContext = {
     projects: board?.projects ?? [],
     draggedId,
     onToggleCompleted: (task) => updateTask(task.id, { completed: !task.completed }),
@@ -280,13 +267,13 @@ export default function ProjectsPage() {
     onSetPriority: (task, priority) => updateTask(task.id, { priority }),
     onSetProjects: setProjects,
     onCreateProject: createProject,
-    onSelect: (task) => toggleSelect({ kind: 'task', id: task.id }),
-    onOpen: openTask,
+    onOpen: task => setSelection({ kind: 'task', id: task.id }),
     onToggleCollapsed: handleToggleCollapsed,
-    onDragStart: handleDragStart,
-    onDragEnd: handleDragEnd,
+    onDragStart: task => setDraggedId(task.id),
+    onDragEnd: () => setDraggedId(null),
     onDropOnTask: handleDropOnTask,
   };
+  const tree = { rowProps, collapsed, selectedId: selection?.kind === 'task' ? selection.id : null };
 
   function renderTable(forest: Forest, allTasks: TaskItem[], requestedPage: number, changePage: (page: number) => void) {
     const total = forest.roots.length;
@@ -298,17 +285,15 @@ export default function ProjectsPage() {
           {view !== 'list' ? (
             <BoardGroups
               view={view} chronological={chronological} forest={forest} allTasks={allTasks}
-              categories={board?.categories ?? []} collapsedMap={collapsed} selectedId={selectedId}
-              selectedKey={selectedKey} ctx={ctx}
-              onSelectCategory={categoryId => toggleSelect({ kind: 'category', id: categoryId })}
+              categories={board?.categories ?? []} state={tree} selectedKey={selectedKey}
+              onSelectCategory={toggleCategory}
               onRenameCategory={renameCategory} onDropCategory={handleDropCategory}
             />
           ) : !allTasks.length ? (
             <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No active tasks.</p>
-          ) : forest.roots.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map(task => (
-            <TaskBranch key={task.id} item={task} depth={0} children={forest.children}
-              collapsedMap={collapsed} selectedId={selectedId} ctx={ctx} />
-          ))}
+          ) : (
+            <TaskTree state={tree} forest={{ ...forest, roots: forest.roots.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE) }} />
+          )}
         </div>
       </BoardTable>
       {view === 'list' && total > 0 && (
