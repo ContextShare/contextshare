@@ -1,14 +1,16 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { expectJson, expectStatus } from './route-request';
+import { expectJson, expectStatus, jsonRequest } from './route-request';
 import { POST as append } from '../src/app/api/v1/agent/sessions/[id]/messages/route';
+import { POST as legacyAppend } from '../src/app/api/v1/sessions/[id]/messages/route';
+import { POST as paste } from '../src/app/api/v1/sessions/[id]/import/route';
 import { POST as compact } from '../src/app/api/v1/agent/sessions/[id]/compact/route';
 import { POST as ingest } from '../src/app/api/v1/agent/sessions/[id]/ingest/route';
 import { POST as dryRun } from '../src/app/api/v1/agent/sessions/[id]/ingest-dry-run/route';
 import { DELETE, PATCH } from '../src/app/api/v1/tasks/[id]/route';
 import { POST as link } from '../src/app/api/v1/tasks/[id]/sessions/route';
 import { TaskDescriptionConflict, TaskError } from '../src/lib/task-store';
-import { SESSION_COOKIE, CSRF_HEADER, sha256Hex } from '../src/lib/web-session';
+import { sha256Hex } from '../src/lib/web-session';
 
 const stub = vi.hoisted(() => ({
   verify: vi.fn(), append: vi.fn(), compact: vi.fn(), lookup: vi.fn(), write: vi.fn(),
@@ -29,6 +31,10 @@ vi.mock('../src/lib/task-store', async () => ({
 }));
 
 const context = { params: { id: 'one' } };
+const login = (method = 'oidc') => stub.lookup.mockResolvedValue({
+  found: true, method, csrfHash: sha256Hex('valid'), user: { userId: 'member', isAdmin: false },
+});
+const member = (csrfValue = 'valid') => ({sessionValue: 'fixture', csrfValue});
 const post = (body: unknown) => new NextRequest('https://example.org/api/v1/agent/sessions/one/messages', {
   method: 'POST', body: JSON.stringify(body),
 });
@@ -74,17 +80,25 @@ describe('agent recording routes', () => {
     expect(stub.append).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'one', actor: 'ai:key', canRenameSession: false, messages }));
     expect(result.status).toBe(403);
     expect(await result.json()).toMatchObject({ code: 'SESSION_LOCKED', retryable: false });
+    expect(await expectJson(legacyAppend(post({ messages }), context), 403))
+      .toMatchObject({ code: 'SESSION_LOCKED', error: expect.stringContaining('locked') });
+    stub.append.mockResolvedValue({ ok: false, code: 'SESSION_ARCHIVED' });
+    expect((await expectJson(legacyAppend(post({ messages }), context), 403)).code).toBe('FORBIDDEN');
+  });
+
+  it('reports the same locked-session denial when pasting a summary', async () => {
+    login();
+    stub.session.mockResolvedValue(null);
+    stub.compact.mockResolvedValue({ ok: false, code: 'SESSION_LOCKED' });
+    const req = jsonRequest('/api/v1/sessions/one/import', 'POST', member(), {summary: 'Fixture summary'});
+    expect((await expectJson(paste(req, context), 403)).code).toBe('SESSION_LOCKED');
+    expect(stub.append).not.toHaveBeenCalled();
   });
 });
 
 describe('task write routes', () => {
-  const request = (body: unknown, method = 'PATCH', csrf = 'valid') => new NextRequest(
-    'https://example.org/api/v1/tasks/one' + (method === 'POST' ? '/sessions' : ''), {
-      method, headers: { cookie: `${SESSION_COOKIE}=fixture`, [CSRF_HEADER]: csrf }, body: JSON.stringify(body),
-    });
-  const login = (method = 'oidc') => stub.lookup.mockResolvedValue({
-    found: true, method, csrfHash: sha256Hex('valid'), user: { userId: 'member', isAdmin: false },
-  });
+  const request = (body: unknown, method = 'PATCH', csrf = 'valid') =>
+    jsonRequest('/api/v1/tasks/one' + (method === 'POST' ? '/sessions' : ''), method, member(csrf), body);
 
   it('keeps CSRF, recovery and task access checks ahead of validation and writes', async () => {
     login('recovery');
