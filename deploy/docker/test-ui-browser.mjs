@@ -320,6 +320,70 @@ async function connection(run) {
   });
 }
 
+async function privateMcpPrompt({ page, check, stage }) {
+  stage('MCP prompt copy and private fallback');
+  // Intercept both writes. Keep all prompt comparisons in the page, out of logs and screenshots.
+  const path = '**/api/v1/sessions/*/tokens';
+  let issued = 0;
+  const fake = route => route.fulfill({ json: { access_token: 'fixture-only-' + ++issued } });
+  await page.route(path, fake);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      attempts: 0, matched: false,
+      async writeText(value) {
+        if (++this.attempts !== 2) throw new DOMException('Blocked', 'NotAllowedError');
+        this.matched = value === document.querySelector('[role="dialog"] pre')?.textContent;
+      },
+    }});
+  });
+  const prompt = role(page, 'dialog', 'Private MCP prompt. It will not be shown again.');
+  async function blocked(id) {
+    await button(page, 'Paste fallback to record').click();
+    const paste = role(page, 'dialog', 'Paste fallback to record');
+    await paste.getByRole('button', { name: /^Agent prompts and fallback formats/ }).click();
+    await button(paste, 'Copy prompt: MCP/tool').click();
+    await prompt.waitFor();
+    check('blocked copy shows only the requested session prompt', await prompt.locator('pre').evaluate(
+      (el, { id, issued }) => el.textContent.includes(location.origin + '/r/' + id) &&
+        el.textContent.includes('fixture-only-' + issued), { id, issued }));
+  }
+  try {
+    const sidebar = page.locator('aside');
+    const topic = sidebar.getByRole('button', { name: /^UI topic \(\d+\)$/ });
+    if (await topic.getAttribute('aria-expanded') === 'false') await topic.press('Enter');
+    await sidebar.getByText('Member owned session', { exact: true }).click();
+    await page.waitForURL('**/dashboard?session=ses_ui_owned');
+    await blocked('ses_ui_owned');
+    check('no automatic retry', await page.evaluate(() => navigator.clipboard.attempts === 1));
+    await button(prompt, 'Copy').click();
+    await button(prompt, 'Copied').waitFor();
+    check('explicit retry copies the displayed prompt without minting another token',
+      issued === 1 && await page.evaluate(() => navigator.clipboard.matched && navigator.clipboard.attempts === 2));
+
+    stage('MCP prompt dismissal on session and account changes');
+    await page.goBack();
+    await page.locator('header h2').filter({ hasText: 'Unowned admin-only session' }).waitFor();
+    await prompt.waitFor({ state: 'detached' });
+    await blocked('ses_ui_admin');
+    await page.evaluate(() => {
+      const prior = localStorage.getItem('ui_token');
+      localStorage.setItem('ui_token', 'changed-fixture-identity');
+      try { window.dispatchEvent(new Event('focus')); }
+      finally {
+        if (prior === null) localStorage.removeItem('ui_token');
+        else localStorage.setItem('ui_token', prior);
+      }
+    });
+    await prompt.waitFor({ state: 'detached' });
+    check('session and account switches remove private prompts without copying again',
+      issued === 2 && await page.evaluate(() => navigator.clipboard.attempts === 3 &&
+        !document.body.textContent.includes('fixture-only-')));
+  } finally {
+    await page.unroute(path, fake);
+    await page.evaluate(() => { delete navigator.clipboard; });
+  }
+}
+
 async function profile({ page, check, stage, admin }) {
   stage('personal profile independent of Stats');
   await button(page, admin ? 'Account: UI Admin' : 'Account: UI Member').click();
@@ -872,6 +936,7 @@ async function runChecks(browser, who, viewportName, theme) {
     await navigation(run);
     await visibility(run);
     await connection(run);
+    if (run.admin && !run.phone && theme === 'light') await privateMcpPrompt(run);
     await profile(run);
     await approvals(run);
     await credentials(run);
