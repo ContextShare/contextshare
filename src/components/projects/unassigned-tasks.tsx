@@ -10,10 +10,9 @@ import type { BoardView, TaskItem, TaskProjectRef } from '@/lib/task-types';
 import { projectScope, taskAcceptsProject, unassignedTasks } from './assignment-options';
 
 type Snapshot = Pick<BoardView, 'tasks' | 'projects'>;
-const changed = 'Your sign-in changed. Refresh before reviewing more tasks.';
 const source = {
   endpoint: '/api/v1/tasks',
-  changed,
+  changed: 'Your sign-in changed. Refresh before reviewing more tasks.',
   failed: 'Unable to review tasks. The board request failed. Check your connection and refresh.',
   async read(response: Response): Promise<Snapshot> {
     const data = await response.json();
@@ -24,7 +23,7 @@ const source = {
 const label = (project: TaskProjectRef) => project.display_name + ' · ' + (projectScope(project) ?? project.canonical_key);
 
 export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
-  const { snapshot, busy, setBusy, setNotice, reload, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
+  const { snapshot, busy, assign, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
   const matches = snapshot?.tasks.filter(row =>
     [row.title,row.id,row.topic_title,row.maintenance_device_id].some(value => value?.toLowerCase().includes(term))) ?? [];
   const localProjects = new Set(matches.flatMap(task => task.maintenance_project_ids ?? []));
@@ -32,37 +31,24 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
     localProjects.has(project.id))) ?? [];
   const project = destinations.find(p => p.id === target);
 
-  async function assign(rows: readonly TaskItem[], signal: AbortSignal) {
-    if (!snapshot || !project || readOnly || busy || !rows.every(task => taskAcceptsProject(task,project))) return;
-    setBusy(true);
-    setNotice(undefined);
-    let saved = 0;
-    let skipped = 0;
-    let error = '';
-    try {
-      for (const task of rows) {
-        if (signal.aborted || !snapshot.current()) return;
+  function assignTasks(rows: readonly TaskItem[], signal: AbortSignal) {
+    return assign(rows, signal, {
+      kind: 'tasks', batchSize: 1,
+      valid: !readOnly && !!project && rows.every(task => taskAcceptsProject(task, project)),
+      async save([task]) {
         const response = await fetch('/api/v1/tasks/'+encodeURIComponent(task.id)+'/projects', {
-          method:'PATCH', cache:'no-store', redirect:'error', signal,
-          headers:{...uiAuthHeaders(), 'Content-Type':'application/json'},
-          body:JSON.stringify({project_ids:[project.id], primary_project_id:project.id, only_if_unassigned:true}),
+          method: 'PATCH', cache: 'no-store', redirect: 'error', signal,
+          headers: {...uiAuthHeaders(), 'Content-Type':'application/json'},
+          body: JSON.stringify({project_ids:[target], primary_project_id:target, only_if_unassigned:true}),
         });
-        if (signal.aborted || !snapshot.current()) return;
-        if (response.status === 409 || response.status === 404) { skipped++; continue; }
+        if (response.status === 409 || response.status === 404) return { assigned: [], skipped: [task.id] };
         const result = await response.json();
-        if (!response.ok) { error = result.error || 'Unable to save the project. Refresh the task list.'; break; }
-        if (!result.success || result.project_ids?.length !== 1 || result.project_ids[0] !== project.id) throw new Error();
-        saved++;
-      }
-    } catch {
-      error = 'Could not verify the last assignment. Review the refreshed tasks before retrying.';
-    } finally {
-      if (!signal.aborted && snapshot.current()) {
-        setBusy(false);
-        const message = saved+' assigned.'+(skipped ? ' '+skipped+' changed or unavailable. Review the remaining tasks.' : '');
-        reload({message:error ? message+' '+error : message,error:!!error || !!skipped});
-      }
-    }
+        if (!response.ok) return typeof result.error === 'string' && result.error || 'Unable to save the project. Refresh the task list.';
+        if (!result.success || !Array.isArray(result.project_ids) || result.project_ids.length !== 1 ||
+            result.project_ids[0] !== target) throw new Error();
+        return { assigned: [task.id], skipped: [] };
+      },
+    });
   }
 
   return <section aria-label="Unassigned tasks" className={panel+' space-y-3 p-3 text-sm'}>
@@ -85,7 +71,7 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
               <ul className="max-h-48 space-y-1 overflow-y-auto text-xs" tabIndex={0} aria-label="Tasks to assign">
                 {rows.map(task=><li key={task.id}>{task.title} <span className={quiet}>({task.id})</span></li>)}
               </ul>
-            </>, run:assign,
+            </>, run:assignTasks,
           }]}
           className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
           columns={[

@@ -48,7 +48,7 @@ function projectLabel(project:Project) {
 
 export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
   const [filter, setFilter] = useState('all');
-  const { snapshot: data, busy, setBusy, setNotice, reload, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
+  const { snapshot: data, busy, assign, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
 
   const projects = new Map(data?.projects.map(project=>[project.id,project]));
   const compatible = (row:Session, id:string | null) => {
@@ -82,44 +82,24 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
     </>;
   }
 
-  async function assign(rows:readonly Session[], useSuggestion:boolean, signal:AbortSignal) {
-    if (!data || busy || !rows.every(row => available(row) && destination(row,useSuggestion))) return;
-    setBusy(true);
-    setNotice(undefined);
-    let assigned = 0;
-    let skipped = 0;
-    let problem = '';
-    try {
-      for (let i=0; i<rows.length; i+=batchSize) {
-        if (signal.aborted || !data.current()) return;
-        const assignments = rows.slice(i,i+batchSize).map(row=>({
-          id:row.id, revision:row.revision, project_id:destination(row,useSuggestion)!.id,
+  function assignSessions(rows: readonly Session[], useSuggestion: boolean, signal: AbortSignal) {
+    return assign(rows, signal, {
+      kind: 'sessions', batchSize,
+      valid: rows.every(row => available(row) && destination(row, useSuggestion)),
+      async save(batch) {
+        const assignments = batch.map(row => ({
+          id: row.id, revision: row.revision, project_id: destination(row, useSuggestion)!.id,
         }));
-        const response = await fetch(endpoint,{
-          method:'POST', headers:{...uiAuthHeaders(),'Content-Type':'application/json'},
-          cache:'no-store', redirect:'error', signal,
-          body:JSON.stringify({suggested:useSuggestion,assignments}),
+        const response = await fetch(endpoint, {
+          method: 'POST', headers: {...uiAuthHeaders(), 'Content-Type':'application/json'},
+          cache: 'no-store', redirect: 'error', signal,
+          body: JSON.stringify({suggested: useSuggestion, assignments}),
         });
         const result = await response.json();
-        if (signal.aborted || !data.current()) return;
-        if (!response.ok) { problem=result.error || 'Could not save this batch.'; break; }
-        // An incomplete or duplicated result must never look like a successful batch.
-        if (!Array.isArray(result.assigned) || !Array.isArray(result.skipped)) throw new Error();
-        const pending = new Set(assignments.map(item=>item.id));
-        for (const id of [...result.assigned,...result.skipped]) if (!pending.delete(id)) throw new Error();
-        if (pending.size) throw new Error();
-        assigned += result.assigned.length;
-        skipped += result.skipped.length;
-      }
-    } catch {
-      problem='Could not verify the last batch. Review the refreshed sessions before retrying.';
-    } finally {
-      if (!signal.aborted && data.current()) {
-        setBusy(false);
-        const summary = assigned+' assigned'+(skipped ? ', '+skipped+' skipped. Review the remaining sessions.' : '.');
-        reload({error:!!problem || !!skipped, message:problem ? (assigned || skipped ? summary+' ' : '')+problem : summary});
-      }
-    }
+        if (!response.ok) return typeof result.error === 'string' && result.error || 'Could not save this batch.';
+        return { assigned: result.assigned, skipped: result.skipped };
+      },
+    });
   }
 
   const localProjects = new Set(matches?.filter(available).map(row=>row.maintenance_project_id));
@@ -146,11 +126,11 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
           className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
           operations={[
             {id:'suggestions',label:'Apply suggestions',eligible:suggested,
-              review:rows=>review(rows,true),run:(rows,signal)=>assign(rows,true,signal)},
+              review:rows=>review(rows,true),run:(rows,signal)=>assignSessions(rows,true,signal)},
             // Include the destination ID so changing it cancels a pending CDK review,
             // even when the two projects happen to have the same display name.
             {id:'manual:'+target,label:'Assign to chosen project',eligible:row=>!!destination(row,false),
-              review:rows=>review(rows,false),run:(rows,signal)=>assign(rows,false,signal)},
+              review:rows=>review(rows,false),run:(rows,signal)=>assignSessions(rows,false,signal)},
           ]}
           columns={[
             {key:'session',header:'Session',min:160,className:'p-2'},

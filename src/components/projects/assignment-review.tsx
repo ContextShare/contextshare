@@ -12,6 +12,54 @@ type Source<T> = {
   failed: string;
   read: (response: Response) => Promise<T | string>;
 };
+type Row = { id: string };
+type Assignment<R> = {
+  kind: 'tasks' | 'sessions';
+  batchSize: number;
+  save: (batch: readonly R[]) => Promise<{ assigned: string[]; skipped: string[] } | string>;
+};
+
+// BulkTable treats a bare return as success for every selected row.
+export function reviewFailure(rows: readonly Row[], message: string) {
+  return { failedIds: rows.map(row => row.id), keepSelection: true, message };
+}
+
+/** Only remove verified assignments. Skipped and unattempted rows stay in the result. */
+export async function saveAssignmentBatches<R extends Row>(
+  rows: readonly R[], { kind, batchSize, save }: Assignment<R>, active: () => boolean,
+) {
+  const sessions = kind === 'sessions';
+  const remaining = new Set(rows.map(row => row.id));
+  let skipped = 0;
+  let problem = '';
+  try {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new Error();
+    for (let i = 0; i < rows.length; i += batchSize) {
+      if (!active()) return;
+      const batch = rows.slice(i, i + batchSize);
+      const result = await save(batch);
+      if (typeof result === 'string') { problem = result; break; }
+      // Validate the entire batch before counting any of its rows.
+      if (!Array.isArray(result.assigned) || !Array.isArray(result.skipped)) throw new Error();
+      const pending = new Set(batch.map(row => row.id));
+      for (const id of [...result.assigned, ...result.skipped]) if (!pending.delete(id)) throw new Error();
+      if (pending.size) throw new Error();
+      for (const id of result.assigned) remaining.delete(id);
+      skipped += result.skipped.length;
+    }
+  } catch {
+    problem = sessions
+      ? 'Could not verify the last batch. Review the refreshed sessions before retrying.'
+      : 'Could not verify the last assignment. Review the refreshed tasks before retrying.';
+  }
+  if (!active()) return;
+  const assigned = rows.length - remaining.size;
+  const summary = sessions
+    ? assigned+' assigned'+(skipped ? ', '+skipped+' skipped. Review the remaining sessions.' : '.')
+    : assigned+' assigned.'+(skipped ? ' '+skipped+' changed or unavailable. Review the remaining tasks.' : '');
+  const message = !problem ? summary : sessions && !assigned && !skipped ? problem : summary+' '+problem;
+  return { failedIds: [...remaining], message };
+}
 
 /** A selection belongs to the signed-in account that loaded the review. */
 export function useAssignmentReview<T extends object>(source: Source<T>) {
@@ -46,14 +94,33 @@ export function useAssignmentReview<T extends object>(source: Source<T>) {
 
   function reload(result?: Notice) {
     setNotice(result);
+    setBusy(false);
     setError('');
     setSnapshot(undefined);
     choose('');
     refresh(v => v + 1);
   }
 
+  async function assign<R extends Row>(rows: readonly R[], signal: AbortSignal, options: Assignment<R> & { valid: boolean }) {
+    if (signal.aborted) return;
+    if (!snapshot?.current()) return reviewFailure(rows, source.changed);
+    if (busy || !options.valid) return reviewFailure(rows, options.kind === 'sessions'
+      ? 'Review the selected sessions and destinations before assigning.'
+      : 'Review the selected tasks and project before assigning.');
+    setBusy(true);
+    setNotice(undefined);
+    const result = await saveAssignmentBatches(rows, options, () => !signal.aborted && snapshot.current());
+    if (signal.aborted) {
+      if (snapshot.current()) setBusy(false);
+      return;
+    }
+    if (!result || !snapshot.current()) return reviewFailure(rows, source.changed);
+    reload({ error: !!result.failedIds.length, message: result.message });
+    return result;
+  }
+
   return {
-    snapshot, busy, setBusy, setNotice, reload, target, choose, term: query.trim().toLowerCase(),
+    snapshot, busy, assign, target, choose, term: query.trim().toLowerCase(),
     toolbar: { query, search, choose, busy, reload, notice, error },
   };
 }

@@ -8,7 +8,7 @@ import type { SignedInUser } from '@/lib/client-auth';
 import { useComponentEnabled } from '@/lib/use-component-settings';
 import { KIND_LABEL, projectRulesHref, type ProjectSummary } from './types';
 import { projectScope } from './assignment-options';
-import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
+import { AssignmentToolbar, reviewFailure, useAssignmentReview } from './assignment-review';
 
 type Snapshot = { projects: ProjectSummary[] };
 const failed = 'Unable to load project definitions. Check your sign-in and refresh this list.';
@@ -22,6 +22,13 @@ const source = {
     return Array.isArray(projects) ? { projects } : failed;
   },
 };
+
+export async function copyProjectIds(rows: readonly Pick<ProjectSummary, 'id'>[], current: () => boolean) {
+  if (!current()) return reviewFailure(rows, source.changed);
+  await navigator.clipboard.writeText(rows.map(row => row.id).join('\n'));
+  if (!current()) return reviewFailure(rows, source.changed);
+  return {keepSelection:true, message:'Copied '+rows.length+(rows.length === 1 ? ' project ID.' : ' project IDs.')};
+}
 
 export function ProjectApprovalLink({project, user}: {project:ProjectSummary; user:SignedInUser}) {
   const approval = useComponentEnabled('contextapproval');
@@ -43,13 +50,9 @@ export function ProjectDefinitions({user}: {user: SignedInUser}) {
   return <section aria-label="Project definitions" className={panel+' space-y-3 p-3 text-sm'}>
     <AssignmentToolbar toolbar={toolbar} kind="projects" total={snapshot?.projects.length}
       placeholder="Find by project name, ID or remote" />
-    {matches && <BulkTable key={term} label="Project definitions" rows={matches} rowId={row=>row.id}
+    {snapshot && matches && <BulkTable key={term} label="Project definitions" rows={matches} rowId={row=>row.id}
         storageKey="pcp_project_definitions_columns" rowLabel={row=>row.display_name} pageSize={12}
-        operations={[{id:'copy',label:'Copy project IDs',run:async selected => {
-          if (!snapshot?.current()) return;
-          await navigator.clipboard.writeText(selected.map(row=>row.id).join('\n'));
-          return {keepSelection:true,message:'Copied '+selected.length+' project IDs.'};
-        }}]}
+        operations={[{id:'copy',label:'Copy project IDs',run:selected => copyProjectIds(selected, snapshot.current)}]}
         className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
         columns={[
           {key:'name',header:'Project',min:160,className:'p-2'},
