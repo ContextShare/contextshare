@@ -1,5 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
-import { expectStatus, browserFor, request, loginPair, type Browser } from './route-request';
+import { maxBatchBytes } from '../src/lib/chatgpt-contract';
+import { MAX_CONTENT_CHARS } from '../src/lib/agent-protocol';
+import { expectJson, expectStatus, browserFor, request, loginPair, type Browser } from './route-request';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 
 postgresSuite('session_document', 'session JSON file transfer (disposable database)', fixture => {
@@ -30,7 +32,7 @@ postgresSuite('session_document', 'session JSON file transfer (disposable databa
     await raw`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
       ('alice', 'https://idp.test', 'alice', 'Alice', false), ('bob', 'https://idp.test', 'bob', 'Bob', false)`;
     [alice, bob] = await loginPair(browserFor, 'alice', 'bob');
-    for (const id of ['source', 'target', 'concurrent', 'locked', 'archived', 'large']) {
+    for (const id of ['source', 'target', 'concurrent', 'locked', 'archived', 'large', 'long', 'copy', 'edit']) {
       await raw`INSERT INTO sessions (id, title, owner_user_id, class, mode, archived) VALUES
         (${id}, ${id === 'source' ? source.title : 'Existing title'}, 'alice', 'trusted', ${id === 'locked' ? 'locked' : 'wild'}, ${id === 'archived'})`;
     }
@@ -49,6 +51,47 @@ postgresSuite('session_document', 'session JSON file transfer (disposable databa
     expect(exported.headers.get('content-disposition')).toContain('attachment; filename="pcp-session-source.json"');
     expect(exported.headers.get('cache-control')).toBe('private, no-store');
     expect((await call('GET', 'large')).body.messages).toHaveLength(601);
+  });
+
+  it('downloads and restores a long assistant turn intact without duplicating it on replay', async () => {
+    const content = '  ' + '文'.repeat(103_562) + '\n';
+    await raw`INSERT INTO messages (id, session_id, ordinal, role, provider, content, observed_at)
+      VALUES ('long-turn', 'long', 1, 'assistant', 'chatgpt', ${content}, now())`;
+    const file = (await expectStatus(call('GET', 'long'), 200)).body;
+    expect(file.messages).toEqual([{ ordinal: 1, role: 'assistant', content }]);
+    expect((await call('POST', 'copy', file)).body).toMatchObject({ imported: 1, skipped: 0 });
+    expect((await call('POST', 'copy', file)).body).toMatchObject({ imported: 0, skipped: 1 });
+    expect((await call('GET', 'copy')).body.messages).toEqual(file.messages);
+    const tooLarge = '界'.repeat(Math.ceil(maxBatchBytes / 3));
+    await expectStatus(call('POST', 'copy', { ...file, messages: [{ ...file.messages[0], content: tooLarge }] }), 422);
+    expect((await call('GET', 'copy')).body.messages).toEqual(file.messages);
+  });
+
+  it('allows human corrections to long turns until shortened and audits only successful edits', async () => {
+    const { PATCH } = await import('../src/app/api/v1/sessions/[id]/messages/[messageId]/route');
+    const params = { id: 'edit', messageId: 'edited-turn' };
+    const correct = (content: string, browser = alice, csrf = true) => PATCH(
+      request('/api/v1/sessions/edit/messages/edited-turn', { method: 'PATCH', browser, csrf, body: { content } }),
+      { params },
+    );
+    // JavaScript measures the ordinary limit in UTF-16 code units.
+    const original = '😀'.repeat(MAX_CONTENT_CHARS / 2 + 1);
+    await raw`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at)
+      VALUES ('edited-turn', 'edit', 1, 'assistant', ${original}, now())`;
+    await expectStatus(correct(original, bob), 403);
+    await expectStatus(correct(original, alice, false), 403);
+    await expectStatus(correct(''), 400);
+    await expectStatus(correct('界'.repeat(Math.ceil(maxBatchBytes / 3))), 400);
+    expect((await call('GET', 'edit')).body.messages[0].content).toBe(original);
+    const corrected = 'a'.repeat(maxBatchBytes);
+    expect((await expectJson(correct(corrected))).content).toBe(corrected);
+    expect((await call('GET', 'edit')).body.messages[0].content).toBe(corrected);
+    const shorter = 'a'.repeat(MAX_CONTENT_CHARS);
+    await expectStatus(correct(shorter), 200);
+    expect(await expectJson(correct(shorter + 'x'), 400)).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect((await call('GET', 'edit')).body.messages[0].content).toBe(shorter);
+    const edits = await raw`SELECT id FROM events WHERE session_id = 'edit' AND action = 'message.edited'`;
+    expect(edits).toHaveLength(2);
   });
 
   it('imports into the selected destination, preserves repeated turns, and replays without duplication', async () => {

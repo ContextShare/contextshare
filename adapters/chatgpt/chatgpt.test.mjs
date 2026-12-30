@@ -141,8 +141,22 @@ test('sends ordered bounded batches, skips local duplicates and never truncates 
   assert.ok(Buffer.byteLength(app.requests[2].details.data)<500*1024);
   app.respond();app.tick();assert.equal(app.requests[3].data.messages[0].id,id(41));
   assert.equal(app.requests[3].data.active_leaf_id,id(41));
-  app.respond();app.render([message(42,'x'.repeat(100001))]);app.tick();
+  app.respond();app.render([message(42,'x'.repeat(500*1024+1))]);app.tick();
   assert.equal(app.requests.length,4);
+});
+
+test('invalid text and oversized UTF-8 or escaped replies stop sync before the next turn',()=>{
+  for (const content of ['字'.repeat(171000),'"'.repeat(256000),'bad\ud800','bad\udc00','bad\0']) {
+    const app=browser();
+    app.render([message(1,'Before'),message(2,content,'assistant'),message(3,'After')]);
+    app.tick();
+    assert.deepEqual(app.requests[0].data.messages,[{id:id(1),role:'user',content:'Before'}]);
+    assert.equal(app.requests[0].data.active_leaf_id,undefined);
+    app.respond();app.tick();
+    app.assertStatus(/ChatGPT sync stopped/);
+    app.change();app.tick(10000);
+    assert.equal(app.requests.length,1);
+  }
 });
 
 test('a rejected first batch never points at the unsent final reply',()=>{
@@ -319,6 +333,38 @@ const subtle = {digest:async (algorithm,data)=>{
   return createHash('sha256').update(data).digest();
 }};
 const flushDigests = ()=>new Promise(resolve=>setImmediate(resolve));
+
+test('the complete JSON request can fill 500 KiB and late metadata must fit too',async()=>{
+  const limit=500*1024;
+  const body={...metadata(91,2),title:'Checkout',messages:[{id:id(2),role:'assistant',content:'😀"'}]};
+  const content=body.messages[0].content+'x'.repeat(limit-Buffer.byteLength(JSON.stringify(body)));
+  const reply=message(2,content,'assistant');
+  const app=browser({subtle});
+  app.render([reply]);app.tick();
+  assert.equal(Buffer.byteLength(app.requests[0].details.data),limit);
+  assert.equal(app.requests[0].data.messages[0].content,content);
+  app.respond();await flushDigests();
+  app.render([{...reply,attributes:{'data-model':'字'.repeat(128)}}]);app.tick();await flushDigests();
+  assert.equal(app.requests.length,1);
+  app.render([{...reply,attributes:{'data-model':'late'}}]);app.tick();await flushDigests();
+  assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content,model:'late'}]);
+  assert.equal(app.requests[1].data.active_leaf_id,undefined);
+  assert.ok(Buffer.byteLength(app.requests[1].details.data)<=limit);
+
+  const over=browser();
+  over.render([{...reply,text:content+'x'}]);over.tick();
+  assert.equal(over.requests.length,0);
+  over.assertStatus(/import size limit/);
+});
+
+test('late metadata rejects lone surrogates even when UTF-8 encoding would match the receipt',async()=>{
+  const app=browser({subtle});
+  const reply=message(2,'Answer \ufffd','assistant');
+  app.render([reply]);app.tick();app.respond();await flushDigests();
+  app.render([{...reply,text:'Answer \ud800',attributes:{'data-model':'late'}}]);
+  app.tick();await flushDigests();
+  assert.equal(app.requests.length,1);
+});
 
 test('one stable replay adds only missing metadata to identical redacted text',async()=>{
   const app=browser({subtle});

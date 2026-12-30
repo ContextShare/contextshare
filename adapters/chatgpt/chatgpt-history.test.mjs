@@ -484,13 +484,65 @@ test('a prepend found after delivery is anchored to the acknowledged beginning b
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
+test('history retries the complete long reply and waits for its receipt before navigating',()=>{
+  const prompt='字'.repeat(103562), reply='文'.repeat(103562);
+  const app=historyPage(singleScreen([
+    {...message(1,prompt),turn:1},{...message(2,reply,'assistant'),turn:1},
+  ]));
+  app.tick(3000);
+  assert.deepEqual(app.requests[0].data.messages,[{id:id(1),role:'user',content:prompt}]);
+  assert.equal(app.requests[0].data.active_leaf_id,undefined);
+  app.respond();app.tick();
+  assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:reply}]);
+  assert.equal(app.requests[1].data.active_leaf_id,id(2));
+  // A retry waits five seconds and requires a second stable snapshot.
+  app.respond(503);app.tick(5000+1800-1);
+  assert.equal(app.requests.length,2);
+  app.tick(1);
+  assert.equal(app.requests[2].details.data,app.requests[1].details.data);
+  assert.deepEqual(app.state.navigations,[]);
+  app.acknowledgeDuplicate(2);app.tick(3000);
+  assert.equal(app.requests.length,3);
+  assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
+});
+
+test('a near-limit prepend can omit the URL but must keep its acknowledged successor',()=>{
+  const limit=500*1024;
+  const body={conversation_id:id(91),title:'Checkout',messages:[{id:id(1),role:'user',content:''}]};
+  const capacity=fields=>limit-Buffer.byteLength(JSON.stringify({...body,...fields}));
+  const ordered=capacity({following_message_ids:[id(2)]});
+  for (const length of [capacity({source_url:origin+mainPath}),ordered,ordered+1]) {
+    const app=browser(), known=message(2,'Saved'), content='x'.repeat(length);
+    app.render([known]);app.tick();acknowledgeOrder(app);
+    app.render([message(1,content),known,message(3,'New tail')]);app.tick();
+    if (length>ordered) {
+      app.assertStatus(/ordering information exceed the 500 KiB import limit/);
+      app.change();app.tick(10000);
+      assert.equal(app.requests.length,1);
+      continue;
+    }
+    const prepend=app.requests[1];
+    assert.deepEqual(prepend.data.messages,[{id:id(1),role:'user',content}]);
+    assert.deepEqual(prepend.data.following_message_ids,[id(2)]);
+    assert.equal(prepend.data.source_url,undefined);
+    assert.equal(prepend.data.active_leaf_id,undefined);
+    assert.equal(Buffer.byteLength(prepend.details.data),limit-ordered+length);
+    app.respond(503);app.tick(7000);
+    assert.equal(app.requests[2].details.data,prepend.details.data);
+    app.respond();app.tick();
+    assert.deepEqual(app.requests[3].data.messages.map(m=>m.id),[id(3)]);
+    assert.equal(app.requests[3].data.source_url,origin+mainPath);
+    assert.equal(app.requests[3].data.active_leaf_id,id(3));
+  }
+});
+
 test('late turns split at the byte cap and acknowledged boundary only for servers advertising support',()=>{
   for (const supported of [true,false]) {
     const app=browser(), known=message(3,'Saved');
     app.render([known]);app.tick();
     assert.equal(app.requests[0].data.following_message_ids,undefined);
     if (supported) acknowledgeOrder(app); else app.respond();
-    app.render([message(1,'字'.repeat(99000)),message(2,'文'.repeat(99000)),known,message(4,'New tail')]);
+    app.render([message(1,'字'.repeat(103562)),message(2,'文'.repeat(103562)),known,message(4,'New tail')]);
     app.tick(8000);
     assert.equal(app.requests.length,2);
     assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(1)]);

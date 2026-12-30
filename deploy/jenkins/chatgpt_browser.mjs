@@ -21,7 +21,8 @@ const mutate = (path,method,auth,body)=>fetch(path,{method,cache:'no-store',redi
 const auth = key=>({authorization:'Bearer '+key});
 const name = 'Browser fixture '+randomUUID();
 const batch = {conversation_id:randomUUID(),title:name,
-  messages:[{id:randomUUID(),role:'user',content:'Example request'},{id:randomUUID(),role:'assistant',content:'Example answer'}]};
+  messages:[{id:randomUUID(),role:'user',content:'Example request'},
+    {id:randomUUID(),role:'assistant',content:'Example answer '.repeat(7_000)+'✓'}]};
 const tokens = page => role(page, 'list', 'Import tokens');
 const secret = page => role(page, 'textbox', 'New import token');
 const sizes = [1280,320];

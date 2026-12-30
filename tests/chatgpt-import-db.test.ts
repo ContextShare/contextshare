@@ -5,6 +5,7 @@ import { expectJsonExcludes, expectJson, expectStatus, jsonRequest, loginPair, t
 import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
+import { maxBatchBytes } from '../src/lib/chatgpt-contract';
 import { historyPlan, historyUploadBatches } from '../src/lib/chatgpt-history';
 import { transcriptOrder } from '../src/components/dashboard/chatgpt-message';
 import type { Message } from '../src/components/dashboard/types';
@@ -136,7 +137,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
       {...batch,project_label:'x'.repeat(257)}, {...batch,title:'x'.repeat(201)},
       {...batch,messages:[]}, {...batch,messages:Array.from({length:21},()=>prompt())},
       ...[{...prompt(),id:'?','extra':1},{...prompt(),id:'x'},{...prompt(),role:'tool'},prompt(''),
-        prompt('\x00'),prompt('\ud800'),prompt('x'.repeat(100001))].map(m=>({...batch,messages:[m]})),
+        prompt('\x00'),prompt('\ud800')].map(m=>({...batch,messages:[m]})),
     ];
     for (const body of invalid) await send(token,body,400);
     // A malformed byte inside otherwise valid JSON must never become a
@@ -147,8 +148,11 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     bytes[mark] = 0xff;
     await expectStatus(uploadBody(token, bytes), 400);
     await send(token,batch,400,{'content-type':'text/plain'});
-    await send(token,batch,413,{'content-length':String(500*1024+1)});
+    await send(token,batch,413,{'content-length':String(maxBatchBytes+1)});
     await send(token,{...batch,messages:[prompt('界'.repeat(100000)),prompt('界'.repeat(100000))]},413);
+    const escaped={...batch,messages:[prompt('"'.repeat(maxBatchBytes/2))]};
+    expect((await send(token,escaped,413)).code).toBe('BODY_TOO_LARGE');
+    expect((await submitHistory(escaped,owner,413)).code).toBe('BODY_TOO_LARGE');
     await expectNotImported(batch);
     expect((await raw`SELECT last_used_at FROM chatgpt_import_tokens WHERE id=${id}`)[0].last_used_at).toBeNull();
   });
@@ -182,6 +186,24 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     expect([owner2.accepted,fresh.accepted]).toEqual([2,2]);
     const eventData = await raw`SELECT details_json FROM events WHERE session_id=${a.session_id}`;
     expect(JSON.stringify(eventData)).not.toMatch(/pcp_cgpt_|Question|Answer/);
+  });
+
+  it('records one long reply with its original ID and metadata across history and browser retries',async()=>{
+    const {token}=await issue(), batch=conversation();
+    const [question,answer]=batch.messages;
+    const reply={...answer,content:'文'.repeat(103_560)+'\r\n',model:'reported',parent_id:question.id};
+    const data={...batch,title:'Long imported answer',messages:[question,reply,prompt('Next question')]};
+    const {session_id,accepted}=await submitHistory(data);
+    expect(accepted).toBe(3);
+    expect(await send(token,data)).toEqual({ok:true,session_id,accepted:0});
+    const changed={...reply,content:reply.content.slice(0,-1)+'!'};
+    expect((await send(token,{...data,messages:[changed]},409)).code).toBe('MESSAGE_CONFLICT');
+    const saved=await raw`SELECT r.message_id,m.ordinal,m.role,m.content,m.base_model,m.metadata_json
+      FROM messages m LEFT JOIN chatgpt_import_receipts r USING (session_id,ordinal)
+      WHERE m.session_id=${session_id} ORDER BY m.ordinal`;
+    expect(saved.map(row=>row.message_id)).toEqual(data.messages.map(m=>m.id));
+    expect(saved[1]).toMatchObject({ordinal:2,role:'assistant',content:reply.content,
+      base_model:reply.model,metadata_json:{parent_id:question.id}});
   });
 
   it('rejects foreign links, targets, private payloads and inconsistent or unbounded measurements',async()=>{

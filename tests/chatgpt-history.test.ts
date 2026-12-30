@@ -29,6 +29,47 @@ describe('ChatGPT history review',()=>{
     }
   });
 
+  it('keeps a 103,562-character archive reply intact when the next turn needs another batch',()=>{
+    const prompt=turn('user','Question',null);
+    const content='文'.repeat(103_562);
+    const answer=turn('assistant',content,prompt.id,{create_time:1704067200,metadata:{model_slug:'reported'}});
+    const next=turn('user','界'.repeat(70_000),answer.id);
+    const mapping=Object.fromEntries([prompt,answer,next].map(node=>[node.id,node]));
+    const {batches}=plan({id:randomUUID(),current_node:next.id,mapping});
+    expect(batches.map(batch=>batch.messages.map(m=>m.id))).toEqual([[prompt.id,answer.id],[next.id]]);
+    expect(batches[0].messages[1]).toMatchObject({
+      role:'assistant',content,parent_id:prompt.id,model:'reported',provider_timestamp:'2024-01-01T00:00:00.000Z',
+    });
+    expect(batches[0].following_message_ids).toEqual([next.id]);
+  });
+
+  it.each(['界','"'])('counts the full UTF-8 JSON request for a reply containing %j',character=>{
+    const reply={...sample(''),role:'assistant',model:'reported'};
+    const chat={...conversation('2025-06-05T04:03:02Z'),messages:[reply]};
+    const bytes=()=>Buffer.byteLength(JSON.stringify(chat));
+    const room=maxBatchBytes-bytes();
+    const width=Buffer.byteLength(JSON.stringify(character))-2;
+    reply.content=character.repeat(Math.floor(room/width))+'x'.repeat(room%width);
+    expect(bytes()).toBe(500*1024);
+    expect(plan(chat).batches).toEqual([chat]);
+    reply.content+='x';
+    expect(bytes()).toBe(maxBatchBytes+1);
+    expect(()=>plan(chat)).toThrow('Message exceeds batch limit');
+  });
+
+  it('stops when a single full-size message leaves no space for a required ordering hint',async()=>{
+    const chat={...conversation('2025-06-05T04:03:02Z'),messages:[sample('')]};
+    const [first]=chat.messages, later=sample();
+    first.content='x'.repeat(maxBatchBytes-Buffer.byteLength(JSON.stringify(chat)));
+    const reviewed=plan({...chat,messages:[first,later]});
+    expect(await historyUploadBatches(reviewed,async()=>({ok:true,matched:[]}))).toEqual(reviewed.batches);
+    await expect(historyUploadBatches(reviewed,async body=>{
+      expect(body.check_message_ids).toEqual([first.id,later.id]);
+      return {ok:true,matched:[1]};
+    })).rejects.toThrow('HISTORY_ORDER_SIZE');
+    expect(reviewed.batches.map(batch=>batch.messages)).toEqual([[first],[later]]);
+  });
+
   it('bounds lookahead and only splits a full request when a verified later message needs room',async()=>{
     const chat=conversation('2024-01-01T12:00:00Z');
     const many=Array.from({length:42},()=>sample());
@@ -146,7 +187,6 @@ describe('ChatGPT history review',()=>{
     const chat = conversation('2025-06-05T04:03:02Z');
     expect(()=>plan([chat,{...chat,owner_id:'other'}])).toThrow();
     expect(()=>plan({...chat,source_url:'https://other.test'})).toThrow();
-    expect(()=>plan({...chat,messages:[sample('x'.repeat(100001))]})).toThrow();
     const id=randomUUID();
     for (const following_message_ids of [[],['bad'],[chat.messages[0].id],[id,id],Array.from({length:21},()=>randomUUID())]) {
       expect(()=>plan({...chat,following_message_ids})).toThrow();
