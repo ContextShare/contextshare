@@ -1,11 +1,11 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { useTranscriptTools } from '@features/stats/transcript';
 import type { Report } from '@features/stats/review';
 import type { Message } from './types';
 import { transcriptOrder } from './chatgpt-message';
-import { CompactionList } from './compaction-list';
+import { type Compaction, CompactionError, CompactionList } from './compaction-list';
 import { MessageList } from './message-list';
 
 export type TranscriptOptions<T> = {
@@ -28,11 +28,14 @@ export type TranscriptTools = {
   panel?: React.ReactNode;
 };
 
-type Props = TranscriptOptions<Report> & { refreshKey: number; onChanged: () => void };
+type Props = TranscriptOptions<Report> & {
+  compactions?: Compaction[];
+  retryCompactions?: () => void;
+  onChanged: () => void;
+};
 
 export const SessionTranscript = memo(function SessionTranscript(props: Props) {
-  const { sessionId, messages, busy, error, refresh, refreshKey, onChanged } = props;
-  const [compactions, setCompactions] = useState(0);
+  const { sessionId, messages, busy, error, refresh, compactions, retryCompactions, onChanged } = props;
   const { action, spotlight, panel } = useTranscriptTools(props);
   const displayMessages = useMemo(()=>transcriptOrder(messages),[messages]);
 
@@ -41,8 +44,8 @@ export const SessionTranscript = memo(function SessionTranscript(props: Props) {
       {error ? <div role="alert" className="text-sm text-amber-800 dark:text-amber-300">
         {error} <button type="button" className="underline" onClick={refresh}>Refresh messages</button>
       </div> : <MessageList sessionId={sessionId} messages={displayMessages} onChanged={onChanged}
-        hasCompactions={compactions > 0} busyReview={busy} statsEnabled={props.enabled} spotlight={spotlight} action={action}>
-        <CompactionList key={refreshKey} sessionId={sessionId} onLoaded={setCompactions} />
+        hasCompactions={!!compactions?.length} busyReview={busy} statsEnabled={props.enabled} spotlight={spotlight} action={action}>
+        {retryCompactions ? <CompactionError retry={retryCompactions} /> : <CompactionList compactions={compactions} />}
       </MessageList>}
     </div>
     {panel}

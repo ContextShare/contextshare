@@ -1,28 +1,28 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import { FileText } from 'lucide-react';
 import { formatDate } from './format';
-import { diagnosticMessage, errorCause } from '@/lib/logging';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { useUiRead } from '@/components/account-snapshot';
+import { getPrivateJson } from '@/lib/client-request';
+import type { ExportCompaction } from '@/lib/ingest-export';
 
-interface Compaction {
-  id: string;
-  summary: string;
-  timeline?: unknown;
-  decisions?: unknown;
-  requirements?: unknown;
-  open_questions?: unknown;
-  artifacts?: unknown;
-  warnings?: unknown;
-  provider?: string | null;
-  base_model?: string | null;
-  created_at?: string | null;
+export type Compaction = ExportCompaction & { id: string; created_at?: string | null };
+
+// Use the same account-bound snapshot for the transcript and fallback export.
+export function useCompactions(sessionId?: string) {
+  return useUiRead(sessionId ?? null, async (id, signal, headers) => {
+    const url = `/api/v1/sessions/${encodeURIComponent(id)}/compactions`;
+    const data = await getPrivateJson<{ compactions: Compaction[] }>(url, headers, signal);
+    if (!Array.isArray(data.compactions)) throw Error();
+    return data.compactions;
+  }, { timeoutMs: 15_000 });
 }
 
-interface CompactionListProps {
-  sessionId: string;
-  onLoaded?: (count: number) => void;
+export function CompactionError({ retry }: { retry: () => void }) {
+  return <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">
+    Session summaries unavailable. The compaction request failed.{' '}
+    <button type="button" className="underline" onClick={retry}>Retry</button>
+  </p>;
 }
 
 // Order and labels mirror the compaction fields, rendered like a system prompt.
@@ -62,45 +62,8 @@ function renderValue(value: unknown) {
  * Renders durable compaction summaries as first-class, readable content — laid
  * out like a system prompt (labeled sections). Hidden when the session has none.
  */
-export function CompactionList({ sessionId, onLoaded }: CompactionListProps) {
-  const [compactions, setCompactions] = useState<Compaction[]>([]);
-  const [error, setError] = useState('');
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const res = await fetch(`/api/v1/sessions/${sessionId}/compactions`, {
-          headers: { ...uiAuthHeaders() },
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!active) return;
-        if (res.ok && !data.error) {
-          setCompactions(data.compactions || []);
-          onLoaded?.((data.compactions || []).length);
-        } else {
-          setError(data.error || 'Unable to load compactions: session review / compaction request - API did not return compactions');
-        }
-      } catch (err) {
-        if (active) {
-          setError(diagnosticMessage({
-            consequence: 'Unable to load compactions',
-            moduleProcess: 'session review / compaction request',
-            cause: `browser could not reach the compaction endpoint; ${errorCause(err)}`,
-          }));
-        }
-      } finally {
-        if (active) setLoaded(true);
-      }
-    })();
-    return () => { active = false; };
-  }, [sessionId]);
-
-  if (error) {
-    return <div className="mt-5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">{error}</div>;
-  }
-  if (!loaded || compactions.length === 0) return null;
+export function CompactionList({ compactions }: { compactions?: Compaction[] }) {
+  if (!compactions?.length) return null;
 
   return (
     <section className="mt-5">

@@ -9,15 +9,17 @@ import { CopyTaskId } from '@/components/tasks/copy-task-id';
 import { ChatGPTResume } from '@/components/chatgpt-resume';
 import { AgentTree } from './agent-tree';
 
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { useUiRead } from '@/components/account-snapshot';
 import { getPrivateJson } from '@/lib/client-request';
-import { Archive, Check, ClipboardPaste, KeyRound, Lock, RotateCcw, Settings2, Shield, ShieldAlert } from 'lucide-react';
+import { Archive, Check, ClipboardPaste, KeyRound, RotateCcw, Settings2 } from 'lucide-react';
+import { useCompactions } from './compaction-list';
 import { Modal } from '@/components/modal';
 import { FormField, TextField, compactControl } from '@/components/form-field';
 import { IconButton } from '@/components/icon-button';
 import { ImportPanel } from './import-panel';
 import { FallbackTools } from './fallback-tools';
+import { ModePicker } from './mode-picker';
 import { SessionTranscript } from './session-transcript';
 import { useReportSource } from '@features/stats/review';
 import { useSessionReview } from './use-session-review';
@@ -162,15 +164,10 @@ export function SessionWorkspace({
     useSessionReview(selectedSession?.id, statsEnabled, source, onDenied,
       [selectedSession?.last_message_at, selectedSession?.review_generation].join('/'));
   useEffect(() => { if (disabled && statsOpen) onStatsChange(false); }, [disabled, statsOpen, onStatsChange]);
-  const historyRequest = useRef<AbortController | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [historyPage,setHistoryPage] = useState(1);
-  const [historyMore,setHistoryMore] = useState(false);
-  const [historyError,setHistoryError] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const { data: compactions, failed: summariesFailed, refresh: reloadSummaries } = useCompactions(selectedSession?.id);
+  const retryCompactions = summariesFailed ? reloadSummaries : undefined;
+  const [history, setHistory] = useState<{ id: string; page: number }>();
   const [settings, setSettings] = useState<SettingsDraft | null>(null);
-  const [historySessionId, setHistorySessionId] = useState<string | null>(null);
-  const [historyEvents, setHistoryEvents] = useState<EventLog[] | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
 
   // Compare with the opening values so a live refresh cannot turn a rename into a category move.
@@ -193,41 +190,23 @@ export function SessionWorkspace({
   useEffect(() => {
     setPasteOpen(false);
     setSettings(null);
-    setHistoryOpen(false);
-    return () => historyRequest.current?.abort();
+    setHistory(undefined);
   }, [selectedSession?.id]);
 
   const handleChanged = useCallback(() => {
     refresh();
-    setRefreshKey((key) => key + 1);
-  }, [refresh]);
+    reloadSummaries();
+  }, [refresh, reloadSummaries]);
 
   const siblings = selectedSession?.task_id ? sessions.filter((s) => s.task_id === selectedSession.task_id) : [];
 
-  async function openHistory(sessionId: string, page = 1) {
-    historyRequest.current?.abort();
-    const controller = new AbortController();
-    historyRequest.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 15000);
-    setHistoryPage(page);
-    setHistoryMore(false);
-    setHistoryError(false);
-    setHistorySessionId(sessionId);
-    setHistoryEvents(null);
-    try {
-      const url = `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?page=${page}`;
-      const data = await getPrivateJson<{ events: EventLog[]; hasMore?: boolean }>(url, uiAuthHeaders(), controller.signal);
-      if (!Array.isArray(data.events)) throw Error();
-      if (historyRequest.current === controller) {
-        setHistoryMore(data.hasMore === true);
-        setHistoryEvents(data.events);
-      }
-    } catch {
-      if (historyRequest.current === controller) setHistoryError(true);
-    } finally {
-      window.clearTimeout(timer);
-    }
-  }
+  const target = history && (history.id === selectedSession?.id || siblings.some(s => s.id === history.id)) ? history : null;
+  const operations = useUiRead(target, async ({id, page}, signal, headers) => {
+    const url = `/api/v1/sessions/${encodeURIComponent(id)}/events?page=${page}`;
+    const data = await getPrivateJson<{ events: EventLog[]; page: number; hasMore?: boolean }>(url, headers, signal);
+    if (data.page !== page || !Array.isArray(data.events)) throw Error();
+    return data;
+  }, { timeoutMs: 15_000 });
 
   const mode = (selectedSession?.mode as 'wild' | 'exact' | 'locked') || 'wild';
 
@@ -259,7 +238,7 @@ export function SessionWorkspace({
                 </h2>
                 <button
                   className="shrink-0 text-sm text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-300"
-                  onClick={() => { void openHistory(selectedSession.id); setHistoryOpen(true); }}
+                  onClick={() => setHistory({id: selectedSession.id, page: 1})}
                   title="Session history" aria-label="Session history"
                   type="button"
                 >
@@ -272,11 +251,7 @@ export function SessionWorkspace({
               {/* Row 2: mode toggle + sync status (left), key/clipboard/gear (right). */}
               <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                 <div className="flex min-w-0 items-center gap-3">
-                  <div className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 p-0.5 text-xs dark:border-slate-700">
-                    <button className={`inline-flex items-center gap-1 rounded px-2 py-1 ${mode === 'wild' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => onSetMode(selectedSession, 'wild')} type="button" title="Wild: the agent may redact credentials/secrets">Wild</button>
-                    <button className={`inline-flex items-center gap-1 rounded px-2 py-1 ${mode === 'exact' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => onSetMode(selectedSession, 'exact')} type="button" title="Exact: record everything verbatim, including credentials">Exact</button>
-                    <button className={`inline-flex items-center gap-1 rounded px-2 py-1 ${mode === 'locked' ? 'bg-slate-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => onSetMode(selectedSession, 'locked')} type="button" title="Locked: the session is read-only">Locked</button>
-                  </div>
+                  <ModePicker options={['wild', 'exact', 'locked']} value={mode} choose={next => onSetMode(selectedSession, next)} />
                   <span className="hidden min-w-0 truncate text-xs text-slate-400 dark:text-slate-500 sm:inline">
                     {mode === 'locked'
                       ? 'Read-only — remote sync is locked.'
@@ -293,7 +268,7 @@ export function SessionWorkspace({
                     <SessionOutcomeReview key={selectedSession.id} id={selectedSession.id} messages={messages} reload={refresh} />}
                   <SessionConnection key={selectedSession.id} session={selectedSession} createLink={onCreateAccessLink} />
                   <IconButton label="Paste fallback to record" title="Paste from fallback block"
-                    icon={ClipboardPaste} className={ICON_BTN} onClick={() => setPasteOpen(true)} />
+                    icon={ClipboardPaste} className={ICON_BTN} onClick={() => { reloadSummaries(); setPasteOpen(true); }} />
                   <IconButton label="Session settings" icon={Settings2} className={ICON_BTN}
                     onClick={() => setSettings({ initial: selectedSession, title: selectedSession.title, topicId: selectedSession.topic_id ?? '' })} />
                 </div>
@@ -307,7 +282,7 @@ export function SessionWorkspace({
         {selectedSession && <SessionTranscript
             key={selectedSession.id} report={report} progress={progress} revision={revision}
             sessionId={selectedSession.id} messages={messages} busy={busy}
-            error={reviewError} refresh={refresh} refreshKey={refreshKey}
+            error={reviewError} refresh={refresh} compactions={compactions} retryCompactions={retryCompactions}
             onChanged={handleChanged} enabled={statsEnabled && !disabled}
             open={statsOpen && !disabled} onOpenChange={onStatsChange}
         />}
@@ -316,18 +291,19 @@ export function SessionWorkspace({
       {pasteOpen && selectedSession && (
         <Modal title="Paste fallback to record" onClose={() => setPasteOpen(false)} widthClass="max-w-2xl">
           <div className="px-5 pb-5"><ImportPanel key={selectedSession.id} sessionId={selectedSession.id} onImported={handleChanged} />
-            <FallbackTools sessionId={selectedSession.id} sessionTitle={selectedSession.title} mode={mode} messages={messages} onCopyMcpPrompt={() => { setPasteOpen(false); onCopyMcpPrompt(selectedSession); }} />
+            <FallbackTools key={selectedSession.id} sessionId={selectedSession.id} sessionTitle={selectedSession.title}
+              mode={mode} messages={messages} compactions={compactions} retryCompactions={retryCompactions}
+              onCopyMcpPrompt={() => { setPasteOpen(false); onCopyMcpPrompt(selectedSession); }} />
           </div>
         </Modal>
       )}
 
       {/* History popup: sibling sessions of this task + per-session operations log. */}
-      {historyOpen && selectedSession && (
-        <Modal title="Session history" onClose={() => {historyRequest.current?.abort(); setHistoryOpen(false);}} widthClass="max-w-2xl">
+      {target && selectedSession && (
+        <Modal title="Session history" onClose={() => setHistory(undefined)} widthClass="max-w-2xl">
           {selectedSession.task_id && <div className="px-5 pt-4">
             <TaskDescriptionHistory key={selectedSession.task_id} taskId={selectedSession.task_id} />
-            {historySessionId && (historySessionId===selectedSession.id || siblings.some(s=>s.id===historySessionId)) && <SessionRules
-              key={historySessionId} sessionId={historySessionId} taskId={selectedSession.task_id} />}
+            <SessionRules key={target.id} sessionId={target.id} taskId={selectedSession.task_id} />
           </div>}
           <div className="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div>
@@ -337,8 +313,8 @@ export function SessionWorkspace({
                 {siblings.map((s) => (
                   <li key={s.id}>
                     <button
-                      className={`flex w-full flex-col gap-0.5 rounded-md border px-2 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800 ${historySessionId === s.id ? 'border-sky-300 bg-sky-50 dark:border-sky-800 dark:bg-sky-950/40' : 'border-transparent'}`}
-                      onClick={() => openHistory(s.id)}
+                      className={`flex w-full flex-col gap-0.5 rounded-md border px-2 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800 ${target.id === s.id ? 'border-sky-300 bg-sky-50 dark:border-sky-800 dark:bg-sky-950/40' : 'border-transparent'}`}
+                      onClick={() => setHistory({id: s.id, page: 1})}
                       type="button"
                     >
                       <span className="truncate font-medium text-slate-800 dark:text-slate-100">{s.title}</span>
@@ -354,20 +330,20 @@ export function SessionWorkspace({
             <div>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Operations</p>
               <div className="max-h-64 space-y-2 overflow-y-auto">
-                {historyError ? <p role="alert">Could not load operations for page {historyPage}. <button type="button" className="underline" onClick={()=>void openHistory(historySessionId!,historyPage)}>Retry</button></p>
-                  : historyEvents === null ? <p role="status">Loading operations…</p>
-                  : historyEvents.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No operations recorded.</p>
-                    : historyEvents.map((e) => (
+                {operations.failed ? <p role="alert">Could not load operations for page {target.page}. <button type="button" className="underline" onClick={operations.refresh}>Retry</button></p>
+                  : !operations.data ? <p role="status">Loading operations…</p>
+                  : operations.data.events.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No operations recorded.</p>
+                    : operations.data.events.map((e) => (
                       <div key={e.id} className="rounded-md border border-slate-200 bg-white p-2 text-sm shadow-sm dark:border-slate-800 dark:bg-slate-950">
                         <p className="font-medium text-slate-800 dark:text-slate-100">{e.action}</p>
                         <p className="text-xs text-slate-500 dark:text-slate-400">{e.actor} · <LiveTime value={e.created_at || e.createdAt} /></p>
                       </div>
                     ))}
               </div>
-              {historySessionId && <div className="mt-2 text-sm">
-                <Pager label="Operation" page={historyPage} hasMore={historyMore} compact={false}
-                  busy={historyEvents===null && !historyError} change={page=>void openHistory(historySessionId,page)} />
-              </div>}
+              <div className="mt-2 text-sm">
+                <Pager label="Operation" page={target.page} hasMore={operations.data?.hasMore === true} compact={false}
+                  busy={operations.loading} change={page => setHistory({id: target.id, page})} />
+              </div>
             </div>
           </div>
         </Modal>
@@ -396,14 +372,10 @@ export function SessionWorkspace({
                       {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
                     </select>
                   </FormField>
-                  <FormField label="Context mode" variant="compact">
-                    <select className={compactControl} value={mode}
-                      onChange={e => onSetMode(selectedSession, e.target.value as 'wild' | 'exact' | 'locked')}>
-                      <option value="wild">Wild — ignore credentials</option>
-                      <option value="exact">Exact — record everything</option>
-                      <option value="locked">Locked — read-only</option>
-                    </select>
-                  </FormField>
+                  <div>
+                    <span className="mb-1 block text-sm text-slate-600 dark:text-slate-300">Context mode</span>
+                    <ModePicker options={['wild', 'exact', 'locked']} value={mode} choose={next => onSetMode(selectedSession, next)} />
+                  </div>
                 </div>
                 {settings.error && <p role="alert" className="break-words text-sm text-red-700 dark:text-red-300">{settings.error}</p>}
                 <div className="flex justify-end gap-2">

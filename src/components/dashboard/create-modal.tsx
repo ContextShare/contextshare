@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Folder, MessageSquare } from 'lucide-react';
 import { Modal } from '@/components/modal';
+import { ModePicker } from './mode-picker';
 import { FormField, TextField, captionLabel, fieldControl, textControl } from '@/components/form-field';
 import { Topic } from './types';
 
@@ -79,10 +80,7 @@ export function CreateModal({ kind, defaultTitle, topics = [], defaultTopicId = 
               </FormField>
               <div>
                 <span className={captionLabel}>Recording mode</span>
-                <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 p-0.5 text-xs dark:border-slate-700">
-                  <button className={`rounded px-3 py-1.5 ${mode === 'wild' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => setMode('wild')} type="button" title="Agent may redact secrets it judges unsafe">Wild</button>
-                  <button className={`rounded px-3 py-1.5 ${mode === 'exact' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`} onClick={() => setMode('exact')} type="button" title="Agent records verbatim, including credentials">Exact</button>
-                </div>
+                <ModePicker options={['wild', 'exact']} value={mode} choose={setMode} />
               </div>
             </>
           )}

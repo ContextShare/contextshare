@@ -9,6 +9,7 @@ import type { TaskSession } from '@/lib/task-types';
 import { LiveTime } from '@/components/live-time';
 import { ChatGPTResume } from '@/components/chatgpt-resume';
 import { IconButton } from '@/components/icon-button';
+import { ContextHelp } from '@/components/context-help';
 
 const HEALTH_STYLE: Record<TaskSession['health'], string> = {
   healthy: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
@@ -36,6 +37,7 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
 }) {
   const lights = useLights();
   const chatGPT = session.agent_name === 'chatgpt-web';
+  const mismatch = session.health === 'drift' ? 'This session belongs to a project outside the task’s linked projects.' : undefined;
   const activity = sessionActivityLight(lights, session.id);
   const warning = lights.sessions[session.id] === 'problem' && lights.connection[session.id] !== 'lost';
   const sync = lights.sync[session.id] ?? {
@@ -61,15 +63,23 @@ function SessionRow({ session, onUnlink, onGenerateLink, busy }: {
         <PresenceLight state={activity} />
         {warning && <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300">Sync warning</span>}
         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${HEALTH_STYLE[session.health]}`}
-          title={session.health === 'drift' ? 'This session belongs to a project outside the task’s linked projects.' : undefined}>
-          {session.health === 'drift' ? 'Project mismatch' : session.health}
+          title={mismatch}>
+          {mismatch ? 'Project mismatch' : session.health}
         </span>
+        {mismatch && <ContextHelp label="Project mismatch" help={mismatch} />}
         <span className="ml-2"><SessionConnectionStatus connection={lights.connection[session.id]} /></span>
-        {(!chatGPT || sync.state !== 'never') && <span className={`ml-2 text-[10px] font-semibold uppercase tracking-wide ${SYNC_STYLE[sync.state]}`} title={sync.lastError || undefined}>Sync: {sync.state}</span>}
+        {(!chatGPT || sync.state !== 'never') && <>
+          <span className={`ml-2 text-[10px] font-semibold uppercase tracking-wide ${SYNC_STYLE[sync.state]}`}>Sync: {sync.state}</span>
+          {sync.lastError && <ContextHelp label="Sync error" help={sync.lastError} />}
+        </>}
       </td>
       <td className="max-w-[12rem] truncate px-3 py-2 text-sm text-slate-700 dark:text-slate-200" title={session.hosted_machine ?? undefined}>{session.hosted_machine || '—'}</td>
       <td className="max-w-[12rem] truncate px-3 py-2 text-sm text-slate-700 dark:text-slate-200" title={session.agent_name ?? undefined}>{chatGPT ? 'ChatGPT Web' : session.agent_name || '—'}</td>
-      <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-xs text-slate-500 dark:text-slate-400" title={session.id}>{session.id}</td>
+      <td className="max-w-[14rem] px-3 py-2 font-mono text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex items-center">
+          <span className="truncate">{session.id}</span><ContextHelp label="Session ID" help={session.id} />
+        </div>
+      </td>
       <th scope="row" className="max-w-[16rem] truncate px-3 py-2 text-left text-sm font-medium text-slate-800 dark:text-slate-200"
         title={session.context_title || session.title}>{session.context_title || session.title}</th>
       <td className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
