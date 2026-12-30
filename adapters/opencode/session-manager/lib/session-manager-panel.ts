@@ -4,9 +4,40 @@ import {
   EXPORT_DIR, reviewState, splitInput, withDatabase, type Plugin, type Logger,
 } from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
+import { needsPush } from "./session-manager-batches.ts"
+
+type JobResult = { summary: string; failed?: boolean; message?: string }
+
+// The progress log keeps the summary. The action may also return guidance
+// for the user, such as how to find newly imported sessions.
+function panelJob(
+  id: string,
+  busy: string,
+  work: (handle: ReturnType<typeof Progress.start>, input?: string) => Promise<JobResult>,
+  initial = "Scanning the session stores…",
+) {
+  return async (input?: string) => {
+    if (!Registry.isEnabled(PLUGIN_ID)) return "session-manager is disabled"
+    if (Progress.running(PLUGIN_ID, id)) return busy
+    const handle = Progress.start(PLUGIN_ID, id, initial)
+    try {
+      const { summary, failed, message } = await work(handle, input)
+      handle.finish(failed ? "failed" : "done", summary)
+      return message ?? summary
+    } catch (error) {
+      handle.finish("failed", error instanceof Error ? error.message : String(error))
+      throw error
+    }
+  }
+}
+
+function importResult(summary: string, written: number, failed: number): JobResult {
+  const message = summary + (written > 0 ? " Restart opencode to see them in the session picker." : "")
+  return { summary, failed: failed > 0, message }
+}
 
 export function registerSessionPanel(operations: ReturnType<typeof createSessionOperations>, log: Logger, client: Parameters<Plugin>[0]["client"]) {
-  const { scanIndex, sweep, projectBacklog, importSession, pendingImports, pendingPushes, importBatch, pushBatch, planArchive } = operations
+  const { sweep, projectBacklog, importSession, planSync, importBatch, pushBatch, planArchive } = operations
   Registry.register({
     id: "session-manager",
     title: "Session Manager",
@@ -21,9 +52,7 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
       // imported nor importable, so counting them as owed leaves a figure that
       // never reaches zero no matter how often the button is pressed.
       const pending = counts.total - counts.imported - counts.empty
-      const unpushed = Object.values(index.entries).filter(
-        (entry) => !entry.missing && (!entry.pcp || entry.pcp.fingerprint !== entry.fingerprint),
-      ).length
+      const unpushed = Object.values(index.entries).filter(needsPush).length
 
       return [
         { group: "Directory sync", expanded: true, key: "sync.directory", label: "Sync folder", type: "string", value: syncConfig.directory },
@@ -419,37 +448,25 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
        */
       "import-all": {
         label: "Import pending sessions",
-        async run() {
-          if (!Registry.isEnabled(PLUGIN_ID)) return "session-manager is disabled"
-          if (Progress.running(PLUGIN_ID, "import-all")) return "An import is already running."
-
-          const handle = Progress.start(PLUGIN_ID, "import-all", "Scanning the session stores…")
-          try {
-            const { index } = await scanIndex()
-            const planned = pendingImports(index)
-            if (planned.length === 0) {
-              await Index.save(index)
-              handle.finish("done", "Nothing to import — everything is already in opencode.")
-              return "Nothing to import — every indexed transcript is already in opencode."
+        run: panelJob("import-all", "An import is already running.", async handle => {
+          const { index, planned } = await planSync("import")
+          if (planned.length === 0) {
+            await Index.save(index)
+            return {
+              summary: "Nothing to import — everything is already in opencode.",
+              message: "Nothing to import — every indexed transcript is already in opencode.",
             }
-
-            handle.step(0, planned.length, `Importing ${planned.length} sessions`)
-            const { tally, failures } = await importBatch(index, planned, (done, total) =>
-              handle.step(done, total, `Importing ${done}/${total}: ${planned[done - 1]!.title.slice(0, 60)}`),
-            )
-            for (const failure of failures) handle.log(`${failure.key}: ${failure.error}`, "error")
-
-            const written = tally.imported + tally.merged + tally.branched
-            const summary =
-              `Imported ${tally.imported}, merged ${tally.merged}, branched ${tally.branched} of ${planned.length}` +
-              (failures.length ? `; ${failures.length} failed.` : ".")
-            handle.finish(failures.length ? "failed" : "done", summary)
-            return summary + (written > 0 ? " Restart opencode to see them in the session picker." : "")
-          } catch (error) {
-            handle.finish("failed", error instanceof Error ? error.message : String(error))
-            throw error
           }
-        },
+
+          handle.step(0, planned.length, `Importing ${planned.length} sessions`)
+          const { tally, failures } = await importBatch(index, planned, (done, total, _, title) => handle.step(done, total, title))
+          for (const failure of failures) handle.log(`${failure.key}: ${failure.error}`, "error")
+
+          const summary =
+            `Imported ${tally.imported}, merged ${tally.merged}, branched ${tally.branched} of ${planned.length}` +
+            (failures.length ? `; ${failures.length} failed.` : ".")
+          return importResult(summary, tally.imported + tally.merged + tally.branched, failures.length)
+        }),
       },
 
       /**
@@ -473,32 +490,22 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
 
       "archive-all": {
         label: "Export sessions to .tar.gz",
-        async run() {
-          if (!Registry.isEnabled(PLUGIN_ID)) return "session-manager is disabled"
-          if (Progress.running(PLUGIN_ID, "archive-all")) return "An export is already running."
+        run: panelJob("archive-all", "An export is already running.", async handle => {
+          const { file, planned } = await planArchive()
+          handle.step(0, planned.length, `Exporting ${planned.length} sessions`)
+          handle.log(`writing ${file}`)
 
-          const handle = Progress.start(PLUGIN_ID, "archive-all", "Scanning the session stores…")
-          try {
-            const { file, planned } = await planArchive()
-            handle.step(0, planned.length, `Exporting ${planned.length} sessions`)
-            handle.log(`writing ${file}`)
+          const result = await Transfer.exportLocal(file, planned, (done, total) =>
+            handle.step(done, total, `Exporting history ${done}/${total}`),
+          )
+          for (const failure of result.failures) handle.log(`${failure.key}: ${failure.error}`, "warn")
 
-            const result = await Transfer.exportLocal(file, planned, (done, total) =>
-              handle.step(done, total, `Exporting history ${done}/${total}`),
-            )
-            for (const failure of result.failures) handle.log(`${failure.key}: ${failure.error}`, "warn")
-
-            const mb = (result.bytes / 1024 / 1024).toFixed(1)
-            const summary =
-              `Exported ${result.sessions} sessions (${mb} MB) to ${result.file}` +
-              (result.failures.length ? `; ${result.failures.length} could not be read.` : ".")
-            handle.finish("done", summary)
-            return summary
-          } catch (error) {
-            handle.finish("failed", error instanceof Error ? error.message : String(error))
-            throw error
-          }
-        },
+          const mb = (result.bytes / 1024 / 1024).toFixed(1)
+          const summary =
+            `Exported ${result.sessions} sessions (${mb} MB) to ${result.file}` +
+            (result.failures.length ? `; ${result.failures.length} could not be read.` : ".")
+          return { summary }
+        }),
       },
 
       /**
@@ -510,83 +517,62 @@ export function registerSessionPanel(operations: ReturnType<typeof createSession
        */
       "import-archive": {
         label: "Import from .tar.gz",
-        async run(input) {
-          if (!Registry.isEnabled(PLUGIN_ID)) return "session-manager is disabled"
-          if (Progress.running(PLUGIN_ID, "import-archive")) return "An archive import is already running."
+        run: panelJob("import-archive", "An archive import is already running.", async (handle, input) => {
+          const config = await PCP.resolveConfig()
+          const folder = config.exportDir || EXPORT_DIR
+          const [named] = splitInput(input)
+          let file = named.trim()
 
-          const handle = Progress.start(PLUGIN_ID, "import-archive", "Opening the archive…")
-          try {
-            const config = await PCP.resolveConfig()
-            const folder = config.exportDir || EXPORT_DIR
-            const [named] = splitInput(input)
-            let file = named.trim()
-
-            if (!file) {
-              const entries = await fsp.readdir(folder).catch(() => [] as string[])
-              const archives = entries.filter((name) => name.endsWith(".tar.gz")).sort()
-              if (archives.length === 0) {
-                handle.finish("failed", `No .tar.gz found in ${folder}`)
-                return `No archive found in ${folder} — export one first, or give a path.`
+          if (!file) {
+            const entries = await fsp.readdir(folder).catch(() => [] as string[])
+            const archives = entries.filter((name) => name.endsWith(".tar.gz")).sort()
+            if (archives.length === 0) {
+              return {
+                failed: true,
+                summary: `No .tar.gz found in ${folder}`,
+                message: `No archive found in ${folder} — export one first, or give a path.`,
               }
-              // Lexical order is chronological: the names are timestamped.
-              file = path.join(folder, archives[archives.length - 1]!)
-              handle.log(`no path given — using the newest archive in ${folder}`)
-            } else if (!path.isAbsolute(file)) {
-              file = path.join(folder, file)
             }
-
-            await fsp.access(file)
-            const tally = await Transfer.importLocal(file, handle)
-            const summary =
-              `Imported ${tally.imported}, merged ${tally.merged}, skipped ${tally.skipped} already current` +
-              (tally.failed ? `; ${tally.failed} failed.` : ".")
-            handle.finish(tally.failed ? "failed" : "done", summary)
-            return (
-              summary +
-              (tally.imported + tally.merged > 0 ? " Restart opencode to see them in the session picker." : "")
-            )
-          } catch (error) {
-            handle.finish("failed", error instanceof Error ? error.message : String(error))
-            throw error
+            // Lexical order is chronological: the names are timestamped.
+            file = path.join(folder, archives[archives.length - 1]!)
+            handle.log(`no path given — using the newest archive in ${folder}`)
+          } else if (!path.isAbsolute(file)) {
+            file = path.join(folder, file)
           }
-        },
+
+          await fsp.access(file)
+          const tally = await Transfer.importLocal(file, handle)
+          const summary =
+            `Imported ${tally.imported}, merged ${tally.merged}, skipped ${tally.skipped} already current` +
+            (tally.failed ? `; ${tally.failed} failed.` : ".")
+          return importResult(summary, tally.imported + tally.merged, tally.failed)
+        }, "Opening the archive…"),
       },
 
       "export-all": {
         label: "Push sessions to PCP",
-        async run() {
-          if (!Registry.isEnabled(PLUGIN_ID)) return "session-manager is disabled"
-          if (Progress.running(PLUGIN_ID, "export-all")) return "A push is already running."
-
-          const handle = Progress.start(PLUGIN_ID, "export-all", "Scanning the session stores…")
-          try {
-            const config = await PCP.resolveConfig()
-            const { index } = await scanIndex()
-            const planned = pendingPushes(index)
-            if (planned.length === 0) {
-              await Index.save(index)
-              handle.finish("done", "Nothing to push — PCP is up to date.")
-              return "Nothing to push — PCP holds every indexed transcript at its current length."
+        run: panelJob("export-all", "A push is already running.", async handle => {
+          const config = await PCP.resolveConfig()
+          const { index, planned } = await planSync("push")
+          if (planned.length === 0) {
+            await Index.save(index)
+            return {
+              summary: "Nothing to push — PCP is up to date.",
+              message: "Nothing to push — PCP holds every indexed transcript at its current length.",
             }
-
-            handle.step(0, planned.length, `Pushing ${planned.length} sessions to ${config.baseURL}`)
-            const { tally, results } = await pushBatch(index, config, planned, (done, total) =>
-              handle.step(done, total, `Pushing ${done}/${total}: ${planned[done - 1]!.title.slice(0, 60)}`),
-            )
-            for (const result of results) {
-              if (result.status === "failed") handle.log(`${result.key}: ${result.error}`, "error")
-            }
-
-            const summary =
-              `Pushed ${tally.pushed} of ${planned.length} to ${config.baseURL}` +
-              (tally.failed ? `; ${tally.failed} failed.` : ".")
-            handle.finish(tally.failed ? "failed" : "done", summary)
-            return summary
-          } catch (error) {
-            handle.finish("failed", error instanceof Error ? error.message : String(error))
-            throw error
           }
-        },
+
+          handle.step(0, planned.length, `Pushing ${planned.length} sessions to ${config.baseURL}`)
+          const { tally, results } = await pushBatch(index, config, planned, (done, total, _, title) => handle.step(done, total, title))
+          for (const result of results) {
+            if (result.status === "failed") handle.log(`${result.key}: ${result.error}`, "error")
+          }
+
+          const summary =
+            `Pushed ${tally.pushed} of ${planned.length} to ${config.baseURL}` +
+            (tally.failed ? `; ${tally.failed} failed.` : ".")
+          return { summary, failed: tally.failed > 0 }
+        }),
       },
 
       /**

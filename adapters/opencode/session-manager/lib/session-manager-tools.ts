@@ -4,13 +4,47 @@ import {
   path, tool, PLUGIN_ID, summarize, withDatabase, type Plugin, type Logger,
 } from "./session-manager-common.ts"
 import type { createSessionOperations } from "./session-manager-operations.ts"
+import type { BatchKind, BatchFilter, BatchProgress } from "./session-manager-batches.ts"
+
+type ToolContext = Parameters<ReturnType<typeof tool>["execute"]>[1]
 
 function jsonResult(title: string, value: unknown) {
   return { title, output: JSON.stringify(value, null, 2) }
 }
 
 export function createSessionHooks(operations: ReturnType<typeof createSessionOperations>, log: Logger): Awaited<ReturnType<Plugin>> {
-  const { scanIndex, sweep, importSession, pushOne, pendingImports, pendingPushes, importBatch, pushBatch, planArchive } = operations
+  const { scanIndex, sweep, importSession, pushOne, planSync, importBatch, pushBatch, planArchive } = operations
+
+  async function sync(kind: BatchKind, args: BatchFilter & { dryRun?: boolean }, context: ToolContext) {
+    const config = kind === "push" ? await PCP.resolveConfig() : undefined
+    const { index, planned } = await planSync(kind, args)
+    if (args.dryRun) {
+      await Index.save(index)
+      const preview = { dryRun: true, pending: planned.length }
+      const sessions = planned.slice(0, 40).map(summarize)
+      if (config) return jsonResult(`${planned.length} sessions pending for PCP`, { ...preview, sessions })
+
+      const byKind: Record<string, number> = {}
+      for (const entry of planned) byKind[entry.kind] = (byKind[entry.kind] ?? 0) + 1
+      return jsonResult(`${planned.length} sessions pending`, { ...preview, byKind, sessions })
+    }
+
+    const progress: BatchProgress = (done, total, counts, title) =>
+      context.metadata({ title, metadata: { progress: done, total, ...counts } })
+    const aborted = () => context.abort.aborted
+    if (config) {
+      const { tally, results } = await pushBatch(index, config, planned, progress, aborted)
+      return jsonResult(`Pushed ${tally.pushed} sessions to PCP`, {
+        planned: planned.length, ...tally, results: results.slice(0, 40),
+      })
+    }
+
+    const { tally, failures } = await importBatch(index, planned, progress, aborted)
+    return jsonResult(`Synced ${tally.imported + tally.merged + tally.branched} sessions`, {
+      planned: planned.length, ...tally, failures: failures.slice(0, 20), index: Index.stats(index),
+    })
+  }
+
   return {
     /**
      * A finished session is the moment its transcript stops changing, which is
@@ -253,35 +287,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           dryRun: tool.schema.boolean().optional().describe("Report the plan without uploading."),
           limit: tool.schema.number().int().min(1).optional().describe("Max sessions to push this pass."),
         },
-        async execute(args, context) {
-          const config = await PCP.resolveConfig()
-          const { index } = await scanIndex()
-          const pending = pendingPushes(index)
-          const planned = args.limit ? pending.slice(0, args.limit) : pending
-
-          if (args.dryRun) {
-            await Index.save(index)
-            return jsonResult(`${planned.length} sessions pending for PCP`, {
-              dryRun: true, pending: planned.length, sessions: planned.slice(0, 40).map(summarize),
-            })
-          }
-
-          const { tally, results } = await pushBatch(
-            index,
-            config,
-            planned,
-            (done, total, counts) =>
-              context.metadata({
-                title: `Pushing ${done}/${total}: ${planned[done - 1]!.title.slice(0, 60)}`,
-                metadata: { progress: done, total, ...counts },
-              }),
-            () => context.abort.aborted,
-          )
-
-          return jsonResult(`Pushed ${tally.pushed} sessions to PCP`, {
-            planned: planned.length, ...tally, results: results.slice(0, 40),
-          })
-        },
+        execute: (args, context) => sync("push", args, context),
       }),
 
       session_sync_all: tool({
@@ -294,40 +300,7 @@ export function createSessionHooks(operations: ReturnType<typeof createSessionOp
           source: tool.schema.enum(["claude", "codex", "dsh"]).optional().describe("Restrict to one source store."),
           limit: tool.schema.number().int().min(1).optional().describe("Max sessions to import this pass."),
         },
-        async execute(args, context) {
-          const { index } = await scanIndex()
-          const pending = pendingImports(index, args.source)
-          const planned = args.limit ? pending.slice(0, args.limit) : pending
-
-          if (args.dryRun) {
-            await Index.save(index)
-            return jsonResult(`${planned.length} sessions pending`, {
-              dryRun: true,
-              pending: planned.length,
-              byKind: planned.reduce<Record<string, number>>((acc, entry) => {
-                acc[entry.kind] = (acc[entry.kind] ?? 0) + 1
-                return acc
-              }, {}),
-              sessions: planned.slice(0, 40).map(summarize),
-            })
-          }
-
-          const { tally, failures } = await importBatch(
-            index,
-            planned,
-            (done, total, counts) =>
-              context.metadata({
-                title: `Importing ${done}/${total}: ${planned[done - 1]!.title.slice(0, 60)}`,
-                metadata: { progress: done, total, ...counts },
-              }),
-            () => context.abort.aborted,
-          )
-          const counts = Index.stats(index)
-
-          return jsonResult(`Synced ${tally.imported + tally.merged + tally.branched} sessions`, {
-            planned: planned.length, ...tally, failures: failures.slice(0, 20), index: counts,
-          })
-        },
+        execute: (args, context) => sync("import", args, context),
       }),
 
       session_projects: tool({

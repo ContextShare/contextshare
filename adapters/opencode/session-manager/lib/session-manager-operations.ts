@@ -1,5 +1,5 @@
 import { pushTranscript } from "./pcp-project-sync.ts"
-import { runSessionBatch, type BatchProgress } from "./session-manager-batches.ts"
+import { runSessionBatch, selectSessions, type BatchFilter, type BatchKind, type BatchProgress } from "./session-manager-batches.ts"
 import {
   Index, DB, Identity, Registry, PCP, DirectorySync, LARGE_FILE_BYTES, readTurns, scanAll, localDevice,
   path, PLUGIN_ID, MAX_TURNS, RESCAN_INTERVAL_MS, EXPORT_DIR, normalize, withDatabase,
@@ -171,25 +171,9 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
     return result
   }
 
-  /** Indexed transcripts that opencode does not hold at their current length. */
-  function pendingImports(index: Index.Index, source?: string) {
-    return Object.values(index.entries)
-      .filter((entry) => !entry.missing)
-      .filter((entry) => (source ? entry.kind === source : true))
-      // A transcript already found to decode to nothing at this exact
-      // fingerprint owes nothing; re-reading it every pass only ever produces
-      // the same verdict.
-      .filter((entry) => entry.emptyAt !== entry.fingerprint)
-      .filter((entry) => !entry.imported || entry.conflict)
-      .sort((a, b) => b.modified - a.modified)
-  }
-
-  /** Indexed transcripts PCP does not hold at their current length. */
-  function pendingPushes(index: Index.Index) {
-    return Object.values(index.entries)
-      .filter((entry) => !entry.missing)
-      .filter((entry) => !entry.pcp || entry.pcp.fingerprint !== entry.fingerprint)
-      .sort((a, b) => b.modified - a.modified)
+  async function planSync(kind: BatchKind, options?: BatchFilter) {
+    const { index } = await scanIndex()
+    return { index, planned: selectSessions(kind, Object.values(index.entries), options) }
   }
 
   async function importSession(key: string, force: boolean) {
@@ -224,16 +208,11 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
 
   // The panel and tools use the same archive plan. The host owns the archive
   // format and transfer, including the handling of retained source revisions.
-  async function planArchive(options: { file?: string; pendingOnly?: boolean; source?: string; limit?: number } = {}) {
+  async function planArchive(options: BatchFilter & { file?: string; pendingOnly?: boolean } = {}) {
     const config = await PCP.resolveConfig()
     const { device, index } = await scanIndex()
     await Index.save(index)
-    const candidates = options.pendingOnly
-      ? pendingImports(index, options.source)
-      : Object.values(index.entries)
-        .filter(entry => !entry.missing && (!options.source || entry.kind === options.source))
-        .sort((a, b) => b.modified - a.modified)
-    const planned = options.limit ? candidates.slice(0, options.limit) : candidates
+    const planned = selectSessions(options.pendingOnly ? "import" : "archive", Object.values(index.entries), options)
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
     const file = options.file || path.join(config.exportDir || EXPORT_DIR, `sessions-${device.id}-${stamp}.tar.gz`)
     return { file, planned }
@@ -290,7 +269,7 @@ export function createSessionOperations(log: Logger, sweepState: { running: bool
   }
 
   return {
-    scanIndex, sweep, projectBacklog, importSession, pushOne, pendingImports, pendingPushes,
+    scanIndex, sweep, projectBacklog, importSession, pushOne, planSync,
     importBatch, pushBatch, planArchive,
   }
 }
