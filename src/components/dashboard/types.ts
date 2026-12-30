@@ -38,6 +38,7 @@ export interface Message {
   observed_at?: string;
   providerTimestamp?: string | null;
   provider_timestamp?: string | null;
+  sourceJson?: unknown;
   metadataJson?: unknown;
 }
 

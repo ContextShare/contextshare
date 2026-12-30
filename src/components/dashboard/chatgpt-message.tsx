@@ -5,6 +5,35 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+// The review cursor and Stats use append order. Build a separate view only
+// when a later import supplied evidence for a gap in the transcript.
+export function transcriptOrder(messages: Message[]) {
+  if (!messages.some(m=>m.provider==='chatgpt' && m.sourceJson)) return messages;
+  const before = new Map<number,Message[]>();
+  const stack: Message[] = [];
+  for (const message of messages) {
+    const {provider,ordinal,sourceJson} = message;
+    let group: Message[] | undefined;
+    if (provider==='chatgpt') {
+      const target = record(sourceJson).chatgpt_before_ordinal;
+      if (typeof target==='number' && Number.isSafeInteger(target) && target>0 && target<ordinal) {
+        group = before.get(target);
+      }
+      before.set(ordinal,[]);
+    }
+    (group ?? stack).push(message);
+  }
+  if (stack.length===messages.length) return messages;
+  // Walk newest to oldest so even deeply chained prepends need no recursion.
+  const result: Message[] = [];
+  while (stack.length) {
+    const message = stack.pop()!;
+    result.push(message);
+    for (const earlier of before.get(message.ordinal) ?? []) stack.push(earlier);
+  }
+  return result.reverse();
+}
+
 function toolName(value: unknown) {
   return typeof value === 'string' && /^[a-zA-Z0-9_.:+ /-]{1,100}$/.test(value) ? value : null;
 }
