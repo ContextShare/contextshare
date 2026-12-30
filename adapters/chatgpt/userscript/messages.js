@@ -10,13 +10,15 @@
     '[contenteditable]:not([contenteditable="false" i]),[data-user-message-bubble],.sr-only,[data-reasoning],'+
     '[data-testid*="thinking"],[data-testid*="reasoning"],[data-turn-disclosure-button]';
 
-  function nativeControl(button,block,wrapper=null) {
+  const unsafeContents = unsafeControl+',pre,code,input,textarea,select,[role="button"]:not(button)';
+
+  function nativeControl(button,block,wrapper=null,label=null) {
     const type = button?.getAttribute('type');
     return button?.tagName==='BUTTON' && (type===null || type.toLowerCase()==='button') &&
       rendered(button) && !button.disabled && !button.form && !button.isContentEditable &&
       !button.matches(':disabled') && button.closest('[data-code-block]')===block && button.closest(copyCode)===wrapper &&
       !button.closest(unsafeControl+',code,'+codeUI) && !button.parentElement.closest(omitted) &&
-      !button.querySelector(unsafeControl+',pre,code');
+      button.querySelector(unsafeContents)===label;
   }
 
   // Only a native preview in a verified final response can switch views.
@@ -28,14 +30,25 @@
       node.closest('[data-transcript-key]')===element.closest('[data-transcript-key]') && !node.closest(copyCode);
     if (!turn || !local(block) ||
         block.children.length!==3 || !Array.from(block.children).every(child=>child.tagName==='DIV') ||
-        !shown(toolbar) || !shown(preview) || toolbar.querySelector(unsafeControl)) return;
+        !shown(toolbar) || !shown(preview)) return;
     // Older queues only asked to reveal math.
     const marker = preview.querySelector('math') ??
       (batch?.showCodeSource===true && only(Array.from(preview.querySelectorAll('code')).filter(shown)));
     if (!marker || !local(marker) || marker.closest(unsafeControl+','+codeUI)) return;
     const buttons = Array.from(toolbar.querySelectorAll('button'));
-    if (buttons.length!==3 || !buttons.every(button=>local(button) && nativeControl(button,block) && !button.closest('pre'))) return;
+    if (buttons.length!==3) return;
     const [show,wrap,copy] = buttons;
+    // An icon button can carry its name in one screen-reader-only span.
+    // No other flagged descendant is allowed, even alongside that label.
+    const flagged = toolbar.querySelectorAll(unsafeContents);
+    const label = flagged[0] ?? null;
+    if (flagged.length>1 || (label && (show.getAttribute('type')!=='button' || !label.matches('span.sr-only') ||
+        label.parentElement!==show || label.childElementCount!==0 ||
+        Array.from(label.attributes).some(attr=>attr.name!=='class' &&
+          !(attr.name==='data-tooltip-enablement-target' && attr.value==='true')) ||
+        !local(label) || !rendered(label) || label.innerText!=='Show source' || label.textContent!=='Show source'))) return;
+    if (!buttons.every(button=>local(button) && !button.closest('pre') &&
+        nativeControl(button,block,null,button===show?label:null))) return;
     if (show.innerText==='Show source' && (!show.getAttribute('aria-label') || show.getAttribute('aria-label')==='Show source') &&
         (wrap.getAttribute('aria-label') || wrap.innerText)==='Enable word wrap' &&
         copy.getAttribute('aria-label')==='Copy code' && only(block.querySelectorAll(copyButton))===copy) return show;
