@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.11
+// @version      1.1.12
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -276,12 +276,6 @@
 
   // Insert userscript helpers here.
 
-  function stopSync(message) {
-    stopped = current;
-    status = message;
-    endBatch(message);
-  }
-
   function waitForHistory(message,retryOrdinary=false) {
     status = !batch && retryOrdinary ? message+' Reload this conversation if it stays incomplete.' : message;
     if (!batch) return retryOrdinary ? queue(1500) : undefined;
@@ -289,9 +283,7 @@
     if (Date.now()-waitingSince<30000) return queue();
     // A subsequent render must not immediately send the same partial page via
     // ordinary sync. A manual retry or a different chat can resume collection.
-    stopSync('History sync stopped in this chat. '+message+
-      ' Check that earlier messages are loaded and prompts are expanded, then retry from the Tampermonkey menu.');
-    window.alert(status);
+    stopSync(message+' Check the loaded turns and expand any incomplete prompts before retrying.');
   }
 
   function returnHome(phase=walk.phase) {
@@ -472,7 +464,7 @@
         }
         return waitForHistory('Waiting for Show source to reveal the complete code or math block.');
       }
-      if (entry.role!=='user' || received.has(route.id+'/'+entry.id)) continue;
+      if (entry.role!=='user' || acknowledged(route.id+'/'+entry.id)) continue;
       const more = expandControl(entry);
       const length = messageText(entry)?.length ?? 0;
       const preview = previews.get(entry.id);
@@ -516,8 +508,8 @@
     const leaf = !incomplete && (!modern || (tail.role==='assistant' && atEnd)) ? tail.id : undefined;
     // Separate a late prepend from any new tail. Older servers reject
     // unknown fields, so only use IDs acknowledged with ordering support.
-    const first = messages.findIndex(({id})=>!received.has(route.id+'/'+id));
-    const next = first>=0 && messages.find(({id},i)=>i>first && received.get(route.id+'/'+id))?.id;
+    const first = messages.findIndex(({id})=>!acknowledged(route.id+'/'+id));
+    const next = first>=0 && messages.find(({id},i)=>i>first && acknowledged(route.id+'/'+id,true))?.id;
     if (next) body.following_message_ids = [next];
     const fits = ()=>bytes.encode(JSON.stringify(body)).length<=maxBody;
     const turns = new Map();
@@ -525,12 +517,12 @@
       const {id,role} = entry;
       if (id===next) break;
       const changedLeaf = leaf===id && lastLeaf.get(route.id)!==id;
-      if (received.has(route.id+'/'+id) && !changedLeaf) continue;
+      if (acknowledged(route.id+'/'+id) && !changedLeaf) continue;
       const content = importText(entry);
       if (!content || entry.clipped) continue;
       if (!validMessageContent(content)) {
         if (body.messages.length) break;
-        return stopSync('ChatGPT sync stopped at a message outside the supported text limits.');
+        return stopSync('A message exceeds the text limits. Each request must fit within 500 KiB of valid UTF-8 JSON.');
       }
       body.messages.push({id,role,content,...messageMetadata(main,turns,entry)});
       // A failed later chunk must never leave a pointer to an unsent message.
@@ -541,11 +533,11 @@
           // would append this older message after its acknowledged successor.
           delete body.source_url;
           if (fits()) break;
-          return stopSync('ChatGPT sync stopped because the earlier message and its ordering information exceed the 500 KiB import limit.');
+          return stopSync('The earlier message and its ordering information exceed the 500 KiB import limit.');
         }
         body.messages.pop();
         delete body.active_leaf_id;
-        if (!body.messages.length) return stopSync('ChatGPT sync stopped at a message over the import size limit.');
+        if (!body.messages.length) return stopSync('One message exceeds the 500 KiB import size limit.');
         break;
       }
       if (body.messages.length === 20) break;
@@ -556,7 +548,7 @@
     }
     // A batch may advance only after all the currently rendered turns were
     // acknowledged. Empty, unfamiliar and not-yet-mounted pages must wait.
-    if (messages.every(({id})=>received.has(route.id+'/'+id))) {
+    if (messages.every(({id})=>acknowledged(route.id+'/'+id))) {
       return lateMetadata(main,messages,turns,body) ?? null;
     }
     if (batch) waitForHistory('Waiting for a complete message body.');
@@ -576,6 +568,8 @@
   function clearHistory() {
     historyIds.clear();
     unresolved.clear();
+    rejected.clear();
+    pausedPath = undefined;
   }
 
   function endBatch(message) {
@@ -635,10 +629,7 @@
   }
 
   function advanceBatch() {
-    if (!batch || moving || !sameConfiguration()) return;
-    if (batch.until<Date.now() || chat()?.id!==routeOf(batch.paths[0]).id) {
-      return endBatch('History sync stopped because the chat changed or the batch expired.');
-    }
+    if (!batch || moving || pausedPath || !sameConfiguration() || !checkHistoryPage()) return;
     if (walk?.next) return scrollHistory();
     if (walk?.phase!=='finish') {
       const now = Date.now();
@@ -647,7 +638,7 @@
       if (walk?.anchor) return returnHome('finish');
     }
     // Virtualization can remove the middle after probing without changing Home.
-    if (unresolved.size || Array.from(historyIds).some(key=>!received.has(key))) {
+    if (unresolved.size || rejected.size || Array.from(historyIds).some(key=>!received.has(key))) {
       if (walk && !walk.rechecked) {
         walk.rechecked = true;
         return returnHome('deliver');
@@ -660,17 +651,15 @@
   }
 
   function queue(delay=500) {
-    if (!config?.enabled || scan || moving || request || timer || suspended || document.hidden) return;
+    if (!config?.enabled || scan || pausedPath || moving || request || timer || suspended || document.hidden) return;
     timer = setTimeout(check,Math.max(delay,retryAt-Date.now()));
   }
 
   function navigate(renderedTurnsChanged = false) {
     if (scan && !onScanPage(scan)) stopScan('Sidebar scan stopped because the active ChatGPT page changed.');
     const route = chat();
-    if (batch && !moving && !suspended && !document.hidden &&
-        (batch.until<Date.now() || route?.id!==routeOf(batch.paths[0]).id)) {
-      endBatch('History sync stopped because the chat changed or the batch expired.');
-    }
+    if (batch && !moving && !suspended && !document.hidden) checkHistoryPage();
+    if (pausedPath) return;
     // Track every turn before streaming checks, request limits or batching.
     // An excluded page can retain its DOM for seconds after a route change.
     if (renderedTurnsChanged || route?.id !== current) bindTurns(route);
@@ -688,7 +677,7 @@
     timer = undefined;
     const route = chat();
     if (!config?.enabled || !route || route.id !== current) { navigate(); return; }
-    if (moving || request || stopped === current || (batch && !sameConfiguration())) return;
+    if (moving || pausedPath || request || stopped === current || (batch && (!sameConfiguration() || !checkHistoryPage()))) return;
     status = 'No new visible messages.';
     const view = bindTurns(route,true);
     const next = collect(route,view);
@@ -705,13 +694,13 @@
       status = 'Waiting for the visible messages to settle.';
       // The first thumbnail can arrive well before its siblings. Give newly
       // mounted attachment groups longer to settle than ordinary text.
-      const loadingImages = view.mounted.some(entry=>entry.heading && !received.has(route.id+'/'+entry.id));
+      const loadingImages = view.mounted.some(entry=>entry.heading && !acknowledged(route.id+'/'+entry.id));
       return queue(loadingImages?4500:1800);
     }
     if (!sameConfiguration()) return;
     pending = undefined;
     const body = JSON.parse(next);
-    if (!body.active_leaf_id && body.messages.length===1 && received.has(route.id+'/'+body.messages[0].id)) {
+    if (!body.active_leaf_id && body.messages.length===1 && acknowledged(route.id+'/'+body.messages[0].id)) {
       return verifySupplement(route,next,body);
     }
     send(route,next,body);
@@ -736,6 +725,7 @@
           if (received.has(route.id+'/'+id)) supplements.delete(id);
           else rememberMetadata(message);
           received.set(route.id+'/'+id,order);
+          rejected.delete(route.id+'/'+id);
           previews.delete(id);
         }
         if (body.active_leaf_id) lastLeaf.set(route.id,body.active_leaf_id);
@@ -743,10 +733,13 @@
         status = 'The visible messages synced.';
         queue();
       } else if (response?.status === 401) {
+        const history = Boolean(batch);
         save({...config,enabled:false});
         status = 'Sync paused because the import token was rejected. Configure a new token.';
+        if (history) showStatus();
       } else if (response?.status >= 400 && response.status < 500 && ![408,429].includes(response.status)) {
-        stopSync('ContextShare rejected this conversation ('+response.status+'). Check access and message history before retrying.');
+        if (batch) for (const {id} of body.messages) rejected.add(route.id+'/'+id);
+        stopSync(rejectionReason(response.status,result?.code));
       } else {
         retryAt = Date.now()+Math.min(300000,5000*2**failures++);
         status = 'ChatGPT sync could not confirm delivery. Retrying while this conversation is open.';
@@ -800,6 +793,7 @@
 
   function syncCurrent() {
     if (!sameConfiguration() || scan || moving) return;
+    if (pausedPath) return showStatus();
     const route = chat();
     if (!route) return;
     abort();
@@ -833,11 +827,12 @@
         if (window.confirm('Stop syncing and remove this token from Tampermonkey? Disconnecting preserves imported messages. Revoke the token in ContextShare settings.') && sameConfiguration()) save();
       });
     }
-    menu('Status',()=>window.alert('ContextShare · '+(batch?'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ':'')+status));
+    menu('Status',showStatus);
     if (!config?.enabled) { status = config?'Sync is paused.':'Not configured.'; return; }
     menu('Sync this chat now',syncCurrent);
     menu('Sync visible history (oldest first)',()=>startBatch(false));
     menu('Sync all sidebar history (oldest first)',()=>startBatch(true));
+    menu('Retry paused history sync',retryHistory);
     menu('Cancel history sync',()=>endBatch('History sync cancelled. Normal sync remains enabled.'));
     status = 'Waiting for a normal conversation tab.';
     observer = new MutationObserver(changes=>{

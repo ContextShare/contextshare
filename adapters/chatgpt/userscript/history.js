@@ -2,7 +2,68 @@
   const historyLinks = historyNav+' a[href*="/c/"]';
   const sidebarPanel = 'nav div[class*="sidebar-footer-height"][class*="overflow-x-hidden"]';
   const loadingHistory = '[aria-busy="true"],[role="progressbar"],[data-testid="history-loading"]';
-  let scan;
+  let scan, pausedPath;
+
+  // A rejected update to an acknowledged turn still needs a fresh receipt.
+  // Keep this obligation in memory, separate from the earlier receipts.
+  const rejected = new Set();
+  const acknowledged = (key,ordered=false)=>!rejected.has(key) && (ordered ? received.get(key) : received.has(key));
+
+  function showStatus() {
+    const progress = batch ? 'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ' : '';
+    window.alert('ContextShare · '+progress+status);
+  }
+
+  function rejectionReason(http,code) {
+    const message = 'ContextShare rejected this conversation ('+http+'). ';
+    if (http===409 && code==='MESSAGE_CONFLICT') {
+      return message+'A message conflicts with the original import. Check the displayed content and the saved message before retrying.';
+    }
+    if (http===409 && code==='SESSION_LOCKED') return message+'Wait for the registered writer to release this session.';
+    if (http===403 && code==='SESSION_UNAVAILABLE') return message+'Check that the session is private, available and writable by your account.';
+    if (http===413) return message+'The request exceeds the import size limit. A complete message must fit within 500 KiB.';
+    return message+'Check access and message history before retrying.';
+  }
+
+  function checkHistoryPage() {
+    const expired = batch.until<Date.now();
+    if (!expired && chat()?.id===routeOf(batch.paths[0]).id &&
+        (!pausedPath || (location.pathname===pausedPath && signedIn()))) return true;
+    const notify = expired || location.pathname===pausedPath;
+    stopped = current;
+    abort();
+    endBatch(expired ? 'History sync stopped at the 30-minute deadline for this chat. Start a new history sync to retry.' :
+      'History sync stopped because the chat or account changed. Start a new history sync to retry.');
+    if (notify) showStatus();
+    return false;
+  }
+
+  function stopSync(message) {
+    stopped = current;
+    if (!batch) {
+      status = 'ChatGPT sync stopped. '+message;
+      return;
+    }
+    // Hold the approved queue in this document only. Re-probe the page on
+    // retry without forgetting any missing turn, receipt or original deadline.
+    abort();
+    walk = waitingSince = undefined;
+    pausedPath = location.pathname;
+    if (!checkHistoryPage()) return;
+    const deadline = new Date(batch.until).toLocaleTimeString();
+    status = 'History sync paused. '+message+' Use Retry paused history sync here before '+deadline+' or Cancel history sync.';
+    showStatus();
+  }
+
+  function retryHistory() {
+    if (!sameConfiguration() || document.hidden || suspended) return;
+    if (!pausedPath) return window.alert('No history sync is paused in this tab.');
+    if (!checkHistoryPage()) return;
+    pausedPath = stopped = undefined;
+    retryAt = failures = 0;
+    status = 'Rechecking this chat before continuing history sync.';
+    queue(0);
+  }
 
   function historySidebar() {
     const panels = selector=>Array.from(document.querySelectorAll(selector)).filter(el=>shown(el) && el.clientHeight);

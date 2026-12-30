@@ -59,7 +59,7 @@ switching accounts or opening a conversation you want to keep out of PCP.
 
 1. Open ChatGPT, show the history sidebar and save any unsent drafts.
 2. In Tampermonkey, choose **ContextShare · Sync all sidebar history
-   (oldest first)**. Version 1.1.11 scrolls the sidebar for you. It checks
+   (oldest first)**. The script scrolls the sidebar for you. It checks
    that adjacent groups overlap and waits 20 seconds at the end for older
    links to load. **Status** shows the count. **Cancel history sync** stops
    the scan. To use only links already loaded, choose **Sync visible
@@ -77,11 +77,8 @@ switching accounts or opening a conversation you want to keep out of PCP.
    The script checks the beginning again and verifies that the server
    acknowledged every message ID seen during the walk. If a prompt or
    reply disappeared before its ID was readable, the script revisits
-   that turn before advancing. Version 1.1.7 also waits for a readable reply
-   and its message ID on older conversation layouts. If a section stays
-   unreadable for 30 seconds, sync stops for this chat. Check the page and
-   retry the history command. **Cancel history sync** leaves ordinary sync
-   enabled. **Pause sync** stops both.
+   that turn before advancing. On older layouts, it also waits for a
+   readable reply and its message ID.
 
 Leave the sidebar open and avoid scrolling it during discovery. A change
 of page, account settings or visibility stops discovery. If the sidebar
@@ -90,10 +87,26 @@ the sidebar and retry. A slow page can still reveal more links later.
 
 The script skips duplicates, shared chats, hidden links and links with
 query strings or fragments. Tampermonkey temporarily keeps the remaining
-paths and progress in this tab. Each new conversation has a 30-minute
-deadline. The entire queue can take longer. Refreshing, switching chats
-manually or a rejected import stops the queue. Restarting is safe because
-the server checks repeated message IDs.
+paths and progress in this tab. Each conversation has its own 30-minute
+deadline. The entire queue can take longer.
+
+### Resume a paused chat
+
+Version 1.1.12 pauses on an unreadable section after 30 seconds, an
+oversized message or a rejected import. **Status** shows the chat number,
+reason and local deadline. Check the page, reveal incomplete text or wait
+for a busy session to become available. Choose **Retry paused history sync**
+in the same tab before that deadline. The script checks the conversation
+again and keeps earlier receipts. It waits for every missing message
+and a fresh receipt for any rejected update before opening the next chat.
+It never truncates a message or replaces a conflicting saved turn.
+
+Refreshing, changing chats, changing the connection or reaching the
+deadline ends the queue. Start history sync again to continue. Repeated
+message IDs are safe. If the token was rejected, configure a new import
+token first. **Cancel history sync** leaves ordinary sync enabled, but a
+failed chat stays stopped until you choose **Sync this chat now** or
+leave that chat. **Pause sync** stops both.
 
 ## What the script can import
 
