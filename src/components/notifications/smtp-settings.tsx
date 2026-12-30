@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import type { SmtpSettings } from '@/lib/notification-types';
 import { NotificationProblem, useNotificationApi, type NotificationApi } from './client';
 import { button, input, muted, primary, warning } from './styles';
+import { useNotificationRead } from './use-notification-read';
 
 export function SmtpSettingsPanel() {
   const api = useNotificationApi('smtp');
@@ -14,27 +15,18 @@ export function SmtpSettingsPanel() {
 }
 
 function Sender({ api }: { api: NotificationApi }) {
-  const [current, setCurrent] = useState<SmtpSettings>();
   const [revision, setRevision] = useState(0);
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
-  const [error, setError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setError('');
-    api<SmtpSettings>('smtp', 'GET', undefined, controller.signal).then(data => {
-      if (!controller.signal.aborted) setCurrent(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setError('Cannot display the SMTP sender. The settings request failed.');
-    });
-    return () => controller.abort();
-  }, [api, revision]);
+  const { data, loading, failed } = useNotificationRead<SmtpSettings>(api, 'smtp', revision);
+  const current = loading ? undefined : data;
+  const error = failed ? 'Cannot display the SMTP sender. The settings request failed.' : submitError;
 
   function select(next: typeof mode) {
     setMode(next);
-    setError('');
+    setSubmitError('');
     setStatus('');
   }
 
@@ -45,7 +37,7 @@ function Sender({ api }: { api: NotificationApi }) {
     const fields = new FormData(event.currentTarget);
     const port = Number(fields.get('port'));
     setBusy(true);
-    setError('');
+    setSubmitError('');
     setStatus('');
     try {
       await api('smtp', remove ? 'DELETE' : 'PUT', remove ? undefined : {
@@ -54,10 +46,9 @@ function Sender({ api }: { api: NotificationApi }) {
       });
       setStatus(remove ? 'SMTP sender removed.' : 'SMTP sender saved.');
       setMode('view');
-      setCurrent(undefined);
       setRevision(value => value + 1);
     } catch (failure) {
-      setError(failure instanceof NotificationProblem ? failure.message :
+      setSubmitError(failure instanceof NotificationProblem ? failure.message :
         'The SMTP server settings request failed. Reload to check the saved sender before retrying.');
     } finally { setBusy(false); }
   }

@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import type { NotificationApi } from './notifications/client';
 import { deliverySource, deliverySummary, upgradeVersion } from './notifications/model';
 import { button as BUTTON, link } from './notifications/styles';
+import { useNotificationRead } from './notifications/use-notification-read';
 import { notificationEvents, type NotificationDeliveryStatus, type NotificationHistoryGroup, type NotificationHistoryRow } from '@/lib/notification-types';
 
 const STATUS_STYLE: Record<NotificationDeliveryStatus, string> = {
@@ -71,43 +72,23 @@ function HistoryEvent({ event, singleDevice }: { event: NotificationHistoryGroup
   </details>;
 }
 
+type HistoryPage = { history: NotificationHistoryGroup[]; next_cursor: string | null };
+
 export function NotificationHistory({ api, deviceId, revision = 0 }: { api: NotificationApi; deviceId?: string; revision?: number }) {
   const heading = useId();
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
-  const [history, setHistory] = useState<NotificationHistoryGroup[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
   const scroll = useRef<HTMLDivElement>(null);
+  const params = new URLSearchParams({ group_by: 'event' });
+  const before = cursors.at(-1);
+  if (before) params.set('before', before);
+  if (deviceId) params.set('device_id', deviceId);
+  const { data, loading, failed } = useNotificationRead<HistoryPage>(api, 'history?' + params, cursors);
+  const history = data?.history ?? [];
+  const nextCursor = data?.next_cursor;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    async function loadHistory() {
-      setLoading(true);
-      setError('');
-      const params = new URLSearchParams({ group_by: 'event' });
-      const before = cursors.at(-1);
-      if (before) params.set('before', before);
-      if (deviceId) params.set('device_id', deviceId);
-      try {
-        const result = await api<{ history: NotificationHistoryGroup[]; next_cursor: string | null }>(
-          'history?' + params, 'GET', undefined, controller.signal);
-        if (controller.signal.aborted) return;
-        setHistory(result.history);
-        setNextCursor(result.next_cursor);
-        if (scroll.current) scroll.current.scrollTop = 0;
-      } catch {
-        if (controller.signal.aborted) return;
-        setError('Could not load delivery activity. Refresh history to try again.');
-        setHistory([]);
-        setNextCursor(null);
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }
-    void loadHistory();
-    return () => controller.abort();
-  }, [api, cursors, deviceId]);
+  useLayoutEffect(() => {
+    if (data && scroll.current) scroll.current.scrollTop = 0;
+  }, [data]);
 
   // Start the next fetch at the newest page after a test is sent.
   useEffect(() => { if (revision) setCursors([null]); }, [revision]);
@@ -119,8 +100,8 @@ export function NotificationHistory({ api, deviceId, revision = 0 }: { api: Noti
         <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
       </button>
     </div>
-    {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
-    {!error && !history.length && <p className="text-sm text-slate-500 dark:text-slate-400">{loading
+    {failed && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">Could not load delivery activity. Refresh history to try again.</p>}
+    {!failed && !history.length && <p className="text-sm text-slate-500 dark:text-slate-400">{loading
       ? 'Loading delivery history…'
       : 'No deliveries recorded.'}</p>}
     {history.length > 0 && (

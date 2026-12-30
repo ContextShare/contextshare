@@ -9,6 +9,7 @@ import { EventChoices } from './notifications/events';
 import { SettingsInbox } from './notifications/inbox';
 import { ProviderDialog, type Editor } from './notifications/provider-dialog';
 import { button, primary, muted, note, warning } from './notifications/styles';
+import { useNotificationRead } from './notifications/use-notification-read';
 
 const panel = 'min-w-0 rounded-xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-slate-700 dark:bg-slate-900';
 const row = 'flex min-w-0 flex-wrap items-center justify-between gap-2';
@@ -32,7 +33,6 @@ function Subscription({ settings }: { settings: NotificationSubscription & { ver
 }
 
 function Settings({ api }: { api: NotificationApi }) {
-  const [snapshot, setSnapshot] = useState<{ revision: number; data: NotificationsProviders }>();
   const [editing, setEditing] = useState<Editor>();
   const [draft, setDraft] = useState<NotificationEvent[]>();
   const [saving, setSaving] = useState(false);
@@ -41,8 +41,8 @@ function Settings({ api }: { api: NotificationApi }) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState<{ message: string; section: 'defaults' | 'methods' }>();
   const [showInbox, setShowInbox] = useState(false);
-  const providers = snapshot?.data;
-  const refreshing = !!snapshot && snapshot.revision !== revision;
+  const { data: providers, setData, loading, failed } = useNotificationRead<NotificationsProviders>(api, 'providers', revision);
+  const refreshing = !!providers && loading;
   const locked = refreshing || saving;
   const feedback = status && <span role="status" className="text-sm text-emerald-700 dark:text-emerald-300">
     {refreshing ? 'Refreshing saved notification settings…' : status.message}
@@ -54,22 +54,11 @@ function Settings({ api }: { api: NotificationApi }) {
     return () => window.clearTimeout(timer);
   }, [status, providers, refreshing]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setError('');
-    api<NotificationsProviders>('providers', 'GET', undefined, controller.signal).then(data => {
-      if (!controller.signal.aborted) setSnapshot({ revision, data });
-    }).catch(() => {
-      if (controller.signal.aborted) return;
-      setSnapshot(undefined);
-      setEditing(undefined);
-      setError('The notification provider list could not be loaded.');
-    });
-    return () => controller.abort();
-  }, [api, revision]);
+  useEffect(() => { if (failed) setEditing(undefined); }, [failed]);
 
   function saved(message: string, reopen?: Editor) {
     setEditing(reopen);
+    setError('');
     setStatus({ message, section: editing ? 'methods' : 'defaults' });
     setRevision(value => value + 1);
     setHistoryRevision(value => value + 1);
@@ -83,9 +72,7 @@ function Settings({ api }: { api: NotificationApi }) {
     setStatus(undefined);
     try {
       await api('providers', 'PUT', { provider: 'defaults', subscriptions: draft });
-      setSnapshot(current => current && {
-        ...current, data: { ...current.data, defaults: { subscriptions: draft } },
-      });
+      setData(current => current && { ...current, defaults: { subscriptions: draft } });
       setDraft(undefined);
       saved('Subscriptions saved.');
     } catch (failure) {
@@ -108,8 +95,9 @@ function Settings({ api }: { api: NotificationApi }) {
   }
 
   return <>
-    {!providers && (error ? <div className={warning} role="alert">
-      {status && 'Your changes were saved, but the updated settings are unavailable. '}{error}{' '}
+    {!providers && (failed ? <div className={warning} role="alert">
+      {status && 'Your changes were saved, but the updated settings are unavailable. '}
+      The notification provider list could not be loaded.{' '}
       <button className={button} onClick={() => setRevision(value => value + 1)} type="button">Retry providers</button>
     </div> : <p role="status" className={muted}>Loading notification settings…</p>)}
     {providers && <>
