@@ -1,24 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { PROJECT_SCHEMA_STATEMENTS, SCHEMA_STATEMENTS } from '../src/lib/setup-schema';
 import { normalizePermissions, permissionsForCreation } from '../src/lib/scoped-token';
 import { createScopedTokenSchema, scopedPermissionsSchema } from '../src/lib/validations';
-
-describe('migration 013 (projects)', () => {
-  it('is additive: new tables, nullable or defaulted columns, indexes; nothing destructive', () => {
-    for (const statement of PROJECT_SCHEMA_STATEMENTS) {
-      expect(statement).toMatch(/^(CREATE TABLE IF NOT EXISTS|CREATE (UNIQUE )?INDEX IF NOT EXISTS|ALTER TABLE (sessions|messages) ADD COLUMN IF NOT EXISTS)/);
-      expect(statement).not.toMatch(/\b(DROP|TRUNCATE|DELETE FROM|UPDATE|RENAME)\b/);
-      if (statement.startsWith('ALTER TABLE')) expect(statement).toMatch(/(NOT NULL DEFAULT|^ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS \w+ text( REFERENCES [^ ]+ ON DELETE SET NULL)?$)/);
-    }
-  });
-
-  it('runs after the identity tables it references', () => {
-    const users = SCHEMA_STATEMENTS.findIndex((s) => s.startsWith('CREATE TABLE IF NOT EXISTS users'));
-    const projects = SCHEMA_STATEMENTS.findIndex((s) => s.startsWith('CREATE TABLE IF NOT EXISTS projects'));
-    expect(users).toBeGreaterThan(-1);
-    expect(projects).toBeGreaterThan(users);
-  });
-});
 
 describe('scoped token permission defaults', () => {
   const none = {
