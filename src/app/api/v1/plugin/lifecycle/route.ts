@@ -1,9 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
-import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
+import { pluginPost, pluginError } from '@/lib/plugin-auth';
 import { pluginConfigSchema } from '@/lib/plugin-contract';
-import { boundedJson } from '@/lib/bounded-body';
 import { updateLifecycleMetadata } from '@/lib/session-lifecycle';
 import { recordingSession } from '@/lib/delegation-recording';
 import { acquireInTransaction, heartbeatSessionWriterLock, releaseSessionWriterLock, LifecycleError } from '@/lib/session-writer-lock';
@@ -20,12 +19,8 @@ const schema = z.object({native_id:nativeId.optional(),adapter:adapter.optional(
   .refine(b=>b.resume_from ? b.action==='start' && !!b.native_id && !b.session_id && !b.project_key && !b.parent_native_id : !b.expected_parent)
   .refine(b=>!b.parent_native_id || (b.action==='start' && !!b.native_id && !b.session_id &&
     b.native_id!==b.parent_native_id && (b.adapter==='opencode')===b.parent_native_id.startsWith('ses_')));
-export async function POST(request: NextRequest) {
-  const instance = await authenticatePlugin(request);
-  if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
-  const parsed = schema.safeParse(await boundedJson(request,16384));
-  if (!parsed.success) return pluginError('INVALID_LIFECYCLE_REQUEST',400);
-  const b=parsed.data, owner=`plugin:${instance.id}`;
+export const POST = pluginPost({schema, invalid: 'INVALID_LIFECYCLE_REQUEST', limit: 16384}, async (instance, b) => {
+  const owner=`plugin:${instance.id}`;
   if (b.action !== 'end' && !pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED',409);
   try {
     return await db.transaction(async tx=>{
@@ -43,4 +38,4 @@ export async function POST(request: NextRequest) {
     logError({consequence:'Unable to update session lifecycle',moduleProcess:'session lifecycle / transaction',cause:'registration, writer acquisition or metadata update failed',error});
     return pluginError('LIFECYCLE_FAILED',500);
   }
-}
+});

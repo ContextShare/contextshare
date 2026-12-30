@@ -1,10 +1,9 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { boundedJson } from '@/lib/bounded-body';
 import { db } from '@/lib/db';
 import { oidcMember } from '@/lib/oidc-access';
-import { accountDevice, authenticatePlugin, pluginError } from '@/lib/plugin-auth';
+import { accountDevice, pluginPost, pluginError } from '@/lib/plugin-auth';
 import { contextScope } from '@/lib/task-context';
 import { LifecycleError } from '@/lib/session-writer-lock';
 
@@ -19,12 +18,10 @@ const schema = z.union([
 
 // A grant can only read. Only the registered writer that received the
 // response can confirm it. Feedback is immutable and optional after receipt.
-export async function POST(request: NextRequest) {
-  const instance = await authenticatePlugin(request);
-  if (!instance || !accountDevice(instance)) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
-  const parsed = schema.safeParse(await boundedJson(request,2048));
-  if (!parsed.success) return pluginError('INVALID_CONTEXT_FEEDBACK',400);
-  const body = parsed.data;
+export const POST = pluginPost({
+  schema, invalid: 'INVALID_CONTEXT_FEEDBACK', limit: 2048,
+  authorize: instance => accountDevice(instance) ? undefined : pluginError('INSTANCE_CREDENTIAL_REJECTED', 401),
+}, async (instance, body) => {
   const {session_id:session,task_id:task,run_id:run,receipt} = body;
   const owner = instance.ownerUserId;
   try {
@@ -98,4 +95,4 @@ export async function POST(request: NextRequest) {
     if (error instanceof LifecycleError) return pluginError(error.code,error.status);
     return pluginError('CONTEXT_FEEDBACK_FAILED',500);
   }
-}
+});

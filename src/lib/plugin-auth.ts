@@ -2,7 +2,10 @@ import { oidcMember } from '@/lib/oidc-access';
 import { createHash } from 'crypto';
 import { and, eq, gt, or, sql, isNull } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
+import type { ZodType, ZodTypeDef } from 'zod';
+import { boundedJson } from './bounded-body';
 import { db } from './db';
+import { pluginConfigSchema } from './plugin-contract';
 import { pluginInstances, users, sessions, connectionSessions } from './schema';
 
 export const CONNECTION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -24,6 +27,30 @@ export async function authenticatePlugin(request: NextRequest): Promise<Connecti
 
 export function accountDevice(instance: Pick<Connection, 'scopeSessionId' | 'purpose' | 'clientType'>) {
   return !instance.scopeSessionId && instance.purpose === 'upload' && ['plugin','helper'].includes(instance.clientType);
+}
+
+export function requireUpload(instance: Connection) {
+  if (instance.purpose !== 'upload') return pluginError('UPLOAD_PURPOSE_REQUIRED', 403);
+  if (!pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED', 409);
+}
+
+/** Check the instance and its operation before reading any request body.
+ * The handler still verifies the requested session and writer. */
+export function pluginPost<T>(action: {
+  schema: ZodType<T, ZodTypeDef, unknown>;
+  invalid: string;
+  limit?: number;
+  authorize?: (instance: Connection) => NextResponse | undefined;
+}, handle: (instance: Connection, body: T) => Promise<NextResponse>) {
+  return async (request: NextRequest) => {
+    const instance = await authenticatePlugin(request);
+    if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);
+    const denial = action.authorize?.(instance);
+    if (denial) return denial;
+    const raw = action.limit === undefined ? await request.json().catch(() => null) : await boundedJson(request, action.limit);
+    const parsed = action.schema.safeParse(raw);
+    return parsed.success ? handle(instance, parsed.data) : pluginError(action.invalid, 400);
+  };
 }
 
 /** Shared operation, owner and resource gate for installed and direct API clients. */

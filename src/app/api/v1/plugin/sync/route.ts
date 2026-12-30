@@ -1,12 +1,10 @@
-import type { NextRequest } from 'next/server';
 import { privateJson } from '@/lib/private-json';
 import { createHash } from 'crypto';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { messageSyncKeys, messages, pluginInstances } from '@/lib/schema';
-import { accountDevice, authenticatePlugin, pluginError } from '@/lib/plugin-auth';
-import { pluginConfigSchema } from '@/lib/plugin-contract';
+import { accountDevice, pluginPost, pluginError, requireUpload } from '@/lib/plugin-auth';
 import { mergeDelegatedRecording, recordingSession } from '@/lib/delegation-recording';
 import { lastImportOrdinal } from '@/lib/import-receipts';
 import { mergeMessagesSchema } from '@/lib/project-validations';
@@ -41,14 +39,9 @@ function oldPrompt(content:string) {
   if(offset) return (text+content.slice(offset)).trim();
 }
 
-export async function POST(request: NextRequest) {
-  const instance = await authenticatePlugin(request);
-  if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED', 401);
-  if (instance.purpose !== 'upload') return pluginError('UPLOAD_PURPOSE_REQUIRED', 403);
-  if (!pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) return pluginError('SYNC_DISABLED', 409);
-  const parsed = bodySchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return pluginError('INVALID_TRANSCRIPT_BATCH', 400);
-  const b = parsed.data;
+export const POST = pluginPost({
+  schema: bodySchema, invalid: 'INVALID_TRANSCRIPT_BATCH', authorize: requireUpload,
+}, async (instance, b) => {
   if (!instance.scopeSessionId && !b.native_id) return pluginError('NATIVE_ID_REQUIRED', 400);
   if (b.session_id && b.session_id !== instance.scopeSessionId) return pluginError('SESSION_OUTSIDE_CONNECTION_SCOPE', 403);
   const provider = b.adapter ?? 'codex';
@@ -109,4 +102,4 @@ export async function POST(request: NextRequest) {
     if (error instanceof LifecycleError) return pluginError(error.code,error.status);
     throw error;
   }
-}
+});
