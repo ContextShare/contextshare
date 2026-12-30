@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.3
+// @version      1.1.4
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -62,6 +62,8 @@
   ].join(',');
   const menus = [];
   const received = new Map(), lastLeaf = new Map(), historyIds = new Set();
+  const unresolved = new Map();
+  const previews = new Map();
   // Remember IDs, never transcript text, even when a single-page navigation
   // replaces the old elements with copies before rendering the new chat.
   const bindings = new Map();
@@ -108,6 +110,7 @@
     const {main,modern} = pane(route);
     if (!main) return {};
     const mounted = [], ids = new Set();
+    const tracking = batch && !moving && modern;
     for (const entry of entries(main,modern,route)) {
       const {element,id,role} = entry;
       if (!uuid.test(id)) continue;
@@ -115,7 +118,7 @@
       if (!route || bindings.get(id)!==route.id || (!collecting && !batch) ||
           !['user','assistant'].includes(role) || ids.has(id) || !shown(element)) continue;
       if (batch && !moving) historyIds.add(route.id+'/'+id);
-      if (!collecting) continue;
+      if (!collecting && !tracking) continue;
       const selector = role==='user' ? '.whitespace-pre-wrap' : '.markdown';
       const parts = modern ? [element] : Array.from(element.querySelectorAll(selector)).filter(part=>
         part.closest(roles)===element && !part.parentElement.closest(selector) && shown(part));
@@ -123,7 +126,45 @@
       ids.add(id);
       mounted.push({...entry,parts});
     }
+    if (tracking) trackMissingIds(main,mounted);
     return {main,modern,mounted};
+  }
+
+  function* visibleFinals(main) {
+    for (const transcript of main.querySelectorAll(finalTranscript)) {
+      if (transcript.closest(timeline)===main && (shown(transcript) ||
+          Array.from(transcript.querySelectorAll(markdownTarget)).some(shown))) yield transcript;
+    }
+  }
+
+  // A turn may appear only while an upload is in flight, before all of its
+  // IDs are available. Remember how many bodies need verification, never text.
+  function trackMissingIds(main,mounted) {
+    const verified = new Set(mounted.map(entry=>entry.element));
+    const replies = new Set(), counts = new Map();
+    function count(element,role,valid) {
+      const key = element.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.trim();
+      if (!key) return;
+      const slot = role+'/'+(uuid.test(key) ? key.toLowerCase() : key);
+      const item = counts.get(slot) ?? {total:0,verified:0};
+      item.total++;
+      if (valid) item.verified++;
+      counts.set(slot,item);
+    }
+    for (const body of main.querySelectorAll(bodies)) {
+      if (body.closest(timeline)!==main || !shown(body)) continue;
+      const user = body.matches('[data-user-message-bubble]');
+      if (!user) replies.add(body.closest('[data-transcript-key]'));
+      count(body,user?'user':'assistant',verified.has(body));
+    }
+    for (const transcript of visibleFinals(main)) {
+      if (!replies.has(transcript)) count(transcript,'assistant',false);
+    }
+    for (const [slot,{total,verified}] of counts) {
+      const required = Math.max(total,unresolved.get(slot) ?? 0);
+      if (verified===required) unresolved.delete(slot);
+      else unresolved.set(slot,required);
+    }
   }
 
   function rendered(element) {
@@ -181,11 +222,12 @@
         if (owner) {
           if (!shown(owner) || owner.getAttribute('data-chatgpt-selection-message-id')?.toLowerCase()!==id) continue;
         } else {
-          // Some final bodies omit the selection message ID. The body alone
-          // supplies the ID. A search list only corroborates that exact UUID.
+          // The final body supplies the ID when the selection omits it.
+          // A three-ID search group can repeat the response in slot two only.
           const group = element.closest('[data-chatgpt-search-message-ids]');
           const ids = group?.getAttribute('data-chatgpt-search-message-ids')?.trim().toLowerCase().split(' ');
-          if (ids?.length!==3 || new Set(ids).size!==3 || !ids.every(value=>uuid.test(value)) || ids[0]!==id ||
+          if (ids?.length!==3 || !ids.every(value=>uuid.test(value)) || ids[0]!==id ||
+              ids[2]===id || ids[2]===ids[1] ||
               group.closest('[data-turn-key]')!==turn || group.parentElement?.closest('[data-chatgpt-search-message-ids]') ||
               only(group.querySelectorAll('[data-response-body]'))!==element) continue;
           owner = only(Array.from(element.querySelectorAll(selection)).filter(shown));
@@ -198,258 +240,7 @@
     }
   }
 
-  const codeBlock = '[data-code-block]:is([data-language],[data-markdown-copy])';
-  const copyCode = '[data-chatgpt-copy-code]';
-  const copyButton = 'button[aria-label^="Copy code"]';
-  const codeUI = '.line-number,.line-numbers-rows,[data-line-number],.cm-gutters,.cm-editor,.monaco-editor';
-
-  // Only an assistant's rendered code block can supply a copy value. A hydrated
-  // editor contains just a viewport of text, so never walk its lines or toolbar.
-  function textOf(root,mode) {
-    let text = '', firstCodeStart, lastCodeEnd, incomplete = false;
-    function newline() {
-      if (text && !text.endsWith('\n')) text += '\n';
-    }
-    function appendCode(node) {
-      if (!shown(node)) return;
-      const wrapper = node.matches(copyCode);
-      const blocks = wrapper ? Array.from(node.querySelectorAll(':scope > '+codeBlock)).filter(shown) : [node];
-      if (!blocks.length) return;
-      const block = blocks[0];
-      const verified = Array.from(block.querySelectorAll(copyButton)).some(button=>
-        rendered(button) && !button.disabled && button.getAttribute('aria-disabled')!=='true' &&
-        button.closest('[data-code-block]')===block && button.closest(copyCode)===(wrapper?node:null) &&
-        !button.closest('code,a,form,[role="dialog"],[contenteditable="true"],[data-reasoning],.sr-only,'+codeUI));
-      if (blocks.length!==1 || !verified ||
-          (wrapper && !node.matches('[data-language]') && !block.matches('[data-markdown-copy]'))) {
-        incomplete = true;
-        return;
-      }
-      newline();
-      const start = text.length;
-      firstCodeStart ??= start;
-      if (wrapper) {
-        text += node.getAttribute('data-chatgpt-copy-code') ?? '';
-      } else {
-        const sources = Array.from(block.querySelectorAll('code')).filter(source=>
-          shown(source) && source.closest('[data-code-block]')===block && !source.closest(codeUI));
-        if (sources.length===1) walk(sources[0],true);
-      }
-      if (start===text.length) incomplete = true;
-      lastCodeEnd = text.length;
-      newline();
-    }
-    function walk(node,raw=false) {
-      if (node.nodeType === 3) { text += node.nodeValue; return; }
-      if (node.nodeType !== 1 || (!(mode==='menu' && node===root) && node.matches(omitted))) return;
-      if (node.tagName === 'BR') { text += '\n'; return; }
-      const style = getComputedStyle(node);
-      if (style.visibility !== 'visible' || style.display === 'none' || style.opacity === '0' ||
-          style.contentVisibility === 'hidden') return;
-      if (mode==='assistant' && !raw && (node.matches(copyCode) || node.matches('[data-code-block]'))) {
-        if (node.matches(copyCode) || node.matches(codeBlock)) appendCode(node);
-        return;
-      }
-      if (mode==='assistant' && node.matches(codeUI)) return;
-      const block = !raw && /^(block|list-item|table-row|flex|grid|pre)/.test(style.display);
-      if (block) newline();
-      for (const child of node.childNodes) {
-        if (node.tagName === 'DETAILS' && !node.open && child.tagName !== 'SUMMARY') continue;
-        walk(child,raw);
-      }
-      if (block) newline();
-    }
-    walk(root);
-    if (incomplete) return;
-    if (firstCodeStart===undefined) return text.trim();
-    // Trim only the surrounding prose. A code-only answer may start with
-    // indentation and end with significant spaces or line breaks.
-    return text.slice(0,firstCodeStart).trimStart()+text.slice(firstCodeStart,lastCodeEnd)+text.slice(lastCodeEnd).trimEnd();
-  }
-
-  function messageText(entry) {
-    if (!('text' in entry)) {
-      const parts = entry.parts.map(part=>textOf(part,entry.role));
-      entry.text = parts.includes(undefined) ? undefined : parts.filter(Boolean).join('\n\n');
-    }
-    return entry.text;
-  }
-
-  function redact(value) {
-    return value
-      .replace(/-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?(?:-----END[^-]*PRIVATE KEY-----|$)/g,'[private key removed]')
-      .replace(/pcp(?:[bcims]|_cgpt)_[0-9a-f]{16,}/gi,'[credential removed]')
-      .replace(/\b(?:sk-[\w-]{20,}|gh[pousr]_[a-z0-9]{30,}|github_pat_[\w]{40,})\b/gi,'[credential removed]')
-      .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,'[credential removed]')
-      .replace(/\b(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s]+@/gi,'$1[credential removed]@')
-      .replace(/\bBearer\s+[\w.~+/=-]{8,}/gi,'Bearer [credential removed]')
-      .replace(/(^|[^\w-])([\w-]*(?:password|passwd|pwd|secret|api[_-]?key|token|cookie|authorization)["']?\s*[:=]\s*)("(?:\\.|[^"\\\r\n])*(?:"|$)|'(?:\\.|[^'\\\r\n])*(?:'|$)|(?!\[(?:credential|private key) removed\])[^\s"',;{}]{6,})/gim,
-        (_match,prefix,key,value)=>{
-          const quote = /^["']/.test(value) ? value[0] : '';
-          return prefix+key+quote+'[credential removed]'+quote;
-        })
-      .replace(/^([ \t]*(?:Cookie|Set-Cookie|Authorization)[ \t]*:).*$/gim,'$1 [credential removed]');
-  }
-
-  function label(value,limit) {
-    const clean = redact(value?.trim() ?? '');
-    if (clean && clean.length <= limit && !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(clean)) return clean;
-  }
-
-  function integer(value,max,min=0) {
-    if (/^\d{1,13}$/.test(value) && +value>=min && +value<=max) return +value;
-  }
-
-  const epoch = value=>integer(value,4102444800000,946684800000);
-
-  function instant(value) {
-    if (!value) return;
-    if (/^\d{10}$/.test(value)) value += '000';
-    let ms = epoch(value);
-    if (ms===undefined && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) {
-      const day = new Date(value.slice(0,10));
-      if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0,10)!==value.slice(0,10)) return;
-      ms = epoch(Date.parse(value));
-    }
-    if (ms!==undefined) return new Date(ms).toISOString();
-  }
-
-  function header(route,main) {
-    const result = {conversation_id:route.id,source_url:'https://chatgpt.com/c/'+route.id};
-    const created = instant(main.getAttribute('data-conversation-created-at'));
-    const updated = instant(main.getAttribute('data-conversation-updated-at'));
-    if (created) result.created_at = created;
-    if (updated && (!created || updated>=created)) result.updated_at = updated;
-    const heading = document.querySelector('title')?.firstChild;
-    const menu = document.querySelector(titleMenu);
-    const title = (rendered(menu) && titleOwners.get(menu.firstChild)===route.id && label(textOf(menu,'menu'),200)) ||
-      (heading && titleOwners.get(heading)===route.id && label(document.title.replace(/\s+[-–—]\s+ChatGPT$/i,''),200));
-    if (title && title!=='ChatGPT') result.title = title;
-    if (route.group?.startsWith('g-p-')) {
-      const project = projectId.exec(route.group)?.[0];
-      if (project) result.project_id = project.toLowerCase();
-      // Never guess a project from a slug or inspect unrelated sidebar links.
-      const anchor = document.querySelector('header a[href="/g/'+route.group+'/project"]');
-      const button = document.querySelector(breadcrumb);
-      const name = shown(anchor) ? textOf(anchor) :
-        rendered(button) && projectOwners.get(button)===route.group ?
-          button.getAttribute('aria-label')?.slice('Project actions for '.length).trim() : '';
-      if (name && label(name,256)===name) result.project_label = name;
-      else result.project_label_unavailable = true;
-    }
-    return result;
-  }
-
-  function usageOf(read) {
-    const counts = {};
-    for (const key of ['input','output','cached','reasoning','total']) {
-      const value = integer(read('data-'+key+'-tokens'),2147483647);
-      if (value!==undefined) counts[key+'_tokens'] = value;
-    }
-    const {input_tokens:i,output_tokens:o,cached_tokens:c,reasoning_tokens:r,total_tokens:t} = counts;
-    if (!Object.keys(counts).length || c>i || r>o || t<(i??c??0)+(o??r??0) ||
-        (t!==undefined && i!==undefined && o!==undefined && t!==i+o)) return;
-    return counts;
-  }
-
-  // Never forward a query, file name, argument, tool output or thinking text.
-  const activities = new Map([
-    ['Searched the web','web.search'], ['Ran code','code_interpreter'],
-    ['Analyzed data','code_interpreter'], ['Created image','image_gen'],
-    ['Generated image','image_gen'], ['Searched files','file_search'],
-  ]);
-  const toolNames = new Set([...activities.values(),'web','web.run','python','browser','image_generation']);
-  const controls = '[data-tool-name],button[aria-label]';
-  const excludedMetadata = '.markdown,.whitespace-pre-wrap,'+bodies+','+markdownTarget+
-    ',[data-testid*="reasoning"],[data-testid*="thinking"],[data-reasoning],[role="dialog"],.sr-only';
-
-  // A turn can contain several transcripts. Its leading clock belongs only to
-  // the first user bubble. Activity between transcripts precedes a final reply.
-  // Keep invalid or unavailable bodies as boundaries so they never lend their
-  // metadata to another message.
-  function turnDetails(main,turn) {
-    const details = new Map();
-    let firstUser = true, timestamp, upcoming = [];
-    for (const item of turn.querySelectorAll(bodies+',time[datetime],'+controls)) {
-      if (item.closest(timeline)!==main || item.closest('[data-turn-key]')!==turn) continue;
-      if (item.matches('[data-user-message-bubble]')) {
-        if (firstUser && timestamp) details.set(item,{timestamp});
-        firstUser = false;
-        upcoming = [];
-      } else if (item.matches('[data-response-body]')) {
-        if (upcoming.length) details.set(item,{tools:upcoming});
-        upcoming = [];
-      } else {
-        const transcript = item.closest('[data-transcript-key]');
-        if (item.matches('time[datetime]')) {
-          if (firstUser && !transcript && shown(item) && !item.closest(excludedMetadata)) {
-            timestamp ??= instant(item.getAttribute('datetime'));
-          }
-        } else if (!transcript || (!transcript.matches(finalTranscript) && !transcript.querySelector(bodies))) {
-          // An activity can occupy a separate transcript before the reply.
-          // Controls inside a message transcript stay with its own scope.
-          upcoming.push(item);
-        }
-      }
-    }
-    return details;
-  }
-
-  function toolCalls(items) {
-    const calls = [], ids = new Set();
-    for (const item of new Set(items)) {
-      if (!rendered(item) || item.closest(excludedMetadata)) continue;
-      const read = key=>item.getAttribute(key);
-      const activity = activities.get(read('aria-label'));
-      if (!read('data-tool-name') && item.closest('[data-tool-name]')) continue;
-      const name = read('data-tool-name') || activity;
-      if (!toolNames.has(name)) continue;
-      const call = {name};
-      const id = read('data-tool-call-id');
-      if (/^[a-zA-Z0-9_.:-]{1,128}$/.test(id ?? '') && redact(id)===id) {
-        if (ids.has(id)) continue;
-        ids.add(id);
-        call.id = id;
-      }
-      const state = read('data-tool-state');
-      if (['running','complete','failed','cancelled','unknown'].includes(state)) call.state = state;
-      else if (activity) call.state = 'complete';
-      const start = epoch(read('data-start-ms'));
-      const end = epoch(read('data-end-ms'));
-      const duration = integer(read('data-duration-ms'),2678400000);
-      if (start!==undefined) call.start_ms = start;
-      if (end!==undefined && (start===undefined || end>=start)) call.end_ms = end;
-      if (duration!==undefined && (start===undefined || end===undefined || end-start===duration)) call.duration_ms = duration;
-      calls.push(call);
-      if (calls.length===64) break;
-    }
-    return calls;
-  }
-
-  function metadata({element,owner,scope,id,role,turn},details) {
-    const read = key=>element.getAttribute(key) ?? owner?.getAttribute(key);
-    const local = selector=>Array.from(scope.querySelectorAll(selector)).filter(item=>!turn ||
-      (item.closest('[data-turn-key]')===turn && item.closest(timeline)===element.closest(timeline) &&
-       item.closest('[data-transcript-key]')===element.closest('[data-transcript-key]')));
-    const result = {};
-    const parent = read('data-parent-message-id') ?? read('data-parent-id');
-    if (uuid.test(parent) && parent.toLowerCase()!==id) result.parent_id = parent.toLowerCase();
-    const time = local('time[datetime]').find(item=>shown(item) && !item.closest(excludedMetadata));
-    const timestamp = instant(read('data-message-timestamp')) ?? instant(read('data-created-at')) ??
-      instant(time?.getAttribute('datetime')) ?? details?.timestamp;
-    if (timestamp) result.provider_timestamp = timestamp;
-    if (role==='assistant') {
-      const model = read('data-message-model-slug') ?? read('data-model-slug') ?? read('data-model');
-      if (model && label(model,128)===model) result.model = model;
-      const usage = usageOf(read);
-      if (usage) result.usage = usage;
-      const duration = integer(read('data-duration-ms'),2678400000);
-      if (duration!==undefined) result.duration_ms = duration;
-      const calls = toolCalls([...(details?.tools ?? []),...local(controls)]);
-      if (calls.length) result.tool_calls = calls;
-    }
-    return result;
-  }
+  // Insert rendered message helpers here.
 
   function stopSync(message) {
     stopped = current;
@@ -590,9 +381,7 @@
       return 'Waiting for a unique message ID for each visible prompt and reply.';
     }
     if (!modern) return;
-    for (const transcript of main.querySelectorAll(finalTranscript)) {
-      if (transcript.closest(timeline)!==main || (!shown(transcript) &&
-          !Array.from(transcript.querySelectorAll(markdownTarget)).some(shown))) continue;
+    for (const transcript of visibleFinals(main)) {
       if (!ready.has(transcript)) return 'Waiting for ChatGPT to finish loading a final assistant reply.';
     }
   }
@@ -616,9 +405,20 @@
     if (!messages.length) return waitForHistory('Waiting for readable conversation messages.');
     let incomplete = false;
     for (const [index,entry] of messages.entries()) {
-      if (received.has(route.id+'/'+entry.id)) continue;
+      if (entry.role!=='user' || received.has(route.id+'/'+entry.id)) continue;
       const more = expandControl(entry);
-      if (!more) continue;
+      const length = messageText(entry).length;
+      if (!more) {
+        // Show more can disappear before the longer text arrives. An unchanged
+        // length is safe only if a measured CSS limit has actually lifted.
+        const preview = previews.get(entry.id);
+        if (!length || (preview && (entry.clipped || length<preview.length ||
+            (length===preview.length && !preview.clipped)))) {
+          return waitForHistory('Waiting for the complete prompt text.',true);
+        }
+        continue;
+      }
+      remember(previews,entry.id,{length,clipped:entry.clipped});
       // An acknowledged ID cannot later be overwritten with the full prompt.
       // Only the explicitly confirmed history command can expand the control.
       if (batch) {
@@ -639,8 +439,7 @@
     // Only report the active branch when its end is actually available.
     const tail = messages.at(-1);
     const atEnd = main.clientHeight>0 && main.scrollHeight-main.clientHeight-main.scrollTop<=3;
-    if (!incomplete && (!modern || (tail.role==='assistant' && atEnd)) &&
-        messageText(tail)) body.active_leaf_id = tail.id;
+    const leaf = !incomplete && (!modern || (tail.role==='assistant' && atEnd)) ? tail.id : undefined;
     // Separate a late prepend from any new tail. Older servers reject
     // unknown fields, so only use IDs acknowledged with ordering support.
     const first = messages.findIndex(({id})=>!received.has(route.id+'/'+id));
@@ -651,7 +450,7 @@
     for (const entry of messages) {
       const {id,role} = entry;
       if (id===next) break;
-      const changedLeaf = body.active_leaf_id===id && lastLeaf.get(route.id)!==id;
+      const changedLeaf = leaf===id && lastLeaf.get(route.id)!==id;
       if (received.has(route.id+'/'+id) && !changedLeaf) continue;
       const content = redact(messageText(entry));
       if (!content) continue;
@@ -659,14 +458,16 @@
         if (body.messages.length) break;
         return stopSync('ChatGPT sync stopped at a message outside the supported text limits.');
       }
-      if (entry.turn && !turns.has(entry.turn)) turns.set(entry.turn,turnDetails(main,entry.turn));
-      body.messages.push({id,role,content,...metadata(entry,turns.get(entry.turn)?.get(entry.element))});
+      body.messages.push({id,role,content,...messageMetadata(main,turns,entry)});
+      // A failed later chunk must never leave a pointer to an unsent message.
+      if (leaf===id) body.active_leaf_id = id;
       if (!fits()) {
         if (next && body.messages.length===1) {
           delete body.following_message_ids;
           if (fits()) break;
         }
         body.messages.pop();
+        delete body.active_leaf_id;
         if (!body.messages.length) return stopSync('ChatGPT sync stopped at a message over the import size limit.');
         break;
       }
@@ -678,7 +479,9 @@
     }
     // A batch may advance only after all the currently rendered turns were
     // acknowledged. Empty, unfamiliar and not-yet-mounted pages must wait.
-    if (messages.every(({id})=>received.has(route.id+'/'+id))) return null;
+    if (messages.every(({id})=>received.has(route.id+'/'+id))) {
+      return lateMetadata(main,messages,turns,body) ?? null;
+    }
     if (batch) waitForHistory('Waiting for a complete message body.');
   }
 
@@ -693,9 +496,14 @@
 
   // Tab storage carries only the remaining same-origin routes and an opaque
   // configuration revision across full navigations. Never persist the transcript.
+  function clearHistory() {
+    historyIds.clear();
+    unresolved.clear();
+  }
+
   function endBatch(message) {
     if (!batch) return;
-    historyIds.clear();
+    clearHistory();
     batch = settledAt = walk = waitingSince = undefined;
     moving = false;
     if (tab?.contextShareHistory) {
@@ -707,7 +515,7 @@
 
   function openNext(job) {
     const from = location.pathname;
-    historyIds.clear();
+    clearHistory();
     walk = waitingSince = undefined;
     // Give each acknowledged transition a new deadline. A large sidebar can
     // take hours to traverse even when every individual chat responds quickly.
@@ -795,7 +603,7 @@
       if (walk?.anchor) return returnHome('finish');
     }
     // Virtualization can remove the middle after probing without changing Home.
-    if (Array.from(historyIds).some(key=>!received.has(key))) {
+    if (unresolved.size || Array.from(historyIds).some(key=>!received.has(key))) {
       if (walk && !walk.rechecked) {
         walk.rechecked = true;
         return returnHome('deliver');
@@ -823,6 +631,7 @@
     if (renderedTurnsChanged || route?.id !== current) bindTurns(route);
     if (route?.id === current) return;
     abort();
+    supplements.clear();
     current = route?.id;
     retryAt = failures = 0;
     stopped = undefined;
@@ -853,6 +662,13 @@
     if (!sameConfiguration()) return;
     pending = undefined;
     const body = JSON.parse(next);
+    if (!body.active_leaf_id && body.messages.length===1 && received.has(route.id+'/'+body.messages[0].id)) {
+      return verifySupplement(route,next,body);
+    }
+    send(route,next,body);
+  }
+
+  function send(route,next,body) {
     const job = {};
     request = job;
     status = 'Syncing visible messages.';
@@ -866,7 +682,13 @@
         result?.ok === true && typeof result.session_id === 'string' && result.session_id &&
         Number.isInteger(result.accepted) && result.accepted >= 0 && result.accepted <= body.messages.length) {
         const order = /^X-ContextShare-ChatGPT-Order:[ \t]*following_message_ids[ \t]*$/im.test(response.responseHeaders);
-        for (const {id} of body.messages) received.set(route.id+'/'+id,order);
+        for (const message of body.messages) {
+          const {id} = message;
+          if (received.has(route.id+'/'+id)) supplements.delete(id);
+          else rememberMetadata(message);
+          received.set(route.id+'/'+id,order);
+          previews.delete(id);
+        }
         if (body.active_leaf_id) lastLeaf.set(route.id,body.active_leaf_id);
         retryAt = failures = 0;
         status = 'The visible messages synced.';
@@ -932,6 +754,7 @@
     const route = chat();
     if (!route) return;
     abort();
+    supplements.clear();
     // Ask the server to recheck even acknowledged IDs for edits. Its
     // receipts protect against duplicates and preserve owner changes.
     for (const key of received.keys()) if (key.startsWith(route.id+'/')) received.delete(key);
@@ -943,9 +766,10 @@
   function reset(value) {
     endBatch('History sync stopped because the configuration changed.');
     abort();
+    supplements.clear();
     observer?.disconnect();
     clearInterval(watch);
-    if (value?.token !== config?.token) { received.clear(); lastLeaf.clear(); }
+    if (value?.token !== config?.token) { received.clear(); lastLeaf.clear(); previews.clear(); }
     current = stopped = undefined;
     config = tokenFormat.test(value?.token) && typeof value.enabled === 'boolean' ? value : undefined;
     for (const id of menus.splice(0)) GM_unregisterMenuCommand(id);
@@ -976,6 +800,9 @@
       attributeFilter:['data-message-id','data-message-author-role','aria-busy','hidden','aria-hidden','data-is-streaming',
         'data-chatgpt-selection-message-id','data-chatgpt-selection-conversation-id','data-chatgpt-search-message-ids',
         'data-response-body','data-final-response','data-conversation-role','data-message-model-slug','datetime','aria-expanded',
+        'data-model-slug','data-model','data-parent-message-id','data-parent-id','data-message-timestamp','data-created-at',
+        'data-input-tokens','data-output-tokens','data-cached-tokens','data-reasoning-tokens','data-total-tokens',
+        'data-duration-ms','data-tool-name','data-tool-call-id','data-tool-state','data-start-ms','data-end-ms',
         'data-turn-response','data-local-conversation-final-assistant','data-chatgpt-assistant-response',
         'data-response-annotation-conversation','data-selected-text-overlay-target','data-markdown-text-style',
         'data-chatgpt-copy-code','data-code-block','data-language','data-markdown-copy']});
@@ -991,7 +818,14 @@
   document.addEventListener('scroll',event=>{
     if (current && event.target?.matches?.(timeline)) queue();
   },true);
-  window.addEventListener('pagehide',()=>{suspended=true;abort();historyIds.clear();current=batch=walk=waitingSince=undefined;moving=false;});
+  window.addEventListener('pagehide',()=>{
+    suspended = true;
+    abort();
+    clearHistory();
+    supplements.clear();
+    current = batch = walk = waitingSince = undefined;
+    moving = false;
+  });
   window.addEventListener('pageshow',()=>{suspended=false;resume();});
   reset(savedConfiguration());
   if (typeof GM_getTab==='function' && typeof GM_saveTab==='function') GM_getTab(restoreBatch);

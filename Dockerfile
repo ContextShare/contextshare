@@ -34,7 +34,7 @@ LABEL org.opencontainers.image.title="personal-context-protocol" \
       org.opencontainers.image.description="Scoped AI session recording app"
 
 COPY package.json package-lock.json VERSION ./
-COPY adapters/chatgpt/contextshare-chatgpt.user.js ./adapters/chatgpt/
+COPY adapters/chatgpt/userscript/ ./adapters/chatgpt/userscript/
 COPY scripts/project-version.js scripts/runtime-check.js scripts/deploy-init.js scripts/database-schema.js scripts/notification-worker.js ./scripts/
 COPY drizzle/*.sql ./drizzle/
 # Fail the image build if a startup migration is absent from the runtime stage.

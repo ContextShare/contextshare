@@ -30,7 +30,9 @@ reports/
 # Channel plugins (OpenClaw, AstrBot) are deployed separately, never in the image
 adapters/**
 !adapters/chatgpt/
-!adapters/chatgpt/contextshare-chatgpt.user.js
+!adapters/chatgpt/userscript/
+!adapters/chatgpt/userscript/*.js
+!adapters/chatgpt/userscript/*.mjs
 !adapters/codex/
 !adapters/codex/lib/
 !adapters/codex/lib/action-detail-contract.mjs

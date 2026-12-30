@@ -165,10 +165,12 @@ For core 0.4.69 and later, verify [migrations 066–070](migrations.md#core-0466
 [project links for approval previews](migrations.md#core-0468),
 [history, folder and policy records](migrations.md#core-0469) and
 the matching component versions. Build with the pinned shared UI library.
-The static userscript route reads `adapters/chatgpt/contextshare-chatgpt.user.js`
-during the build. Keep the source in the build context. Check that the
-response begins with the Tampermonkey metadata and matches the source
-byte for byte. The distributed script is bound to `pcp.trance-0.com`.
+The static `/contextshare-chatgpt.user.js` route uses the sources under
+`adapters/chatgpt/userscript/`. Keep that directory in the build context.
+The assembler normalizes line endings to LF and inserts the message helpers
+into the main script. Jenkins checks that the download begins with the
+Tampermonkey metadata and matches the assembled source byte for byte.
+The distributed script is bound to `pcp.trance-0.com`.
 Review its destination and Settings instructions before using another host.
 Approval uploads live in PostgreSQL and need no extra writable directory.
 

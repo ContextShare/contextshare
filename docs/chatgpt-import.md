@@ -64,9 +64,10 @@ switching accounts or opening a conversation you want to keep out of PCP.
    bottom, then returns to the top before uploading. If older turns appear,
    it repeats the check. During import it expands **Show more** on long user
    prompts and waits for the final reply and confirmation of each batch.
-   Version 1.1.3 checks the beginning again and verifies that the server
-   acknowledged every message ID seen during the walk. If a message
-   disappeared, it revisits the conversation before advancing. If a section
+   The script checks the beginning again and verifies that the server
+   acknowledged every message ID seen during the walk. If a prompt or
+   reply disappeared before its ID was readable, the script revisits
+   that turn before advancing. If a section
    stays unreadable for 30 seconds, sync stops for this chat. Check the page and
    retry the history command. **Cancel history sync** leaves ordinary sync
    enabled. **Pause sync** stops both.
@@ -95,9 +96,17 @@ does not identify the model that wrote an earlier reply.
 
 Ordinary page sync leaves your scroll position and collapsed prompts
 alone. Expand a long prompt yourself to let sync proceed, or choose the
-history command. ChatGPT may render a temporary preview before a final
+history command. The script waits for missing prompt text to appear or
+for the page to lift a visible height limit on text it already loaded.
+The visible branch tip is sent with the message it identifies, so an
+interrupted upload cannot point to a reply still waiting to be sent.
+
+ChatGPT may render a temporary preview before a final
 reply has its own message ID. The script waits for that ID and checks
-that it belongs to the open conversation. A rendered code block can
+that it belongs to the open conversation. Version 1.1.4 also recognizes
+a final reply when ChatGPT repeats its ID at the start of a group of
+three search IDs. The group must contain a single reply body and its
+conversation must match the open chat. A rendered code block can
 switch to a scrolling editor. The importer preserves its complete text
 when the page provides it through the visible copy control.
 
@@ -113,6 +122,14 @@ additional tabs can send earlier turns again. The server checks message
 IDs and records a turn only once. A repeat import can supply previously
 missing metadata. A conflicting change stops that import
 and leaves stored messages intact. Replacing a token keeps these links.
+
+If ChatGPT displays metadata after upload, the script can send one
+follow-up per message during the next minute. It checks up to 64 recent
+messages while the chat stays open. It keeps only the message ID, role,
+metadata field names, expiry and a fingerprint of the redacted text in
+memory for this check. The role and fingerprint must still match. To
+pick up information that appears later or completes a partial usage
+report or tool list, choose **Sync this chat now** after the page loads.
 
 When an import fills a gap, Dashboard shows the newly found turns before
 the next verified message in the same conversation. Message numbers still
