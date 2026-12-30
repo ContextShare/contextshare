@@ -22,3 +22,14 @@ and 576 database checks passed. The worker verified complete long turns
 in the signed-in importer and userscript, order on retry, portable JSON,
 human corrections, phone and desktop workflows and backup restore. The
 healthy app and broker matched the push. PostgreSQL was healthy.
+
+## 0.4.82 · December 30, 2026
+
+Push `3ad3b80` started Jenkins 256. The 81 standalone, 835 application
+and 576 database checks passed. The worker verified shared account
+checks, project identity and import redaction, browser workflows and
+backup restore. Approval 19, Rules 22 and Stats 20 published their
+reviewed commits. Jenkins 257 and 258 each passed 54 integration checks.
+Job 258 verified Approval `c80552a`, Rules `47c9573`, Stats `55302f9`,
+Artifacts `d5dc5bf` and Search `8074945`. The healthy app and broker
+matched the push. PostgreSQL was healthy.
