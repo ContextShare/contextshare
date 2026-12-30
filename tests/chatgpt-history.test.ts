@@ -7,6 +7,10 @@ import {transcriptOrder} from '../src/components/dashboard/chatgpt-message';
 const sample = (content='A question') => ({id:randomUUID(),role:'user',content});
 const conversation = (created_at:string) => ({conversation_id:randomUUID(),created_at,messages:[sample()]});
 const plan = (value:unknown) => historyPlan(JSON.stringify(value));
+const turn = (role:string, value:string, parent:string|null, extra:object={})=>{
+  const id = randomUUID();
+  return {id,parent,message:{id,author:{role},content:{content_type:'text',parts:[value]},...extra}};
+};
 
 describe('ChatGPT history review',()=>{
   it('orders conversations by source date and batches on UTF-8 size and turn count',()=>{
@@ -39,10 +43,6 @@ describe('ChatGPT history review',()=>{
   });
 
   it('follows the active branch and preserves only measured fields and safe tool activity',()=>{
-    const turn = (role:string, value:string, parent:string|null, extra:object={})=>{
-      const id = randomUUID();
-      return {id,parent,message:{id,author:{role},content:{content_type:'text',parts:[value]},...extra}};
-    };
     const prompt = turn('user','token=never-share',null);
     const call = turn('assistant','private parameters',prompt.id,{recipient:'web',create_time:1704067200});
     const tool = turn('tool','private tool output',call.id,{author:{role:'tool',name:'web'},
@@ -62,6 +62,47 @@ describe('ChatGPT history review',()=>{
     expect(JSON.stringify(result)).not.toMatch(/private|never-share|hidden|alternate/);
     prompt.parent = answer.id;
     expect(()=>plan(data)).toThrow();
+  });
+
+  it('keeps interrupted archive tools out of the next answer even for an image-only prompt',()=>{
+    for (const extra of [{},{content:{content_type:'multimodal_text',parts:[{asset_pointer:'private'}]}}]) {
+      const first=turn('user','First',null);
+      const call=turn('assistant','private arguments',first.id,{recipient:'python'});
+      const result=turn('tool','private output',call.id,{author:{role:'tool',name:'python'},status:'finished_successfully'});
+      const pending=turn('assistant','private arguments',result.id,{recipient:'web'});
+      const next=turn('user','Second',pending.id,extra);
+      const answer=turn('assistant','Answer',next.id);
+      const mapping=Object.fromEntries([first,call,result,pending,next,answer].map(node=>[node.id,node]));
+      const history=plan({id:randomUUID(),current_node:answer.id,mapping});
+      expect(history.batches[0].messages.at(-1)?.id).toBe(answer.id);
+      expect(history.batches[0].messages.at(-1)?.tool_calls).toBeUndefined();
+      expect(JSON.stringify(history)).not.toMatch(/private|python|web/);
+    }
+  });
+
+  it('pairs late archive tool IDs once and preserves repeated calls and distinct provider IDs',()=>{
+    const prompt=turn('user','Question',null);
+    const call=(parent:string,at:number,call_id?:string)=>turn('assistant','private input',parent,
+      {recipient:'web',create_time:at,metadata:{call_id}});
+    const result=(parent:string,at:number,tool_call_id:string,status='finished_successfully')=>
+      turn('tool','private output',parent,{author:{role:'tool',name:'web'},create_time:at,metadata:{tool_call_id},status});
+    const first=call(prompt.id,1704067200);
+    const done=result(first.id,1704067201,'one');
+    const second=call(done.id,1704067202);
+    const failed=result(second.id,1704067203,'two','failed');
+    const third=call(failed.id,1704067204,'three');
+    const other=result(third.id,1704067205,'four');
+    const complete=result(other.id,1704067206,'three');
+    const answer=turn('assistant','Answer',complete.id);
+    const mapping=Object.fromEntries([prompt,first,done,second,failed,third,other,complete,answer].map(node=>[node.id,node]));
+    const history=plan({id:randomUUID(),current_node:answer.id,mapping});
+    expect(history.batches[0].messages.at(-1)?.tool_calls).toEqual([
+      {id:'one',name:'web',state:'complete',start_ms:1704067200000,end_ms:1704067201000},
+      {id:'two',name:'web',state:'failed',start_ms:1704067202000,end_ms:1704067203000},
+      {id:'three',name:'web',state:'complete',start_ms:1704067204000,end_ms:1704067206000},
+      {id:'four',name:'web',state:'complete',end_ms:1704067205000},
+    ]);
+    expect(JSON.stringify(history)).not.toContain('private');
   });
 
   it('rejects invalid input before upload and cannot accept a forged destination',()=>{
