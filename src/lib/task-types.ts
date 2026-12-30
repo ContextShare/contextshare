@@ -4,10 +4,19 @@
  * Nothing here touches the database.
  */
 
-export type TaskSortKey = 'category' | 'project' | 'name' | 'priority' | 'progress' | 'updated' | 'created' | 'started';
+export const TASK_SORT_LABELS = {
+  category: 'Category',
+  project: 'Project',
+  name: 'Name',
+  priority: 'Priority',
+  progress: 'Progress',
+  updated: 'Last updated',
+  created: 'Created',
+  started: 'First activity',
+};
+export type TaskSortKey = keyof typeof TASK_SORT_LABELS;
+export const TASK_SORT_KEYS = Object.keys(TASK_SORT_LABELS) as TaskSortKey[];
 export type SortDir = 'asc' | 'desc';
-
-export const TASK_SORT_KEYS: TaskSortKey[] = ['category', 'project', 'name', 'priority', 'progress', 'updated', 'created', 'started'];
 
 /** A repo-tag project, as shown in the board's project column and picker. */
 export interface TaskProjectRef {

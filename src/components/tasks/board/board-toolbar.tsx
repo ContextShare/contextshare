@@ -5,19 +5,9 @@ import { RenameButton } from '@/components/inline-rename';
 
 import { LayoutGrid, List, ListTodo, Pencil, Plus } from 'lucide-react';
 import { taskControl } from '../styles';
-import { TASK_SORT_KEYS, type SortDir, type TaskSortKey } from '@/lib/task-types';
+import type { SortDir } from '@/lib/task-types';
+import type { boardSorting } from './board-columns';
 import type { ViewMode } from './types';
-
-const SORT_LABEL: Record<TaskSortKey, string> = {
-  category: 'Category',
-  project: 'Project',
-  name: 'Name',
-  priority: 'Priority',
-  progress: 'Progress',
-  updated: 'Last updated',
-  started: 'First activity',
-  created: 'Created',
-};
 
 const VIEWS: { key: ViewMode; label: string; icon: typeof List }[] = [
   { key: 'list', label: 'List', icon: List },
@@ -32,13 +22,11 @@ const BTN_ACTIVE = 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-800 da
 export function BoardToolbar(props: {
   boardName: string;
   view: ViewMode;
-  sort: TaskSortKey;
-  dir: SortDir;
+  sorting: ReturnType<typeof boardSorting>;
   onRenameBoard: (name: string) => void;
   onAddCategory: () => void;
   onAddTask: () => void;
   onViewChange: (view: ViewMode) => void;
-  onSortChange: (sort: TaskSortKey, dir: SortDir) => void;
 }) {
   return (
     <div className="mb-5 space-y-4">
@@ -79,31 +67,17 @@ export function BoardToolbar(props: {
           ))}
         </div>
         <div className="flex min-w-0 items-center gap-2">
+          {props.sorting.select('Sort by', taskControl)}
           <select
             className={taskControl}
-            value={props.sort}
-            onChange={e => {
-              const key = e.target.value as TaskSortKey;
-              props.onSortChange(key, key === 'started' ? 'asc' : props.sort === 'started' && key === 'updated' ? 'desc' : props.dir);
-            }}
-            aria-label="Sort by"
-          >
-            {TASK_SORT_KEYS.map((k) => (
-              <option key={k} value={k}>
-                {SORT_LABEL[k]}
-              </option>
-            ))}
-          </select>
-          <select
-            className={taskControl}
-            value={props.dir}
-            onChange={(e) => props.onSortChange(props.sort, e.target.value as SortDir)}
+            value={props.sorting.order}
+            onChange={(e) => props.sorting.setOrder(e.target.value as SortDir)}
             aria-label="Sort direction"
           >
             <option value="asc">Ascending</option>
             <option value="desc">Descending</option>
           </select>
-          {props.sort === 'started' && <ContextHelp label="First activity"
+          {props.sorting.value === 'started' && <ContextHelp label="First activity"
             help="Each branch uses its earliest visible activity, including subtasks. Completed subtasks stay in date order." />}
         </div>
       </div>

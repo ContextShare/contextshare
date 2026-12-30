@@ -1,16 +1,28 @@
 'use client';
 
 import { createContext, useContext, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { sortControls } from '@cdk/sort';
 import { useColumnWidths } from '@cdk/table';
+import { TASK_SORT_KEYS, TASK_SORT_LABELS, type SortDir, type TaskSortKey } from '@/lib/task-types';
+
+export function boardSorting(value: TaskSortKey, order: SortDir, change: (key: TaskSortKey, dir: SortDir) => void) {
+  const controls = sortControls<TaskSortKey>({
+    labels: TASK_SORT_LABELS, value, order, change, headerClassName: 'min-h-8 max-w-full uppercase tracking-tight',
+    // Keep the direction across fields, except when entering First activity
+    // (oldest first) or returning from it to Last updated (newest first).
+    ascending: order === 'desc' ? ['started'] : TASK_SORT_KEYS.filter(key => value !== 'started' || key !== 'updated'),
+  });
+  return { ...controls, order, setOrder: (dir: SortDir) => change(value, dir) };
+}
 
 const columns = [
-  { key: 'Task', min: 200, initial: 320 },
-  { key: 'Project', min: 104, initial: 160 },
+  { key: 'Task', sort: 'name', min: 200, initial: 320 },
+  { key: 'Project', sort: 'project', min: 104, initial: 160 },
   { key: 'Due', min: 80, initial: 116 },
-  { key: 'Urgent', min: 60, initial: 64 },
-  { key: 'Progress', min: 76, initial: 80 },
+  { key: 'Urgent', sort: 'priority', min: 60, initial: 64 },
+  { key: 'Progress', sort: 'progress', min: 76, initial: 80 },
   { key: 'Sessions', min: 72, initial: 76 },
-  { key: 'Updated', min: 80, initial: 96 },
+  { key: 'Updated', sort: 'updated', min: 80, initial: 96 },
 ] as const;
 
 const ColumnLayout = createContext<ReturnType<typeof useColumnWidths> | null>(null);
@@ -30,14 +42,20 @@ export function BoardColumns({ storageKey, children }: { storageKey: string; chi
   </ColumnLayout.Provider>;
 }
 
-export function BoardTable({ children, chronological }: { children: ReactNode; chronological?: boolean }) {
+export function BoardTable({ children, sorting }: { children: ReactNode; sorting: ReturnType<typeof boardSorting> }) {
   const { handle } = useContext(ColumnLayout)!;
   return <div className="overflow-x-auto">
     <div className="min-w-[var(--board-width)]">
       <div className={`${boardGrid} mb-1 select-none border-b border-slate-200 text-xs font-semibold uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400`}>
-        {columns.map(({ key }, index) => {
-          const label = chronological && key === 'Updated' ? 'Started' : key;
-          return <div key={key} className="relative py-2">{label}{handle(index, label, '-right-3')}</div>;
+        {columns.map((track, index) => {
+          const started = sorting.value === 'started' && track.key === 'Updated';
+          const label = started ? 'Started' : track.key;
+          const column = 'sort' in track ? sorting.column(started ? 'started' : track.sort, label) : undefined;
+          return <div key={track.key} className="relative flex min-h-8 items-center">
+            {column?.header ?? label}
+            {column?.sort && <span className="sr-only">Sorted {column.sort}</span>}
+            {handle(index, label, '-right-3')}
+          </div>;
         })}
       </div>
       {children}

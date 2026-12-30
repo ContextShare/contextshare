@@ -14,7 +14,7 @@ import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-aut
 import type { BoardView, SortDir, TaskItem, TaskProjectRef, TaskSortKey } from '@/lib/task-types';
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
 import { BoardGroups, TaskTree, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
-import { BoardColumns, BoardTable } from '@/components/tasks/board/board-columns';
+import { BoardColumns, boardSorting, BoardTable } from '@/components/tasks/board/board-columns';
 import { splitBranches, isDescendant, siblingKey, type Forest } from '@/components/tasks/board/forest';
 import type { CreateProjectInput, DropZone, RowContext, ViewMode } from '@/components/tasks/board/types';
 import { TaskDetailDrawer } from '@/components/tasks/detail/task-detail-drawer';
@@ -253,6 +253,7 @@ export default function ProjectsPage() {
   }
 
   const tasks = board?.tasks ?? [];
+  const sorting = boardSorting(sort, dir, handleSortChange);
   const chronological = sort === 'started';
   const { activeTasks, archivedTasks, activeForest, archivedForest } = splitBranches(tasks, chronological);
 
@@ -280,7 +281,7 @@ export default function ProjectsPage() {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const current = Math.min(Math.max(1, requestedPage), pages);
     return <>
-      <BoardTable chronological={chronological}>
+      <BoardTable sorting={sorting}>
         <div className="space-y-1">
           {view !== 'list' ? (
             <BoardGroups
@@ -328,13 +329,11 @@ export default function ProjectsPage() {
                   <BoardToolbar
                     boardName={board.board.name}
                     view={view}
-                    sort={sort}
-                    dir={dir}
+                    sorting={sorting}
                     onRenameBoard={handleRenameBoard}
                     onAddCategory={addCategory}
                     onAddTask={addTaskUnderSelection}
                     onViewChange={handleViewChange}
-                    onSortChange={handleSortChange}
                   />
                   {creation.created && !creation.created.parent_id && <CreatedTaskNotice task={creation.created} />}
                   {tasks.length === 0 ? (
