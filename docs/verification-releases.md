@@ -101,3 +101,11 @@ oldest-first navigation and duplicate receipts in one tab. The browser
 workflows and backup restore passed. The app and broker matched the
 push and PostgreSQL was healthy. This check used simulated Tampermonkey
 storage and transport. It cannot confirm an installation on a user device.
+
+## 0.4.90 · December 30, 2026
+
+Push `4691486` started Jenkins 273. All 81 standalone, 872 application,
+578 database and 102 ChatGPT adapter checks passed. Offline Chromium
+verified retry and cancellation after the server rejected an update.
+The browser workflows and backup restore passed. The healthy app and
+broker matched the push. PostgreSQL was healthy.
