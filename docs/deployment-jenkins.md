@@ -23,11 +23,11 @@ package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.
 
-Core 0.4.75 pins ContextShare CDK 0.4.7. Deploy the host with Rules 0.4.11
-before publishing Rules 0.4.12, Artifacts 0.3.7, Stats 0.6.6 or Search
-0.2.1. Those packages import the shared byte formatter. Approval 0.2.10
-retains its core 0.4.69 minimum. Jenkins checks each package's minimum
-host version before compiling. The restored
+Core 0.4.78 pins ContextShare CDK 0.4.8. Deploy that host before publishing
+Approval 0.2.11, Artifacts 0.3.9, Rules 0.4.14, Search 0.2.2 and Stats 0.6.7.
+The new packages use shared database fixtures. Private panels also use the
+new cancellable read hook. Jenkins checks the exact minimum for each
+package, including earlier versions during the transition. The restored
 database must include migrations 066 through 074 for Markdown rules,
 owner-defined task parents, browser imports, branch labels, private
 HTML previews, project links, source history, folder grouping and approval policies.
