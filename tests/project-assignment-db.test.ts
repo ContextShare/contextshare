@@ -20,6 +20,11 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     const [row]=await raw`SELECT project_id FROM sessions WHERE id=${session_id}`;
     return {session_id,task_id,body,project_id:row.project_id};
   };
+  async function expectRegistrations(cases: [label: string, evidence: object, project: string | null][]) {
+    for (const [label, evidence, project] of cases) {
+      expect((await register(evidence)).project_id, label).toBe(project);
+    }
+  }
   const list = (auth = browser): Promise<{projects:{id:string}[]; sessions:Item[]}> =>
     expectJson(review.GET(req(auth)));
   const select=(row:Item,project_id=row.project_id)=>({id:row.id,project_id,revision:row.revision});
@@ -53,11 +58,13 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     expect(local.project_id).toBe(device.id);
     expect(await raw`SELECT project_id,is_primary FROM task_projects WHERE task_id=${local.task_id}`)
       .toEqual([{project_id:device.id,is_primary:true}]);
-    expect((await register({title:'Plan a birthday party',workspace_keys:[disk]})).project_id).toBeNull();
-    expect((await register({title,workspace_keys:[root]})).project_id).toBe('p1');
-    expect((await register({title,workspace_keys:[disk],project_key:'git:repo.test/team/a'})).project_id).toBe('p1');
-    expect((await register({title,workspace_keys:[disk],project_key:'git:other.test/private/work'})).project_id).toBeNull();
-    expect((await register({title,workspace_keys:[key('<local-disk>','pin_other')]})).project_id).toBeNull();
+    await expectRegistrations([
+      ['unrelated title', {title:'Plan a birthday party',workspace_keys:[disk]}, null],
+      ['known workspace', {title,workspace_keys:[root]}, 'p1'],
+      ['known origin', {title,workspace_keys:[disk],project_key:'git:repo.test/team/a'}, 'p1'],
+      ['unknown origin', {title,workspace_keys:[disk],project_key:'git:other.test/private/work'}, null],
+      ['another device’s disk', {title,workspace_keys:[key('<local-disk>','pin_other')]}, null],
+    ]);
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('foreign','Device check','u2')`;
     await raw`INSERT INTO sessions(id,title,owner_user_id,device_id) VALUES ('foreign-device','Work','u1','another-device')`;
     await expect(raw`UPDATE sessions SET project_id=${device.id} WHERE id='foreign-device'`).rejects.toMatchObject({code:'23514'});
@@ -67,12 +74,15 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     await expect(setTaskProjects('foreign',[device.id],device.id,'human:u2')).rejects.toThrow(/own device/);
   });
   it('resolves a second origin, refuses ties and uses only this device’s longest directory',async()=>{
-    expect((await register({project_key:'git:repo.test/team/alt'})).project_id).toBe('p1');
-    expect((await register({project_key:'git:repo.test/team/shared'})).project_id).toBeNull();
-    expect((await register({project_key:'git:repo.test/team/shared',workspace_keys:[root,nested]})).project_id).toBe('p2');
-    expect((await register({workspace_keys:[root]})).project_id).toBe('p1');
-    expect((await register({workspace_keys:[key('c:/unrelated')]})).project_id).toBeNull();
-    expect((await register({project_key:'git:repo.test/other/private'})).project_id).toBeNull();
+    const shared = 'git:repo.test/team/shared';
+    await expectRegistrations([
+      ['origin alias', {project_key:'git:repo.test/team/alt'}, 'p1'],
+      ['ambiguous origin', {project_key:shared}, null],
+      ['longest matching workspace', {project_key:shared,workspace_keys:[root,nested]}, 'p2'],
+      ['workspace alone', {workspace_keys:[root]}, 'p1'],
+      ['workspace on another device', {workspace_keys:[key('c:/unrelated')]}, null],
+      ['private origin', {project_key:'git:repo.test/other/private'}, null],
+    ]);
     const invalid=await lifecycle.POST(req(token,{action:'start',native_id:randomUUID(),run_id:randomUUID(),
       title:'Check excluded launch',directory:'C:/repo/../unrelated'}));
     expect(invalid.status).toBe(400);
@@ -95,9 +105,12 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     }
     expect((await register({workspace_keys:[key('c:/repo','another-instance')],project_key:'git:repo.test/team/a'})).project_id).toBeNull();
     await raw`UPDATE projects SET sync_clock_json='{"workspaces":{"device":"web"}}' WHERE id='p1'`;
-    expect((await register({project_key:'git:repo.test/team/a',workspace_keys:[]})).project_id).toBeNull();
-    expect((await register({project_key:'git:repo.test/team/a'})).project_id).toBe('p1');
-    expect((await register({project_key:'git:repo.test/team/a',workspace_keys:[root]})).project_id).toBe('p1');
+    const project_key = 'git:repo.test/team/a';
+    await expectRegistrations([
+      ['explicitly empty workspace evidence', {project_key,workspace_keys:[]}, null],
+      ['omitted workspace evidence', {project_key}, 'p1'],
+      ['matching workspace evidence', {project_key,workspace_keys:[root]}, 'p1'],
+    ]);
     await raw`UPDATE projects SET sync_clock_json='{}' WHERE id='p1'`;
   });
   it('reconciles pending children only after the same writer graph resolves',async()=>{
