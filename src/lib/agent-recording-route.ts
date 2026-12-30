@@ -13,36 +13,38 @@ export function recordingFailure(code: string, extra?: { reason?: string; detail
 }
 
 /** Authenticate the requested session before reading a body, including for dry runs. */
-export async function recordSession(
-  request: NextRequest, id: string, operation: Operation,
-  handle: (token: RecordingToken) => Promise<NextResponse>,
+export function recordSession(
+  operation: Operation,
+  handle: (id: string, request: NextRequest, token: RecordingToken) => Promise<NextResponse>,
 ) {
-  try {
-    const token = await verifySessionToken(request, id);
-    if ('error' in token) {
-      const { status, body } = mapAuthFailure(token);
-      return NextResponse.json(body, { status });
+  return async (request: NextRequest, { params: { id } }: { params: { id: string } }) => {
+    try {
+      const token = await verifySessionToken(request, id);
+      if ('error' in token) {
+        const { status, body } = mapAuthFailure(token);
+        return NextResponse.json(body, { status });
+      }
+      return await handle(id, request, token);
+    } catch (error) {
+      const { consequence, operation: name, cause, dryRun } = operation;
+      logError({ consequence, moduleProcess: `agent session recording / ${name}`, cause, error });
+      if (dryRun) return NextResponse.json({
+        ok: false, valid: false, code: 'INTERNAL_ERROR', retryable: true, message: 'Internal error during dry-run validation.',
+      }, { status: 500 });
+      return recordingFailure('INTERNAL_ERROR');
     }
-    return await handle(token);
-  } catch (error) {
-    const { consequence, operation: name, cause, dryRun } = operation;
-    logError({ consequence, moduleProcess: `agent session recording / ${name}`, cause, error });
-    if (dryRun) return NextResponse.json({
-      ok: false, valid: false, code: 'INTERNAL_ERROR', retryable: true, message: 'Internal error during dry-run validation.',
-    }, { status: 500 });
-    return recordingFailure('INTERNAL_ERROR');
-  }
+  };
 }
 
 /** Strict JSON recording endpoints share validation and the store's result envelope. */
 export function recordJson<T>(
-  request: NextRequest, id: string, operation: Operation & { schema: ZodType<T>; nextSteps: string[] },
-  save: (body: T, token: RecordingToken) => Promise<{ ok: true } | { ok: false; code: string }>,
+  operation: Operation & { schema: ZodType<T>; nextSteps: string[] },
+  save: (sessionId: string, body: T, token: RecordingToken) => Promise<{ ok: true } | { ok: false; code: string }>,
 ) {
-  return recordSession(request, id, operation, async token => {
+  return recordSession(operation, async (id, request, token) => {
     const parsed = operation.schema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return recordingFailure('VALIDATION_ERROR', { details: parsed.error.errors }, operation.nextSteps);
-    const result = await save(parsed.data, token);
+    const result = await save(id, parsed.data, token);
     return result.ok ? NextResponse.json(result) : recordingFailure(result.code);
   });
 }

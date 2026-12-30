@@ -4,10 +4,13 @@ import { uiRequest, type CustomAction, type UiAction, type UiHandler } from './u
 
 type Action = (Omit<UiAction, 'access'> | Omit<CustomAction, 'access'>) & { access?: string };
 
-export function sessionRequest(request: NextRequest, id: string, action: Action, handle: UiHandler) {
-  return uiRequest(request, {
-    ...action, access: actor => authorizeSession(actor, id, action.access ?? action.consequence),
-  }, handle);
+export function sessionEndpoint<P extends { id: string } = { id: string }>(
+  action: Action,
+  handle: (params: P, request: NextRequest, auth: Parameters<UiHandler>[0]) => Promise<NextResponse>,
+) {
+  return (request: NextRequest, { params }: { params: P }) => uiRequest(request, {
+    ...action, access: actor => authorizeSession(actor, params.id, action.access ?? action.consequence),
+  }, auth => handle(params, request, auth));
 }
 
 export function sessionNotFound(

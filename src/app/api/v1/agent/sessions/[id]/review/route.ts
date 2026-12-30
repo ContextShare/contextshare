@@ -1,4 +1,4 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { recordSession } from '@/lib/agent-recording-route';
 import { transcriptMessages } from '@/lib/session-store';
 
@@ -10,15 +10,10 @@ export const dynamic = 'force-dynamic';
  * messages. This is how an agent discovers the conversation history it should
  * include when recording.
  */
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { id: string } },
-) {
-  return recordSession(request, params.id, {
-    consequence: 'Unable to read messages', operation: 'scoped message read',
-    cause: 'token verification or message query failed',
-  }, async () => {
-    const messages = await transcriptMessages(params.id);
-    return NextResponse.json({ session_id: params.id, message_count: messages.length, messages });
-  });
-}
+export const GET = recordSession({
+  consequence: 'Unable to read messages', operation: 'scoped message read',
+  cause: 'token verification or message query failed',
+}, async id => {
+  const messages = await transcriptMessages(id);
+  return NextResponse.json({ session_id: id, message_count: messages.length, messages });
+});
