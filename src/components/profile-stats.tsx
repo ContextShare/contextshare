@@ -1,4 +1,5 @@
 import { HardDrive, MessagesSquare } from 'lucide-react';
+import { formatBytes } from '@cdk/format';
 import { divider, panel, quiet } from '@cdk/styles';
 import { ContextHelp } from './context-help';
 import type { ProfileStats } from '@/lib/profile-stats';
@@ -10,16 +11,6 @@ const sizes = [
   ['summaries', 'Session summaries', 'bg-amber-500'],
   ['descriptions', 'Task descriptions', 'bg-rose-500'],
 ] as const;
-
-function bytes(value: number) {
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index++;
-  }
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + units[index];
-}
 
 export function AccountDates({ stats }: { stats: ProfileStats }) {
   const dates = [['Registered', stats.registered_at], ['Last sign-in', stats.last_login_at]] as const;
@@ -42,7 +33,7 @@ function Storage({ stats }: { stats: ProfileStats }) {
       <ContextHelp label="Storage used" help="The total includes archived sessions, each attachment reference, every saved task file revision and current task descriptions. Compression, duplicate files and database overhead can change disk usage." />
     </div>
     <p className="mt-4 text-2xl font-semibold tabular-nums" title={stats.storage_bytes.toLocaleString() + ' bytes'}>
-      {bytes(stats.storage_bytes)}
+      {formatBytes(stats.storage_bytes, 2)}
     </p>
     <div aria-hidden className="my-4 flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
       {stats.storage_bytes > 0 && sizes.map(([key, , color]) =>
@@ -52,7 +43,7 @@ function Storage({ stats }: { stats: ProfileStats }) {
       {sizes.map(([key, label, color]) => <div key={key} className="flex items-baseline justify-between gap-3">
         <dt className="flex items-center gap-2"><span className={color + ' h-2 w-2 shrink-0 rounded-full'} aria-hidden />{label}</dt>
         <dd className="shrink-0 font-medium tabular-nums" title={stats.storage[key].toLocaleString() + ' bytes'}>
-          {bytes(stats.storage[key])}
+          {formatBytes(stats.storage[key], 2)}
         </dd>
       </div>)}
     </dl>
