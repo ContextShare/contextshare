@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import { fileTypeFromBuffer } from 'file-type';
 import { z } from 'zod';
 import { MediaError, mediaInputSchema, normalizeMedia, StoredMedia } from './media';
+import { playbackKind } from './media-types';
 
 export const outboundMediaSchema = z.object({
   name: mediaInputSchema.shape.name,
@@ -11,7 +12,6 @@ export const outboundMediaSchema = z.object({
 }).strict();
 export type OutboundMediaInput = z.infer<typeof outboundMediaSchema>;
 export type DeliveryMedia = { name: string; mime_type: string; data: string; sha256: string };
-const allowed = new Set(['audio/wav', 'audio/mpeg', 'audio/ogg', 'audio/flac', 'audio/mp4', 'audio/aac', 'video/mp4', 'video/webm']);
 
 /** PCP validates and records the exact bytes subsequently handed to AstrBot. */
 export async function normalizeOutbound(inputs: OutboundMediaInput[]): Promise<{ stored: StoredMedia[]; delivery: DeliveryMedia[] }> {
@@ -31,7 +31,7 @@ export async function normalizeOutbound(inputs: OutboundMediaInput[]): Promise<{
       if ((meta.pages || 1) > 1) { output = await sharp(webp, { animated: true }).gif().toBuffer(); mime = 'image/gif'; extension = 'gif'; }
       else if (meta.hasAlpha) { output = await sharp(webp).png().toBuffer(); mime = 'image/png'; extension = 'png'; }
       else { output = await sharp(webp).jpeg({ quality: 90 }).toBuffer(); mime = 'image/jpeg'; extension = 'jpg'; }
-    } else if (!allowed.has(mime)) throw new MediaError(415, 'MEDIA_TYPE', 'reply attachment is not a supported image, audio or video');
+    } else if (!playbackKind(mime)) throw new MediaError(415, 'MEDIA_TYPE', 'reply attachment is not a supported image, audio or video');
     outputSize += output.length;
     if (outputSize > 6 * 1024 * 1024) throw new MediaError(413, 'MEDIA_LIMIT', 'normalized reply media exceeds six MiB');
     const name = (item.name.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 96) || `attachment-${index + 1}`) + '.' + extension;
