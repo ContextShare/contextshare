@@ -19,11 +19,28 @@ async function fixture(t,keys=[root]) {
   const cfg={stateDir:join(dir,'state'),codexHome:join(dir,'codex'),baseUrl:'https://example.test',
     instanceId:'pin_workspace',deviceId:'win-desktop',token:'pcpi_'+'a'.repeat(64)};
   const file=join(cfg.stateDir,'settings.json');
-  const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,config:{sync_enabled:true,poll_seconds:30},
-    client_type:'plugin',purpose:'upload',session_id:null,workspace_roots:{version:1,keys}};
+  const account={instance_id:cfg.instanceId,device_id:cfg.deviceId,config:{sync_enabled:true,poll_seconds:30},
+    client_type:'plugin',purpose:'upload',session_id:null};
+  const settings={...account,workspace_roots:{version:1,keys}};
+  const labelSettings=(labels,ttl)=>({...account,revision:1,config:{schema_version:1,...account.config},
+    credential_expires_at:new Date(Date.now()+ttl).toISOString(),task_grouping:{version:1,labels}});
   const advertise=patch=>atomic(file,JSON.stringify({...settings,...patch}));
   await advertise();
   const id=randomUUID(), hook={session_id:id,hook_event_name:'SessionStart',cwd:'/srv/repo/private-child',task_title:'Investigate session startup'};
+  const prompt={session_id:id,hook_event_name:'UserPromptSubmit',prompt:'Private question'};
+  const promptText=async policy=>(await promptContext(cfg,policy,prompt,async(url,options)=>{
+    assert.ok(url.endsWith('/capabilities'));
+    assert.equal(options.body,undefined);
+    return Response.json({});
+  })).hookSpecificOutput.additionalContext;
+  const writeReceipt=()=>atomic(join(cfg.stateDir,'receipts',id+'.json'),
+    JSON.stringify({instance_id:cfg.instanceId,baseUrl:cfg.baseUrl}));
+  async function saveConfig() {
+    const file=join(cfg.stateDir,'instance.json');
+    await atomic(file,JSON.stringify(cfg));
+    cfg.configFile=file;
+    return file;
+  }
   const calls=[];
   async function request(url,opts) {
     assert.ok(url.endsWith('/lifecycle'));
@@ -32,25 +49,20 @@ async function fixture(t,keys=[root]) {
       lease:{expires_at:new Date(Date.now()+65_000).toISOString()}});
   }
   const run=(patch={},send=request,options={})=>runLifecycle(cfg,{...hook,...patch},send,{git,...options});
-  return {cfg,id,file,advertise,calls,run,request};
+  return {cfg,id,file,advertise,calls,run,request,prompt,promptText,labelSettings,writeReceipt,saveConfig};
 }
 
 async function titled(t,baseUrl) {
-  const f=await fixture(t), {cfg,id}=f;
+  const f=await fixture(t), {cfg,id,prompt}=f;
   if (baseUrl) cfg.baseUrl=baseUrl;
-  const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,revision:1,
-    config:{schema_version:1,sync_enabled:true,poll_seconds:30},
-    client_type:'plugin',purpose:'upload',session_id:null,workspace_roots:{version:1,keys:[root]},
-    credential_expires_at:new Date(Date.now()+300_000).toISOString(),
-    task_grouping:{version:1,labels:['general life','general mathematics']}};
+  const settings={...f.labelSettings(['general life','general mathematics'],300_000),workspace_roots:{version:1,keys:[root]}};
   const rename=title=>atomic(join(cfg.codexHome,'session_index.jsonl'),JSON.stringify({id,thread_name:title}));
   const title='Prove a theorem';
   await rename(title);
   await applyConfig(cfg,settings);
-  const prompt={session_id:id,hook_event_name:'UserPromptSubmit',prompt:'Private question'};
   const file=lifecycleFile(cfg,id);
   const submit=(labelChoice,request=f.request)=>runLifecycle(cfg,{...prompt,prompt:undefined},request,{labelChoice});
-  return {...f,settings,title,rename,prompt,file,submit};
+  return {...f,settings,title,rename,file,submit};
 }
 
 test('an existing native title gets a numbered label before registration without exposing the title or prompt',async t=>{
@@ -60,15 +72,8 @@ test('an existing native title gets a numbered label before registration without
   });
   const f = await titled(t, url);
   const {cfg,id,settings,prompt,file,calls}=f;
-  const configFile=join(cfg.stateDir,'instance.json');
-  await atomic(configFile,JSON.stringify(cfg));
-  cfg.configFile=configFile;
-  const result=await promptContext(cfg,settings,prompt,async(url,options)=>{
-    assert.ok(url.endsWith('/capabilities'));
-    assert.equal(options.body,undefined);
-    return Response.json({});
-  });
-  const text=result.hookSpecificOutput.additionalContext;
+  const configFile=await f.saveConfig();
+  const text=await f.promptText(settings);
   assert.match(text,/pcp-title\.mjs.+--label 0/);
   assert.ok(text.includes('[[1,"general life"],[2,"general mathematics"]]'));
   assert.doesNotMatch(text,/Prove a theorem|Private question|pcpi_|Short action and target/);
@@ -105,8 +110,7 @@ test('native label selection expires, respects updated settings and never stalls
     if (reason==='removed') await applyConfig(cfg,{...settings,task_grouping:undefined});
     if (reason==='renamed') await f.rename('New user title');
     if (reason==='credential') cfg.token='pcpi_'+'b'.repeat(64);
-    if (reason==='receipt') await atomic(join(cfg.stateDir,'receipts',id+'.json'),
-      JSON.stringify({instance_id:cfg.instanceId,baseUrl:cfg.baseUrl}));
+    if (reason==='receipt') await f.writeReceipt();
     if (reason==='expired') {
       const pending=await json(file);
       pending.labelOffer.at-=91_000;
@@ -163,8 +167,7 @@ test('explicit labels, project evidence, preserved bindings and long titles bypa
   ]) {
     const f=await titled(t);
     await f.rename(title);
-    if (title==='Known receipt') await atomic(join(f.cfg.stateDir,'receipts',f.id+'.json'),
-      JSON.stringify({instance_id:f.cfg.instanceId,baseUrl:f.cfg.baseUrl}));
+    if (title==='Known receipt') await f.writeReceipt();
     if (title==='Blocked writer') await atomic(f.file,JSON.stringify({instanceId:f.cfg.instanceId,
       baseUrl:f.cfg.baseUrl,runId:randomUUID(),status:'blocked'}));
     const state=await runLifecycle(f.cfg,{...f.prompt,...hints},f.request,options);
@@ -174,13 +177,8 @@ test('explicit labels, project evidence, preserved bindings and long titles bypa
 });
 
 test('only a fresh, private, unassigned naming prompt sees eligible account labels',async t=>{
-  const {cfg,file,id}=await fixture(t);
-  const settings={instance_id:cfg.instanceId,device_id:cfg.deviceId,revision:1,
-    config:{schema_version:1,sync_enabled:true,poll_seconds:30},
-    client_type:'plugin',purpose:'upload',session_id:null,
-    credential_expires_at:new Date(Date.now()+100_000).toISOString(),
-    task_grouping:{version:1,labels:['Course notes','数学']},
-  };
+  const {cfg,file,labelSettings,promptText}=await fixture(t);
+  const settings=labelSettings(['Course notes','数学'],100_000);
   const apply=(patch={})=>applyConfig(cfg,{...settings,...patch});
   const guidance=(state={},patch={})=>taskGroupingGuidance({...cfg,...patch},state);
   assert.equal(await guidance(),'');
@@ -191,13 +189,7 @@ test('only a fresh, private, unassigned naming prompt sees eligible account labe
   assert.doesNotMatch(valid,/pcpi_|pcp_context|pin_workspace/);
   assert.equal(await guidance({workspaceEvidence:{keys:[key('<local-disk>')]}}),valid);
   assert.equal(await guidance({},{instanceId:undefined,deviceId:undefined}),valid);
-  const result=await promptContext(cfg,settings,{session_id:id,hook_event_name:'UserPromptSubmit',
-    prompt:'Private question'},async(url,options)=>{
-    assert.ok(url.endsWith('/capabilities'));
-    assert.equal(options.body,undefined);
-    return Response.json({});
-  });
-  const output=result.hookSpecificOutput.additionalContext;
+  const output=await promptText(settings);
   assert.ok(output.includes(valid));
   assert.match(output,/pcp-title\.mjs/);
   assert.doesNotMatch(output,/Private question|pcpi_/);
@@ -315,17 +307,14 @@ test('a continuation, previously bound session or reopened writer never reports 
       const state=await f.run();
       await atomic(lifecycleFile(f.cfg,f.id),JSON.stringify({...state,status:'closed'}));
     }
-    if (mode==='receipt') await atomic(join(f.cfg.stateDir,'receipts',f.id+'.json'),
-      JSON.stringify({instance_id:f.cfg.instanceId,baseUrl:f.cfg.baseUrl}));
+    if (mode==='receipt') await f.writeReceipt();
     await f.run(mode==='marker'?{prompt:'PCP-RESUME ses_source'}:mode==='native'?{source:'resume'}:{});
     assert.ok(!('workspace_keys' in f.calls.at(-1)),mode);
   }
 });
 
 workspaceTest('a replaced enrollment or credential cannot reuse the pending workspace evidence', async f => {
-  const configFile=join(f.cfg.stateDir,'instance.json');
-  await atomic(configFile,JSON.stringify(f.cfg));
-  f.cfg.configFile=configFile;
+  const configFile=await f.saveConfig();
   const draft=await f.run({task_title:undefined});
   assert.deepEqual(draft.workspaceEvidence.keys,[root]);
   await atomic(configFile,JSON.stringify({...f.cfg,token:'pcpi_'+'b'.repeat(64)}));

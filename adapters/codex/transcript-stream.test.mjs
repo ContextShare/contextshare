@@ -34,7 +34,14 @@ async function fixture(t) {
   const file = join(cfg.codexHome, 'sessions', 'rollout-' + id + '.jsonl');
   const hook = { session_id: id, transcript_path: file };
   const receipt = join(cfg.stateDir, 'receipts', id + '.json');
-  return { ...uploadServer(cfg, hook, { expiresAt, timing: 1, strictSync: true }), file, receipt };
+  const upload = uploadServer(cfg, hook, { expiresAt, timing: 1, strictSync: true });
+  const matches = retry => receiptMatches(cfg, hook, upload.lease.remoteId, retry);
+  const syncWith = (send, options) => syncTranscript(cfg, hook, send, upload.lease, undefined, options);
+  const startStats = async text => {
+    await configureStats(cfg, 'on');
+    await writeFile(file, lines([meta, message('user', text)]));
+  };
+  return { ...upload, file, receipt, matches, syncWith, startStats };
 }
 
 const streamTest = testWith(fixture);
@@ -102,7 +109,7 @@ test('compaction markers are local, independent of Stats and ignore inherited fo
 });
 
 streamTest('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerprint and opted-in Stats', async f => {
-  const { cfg, hook, file, receipt, calls, lease, sync } = f;
+  const { cfg, hook, file, receipt, calls, sync } = f;
   const secret = 'pcpi_' + 'a'.repeat(64);
   const prompt = 'Measure this run ' + secret;
   const answer = '𠀀 and café';
@@ -174,7 +181,7 @@ streamTest('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerp
   assert.equal(stats.events.find(e => e.kind === 'model' && e.usage).usage.total, 9);
   assert.ok(stats.events.some(e => e.action === 'turn_ttft'));
   assert.ok(!JSON.stringify(calls).includes('private-') && !JSON.stringify(calls).includes(secret));
-  assert.equal(await receiptMatches(cfg, hook, lease.remoteId), true);
+  assert.equal(await f.matches(), true);
 
   // Change one hidden byte in place. The visible projection is identical,
   // but an unchanged size and the same task ID cannot validate a receipt.
@@ -184,22 +191,21 @@ streamTest('large rollouts preserve fork boundaries, UTF-8 identity, raw fingerp
   } finally {
     await handle.close();
   }
-  assert.equal(await receiptMatches(cfg, hook, lease.remoteId), false);
+  assert.equal(await f.matches(), false);
 });
 
-streamTest('a legacy raw fingerprint needs a fresh remote proof without replaying matching content', async f => {
-  const { cfg, hook, file, receipt, calls, lease, sync } = f;
+streamTest('a legacy raw fingerprint needs a fresh remote proof without replaying matching content', async ({ file, receipt, calls, matches, sync }) => {
   await writeFile(file,lines([meta,message('user','Existing request')]));
   const {projection,...legacy}=await sync();
   assert.equal(projection,2);
   await atomic(receipt,JSON.stringify(legacy));
   calls.length=0;
-  assert.equal(await receiptMatches(cfg,hook,lease.remoteId),false);
+  assert.equal(await matches(),false);
   assert.equal((await sync()).projection,2);
   assertRoutes(calls, 'sync');
   assert.deepEqual(calls[0].body.messages,[]);
   assert.equal(calls[0].body.expected_ids.length,1);
-  assert.equal(await receiptMatches(cfg,hook,lease.remoteId),true);
+  assert.equal(await matches(),true);
   await sync();
   assert.equal(calls.length,1);
 });
@@ -220,9 +226,9 @@ streamTest('receipt retry respects consent and identity, then an expired snapsho
   }
   assert.equal(await receiptMatches(cfg, hook, 'ses_other', { lease, request }), false);
   const expired = { ...lease, expiresAt: new Date(0).toISOString() };
-  assert.equal(await receiptMatches(cfg, hook, lease.remoteId, { lease: expired, request }), true);
+  assert.equal(await f.matches({ lease: expired, request }), true);
   assert.equal(calls.length, 0);
-  assert.equal(await receiptMatches(cfg, hook, lease.remoteId, { lease, request }), true);
+  assert.equal(await f.matches({ lease, request }), true);
   assertStatsRecheck(calls);
   assert.deepEqual(calls[1].body.events, parseRollout(text, id, { stats: true }).events);
   const current = await read(receipt);
@@ -235,16 +241,14 @@ streamTest('receipt retry respects consent and identity, then an expired snapsho
 });
 
 streamTest('a changed source during verification is queued again without confirming or publishing Stats', async f => {
-  const { cfg, hook, file, receipt, calls, lease, duringProof } = f;
-  await configureStats(cfg, 'on');
-  await writeFile(file, lines([meta, message('user', 'Before')]));
-  const race = duringProof(() => writeFile(file, lines([meta, message('user', 'During')])));
-  assert.equal(await syncTranscript(cfg, hook, race, lease), undefined);
-  assertRoutes(calls, 'lifecycle', 'sync', 'sync', 'sync');
-  assert.deepEqual(calls.at(-1).body.messages, []);
-  assert.equal(calls.at(-1).body.expected_ids, undefined);
-  assert.equal((await observations(cfg)).sync_pending, 1);
-  await assert.rejects(read(receipt), { code: 'ENOENT' });
+  await f.startStats('Before');
+  const race = f.duringProof(() => writeFile(f.file, lines([meta, message('user', 'During')])));
+  assert.equal(await f.syncWith(race), undefined);
+  assertRoutes(f.calls, 'lifecycle', 'sync', 'sync', 'sync');
+  assert.deepEqual(f.calls.at(-1).body.messages, []);
+  assert.equal(f.calls.at(-1).body.expected_ids, undefined);
+  assert.equal((await observations(f.cfg)).sync_pending, 1);
+  await assert.rejects(read(f.receipt), { code: 'ENOENT' });
 });
 
 streamTest('a hook deadline stops initial, prefix and replay scans at the current record', async ({ cfg, hook, file, calls }) => {
@@ -269,40 +273,37 @@ streamTest('a hook deadline stops initial, prefix and replay scans at the curren
 });
 
 streamTest('a deadline after remote verification preserves the last receipt until the watcher completes', async f => {
-  const { cfg, hook, file, receipt, calls, lease, duringProof, sync } = f;
-  await configureStats(cfg, 'on');
-  await writeFile(file, lines([meta, message('user', 'First')]));
-  const before = await sync();
-  await appendFile(file, '\n' + lines([message('assistant', 'Next')]));
+  await f.startStats('First');
+  const before = await f.sync();
+  await appendFile(f.file, '\n' + lines([message('assistant', 'Next')]));
   const clock = new AbortController();
-  cfg.hookDeadline = clock.signal;
+  f.cfg.hookDeadline = clock.signal;
   const reason = new DOMException('Hook deadline', 'TimeoutError');
-  calls.length = 0;
-  const expire = duringProof(() => clock.abort(reason));
-  await assert.rejects(syncTranscript(cfg, hook, expire, lease, undefined, { lifecycle: true }), error => error === reason);
-  assertRoutes(calls, 'lifecycle', 'sync', 'sync');
-  assert.deepEqual(await read(receipt), before);
-  await assert.rejects(receiptMatches(cfg, hook, lease.remoteId), error => error === reason);
-  delete cfg.hookDeadline;
-  assert.equal((await sync()).turns, 2);
-  assert.equal(await receiptMatches(cfg, hook, lease.remoteId), true);
+  f.calls.length = 0;
+  const expire = f.duringProof(() => clock.abort(reason));
+  await assert.rejects(f.syncWith(expire, { lifecycle: true }), error => error === reason);
+  assertRoutes(f.calls, 'lifecycle', 'sync', 'sync');
+  assert.deepEqual(await read(f.receipt), before);
+  await assert.rejects(f.matches(), error => error === reason);
+  delete f.cfg.hookDeadline;
+  assert.equal((await f.sync()).turns, 2);
+  assert.equal(await f.matches(), true);
 });
 
-streamTest('Stats preserves a newer receipt even when the local run is unchanged', async ({ cfg, hook, file, receipt, lease, afterReply, calls }) => {
-  await configureStats(cfg, 'on');
-  await writeFile(file, lines([meta, message('user', 'First')]));
+streamTest('Stats preserves a newer receipt even when the local run is unchanged', async f => {
+  await f.startStats('First');
   let newer;
-  const race = afterReply(async ({ route }) => {
+  const race = f.afterReply(async ({ route }) => {
     if (route !== 'session-stats') return;
-    const current = await read(receipt);
+    const current = await read(f.receipt);
     newer = { ...current, verified_at: current.verified_at + 1 };
-    await atomic(receipt, JSON.stringify(newer));
+    await atomic(f.receipt, JSON.stringify(newer));
     return Response.json({ code: 'STATS_UNVERIFIED' }, { status: 409 });
   });
-  const result = await syncTranscript(cfg, hook, race, lease);
-  assert.equal(calls.at(-1).route, 'session-stats');
+  const result = await f.syncWith(race);
+  assert.equal(f.calls.at(-1).route, 'session-stats');
   assert.equal(result.turns, 1);
-  assert.deepEqual(await read(receipt), newer);
+  assert.deepEqual(await read(f.receipt), newer);
 });
 
 streamTest('growth during a scan can only retry the original bytes in the same file', async ({ cfg, hook, file, calls, receipt }) => {
@@ -335,7 +336,7 @@ streamTest('a growing active rollout retries just the proved prefix and still ve
   const rows = [meta, ...Array.from({length: 41}, (_, n) => message('user', 'Step ' + n, n))];
   await writeFile(file, lines(rows));
   const race = duringProof(() => appendFile(file, '\n' + lines([message('assistant', 'Next')])));
-  assert.equal(await syncTranscript(cfg, hook, race, lease), undefined);
+  assert.equal(await f.syncWith(race), undefined);
   await assert.rejects(read(receipt), {code: 'ENOENT'});
   assert.deepEqual(sizes(), [20, 20, 1, 0, 0]);
   calls.length = 0;
@@ -369,7 +370,7 @@ streamTest('a changed prefix or writer requires full replay and a missing remote
     missing = false;
     return Response.json({ code: 'REMOTE_TRANSCRIPT_MISMATCH' }, { status: 409 });
   });
-  await syncTranscript(cfg, hook, recover, lease);
+  await f.syncWith(recover);
   assert.deepEqual(sizes(), [1, 0, 20, 1, 0]);
   calls.length = 0;
   await appendFile(file, '\n' + lines([message('assistant', 'End')]));
@@ -378,13 +379,11 @@ streamTest('a changed prefix or writer requires full replay and a missing remote
 });
 
 streamTest('a proof for a different remote session cannot unlock presence or optional Stats', async f => {
-  const { cfg, hook, file, calls, lease, afterReply, receipt } = f;
-  await configureStats(cfg, 'on');
-  await writeFile(file, lines([meta, message('user', 'My thread')]));
-  const wrong = afterReply(async (_, reply) => Response.json({ ...await reply.json(), session_id: 'ses_unrelated' }));
-  await assert.rejects(syncTranscript(cfg, hook, wrong, lease), /REMOTE_TRANSCRIPT_MISMATCH/);
-  await assert.rejects(read(receipt), { code: 'ENOENT' });
-  assert.ok(calls.every(c => c.route !== 'session-stats'));
+  await f.startStats('My thread');
+  const wrong = f.afterReply(async (_, reply) => Response.json({ ...await reply.json(), session_id: 'ses_unrelated' }));
+  await assert.rejects(f.syncWith(wrong), /REMOTE_TRANSCRIPT_MISMATCH/);
+  await assert.rejects(read(f.receipt), { code: 'ENOENT' });
+  assert.ok(f.calls.every(c => c.route !== 'session-stats'));
 });
 
 streamTest('legacy records before the header respect fork privacy and retain their ordinals', async ({ file, sync, calls }) => {
@@ -398,7 +397,7 @@ streamTest('legacy records before the header respect fork privacy and retain the
 });
 
 streamTest('partial and invalid lines cannot publish earlier batches or replace a verified receipt', async f => {
-  const { cfg, hook, file, receipt, calls, lease, sync, sizes } = f;
+  const { cfg, hook, file, receipt, calls, sync, sizes } = f;
   const prefix = lines([meta, ...Array(21).fill(message('user', 'Repeat'))]) + '\n';
   const end = JSON.stringify(message('assistant', 'Finished'));
   const invalid = error => error instanceof SyntaxError || error.message === 'TRANSCRIPT_INVALID_JSON';
@@ -417,7 +416,7 @@ streamTest('partial and invalid lines cannot publish earlier batches or replace 
   assert.equal((await observations(cfg)).sync_pending, 0);
   calls.length = 0;
   await appendFile(file, '\n{bad json}\n' + end);
-  assert.equal(await receiptMatches(cfg, hook, lease.remoteId), false);
+  assert.equal(await f.matches(), false);
   await assert.rejects(sync(), invalid);
   // A replacement character would turn this byte sequence into valid JSON.
   // Never acknowledge altered text or repeat the record in diagnostics.
