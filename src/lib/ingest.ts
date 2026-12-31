@@ -121,12 +121,6 @@ function coerceCompact(record: unknown): NormalizedCompact | null {
 }
 
 /**
- * Coerce a JSON value that may carry messages and/or a compaction into a single
- * result. A nested `compaction` field wins; otherwise the whole object is treated
- * as a compaction only when there are no messages (so a plain `{ messages }`
- * with a stray `summary` is not misread as mixed).
- */
-/**
  * Pull an agent-suggested session title from a JSON payload. Accepts the
  * canonical `suggested_session_title` and the shorter `session_title` alias.
  * Ignores the schema placeholder ("optional title" / "ses_...").
@@ -139,6 +133,12 @@ function pickSuggestedTitle(record: Record<string, unknown>): string | undefined
   return title;
 }
 
+/**
+ * Coerce a JSON value that may carry messages and/or a compaction into a single
+ * result. A nested `compaction` field wins; otherwise the whole object is treated
+ * as a compaction only when there are no messages (so a plain `{ messages }`
+ * with a stray `summary` is not misread as mixed).
+ */
 function coerceCombined(value: unknown, limit: number): IngestResult | null {
   if (value === undefined || value === null) return null;
   const messages = coerceMessages(value);
@@ -164,80 +164,50 @@ function unescapeTranscriptLine(line: string): string {
   return /^\\+###\s*@/.test(line) ? line.slice(1) : line;
 }
 
-/**
- * Parse the canonical markdown transcript: `### @role` section headings with
- * the message text below each. Prose before the first heading (e.g. "Here is
- * the transcript:") is ignored. Returns null when no heading is present.
- */
-function parseHeadingTranscript(text: string): NormalizedMessage[] | null {
-  const lines = text.split(/\r?\n/);
-  if (!lines.some((line) => TRANSCRIPT_HEADING.test(line))) return null;
-
+// Headings start a message on the next line and ignore introductory prose.
+// In loose transcripts the preamble is a user turn and roles can have inline text.
+function readSections(lines: string[], format: 'headings' | 'loose'): NormalizedMessage[] {
+  const headings = format === 'headings';
+  const marker = headings ? TRANSCRIPT_HEADING : ROLE_LINE;
   const messages: NormalizedMessage[] = [];
-  let current: { role: MessageRole; lines: string[] } | null = null;
+  let role: MessageRole | undefined = headings ? undefined : 'user';
+  let body: string[] = [];
+  function finish() {
+    const content = body.join('\n').trim();
+    if (role && content) messages.push({ role, content });
+  }
   for (const line of lines) {
-    const match = line.match(TRANSCRIPT_HEADING);
+    const match = line.match(marker);
     if (match) {
-      if (current) {
-        const content = current.lines.join('\n').trim();
-        if (content) messages.push({ role: current.role, content });
-      }
-      current = { role: normalizeRole(match[1]), lines: [] };
-    } else if (current) {
-      current.lines.push(unescapeTranscriptLine(line));
+      finish();
+      role = normalizeRole(match[1]);
+      body = headings ? [] : [line.slice(match[0].length)];
+    } else if (role) {
+      body.push(headings ? unescapeTranscriptLine(line) : line);
     }
   }
-  if (current) {
-    const content = current.lines.join('\n').trim();
-    if (content) messages.push({ role: current.role, content });
-  }
-  return messages.length ? messages : null;
+  finish();
+  return messages;
 }
 
-/**
- * Best-effort transcript parse. Canonical `### @role` headings win when
- * present; otherwise split on loose `Role:` line markers.
- */
+/** Prefer canonical `### @role` sections. Empty headings alone still allow loose `Role:` parsing. */
 export function parseTranscript(text: string): NormalizedMessage[] {
-  const headingMessages = parseHeadingTranscript(text);
-  if (headingMessages) return headingMessages;
-
   const lines = text.split(/\r?\n/);
-  const messages: NormalizedMessage[] = [];
-  let current: NormalizedMessage | null = null;
-
-  for (const line of lines) {
-    const match = line.match(ROLE_LINE);
-    if (match) {
-      if (current && current.content.trim()) messages.push(current);
-      current = { role: normalizeRole(match[1]), content: line.slice(match[0].length) };
-    } else if (current) {
-      current.content += `\n${line}`;
-    } else if (line.trim()) {
-      current = { role: 'user', content: line };
-    }
-  }
-  if (current && current.content.trim()) messages.push(current);
-
-  return messages.map((message) => ({ ...message, content: message.content.trim() }));
+  const sections = readSections(lines, 'headings');
+  return sections.length ? sections : readSections(lines, 'loose');
 }
 
-/** Extract a `<TAG>`/`<TAG attr…>` block body; tolerates attributes in the open tag. */
-function extractTag(text: string, tag: string): string | null {
-  const open = text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>`));
-  if (!open || open.index === undefined) return null;
-  const close = `</${tag}>`;
-  const start = open.index + open[0].length;
-  const end = text.indexOf(close, start);
-  if (end === -1) return null;
-  return text.slice(start, end).trim();
-}
-
-/** Read a `title="..."` (or `title='...'`) attribute from a tag's open form. */
-function extractTagTitle(text: string, tag: string): string | undefined {
+/** Keep the opening attributes and distinguish a missing closing tag from an empty block. */
+function extractTag(text: string, tag: string) {
   const open = text.match(new RegExp(`<${tag}(\\s[^>]*)?>`));
-  if (!open) return undefined;
-  const attrs = open[1] || '';
+  if (open?.index === undefined) return;
+  const start = open.index + open[0].length;
+  const end = text.indexOf(`</${tag}>`, start);
+  return { attributes: open[1] ?? '', closed: end >= 0, body: text.slice(start, end < 0 ? undefined : end).trim() };
+}
+
+/** Read a `title="..."` (or `title='...'`) attribute from the opening tag. */
+function extractTagTitle(attrs: string): string | undefined {
   const attr = attrs.match(/\btitle\s*=\s*("([^"]*)"|'([^']*)')/);
   const title = (attr?.[2] ?? attr?.[3] ?? '').trim();
   return title || undefined;
@@ -255,24 +225,17 @@ function tryJson(text: string): unknown | undefined {
  * Extract the first complete JSON object or array found anywhere in `text`.
  * Handles the common case where an agent pastes its entire response including
  * prose like "Here is the fallback block:" before the actual JSON payload.
- * Also strips trailing commas / minor formatting issues for robustness.
- * Returns the parsed value and the cleaned JSON substring that was consumed.
+ * Try the original text before repairing trailing commas, preserving valid
+ * JSON strings that happen to contain a comma followed by a closing bracket.
  */
-function extractFirstJson(text: string): { value: unknown; consumed: string } | null {
-  // Find the first JSON opening character.
-  const firstBrace = text.indexOf('{');
-  const firstBracket = text.indexOf('[');
-  let start = -1;
-  let closer: (c: string) => string = () => '';
-  if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) { start = firstBrace; closer = () => '}'; }
-  else if (firstBracket !== -1) { start = firstBracket; closer = () => ']'; }
-  if (start === -1) return null;
+function extractFirstJson(text: string): unknown {
+  const start = text.search(/\{|\[/);
+  if (start === -1) return;
 
   // Walk characters tracking depth until we find the matching close.
   let depth = 0;
   let inString = false;
   let escaped = false;
-  let end = -1;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (inString) {
@@ -284,28 +247,19 @@ function extractFirstJson(text: string): { value: unknown; consumed: string } | 
     if (ch === '"') { inString = true; continue; }
     if (ch === '{' || ch === '[') { depth++; }
     else if (ch === '}' || ch === ']') { depth--; }
-    if (depth === 0) { end = i + 1; break; }
+    if (depth === 0) {
+      const block = text.slice(start, i + 1);
+      const value = tryJson(block);
+      return value === undefined ? tryJson(block.replace(/,(\s*[}\]])/g, '$1')) : value;
+    }
   }
-  if (end === -1) return null;
-
-  const jsonSubstring = text.slice(start, end);
-  // Try parsing. If it fails due to trailing commas, try to clean up.
-  let value = tryJson(jsonSubstring);
-  if (value === undefined) {
-    // Common fix: trailing commas in objects/arrays.
-    const cleaned = jsonSubstring.replace(/,(\s*[}\]])/g, '$1');
-    value = tryJson(cleaned);
-  }
-  if (value === undefined) return null;
-  return { value, consumed: jsonSubstring };
 }
 
 /**
  * Parse a raw request body (already read as text) into a normalized ingest
- * result. The order matters: explicit PCP tags first, then any JSON found
- * anywhere in the text (backward-compatible with older formats and raw agent
- * responses), then a best-effort transcript fallback. Vacuously empty input
- * is the only error.
+ * result. Explicit PCP tags take precedence over raw or embedded JSON,
+ * followed by a best-effort transcript fallback. A malformed closed block
+ * reports its own error, even when surrounding text looks like a transcript.
  */
 export function parseIngestPayload(
   rawBody: string,
@@ -317,82 +271,55 @@ export function parseIngestPayload(
     return { kind: 'error', reason: 'empty request body' };
   }
 
-  // 0. Canonical markdown transcript block (raw, human-readable format). An
-  // optional `title="..."` attribute on the open tag becomes the suggested
-  // session title.
+  // A transcript can end at EOF. A closed, empty transcript is an explicit error.
   const transcriptTag = extractTag(text, 'PCP_TRANSCRIPT');
-  if (transcriptTag !== null) {
-    const transcriptMessages = parseTranscript(transcriptTag);
-    if (transcriptMessages.length) {
-      return { kind: 'messages', messages: transcriptMessages.slice(0, limit), suggestedTitle: extractTagTitle(text, 'PCP_TRANSCRIPT') };
+  if (transcriptTag) {
+    const messages = parseTranscript(transcriptTag.body);
+    if (messages.length) {
+      return { kind: 'messages', messages: messages.slice(0, limit), suggestedTitle: extractTagTitle(transcriptTag.attributes) };
     }
-    return { kind: 'error', reason: 'PCP_TRANSCRIPT block contained no messages' };
+    if (transcriptTag.closed) return { kind: 'error', reason: 'PCP_TRANSCRIPT block contained no messages' };
   }
 
-  // 0b. Unclosed PCP_TRANSCRIPT tag (agent forgot </PCP_TRANSCRIPT>).
-  const partialTranscript = text.match(/<PCP_TRANSCRIPT(?:\s[^>]*)?>/);
-  if (partialTranscript && partialTranscript.index !== undefined) {
-    const rest = text.slice(partialTranscript.index + partialTranscript[0].length).trim();
-    const transcriptMessages = parseTranscript(rest);
-    if (transcriptMessages.length) {
-      return { kind: 'messages', messages: transcriptMessages.slice(0, limit), suggestedTitle: extractTagTitle(text, 'PCP_TRANSCRIPT') };
-    }
-  }
-
-  // 1. Canonical combined block: messages and/or a nested compaction.
+  // A combined block may contain both messages and a nested compaction.
   const ingestTag = extractTag(text, 'PCP_INGEST');
-  if (ingestTag !== null) {
-    const result = coerceCombined(tryJson(ingestTag), limit);
+  if (ingestTag?.closed) {
+    const result = coerceCombined(tryJson(ingestTag.body), limit);
     if (result) return result;
     return { kind: 'error', reason: 'PCP_INGEST block contained no messages or compaction' };
   }
 
-  // 2. Explicit compact tag.
+  // An explicit compact block takes precedence over an unfinished ingest.
   const compactTag = extractTag(text, 'PCP_COMPACT');
-  if (compactTag !== null) {
-    const compact = coerceCompact(tryJson(compactTag) ?? compactTag);
+  if (compactTag?.closed) {
+    const compact = coerceCompact(tryJson(compactTag.body) ?? compactTag.body);
     if (compact) return { kind: 'compact', compact };
     return { kind: 'error', reason: 'PCP_COMPACT block had no summary or recognizable fields' };
   }
 
-  // 2b. Unclosed PCP_INGEST tag (agent forgot </PCP_INGEST>).
-  const partialIngest = text.indexOf('<PCP_INGEST>');
+  // Legacy recovery recognizes only the literal opener, without attributes.
+  const opener = '<PCP_INGEST>';
+  const partialIngest = text.indexOf(opener);
   if (partialIngest !== -1) {
-    const partial = text.slice(partialIngest + 12).trim();
-    const json = extractFirstJson(partial) ?? { value: tryJson(partial), consumed: partial };
-    if (json.value !== undefined) {
-      const result = coerceCombined(json.value, limit);
-      if (result) return result;
-    }
+    const partial = text.slice(partialIngest + opener.length).trim();
+    const result = coerceCombined(extractFirstJson(partial) ?? tryJson(partial), limit);
+    if (result) return result;
   }
 
-  // 3. Explicit append tag.
+  // Legacy append blocks can contain JSON or transcript text.
   const appendTag = extractTag(text, 'PCP_APPEND');
-  if (appendTag !== null) {
-    const messages = coerceMessages(tryJson(appendTag));
-    if (messages) return { kind: 'messages', messages: messages.slice(0, limit) };
-    const transcript = parseTranscript(appendTag);
-    if (transcript.length) return { kind: 'messages', messages: transcript.slice(0, limit) };
+  if (appendTag?.closed) {
+    const messages = coerceMessages(tryJson(appendTag.body)) ?? parseTranscript(appendTag.body);
+    if (messages.length) return { kind: 'messages', messages: messages.slice(0, limit) };
     return { kind: 'error', reason: 'PCP_APPEND block contained no messages' };
   }
 
-  // 4. Structured JSON at the start of the text.
-  const json = tryJson(text);
-  if (json !== undefined) {
-    const combined = coerceCombined(json, limit);
-    if (combined) return combined;
-  }
+  // Try the whole JSON payload before looking for an object or array
+  // embedded in prose from a pasted response.
+  const combined = coerceCombined(tryJson(text), limit) ?? coerceCombined(extractFirstJson(text), limit);
+  if (combined) return combined;
 
-  // 4b. Find the first complete JSON object/array ANYWHERE in the text.
-  // This is backward-compatible: the human may paste the agent's ENTIRE
-  // response including prose or instruction text before the JSON payload.
-  const extracted = extractFirstJson(text);
-  if (extracted !== null) {
-    const combined = coerceCombined(extracted.value, limit);
-    if (combined) return combined;
-  }
-
-  // 5. Raw transcript / markdown fallback.
+  // Fall back to a raw transcript.
   const transcript = parseTranscript(text);
   if (transcript.length) {
     return { kind: 'messages', messages: transcript.slice(0, limit) };
@@ -420,11 +347,8 @@ const SCHEMA_HINT = 'Use GET /api/v1/agent/schema/ingest for the current schema.
 export function dryRunIngest(rawBody: string): DryRunResult {
   // Precise structural check: when a top-level `messages` array is present,
   // point at the first message that is missing usable content.
-  const obj = (() => {
-    const direct = tryJson((rawBody || '').trim());
-    if (direct !== undefined) return direct;
-    return extractFirstJson(rawBody || '')?.value;
-  })();
+  const direct = tryJson((rawBody || '').trim());
+  const obj = direct === undefined ? extractFirstJson(rawBody || '') : direct;
   if (obj && typeof obj === 'object' && Array.isArray((obj as { messages?: unknown }).messages)) {
     const list = (obj as { messages: unknown[] }).messages;
     for (let i = 0; i < list.length; i += 1) {
