@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
-import { expectConcurrentStatuses, expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { postgresSuite, seedMessage, seedTask, type TestSql } from './isolated-postgres';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
@@ -226,7 +226,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const {session_id} = await expectJson(sync.POST(req(body,writer.token)));
     const clean={...sample,external_id:'new-id',content:'Keep my request\nAnd this line'};
     const replay=(m:typeof sample)=>sync.POST(req({...body,messages:[m]},writer.token));
-    expect((await expectJson(replay(clean), 409)).code).toBe('MESSAGE_ID_CONTENT_CONFLICT');
+    await expectJsonCode(replay(clean), 409, 'MESSAGE_ID_CONTENT_CONFLICT');
     expect(await raw`SELECT content FROM messages WHERE session_id=${session_id}`).toMatchObject([{content:sample.content}]);
     await expectStatus(replay({...clean,provider_timestamp:'2026-01-01T00:00:01.000Z'}), 200);
     await expectStatus(replay(sample), 200);
@@ -242,8 +242,8 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const original=await binding();
     expect(original).toMatchObject([{local_key:`permanent-source:codex:${native}`,expires_at:null}]);
     for (const native_id of [native,randomUUID()]) {
-      const result = await expectJson(authorize(req({instance_id:source.id,session_id,purpose:'upload',native_id},browser)), 409);
-      expect(result.code).toBe('PERMANENT_UPLOAD_BINDING_PROTECTED');
+      const grant = authorize(req({instance_id:source.id,session_id,purpose:'upload',native_id},browser));
+      await expectJsonCode(grant, 409, 'PERMANENT_UPLOAD_BINDING_PROTECTED');
     }
     expect(await binding()).toEqual(original);
     expect(await raw`SELECT id FROM events WHERE session_id=${session_id} AND action='connection.session_authorized'`).toHaveLength(0);

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { expectConcurrentStatuses, expectStatus, authRequest, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectStatus, authRequest, loginPair, readNoStoreJson, type Login } from './route-request';
 import { postgresSuite, seedContextPolicy, seedMessage, seedTask, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 
@@ -41,8 +41,7 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
     const route = endpoint === 'brief' ? brief : policy;
     const req = authRequest('/api/v1/tasks/' + id + '/' + endpoint + query, method, auth === 'admin' ? token : auth, body);
     const response = await route[method](req, {params: {id}});
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    return {status: response.status, data: await response.json()};
+    return {status: response.status, data: await readNoStoreJson(response)};
   }
   const history = (id:string,auth:Login|'admin'|null,query='')=>
     request('brief',id,auth,undefined,'?history=1'+query);
@@ -150,8 +149,8 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
     await sql`INSERT INTO sessions(id,owner_user_id,title,task_id) VALUES ('brief-source','owner','Source',${task})`;
     await seedMessage(sql, 'brief-ref', 'brief-source', 1, 'user', 'Never include this transcript');
     for (let revision=0;revision<7;revision++) {
-      expect((await request('brief',task,owner,{...draft,revision,goal:'Goal '+(revision+1),
-        constraints:'Keep line one.\nKeep line two.',sources:revision===1?['brief-ref']:[]})).status).toBe(200);
+      await expectStatus(request('brief',task,owner,{...draft,revision,goal:'Goal '+(revision+1),
+        constraints:'Keep line one.\nKeep line two.',sources:revision===1?['brief-ref']:[]}), 200);
     }
     const original=await sql`SELECT * FROM task_published_briefs WHERE task_id=${task} ORDER BY revision`;
     const first=(await history(task,owner)).data;
@@ -210,7 +209,7 @@ postgresSuite('context_owner', 'owner task context configuration (disposable Pos
     const result = await request('context-policy','stale',owner);
     expect(result.data.policy.instance_ids).toEqual(['owner-device']);
     expect(JSON.stringify(result.data)).not.toMatch(/other-device|unknown/);
-    expect((await request('context-policy','stale',owner,
-      {enabled:true,instance_ids:['other-device'],revision:1})).status).toBe(403);
+    await expectStatus(request('context-policy','stale',owner,
+      {enabled:true,instance_ids:['other-device'],revision:1}), 403);
   });
 });

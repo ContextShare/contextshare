@@ -97,3 +97,14 @@ export async function expectJson(pending: Promise<Response> | Response, status =
   expect(response.status, body?.code).toBe(status);
   return body;
 }
+
+export async function expectJsonCode(pending: Promise<Response> | Response, status: number, code: string) {
+  expect((await expectJson(pending, status)).code).toBe(code);
+}
+
+// Some routes allow additional Cache-Control directives and check status separately.
+export async function readNoStoreJson(pending: Promise<Response> | Response, directive = 'no-store') {
+  const response = await pending;
+  expect(response.headers.get('cache-control')).toContain(directive);
+  return response.json();
+}

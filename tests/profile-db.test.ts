@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { expectStatus, readNoStoreJson } from './route-request';
 import { postgresSuite, type TestSql } from './isolated-postgres';
 
 const actor = vi.hoisted(() => ({ kind: 'user', userId: 'me', isAdmin: true }));
@@ -77,9 +78,7 @@ postgresSuite('profile', 'personal profile', fixture => {
   it.each([false, true])('keeps counts personal and never returns content or titles, admin=%s', async isAdmin => {
     actor.isAdmin = isAdmin;
     for (const recent of [false, true]) {
-      const result = await request(recent);
-      expect(result.headers.get('cache-control')).toContain('private, no-store');
-      expect(await result.json()).toEqual(expected);
+      expect(await readNoStoreJson(request(recent), 'private, no-store')).toEqual(expected);
     }
   });
   it('keeps account totals when optional Stats and Artifacts UIs are disabled', async () => {
@@ -104,15 +103,11 @@ postgresSuite('profile', 'personal profile', fixture => {
   });
   it('rejects an account that disappeared between authentication and the aggregate', async () => {
     actor.userId = 'deleted';
-    const response = await request();
-    expect(response.status).toBe(401);
-    expect(response.headers.get('cache-control')).toContain('private, no-store');
-    expect(await response.json()).not.toHaveProperty('stats');
+    const response = await expectStatus(request(), 401);
+    expect(await readNoStoreJson(response, 'private, no-store')).not.toHaveProperty('stats');
   });
   it('does not expose an account or counts to break-glass login', async () => {
     actor.kind = 'break_glass';
-    const result = await request(true);
-    expect(result.headers.get('cache-control')).toContain('private, no-store');
-    expect(await result.json()).toEqual({ account_url: null, stats: null });
+    expect(await readNoStoreJson(request(true), 'private, no-store')).toEqual({ account_url: null, stats: null });
   });
 });

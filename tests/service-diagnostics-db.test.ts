@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { authRequest, expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
+import { authRequest, expectConcurrentStatuses, expectStatus, loginPair, readNoStoreJson, type Login as Browser } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const token = randomBytes(32).toString('hex');
@@ -64,9 +64,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     api.settings.PUT(request('admin/settings',actor,patch));
 
   it('starts open and ignores token provisioning, failed sign-ins, members and recovery sessions', async () => {
-    const status = await api.setup.GET();
-    expect(status.headers.get('cache-control')).toContain('no-store');
-    const data = await status.json();
+    const data = await readNoStoreJson(api.setup.GET());
     expect(data.debug_enabled).toBe(true);
     expect(data.config_issues).toContainEqual(expect.objectContaining({key:'PCP_INSTANCE_SECRET'}));
     expect(JSON.stringify(data)).not.toContain('short-test-secret');
@@ -173,9 +171,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
     await save(admin,{debugEnabled:true,revision:1});
     vi.stubEnv('VERCEL_GIT_COMMIT_REF','https://private-user:invalid@host.test/');
     vi.stubEnv('VERCEL_ENV','secret-environment-test');
-    const response = await report(admin);
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    const full = await response.json();
+    const full = await readNoStoreJson(report(admin));
     expect(full).toMatchObject({debug_enabled:true,build:{branch:null,environment:'unknown',commit:'abcdef0123456789'},
       database:{ok:true},counts:{events:1}});
     expect(full.migrations).toContainEqual(expect.objectContaining({version:'060_service_diagnostics'}));

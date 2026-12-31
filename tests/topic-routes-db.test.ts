@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { postgresSuite } from './isolated-postgres';
-import { expectJson, expectStatus, jsonRequest, loginFor } from './route-request';
+import { expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor } from './route-request';
 
 postgresSuite('topic_routes', 'topic administration', fixture => {
 
@@ -45,7 +45,7 @@ postgresSuite('topic_routes', 'topic administration', fixture => {
 
     await sql`UPDATE sessions SET topic_id=NULL WHERE id='shared'`;
     const change = (title: string) => rename.POST(jsonRequest(path + '/rename', 'POST', owner, { title }), context);
-    expect((await expectJson(change(''), 400)).code).toBe('VALIDATION_ERROR');
+    await expectJsonCode(change(''), 400, 'VALIDATION_ERROR');
     expect((await expectJson(change('Edited'))).title).toBe('Edited');
     const toggle = (body: object) => archive.POST(jsonRequest(path + '/archive', 'POST', owner, body), context);
     expect((await expectJson(toggle({}))).archived).toBe(true);

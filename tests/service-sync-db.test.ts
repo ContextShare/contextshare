@@ -4,7 +4,7 @@
  * Uses a fresh database on the disposable PostgreSQL test server (requires CREATEDB).
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { expectJsonExcludes, browserFor, expectStatus, expectJson, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
+import { expectJsonExcludes, browserFor, expectStatus, expectJsonCode, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
 import { postgresSuite } from './isolated-postgres';
 import { standalone } from '../src/lib/component-mode';
 
@@ -116,7 +116,7 @@ postgresSuite('service_sync', 'service credentials, turn grants, sync and recall
     expect(denied.bodyUsed).toBe(false);
     for (const [raw, status, code] of [
       ['{', 400, 'INVALID_BODY'], [' '.repeat(12 * 1024 * 1024 + 1), 413, 'INVALID_BODY'], ['{}', 400, 'VALIDATION_ERROR'],
-    ] as const) expect((await expectJson(POST(send(openclaw, raw)), status)).code).toBe(code);
+    ] as const) await expectJsonCode(POST(send(openclaw, raw)), status, code);
   });
 
   it('a credential may only assert principals of its own platforms', async () => {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
-import { authRequest, expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
+import { authRequest, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
 import { postgresSuite, seedContextPolicy, seedMessage, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
@@ -518,7 +518,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await expectStatus(more(first.description_cursor,'third'), 400);
     await sql`UPDATE tasks SET description=${preview+middle+'x'} WHERE id='remote'`;
     for (const cursor of [first.description_cursor,second.next_cursor]) {
-      expect((await expectJson(more(cursor), 409)).code).toBe('CONTEXT_DESCRIPTION_CHANGED');
+      await expectJsonCode(more(cursor), 409, 'CONTEXT_DESCRIPTION_CHANGED');
     }
   });
 
@@ -583,7 +583,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     const cursor = '?snapshot='+first.snapshot;
     expect((await read(page(access,'s-left',cursor))).messages).toEqual(first.messages);
     const tail = '&ordinal=1&offset=32768';
-    expect((await expectJson(page(access,'s-left',cursor+tail), 409)).code).toBe('CONTEXT_SNAPSHOT_CHANGED');
+    await expectJsonCode(page(access,'s-left',cursor+tail), 409, 'CONTEXT_SNAPSHOT_CHANGED');
     const fresh = await token();
     const next = await read(page(fresh,'s-left'));
     expect((await read(page(fresh,'s-left','?snapshot='+next.snapshot+tail))).message.content).toBe('tail');
@@ -609,7 +609,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     expect((await read(page(bearer,'s-left',select+'20001&offset=1'))).message.content).toBe('ast');
     await expectPages(bearer, 's-left', 404, select+'2', select+'20002');
     await sql`UPDATE messages SET content='Edited' WHERE id='large-20001'`;
-    expect((await expectJson(page(bearer,'s-left',cursor), 409)).code).toBe('CONTEXT_SNAPSHOT_CHANGED');
+    await expectJsonCode(page(bearer,'s-left',cursor), 409, 'CONTEXT_SNAPSHOT_CHANGED');
     await expectPages(bearer, 's-left', 409, select+'20001');
     await sql`DELETE FROM messages WHERE id='large-1'`;
     await expectPages(bearer, 's-left', 409, select+'1');

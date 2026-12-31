@@ -1,5 +1,5 @@
 import { beforeAll, it, expect } from 'vitest';
-import { expectConcurrentStatuses, expectJson, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { postgresSuite, seedContextPolicy, seedMessage, seedSyncPlugin, seedTask, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -70,7 +70,7 @@ postgresSuite('session_lifecycle', 'session lifecycle and task context (PostgreS
       {external_id:'later',role:'user',content:'Later prompt'},
     ];
     for (const title of [undefined,'Codex session','Codex #abcdef01','Codex: project','New Session 2','Untitled','https://example.com','token=secret123']) {
-      expect((await expectJson(start(run,{native_id,title}), 422)).code).toBe('TASK_TITLE_REQUIRED');
+      await expectJsonCode(start(run,{native_id,title}), 422, 'TASK_TITLE_REQUIRED');
     }
     await expectStatus(start(run,{native_id,title:'please help me',summary:'Goal: please help me fix this'}), 422);
     await expectStatus(send({messages}), 422);
@@ -329,7 +329,7 @@ postgresSuite('session_lifecycle', 'session lifecycle and task context (PostgreS
     const before=await raw`SELECT (SELECT count(*) FROM tasks) AS tasks,count(*) AS sessions FROM sessions`;
     for (const action of ['start','heartbeat','end']) {
       const attempt = start(randomUUID(),{action,native_id:randomUUID(),launch_ticket:ticket,title:'Remote start'});
-      expect((await expectJson(attempt, 400)).code).toBe('INVALID_LIFECYCLE_REQUEST');
+      await expectJsonCode(attempt, 400, 'INVALID_LIFECYCLE_REQUEST');
     }
     expect(await raw`SELECT (SELECT count(*) FROM tasks) AS tasks,count(*) AS sessions FROM sessions`).toEqual(before);
     expect(await raw`SELECT id FROM events WHERE action='task.launch_bound'`).toHaveLength(0);

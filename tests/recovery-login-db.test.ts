@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { oidcIssuer } from './oidc-fixture';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { authRequest, expectJsonExcludes, expectConcurrentStatuses, expectStatus, loginPair, type Login as Browser } from './route-request';
+import { authRequest, expectJsonExcludes, expectConcurrentStatuses, expectStatus, loginPair, readNoStoreJson, type Login as Browser } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { OidcConfig } from '../src/lib/oidc-config';
 
@@ -57,8 +57,7 @@ postgresSuite('recovery', 'personal recovery login', fixture => {
   }
   async function issue(browser = alice, days = 7) {
     const response = await expectStatus(manage(browser, { ...generate, days }), 200);
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    return await response.json() as { token: string; active: { revision: string; expires_at: string } };
+    return await readNoStoreJson(response) as { token: string; active: { revision: string; expires_at: string } };
   }
 
   it('stores hashes only, isolates even administrators, and safely reapplies the migration', async () => {

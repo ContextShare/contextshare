@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { oidcIssuer } from './oidc-fixture';
 import { NextRequest } from 'next/server';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { expectStatus, loginPair, type Login as Session } from './route-request';
+import { expectStatus, loginPair, readNoStoreJson, type Login as Session } from './route-request';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = isolatedPostgres('provider');
@@ -104,9 +104,7 @@ describe.skipIf(!fixture.enabled)('OIDC deployment settings in isolated PostgreS
 
   it('reveals no client secret and offers editing only to fresh OIDC administrators',async () => {
     expect(await (await request(member)).json()).toEqual({enabled:true,issuer});
-    const response = await request(admin);
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    const data = await response.json();
+    const data = await readNoStoreJson(request(admin));
     expect(data).toMatchObject({issuer,canManage:true,clientId:'base',revision:0});
     expect(data).not.toHaveProperty('clientSecret');
     await expectStatus(request(member,change), 403);

@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from 'vitest';
-import { expectConcurrentStatuses, authRequest, expectJson, expectStatus, loginFor, loginPair, type Login } from './route-request';
+import { authRequest, expectConcurrentStatuses, expectJson, expectJsonCode, expectStatus, loginFor, loginPair, readNoStoreJson, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
 import { postgresSuite, seedTask, type TestSql } from './isolated-postgres';
 
@@ -36,9 +36,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
       VALUES ('fields','First','Text','Private plugin key','owner','2026-04-02T12:34:00Z')`;
     await raw`UPDATE tasks SET position=90,generated_title='Private generated title' WHERE id='fields'`;
     for (let i=1;i<=6;i++) await raw`UPDATE tasks SET title=${'Field '+i} WHERE id='fields'`;
-    const response = await revisions('fields');
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    const first = await response.json();
+    const first = await readNoStoreJson(revisions('fields'));
     expect(first.read_only).toBe(false);
     expect(first.items).toHaveLength(5);
     expect(first.items[0].saved).toEqual({title:'Field 6',description:'Text',priority:null,
@@ -49,14 +47,13 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     expect(second.items.map((item:{saved:{title:string}})=>item.saved.title)).toEqual(['Field 1','First']);
     expect(second.items[1].action).toBe('task.created');
     expect(second.next).toBeNull();
-    expect((await expectJson(versions('fields',null,'?field=task&before=bad'), 401)).code).toBe('UNAUTHORIZED');
+    await expectJsonCode(versions('fields',null,'?field=task&before=bad'), 401, 'UNAUTHORIZED');
     expect(await expectJson(revisions('fields',owner,'&before=bad'), 400, 'private, no-store')).toEqual({
       error:'Unable to list task versions: task history / list versions - invalid history cursor',
     });
     await linkSession('fields-linked', 'Work', 'member', 'fields');
     const linked = await expectStatus(task.GET(authRequest('/api/v1/tasks/fields', 'GET', member), {params:{id:'fields'}}), 200);
-    expect(linked.headers.get('cache-control')).toContain('no-store');
-    expect(await linked.json()).toMatchObject({viewer_is_owner:false});
+    expect(await readNoStoreJson(linked)).toMatchObject({viewer_is_owner:false});
     await expectStatus(revisions('fields',member), 404);
     expect((await (await revisions('fields')).json()).read_only).toBe(true);
     const restore = {confirm:true,version_id:first.items[1].id,expected_revision:first.revision};
@@ -120,9 +117,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     const detail = await expectJson(task.GET(authRequest('/api/v1/tasks/desc', 'GET', owner), {params}));
     expect(detail.viewer_is_owner).toBe(true);
     expect(detail).not.toHaveProperty('versions');
-    const response = await page();
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    const first = await response.json();
+    const first = await readNoStoreJson(page());
     expect(first.changes).toHaveLength(5);
     expect(first.changes[0]).toMatchObject({previous:'revision 6',saved:'revision 7'});
     expect(JSON.stringify(first)).not.toContain('Secret');
@@ -203,14 +198,14 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
     const version = (await list()).find(v=>v.action==='task.updated')!;
     const {createWebSession} = await import('../src/lib/web-session');
     const recovery = await createWebSession('owner', new Date(), {method:'recovery'});
-    expect((await expectJson(undo(version.id,false,{...member,csrfValue:'wrong'}), 403)).code).toBe('CSRF_REJECTED');
-    expect((await expectJson(undo(version.id,false,recovery), 403)).code).toBe('OIDC_SIGN_IN_REQUIRED');
-    expect((await expectJson(undo(version.id,false,member), 404)).code).toBe('NOT_FOUND');
-    expect((await expectJson(undo(version.id,false), 400)).code).toBe('CONFIRMATION_REQUIRED');
+    await expectJsonCode(undo(version.id,false,{...member,csrfValue:'wrong'}), 403, 'CSRF_REJECTED');
+    await expectJsonCode(undo(version.id,false,recovery), 403, 'OIDC_SIGN_IN_REQUIRED');
+    await expectJsonCode(undo(version.id,false,member), 404, 'NOT_FOUND');
+    await expectJsonCode(undo(version.id,false), 400, 'CONFIRMATION_REQUIRED');
     expect(await expectJson(undo(version.id))).toEqual({success:true,id:'a',reverted_version_id:version.id});
     expect(await raw`SELECT title FROM tasks WHERE id='a'`).toEqual([{title:'First'}]);
     expect((await list()).filter(v=>v.reverted_version_id===version.id)).toHaveLength(1);
-    expect((await expectJson(undo(version.id), 409)).code).toBe('INVALID_TASK_VERSION');
+    await expectJsonCode(undo(version.id), 409, 'INVALID_TASK_VERSION');
     expect(await raw`SELECT actor,details_json FROM events
       WHERE action='task.reverted' AND details_json->>'version_id'=${version.id}`)
       .toEqual([{actor:'human:owner',details_json:{task_id:'a',version_id:version.id}}]);
