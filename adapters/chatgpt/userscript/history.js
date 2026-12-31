@@ -97,11 +97,15 @@
 
   function removeQueue(op,done) {
     op.removing = tab.contextShareHistory;
+    // A late callback from the previous document can finish its own cleanup
+    // while our save is pending. Remember any cancellation we already saw.
+    if (op.arrival) checkCancellation(op);
     const value = {...tab};
     delete value.contextShareHistory;
     writeTab(op,value,()=>{
       if ('contextShareHistory' in tab) return failHandoff(op);
       finishHandoff(op);
+      checkCancellation(op,true);
       done?.();
       queue();
     });
@@ -140,6 +144,54 @@
         job[key]===saved[key]);
   }
 
+  // Pagehide can interrupt tab cleanup after the owner pressed Cancel.
+  // A second document can check that decision without seeing another tab's
+  // routes. Bound abandoned entries and reuse them only after expiry.
+  function cancellationSlot(transfer) {
+    let free;
+    const start = parseInt(transfer[0],16);
+    for (let i=0;i<16;i++) {
+      const key = storage+'-cancel-'+((start+i)%16);
+      const saved = GM_getValue(key);
+      if (saved?.transfer===transfer) return {key,matched:true};
+      if (!saved || saved.until<Date.now()) free ??= key;
+    }
+    return {key:free};
+  }
+
+  function cancelHistory() {
+    const job = departure ? batch : handoff?.outgoing ?? handoff?.cleanup ?? handoff?.arrival;
+    let verified = true;
+    if (job?.transfer && validQueue(job)) {
+      const {transfer,until} = job;
+      try {
+        const {key,matched} = cancellationSlot(transfer);
+        if (key && !matched) GM_setValue(key,{transfer,until});
+        const saved = key && GM_getValue(key);
+        verified = saved?.transfer===transfer && saved.until===until;
+      } catch { verified = false; }
+    }
+    endBatch('History sync cancelled. Normal sync remains enabled.');
+    if (!verified && (handoff || tabError)) {
+      notifyInterruption('Tampermonkey could not save the cancellation. If another chat opens, cancel history sync there.');
+    }
+  }
+
+  // Only release the marker once tab storage confirms the queue is gone.
+  function checkCancellation(op,removed=false) {
+    const job = op.removing;
+    if (!job?.transfer || !validQueue(job,{allowExpired:true}) || op.markerError) return;
+    try {
+      const {key,matched} = cancellationSlot(job.transfer);
+      if (!matched) return;
+      op.cancelled = true;
+      if (removed) GM_deleteValue(key);
+    } catch {
+      op.cancelled = op.markerError = true;
+      if (config?.enabled) notifyInterruption('History sync stopped because Tampermonkey could not verify cancellation. Start history sync again to retry.');
+    }
+  }
+
   function notifyInterruption(message) {
     if (document.hidden || suspended) {
       pendingNotice = message;
@@ -166,7 +218,7 @@
   function cancelDeparture(job,notice) {
     clearDeparture();
     const op = beginHandoff();
-    op.cleanup = true;
+    op.cleanup = job;
     const done = ()=>{
       if (notice && !op.cancelled && sameConfiguration() && config?.enabled) notifyInterruption(notice);
     };
@@ -225,6 +277,7 @@
         return queue();
       }
       const job = tab.contextShareHistory;
+      op.arrival = job;
       consumeQueue(op,job,()=>{
         if (op.cancelled || op.from!==location.pathname || !sameConfiguration() || !config?.enabled ||
             !validQueue(job) || config.revision!==job.revision) return;

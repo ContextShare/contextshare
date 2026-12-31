@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.18
+// @version      1.1.19
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -466,7 +466,7 @@
       return waitForRender('Waiting for a signed-in ChatGPT conversation.');
     }
     if (!main || (walk && !modern)) return waitForRender('Waiting for the open ChatGPT conversation to render.');
-    if (Array.from(main.querySelectorAll(streaming)).some(rendered) ||
+    if ((main.matches(streaming) && rendered(main)) || Array.from(main.querySelectorAll(streaming)).some(rendered) ||
         (modern && Array.from(document.querySelectorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"]')).some(rendered))) {
       status = 'Waiting for the current reply to finish.';
       // The last change can be CSS only, outside the mutation filter.
@@ -889,7 +889,7 @@
     menu('Sync visible history (oldest first)',()=>startBatch(false));
     menu('Sync all sidebar history (oldest first)',()=>startBatch(true));
     menu('Retry paused history sync',retryHistory);
-    menu('Cancel history sync',()=>endBatch('History sync cancelled. Normal sync remains enabled.'));
+    menu('Cancel history sync',cancelHistory);
     status = 'Waiting for a normal conversation tab.';
     observer = new MutationObserver(changes=>{
       navigate(Boolean(batch) || changes.some(change=>
