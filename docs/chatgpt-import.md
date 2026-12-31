@@ -49,6 +49,11 @@ chats. A later visit with sync enabled can still import earlier turns.
    Check **ContextShare · Status** and then **Sessions** in ContextShare.
    Use a fictional test message for the first check.
 
+If the menu has no ContextShare commands, check that the script is
+enabled for `chatgpt.com`. In Chrome, check Tampermonkey’s **Allow User
+Scripts** setting. See [Tampermonkey’s permission guide](https://www.tampermonkey.net/faq.php?locale=en&q=Q209)
+for your browser version. Reload ChatGPT after saving any drafts.
+
 Starting in version 1.1.16, automatic sync gives the account control,
 conversation panel and messages up to 15 seconds to become visible even
 when only the layout changes. If they appear later, resizing the window
@@ -120,11 +125,19 @@ script verifies tab storage. If the new chat opens in a hidden tab,
 you’ll see the interruption when you return. Keep the tab visible and
 restart history sync. Previously confirmed messages stay in place.
 
+With version 1.1.19, **Cancel history sync** can also stop a queue while
+the next chat opens. Tampermonkey stores a random transfer ID and expiry
+so the arriving page can discard that queue. It clears the record after
+confirming removal and reuses expired slots. If Tampermonkey cannot save
+the cancellation, cancel again in the arriving chat. Ordinary sync stays
+on. Choose **Pause sync** to stop both.
+
 ### Resume a paused chat
 
-In version 1.1.18, a busy indicator with no growth in the visible reply
+Since version 1.1.18, a busy indicator with no growth in the visible reply
 for 30 seconds pauses the history run. The script tracks only the reply
-length while it waits. When generation finishes, choose **Retry paused
+length while it waits. Version 1.1.19 also recognizes a busy indicator
+on the whole transcript panel. When generation finishes, choose **Retry paused
 history sync** in the same tab to continue the queue. The original
 deadline still applies. Ordinary page sync keeps waiting for a finished
 reply and resumes automatically.

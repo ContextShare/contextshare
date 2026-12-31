@@ -245,6 +245,11 @@ precedence and return `stale`. Stats evaluates context usage separately.
 
 `PATCH` accepts `{ title?, description?, expected_description?, topic_id?,
 parent_id?, completed?, priority?, expected_turns?, due_at?, position? }`.
+The board, detail view and version editor display due dates in UTC. A
+new or changed date sets the deadline to 23:59:59 UTC on that day.
+Keeping the same day preserves the exact timestamp. Clearing it sends
+`null`. Restoring a revision preserves its original deadline.
+
 To protect concurrent edits, send the original `expected_description` with
 the new `description`. New text may contain up to 4,000 characters. To let
 an editor shorten an imported brief, `expected_description` accepts up to
@@ -275,6 +280,9 @@ The Settings review sends `only_if_unassigned: true` with a single primary
 project. The server locks the task and rechecks explicit and inferred links
 and project availability. HTTP 409 means the caller must refresh and review
 the task again. The response on success is `{ success: true, project_ids }`.
+The board, task detail and bulk assignment views check that the response
+includes exactly the selected IDs, in any order. The next task read
+supplies the primary project.
 The task's sessions keep their individual project links.
 
 For device maintenance, offer only projects in `maintenance_project_ids`.

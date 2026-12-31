@@ -154,3 +154,13 @@ Offline Chromium verified recovery after the next chat failed to open.
 The browser workflows, migration replay and backup restore passed.
 The healthy app and broker matched the push. The notification worker
 and PostgreSQL were healthy. The public installer served version 1.1.17.
+
+## 0.4.96 · December 30, 2026
+
+Push `c9c021f` started Jenkins 279. All 81 standalone, 885 application,
+579 database, 150 ChatGPT adapter and 291 Codex adapter checks passed.
+Chromium verified Projects sorting and resizing. The offline installer
+check covered growing replies, stalled generation and retry. Browser
+workflows, migration replay and backup restore passed. The healthy app
+and broker matched the push. The notification worker and PostgreSQL
+were healthy. The public installer served version 1.1.18.
