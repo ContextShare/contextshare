@@ -15,6 +15,15 @@ describe('forgiving ingest', () => {
     ['accepts a <PCP_APPEND> block',
       '<PCP_APPEND>{"messages":[{"role":"assistant","content":"ok"}]}</PCP_APPEND>', [assistant('ok')]],
     ['falls back to parsing a raw transcript', 'User: hello\nAssistant: hi there', exchange('hello', 'hi there')],
+    ['keeps loose preambles, skips empty turns and leaves heading escapes intact',
+      'intro\r\n User: \r\n Bot: answer\r\n\\### @user', exchange('intro', 'answer\n\\### @user')],
+    ['trims only turn boundaries and preserves internal spaces, tabs and blank lines',
+      'User:   first  \r\n\r\n\tsecond\t\r\nAI:  third', exchange('first  \n\n\tsecond', 'third')],
+    ['falls back to loose markers when the only heading is empty',
+      'Human: q\nAI: a\n### @tool', exchange('q', 'a\n### @tool')],
+    ['prefers populated headings and removes exactly one heading escape',
+      'User: ignored\r\n### @ai\r\n### @human\r\nBot: literal\r\n\\### @ai\r\n\\\\### @user\r\n### @function\r\n ok ',
+      [user('Bot: literal\n### @ai\n\\### @user'), { role: 'tool', content: 'ok' }]],
     ['captures unstructured text as a single message', 'just a freeform note', [user('just a freeform note')]],
     ['accepts a <PCP_TRANSCRIPT> block with attributes',
       '<PCP_TRANSCRIPT v=1 mode=wild>\n' + question + '\n\n### @assistant\n\na\n</PCP_TRANSCRIPT>', conversation],
@@ -100,6 +109,38 @@ describe('import dedup', () => {
 });
 
 describe('backward-compatible extraction', () => {
+  it('distinguishes an empty closed transcript from an unfinished opener', () => {
+    const text = compact + '<PCP_TRANSCRIPT title="unfinished">';
+    expect(parseIngestPayload(text)).toMatchObject({ kind: 'compact', compact: { summary: 'did stuff' } });
+    expect(parseIngestPayload(text + ' </PCP_TRANSCRIPT>')).toEqual({
+      kind: 'error', reason: 'PCP_TRANSCRIPT block contained no messages',
+    });
+  });
+
+  it('honors closed ingest, compact, unfinished literal ingest and legacy append in that order', () => {
+    const payload = '{"summary":"partial"}<PCP_APPEND>AI: first\nHuman: second</PCP_APPEND>';
+    const partial = '<PCP_INGEST>' + payload;
+    expect(parseIngestPayload(compact + '<PCP_INGEST v=1>{}</PCP_INGEST>')).toEqual({
+      kind: 'error', reason: 'PCP_INGEST block contained no messages or compaction',
+    });
+    expect(parseIngestPayload(partial + compact)).toMatchObject({ compact: { summary: 'did stuff' } });
+    expect(parseIngestPayload(partial)).toMatchObject({ compact: { summary: 'partial' } });
+    expect(parseIngestPayload('<PCP_INGEST v=1>' + payload, { maxMessages: 1 }))
+      .toEqual({ kind: 'messages', messages: [assistant('first')] });
+  });
+
+  it('uses literal compact text for null while preserving a parsed false value', () => {
+    expect(parseIngestPayload('<PCP_COMPACT>null</PCP_COMPACT>')).toEqual({ kind: 'compact', compact: { summary: 'null' } });
+    expect(parseIngestPayload('<PCP_COMPACT>false</PCP_COMPACT>').kind).toBe('error');
+  });
+
+  it('reads the first embedded array without rewriting quoted brackets or commas', () => {
+    const messages = [user('literal ,] and "}" with a backslash \\')];
+    const text = 'before ' + JSON.stringify(messages) + ' after {"summary":"ignore"}';
+    expect(parseIngestPayload(text)).toEqual({ kind: 'messages', messages });
+    expect(parseIngestPayload('"[1,2]"')).toMatchObject({ kind: 'compact', compact: { summary: '[1,2]' } });
+  });
+
   it('finds JSON buried after prose (agent pasted entire response)', () => {
     const text = 'Here is the fallback block you can paste:\n\n' + JSON.stringify({ messages: conversation })
       + '\n\nCopy this into the Import panel.';
@@ -137,11 +178,14 @@ describe('dry-run ingest', () => {
   });
 
   it('returns an actionable error for a message missing content', () => {
-    const r = dryRunIngest(JSON.stringify({ messages: [{ role: 'user' }] }));
-    expect(r.valid).toBe(false);
-    expect(r.code).toBe('INVALID_INGEST_SCHEMA');
-    expect(r.message).toMatch(/messages\[0\]\.content/);
-    expect(r.next_steps && r.next_steps.length).toBeGreaterThan(0);
+    const payload = JSON.stringify({ messages: [{ role: 'user' }] });
+    for (const text of [payload, 'Pasted response ' + payload]) {
+      const r = dryRunIngest(text);
+      expect(r.valid).toBe(false);
+      expect(r.code).toBe('INVALID_INGEST_SCHEMA');
+      expect(r.message).toMatch(/messages\[0\]\.content/);
+      expect(r.next_steps && r.next_steps.length).toBeGreaterThan(0);
+    }
   });
 
   it('rejects empty/garbage with a structured error', () => {
