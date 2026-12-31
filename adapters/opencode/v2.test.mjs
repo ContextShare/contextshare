@@ -58,80 +58,75 @@ test('a compacted window keeps tool-only steps with the visible reply in that ex
   assert.ok(next.events.every(e => e.kind !== 'tool'));
 });
 
-test('2.6.4 Promise plugin setup injects system text, captures a structured result and closes the same run',async () => {
-  const sessions = [];
-  let contextHook, toolHook, beforeHook, stopped=0, signal, finish;
-  const recorded = new Promise(resolve => {finish = resolve;});
-  const registration = {dispose:async () => {stopped++;}};
-  const ctx = {
+async function setupPlugin({ session, events, ...handlers }) {
+  const start = Promise.withResolvers();
+  const f = { stopped:0, start:start.resolve };
+  const registration = {dispose:async () => {f.stopped++;}};
+  f.read = id => f.context({sessionID:id,system:[]});
+  f.cleanup = await plugin.setup({
     location:{directory:'project'},
     session:{
-      get:async input => {assert.deepEqual(input,{sessionID});return {id:sessionID,location:{directory:'directory'}};},
-      context:async input => {assert.deepEqual(input,{sessionID});return fixture;},
-      hook:async (name, cb) => {assert.equal(name,'context');contextHook=cb;return registration;},
+      ...session,
+      hook:async (name, cb) => {assert.equal(name,'context');f.context=cb;return registration;},
     },
     tool:{hook:async (name,cb) => {
-      if (name === 'execute.before') beforeHook=cb;
-      else {assert.equal(name,'execute.after');toolHook=cb;}
+      if (name === 'execute.before') f.before=cb;
+      else {assert.equal(name,'execute.after');f.after=cb;}
       return registration;
     }},
     event:{subscribe:async function* (options) {
-      signal=options.signal;
-      assert.ok(options.types.includes('session.execution.succeeded'));
-      await ready;
-      yield {type:'session.execution.succeeded',data:{sessionID}};
+      f.subscription=options;
+      await start.promise;
+      if (events) yield* events(f.read);
+      else yield {type:'session.execution.succeeded',data:{sessionID}};
     }},
-  };
-  let trigger;
-  const ready = new Promise(resolve => {trigger = resolve;});
+  },handlers);
+  return f;
+}
+
+test('2.6.4 Promise plugin setup injects system text, captures a structured result and closes the same run',async () => {
+  const sessions = [];
+  const recorded = Promise.withResolvers();
   assert.equal(plugin.id,'contextshare');
-  const cleanup = await plugin.setup(ctx,{
+  const f = await setupPlugin({
+    session:{
+      get:async input => {assert.deepEqual(input,{sessionID});return {id:sessionID,location:{directory:'directory'}};},
+      context:async input => {assert.deepEqual(input,{sessionID});return fixture;},
+    },
     task:async params => {sessions.push(params);return '<pcp_context>Shared goals</pcp_context>';},
     scope:async () => 'scope',
-    record:async (client,id) => finish(await client.session.messages({path:{id}},'scope')),
+    record:async (client,id) => recorded.resolve(await client.session.messages({path:{id}},'scope')),
   });
+  assert.ok(f.subscription.types.includes('session.execution.succeeded'));
   const input = {sessionID,system:[]};
-  await contextHook(input);
+  await f.context(input);
   assert.deepEqual(input.system,[{type:'text',text:'<pcp_context>Shared goals</pcp_context>'}]);
   assert.equal(sessions[0].cwd,'directory');
-  await toolHook({sessionID,messageID:'msg_d',id:'call_2',tool:'websearch',status:'completed',
+  await f.after({sessionID,messageID:'msg_d',id:'call_2',tool:'websearch',status:'completed',
     result:{output:[{url:'https://opencode.ai/docs/plugins/?token=sensitive',title:'sensitive-title',content:'sensitive-content'},
       {url:'https://localhost/sensitive'}]}});
   const nested = {sessionID,messageID:'msg_d',id:'nested',codemode:true,tool:'shell',
     input:{command:'ls sensitive-path'}};
-  beforeHook(nested);
-  await toolHook({...nested,status:'completed'});
-  trigger();
-  const snapshot = openCodeSnapshot(sessionID,(await recorded).data);
+  f.before(nested);
+  await f.after({...nested,status:'completed'});
+  f.start();
+  const snapshot = openCodeSnapshot(sessionID,(await recorded.promise).data);
   assert.deepEqual(snapshot.events.find(e => e.detail?.name === 'websearch').detail.sources,['https://opencode.ai/docs/plugins/']);
   const child = snapshot.events.find(e => e.detail?.commands?.[0] === 'ls');
   assert.ok(child.end_ms >= child.start_ms);
   assert.doesNotMatch(JSON.stringify(snapshot),/sensitive/);
-  await cleanup();
-  assert.equal(signal.aborted,true);
-  assert.equal(stopped,3);
+  await f.cleanup();
+  assert.equal(f.subscription.signal.aborted,true);
+  assert.equal(f.stopped,3);
   assert.deepEqual(sessions.at(-1),{adapter:'opencode',id:sessionID,end:true});
 });
 
 test('standalone CLI cleanup drains the last scheduled snapshot while its writer is active',async () => {
   const order = [];
-  let contextHook;
-  const off = {dispose:async () => {}};
-  const run = Promise.withResolvers();
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const cleanup = await plugin.setup({
-    location:{directory:'project'},
-    session:{
-      get:async () => ({id:sessionID}),
-      hook:async (_name,callback) => {contextHook=callback;return off;},
-    },
-    tool:{hook:async () => off},
-    event:{subscribe:async function* () {
-      await run.promise;
-      yield {type:'session.execution.succeeded',data:{sessionID}};
-    }},
-  },{
+  const f = await setupPlugin({
+    session:{get:async () => ({id:sessionID})},
     task:async ({end}) => {order.push(end ? 'end' : 'start');},
     record:async (_client,_id,{active}) => {
       started.resolve();
@@ -139,10 +134,10 @@ test('standalone CLI cleanup drains the last scheduled snapshot while its writer
       order.push(active() ? 'recorded' : 'dropped');
     },
   });
-  await contextHook({sessionID,system:[]});
-  run.resolve();
+  await f.read(sessionID);
+  f.start();
   await started.promise;
-  const closing = cleanup();
+  const closing = f.cleanup();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(order,['start']);
   release.resolve();
@@ -153,19 +148,10 @@ test('standalone CLI cleanup drains the last scheduled snapshot while its writer
 test('compaction refreshes only one session and archiving cancels only that writer', async () => {
   const other = 'ses_fixture_other';
   const calls = [], recordings = [];
-  const off = {dispose:async () => {}};
-  const start = Promise.withResolvers(), done = Promise.withResolvers(), release = Promise.withResolvers();
-  let context;
-  const read = id => context({sessionID:id,system:[]});
-  const cleanup = await plugin.setup({
-    location:{directory:'project'},
-    session:{
-      get:async ({sessionID:id}) => ({id,parentID:'parent'}),
-      hook:async (_name,callback) => {context=callback; return off;},
-    },
-    tool:{hook:async () => off},
-    event:{subscribe:async function* () {
-      await start.promise;
+  const done = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = await setupPlugin({
+    session:{get:async ({sessionID:id}) => ({id,parentID:'parent'})},
+    async *events(read) {
       yield {type:'session.compaction.ended',data:{sessionID}};
       await read(other);
       await read(sessionID);
@@ -175,17 +161,16 @@ test('compaction refreshes only one session and archiving cancels only that writ
       yield {type:'session.deleted',data:{sessionID}};
       yield {type:'session.execution.succeeded',data:{sessionID}};
       done.resolve();
-    }},
-  },{
+    },
     task:async input => {calls.push(input);},
     record:async (_client,id,{active}) => {
       recordings.push({id,active});
       await release.promise;
     },
   });
-  await read(sessionID);
-  await read(other);
-  start.resolve();
+  await f.read(sessionID);
+  await f.read(other);
+  f.start();
   await done.promise;
   assert.deepEqual(calls.slice(0,4).map(({id,reset}) => [id,reset]),[
     [sessionID,true],[other,true],[other,false],[sessionID,true],
@@ -193,6 +178,6 @@ test('compaction refreshes only one session and archiving cancels only that writ
   assert.deepEqual(calls.slice(4),[{adapter:'opencode',id:sessionID,end:true}]);
   assert.deepEqual(recordings.map(({id,active}) => [id,active()]),[[sessionID,false],[other,true]]);
   release.resolve();
-  await cleanup();
+  await f.cleanup();
   assert.deepEqual(calls.slice(5),[{adapter:'opencode',id:other,end:true}]);
 });
