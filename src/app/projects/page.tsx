@@ -6,6 +6,7 @@ import { TASK_SORT_KEYS } from '@/lib/task-types';
 import { Loader2 } from 'lucide-react';
 import { Pager } from '@cdk/pager';
 import { UnassignedWarning } from '@/components/projects/unassigned-warning';
+import { taskProjectAssignment } from '@/components/projects/assignment-options';
 import { ErrorBanner } from '@/components/form-card';
 import { PageFrame } from '@/components/page-frame';
 import { useLiveRefresh } from '@/components/presence';
@@ -123,21 +124,17 @@ export default function ProjectsPage() {
     if (projectWrites.current.has(task.id)) return false;
     projectWrites.current.add(task.id);
     try {
-      return await mutate<{success: boolean; project_ids: string[]}>(
-        `/api/v1/tasks/${encodeURIComponent(task.id)}/projects`, 'PATCH',
-        { project_ids: projectIds, primary_project_id: primaryId }, 'Unable to set task projects', data => {
-          if (data?.success !== true || !Array.isArray(data.project_ids) || data.project_ids.length !== projectIds.length ||
-              !projectIds.every(id => data.project_ids.includes(id))) {
-            throw new Error('The server did not confirm the selected projects.');
-          }
-          // Keep the confirmed selection even if the subsequent board reload fails.
-          setBoard(current => current && {
-            ...current,
-            tasks: current.tasks.map(row => row.id === task.id ? {
-              ...row, project_ids: projectIds, project: current.projects.find(p => p.id === primaryId) ?? null,
-            } : row),
-          });
+      const { url, body, confirm } = taskProjectAssignment(task.id, projectIds, primaryId);
+      return await mutate(url, 'PATCH', body, 'Unable to set task projects', data => {
+        confirm(data);
+        // Keep the confirmed selection even if the subsequent board reload fails.
+        setBoard(current => current && {
+          ...current,
+          tasks: current.tasks.map(row => row.id === task.id ? {
+            ...row, project_ids: projectIds, project: current.projects.find(p => p.id === primaryId) ?? null,
+          } : row),
         });
+      });
     } finally {
       projectWrites.current.delete(task.id);
     }

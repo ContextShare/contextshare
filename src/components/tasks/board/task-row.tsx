@@ -10,7 +10,7 @@ import { CalendarDays, CheckCircle2, ChevronRight, Circle, Clock, MessageSquare,
 import { progressLabel } from '@/lib/task-types';
 import { LiveTime } from '@/components/live-time';
 import { CopyTaskId } from '../copy-task-id';
-import { dueDateInput, toDueIso } from './time';
+import { dueAtFromInput, dueDateInput } from '../due-date';
 import { boardGrid, CellMenu } from './board-columns';
 import { ProjectTagInput } from './project-tag-input';
 import type { DropZone, TaskRowProps } from './types';
@@ -147,7 +147,8 @@ export function TaskRow(props: TaskRowProps) {
           value={dueDraft}
           onChange={(e) => {
             setEditing(null);
-            props.onSetDue(task, e.target.value ? toDueIso(e.target.value) : null);
+            const due = dueAtFromInput(e.target.value, task.due_at);
+            if (due !== task.due_at) props.onSetDue(task, due);
           }}
           onBlur={() => setEditing(null)}
           onClick={stop}

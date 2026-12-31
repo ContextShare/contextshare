@@ -6,8 +6,9 @@ import { AssignmentToolbar, useAssignmentReview } from './assignment-review';
 import { BulkTable } from '@cdk/bulk-table';
 import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { sendPrivateJson } from '@/lib/client-request';
 import type { BoardView, TaskItem, TaskProjectRef } from '@/lib/task-types';
-import { projectScope, taskAcceptsProject, unassignedTasks } from './assignment-options';
+import { projectScope, taskAcceptsProject, taskProjectAssignment, unassignedTasks } from './assignment-options';
 
 type Snapshot = Pick<BoardView, 'tasks' | 'projects'>;
 const source = {
@@ -36,16 +37,12 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
       kind: 'tasks', batchSize: 1,
       valid: !readOnly && !!project && rows.every(task => taskAcceptsProject(task, project)),
       async save([task]) {
-        const response = await fetch('/api/v1/tasks/'+encodeURIComponent(task.id)+'/projects', {
-          method: 'PATCH', cache: 'no-store', redirect: 'error', signal,
-          headers: {...uiAuthHeaders(), 'Content-Type':'application/json'},
-          body: JSON.stringify({project_ids:[target], primary_project_id:target, only_if_unassigned:true}),
-        });
+        const {url, body, confirm} = taskProjectAssignment(task.id, [target], target);
+        const response = await sendPrivateJson(url, 'PATCH', {...body, only_if_unassigned:true}, uiAuthHeaders(), signal);
         if (response.status === 409 || response.status === 404) return { assigned: [], skipped: [task.id] };
         const result = await response.json();
         if (!response.ok) return typeof result.error === 'string' && result.error || 'Unable to save the project. Refresh the task list.';
-        if (!result.success || !Array.isArray(result.project_ids) || result.project_ids.length !== 1 ||
-            result.project_ids[0] !== target) throw new Error();
+        confirm(result);
         return { assigned: [task.id], skipped: [] };
       },
     });

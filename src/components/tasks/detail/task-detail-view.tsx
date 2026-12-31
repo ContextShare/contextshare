@@ -1,6 +1,7 @@
 'use client';
 
 import { InlineRename } from '@/components/inline-rename';
+import { taskProjectAssignment } from '@/components/projects/assignment-options';
 
 import { useLights, useLiveRefresh, PresenceLight } from '@/components/presence';
 
@@ -24,7 +25,7 @@ import { TaskBriefHistory } from './task-brief-history';
 import { TaskVersionHistory } from './task-version-history';
 import { TaskComponents } from './task-components';
 import { TaskHistoryAccess } from '@features/approval/bridges';
-import { fromDateInputValue, toDateInputValue } from './format';
+import { dueAtFromInput, dueDateInput } from '../due-date';
 
 /**
  * The full Asana-style task detail (editable properties, sessions, resources).
@@ -118,8 +119,8 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
     }
   }
 
-  function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, operation: string, done: string, process?: string) {
-    return changeTask({ operation, process }, () => fetch(url, jsonMutation(method, body)), () => {
+  function mutate(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown, operation: string, done: string) {
+    return changeTask({ operation }, () => fetch(url, jsonMutation(method, body)), () => {
       setStatus(done);
       return load();
     });
@@ -185,12 +186,21 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
   }
 
   async function setDue(value: string) {
-    if (!value) { await patchTask({ due_at: null }, 'Due date cleared.'); return; }
-    await patchTask({ due_at: fromDateInputValue(value) }, 'Due date updated.');
+    if (!detail) return;
+    const due = dueAtFromInput(value, detail.task.due_at);
+    if (due !== detail.task.due_at) await patchTask({ due_at: due }, due ? 'Due date updated.' : 'Due date cleared.');
   }
 
   function saveProjects(projectIds: string[], primaryId: string | null) {
-    return mutate(`/api/v1/tasks/${encodeURIComponent(id)}/projects`, 'PATCH', { project_ids: projectIds, primary_project_id: primaryId }, 'set task projects', 'Projects updated.', 'set projects');
+    const { url, body, confirm } = taskProjectAssignment(id, projectIds, primaryId);
+    setError('');
+    setStatus('');
+    return changeTask({ operation: 'set task projects', process: 'set projects' },
+      () => fetch(url, jsonMutation('PATCH', body)), data => {
+        confirm(data);
+        setStatus('Projects updated.');
+        return load();
+      });
   }
 
   function addResource(input: ResourceInput) {
@@ -326,7 +336,7 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
                 <input
                   type="date"
                   className={taskControl}
-                  value={toDateInputValue(task.due_at)}
+                  value={dueDateInput(task.due_at)}
                   onChange={(e) => setDue(e.target.value)}
                   disabled={busy}
                 />

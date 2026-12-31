@@ -10,7 +10,7 @@ import { taskRevisionSchema } from '@/lib/task-validations';
 import {
   changedTaskFields, taskRevisionKeys, type TaskRevision, type TaskRevisionFields, type TaskRevisionPage,
 } from '@/lib/task-revision-fields';
-import { fromDateInputValue, toDateInputValue } from './format';
+import { dueAtFromInput, dueDateInput } from '../due-date';
 
 type Review = TaskRevision & Pick<TaskRevisionPage,'revision'|'current'|'read_only'> & {latest:boolean};
 type Props = {taskId:string; updatedAt:string; disabled:boolean; onSaved:()=>Promise<void>};
@@ -107,8 +107,8 @@ function TaskVersionEditor({item,close,save,refresh}:{
           onChange={e=>setDraft({...draft,expected_turns:e.target.value==='' ? null : Number(e.target.value)})}/>
       </label>
       <label className={field}>Due date (UTC)
-        <input className={control} type="date" value={toDateInputValue(draft.due_at)}
-          onChange={e=>setDraft({...draft,due_at:e.target.value ? fromDateInputValue(e.target.value) : null})}/>
+        <input className={control} type="date" value={dueDateInput(draft.due_at)}
+          onChange={e=>setDraft({...draft,due_at:dueAtFromInput(e.target.value,item.saved.due_at)})}/>
       </label>
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={draft.completed} onChange={e=>setDraft({...draft,completed:e.target.checked})}/>

@@ -2,6 +2,22 @@ import type { TaskItem } from '@/lib/task-types';
 
 type DeviceProject = { maintenance_device_id?: string | null };
 
+/** The task endpoint replaces every project link and echoes the full set, in any order. */
+export function taskProjectAssignment(taskId: string, projectIds: readonly string[], primaryId: string | null) {
+  return {
+    url: '/api/v1/tasks/' + encodeURIComponent(taskId) + '/projects',
+    body: { project_ids: projectIds, primary_project_id: primaryId },
+    confirm(result: { success?: unknown; project_ids?: unknown; error?: unknown }) {
+      const ids = result?.project_ids;
+      const expected = new Set(projectIds);
+      if (result?.success !== true || result.error || !Array.isArray(ids) || ids.length !== projectIds.length ||
+          !ids.every(id => expected.delete(id))) {
+        throw new Error('The server did not confirm the selected projects.');
+      }
+    },
+  };
+}
+
 export function unassignedTasks(tasks: TaskItem[]) {
   // A multi-project task can legitimately have no single primary project.
   return tasks.filter(task => task.project_ids.length === 0);
