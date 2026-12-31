@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectFragments, renderHtml } from './render-html';
 import { taskFixture } from './task-fixture';
-import { projectScope, sessionAcceptsProject, taskAcceptsProject, unassignedTasks } from '../src/components/projects/assignment-options';
+import {
+  projectScope, sessionAcceptsProject, taskAcceptsProject, taskProjectAssignment, unassignedTasks,
+} from '../src/components/projects/assignment-options';
 import { saveAssignmentBatches } from '../src/components/projects/assignment-review';
 import { ProjectSettings } from '../src/components/projects/project-settings';
 import { copyProjectIds, ProjectApprovalLink } from '../src/components/projects/project-definitions';
@@ -27,6 +29,18 @@ function row(id:string, project_ids:string[], parent_id:string|null=null): TaskI
 
 describe('Project assignment review', () => {
   const rows = ['a','b','c','d'].map(id => ({id}));
+
+  it('requires a successful confirmation of exactly the selected task projects, in any order', () => {
+    const {url, body, confirm} = taskProjectAssignment('task #1', ['a','b'], 'b');
+    expect(url).toBe('/api/v1/tasks/task%20%231/projects');
+    expect(body).toEqual({project_ids:['a','b'], primary_project_id:'b'});
+    expect(() => confirm({success:true, project_ids:['b','a']})).not.toThrow();
+    expect(() => taskProjectAssignment('task', [], null).confirm({success:true, project_ids:[]})).not.toThrow();
+    for (const project_ids of [undefined, 'ab', ['a'], ['a','c'], ['a','a'], ['a','b','c']]) {
+      expect(() => confirm({success:true, project_ids})).toThrow('did not confirm');
+    }
+    expect(() => confirm({project_ids:['a','b']})).toThrow('did not confirm');
+  });
 
   it('counts verified sessions across batches while keeping skipped rows', async () => {
     const result = await saveAssignmentBatches(rows, {

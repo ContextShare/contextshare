@@ -10,6 +10,7 @@ const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
 const tag = randomUUID();
 const id = 'tsk_checklist_'+tag;
 const closed = id+'_closed';
+const project = 'prj_checklist_'+tag;
 const name = 'Checklist '+tag.slice(0,8);
 const task = host+'/tasks/'+id;
 const rulePath = '/rules?task_id='+id;
@@ -150,6 +151,31 @@ async function verifySessionPages(page) {
     assert.equal(await handle.getAttribute('aria-valuenow'),String(wider));
   }
   await handle.press('Home');
+}
+
+async function verifyProjectAssignment(page) {
+  phase = 'task detail keeps the project selection until the server confirms it';
+  const section = role(page,'heading','Projects').locator('..');
+  const endpoint = host+'/api/v1/tasks/'+closed+'/projects';
+  const save = () => expectResponse(page,'PATCH',endpoint,200,() => button(section,'Save').click());
+  const failed = page.getByText('The server did not confirm the selected projects.',{exact:false});
+  const saved = text(page,'Projects updated.');
+  await button(section,'Edit').click();
+  const selected = role(section,'checkbox',project);
+  await selected.check();
+  await role(section,'combobox','Primary project').selectOption(project);
+  for (const json of [{success:true}, {success:true,project_ids:['other']}]) {
+    await page.route(endpoint, route => route.fulfill({json}), {times:1});
+    await expectVisibleAfter(save(), failed);
+    await assertAbsent(saved);
+    assert.ok(await selected.isChecked());
+  }
+  const response = await save();
+  assert.deepEqual(response.request().postDataJSON(),{project_ids:[project],primary_project_id:project});
+  await button(section,'Edit').waitFor();
+  await saved.waitFor();
+  await text(section,project).waitFor();
+  await assertAbsent(failed);
 }
 
 async function dragRight(page,handle) {
@@ -312,6 +338,7 @@ async function verifyChecklist(browser,sql) {
   assert.equal((await denied).status(),404);
   await assertAbsent(rules(page), role(panel(page),'status','Action items'), button(page,'Collapse description'));
   await verifySessionPages(page);
+  await verifyProjectAssignment(page);
   await page.context().close();
 
   phase = 'narrow phone and disabled personal setting';
@@ -650,6 +677,8 @@ async function checkLiveDrawer(browser,phone) {
 
 async function seed(tx) {
   phase = 'owned synthetic task fixtures';
+  await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+    VALUES (${project},${project},${project},'reviewer')`;
   await tx`INSERT INTO tasks(id,title,description,owner_user_id,completed) VALUES
     (${id},${name},${description},'reviewer',false),
     (${closed},${name+' restricted'},'No shared instructions.','reviewer',false)`;
@@ -674,6 +703,7 @@ async function main() {
       await sql`DELETE FROM sessions WHERE task_id=${closed} AND owner_user_id='reviewer'
         AND starts_with(id, ${closed + '_'})`;
       await sql`DELETE FROM tasks WHERE id IN (${id},${closed}) AND owner_user_id='reviewer'`;
+      await sql`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
     },
   });
   console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
