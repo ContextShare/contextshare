@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Script, createContext } from 'node:vm';
 import { randomUUID, randomFillSync } from 'node:crypto';
@@ -25,6 +26,13 @@ const annotatedReply = finalTranscript+' '+assistantOwner+' '+annotation;
 const bodiesSelector = '[data-user-message-bubble],[data-final-response] [data-response-body]';
 const finalSelections = '[data-final-response] [data-response-body] [data-chatgpt-selection-conversation-id],'+annotatedReply+' '+markdownTarget;
 const attributes = values=>key=>values?.[key] ?? null;
+
+function testEach(title,cases,run) {
+  // Keep credentials, malformed strings and oversized messages out of test names.
+  for (const [index,value] of cases.entries()) {
+    test(title+' (case '+(index+1)+'/'+cases.length+')',()=>run(value));
+  }
+}
 
 function element(options={}) {
   return {
@@ -352,6 +360,9 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
   const action=label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label).fn();
   const change=()=>records?.([{type:'characterData'}]);
   const app={state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,action,change,
+    // Count the entire request log, including aborted uploads.
+    tickAndCheckUploads:(total,delay,reason)=>{tick(delay);assert.equal(requests.length,total,reason);},
+    tickWithoutUploads:delay=>{tick(delay);assert.deepEqual(requests,[]);},
     acknowledgeDuplicate:index=>respond(200,index,{ok:true,session_id:'synthetic',accepted:0}),
     assertStatus:pattern=>{action('Status');assert.match(alerts.at(-1),pattern);},
     render:turns=>{state.turns=turns.map(turn);records?.([{type:'childList'}]);},
@@ -403,5 +414,5 @@ export {
   assertHistoryAdvance, assertNoQueuedNavigation, messagePair,
   assertNoUploadOrNavigation, attributes, batchCommand, bodiesSelector, browser, codeSample, confirmHistory,
   element, historyLink, historyPage, id, mainPath, mathSample, message, metadata, origin, panel, setup,
-  singleScreen, textNode, token, tool,
+  singleScreen, testEach, textNode, token, tool,
 };

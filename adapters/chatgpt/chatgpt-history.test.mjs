@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  assertHistoryAdvance, assertNoQueuedNavigation, messagePair,
+  assertHistoryAdvance, assertNoQueuedNavigation, messagePair, testEach,
   assertNoUploadOrNavigation, attributes, batchCommand, bodiesSelector, browser, codeSample, confirmHistory,
   element, historyLink, historyPage, id, mainPath, mathSample, message, origin, panel, setup, singleScreen, textNode, token,
 } from './chatgpt-fixture.mjs';
@@ -62,34 +62,30 @@ test('ordinary sync keeps waiting through a long unchanged stream and resumes wi
   app.render(messagePair());
   assertNoUploadOrNavigation(app,40000);
   assert.deepEqual(app.alerts,[]);
-  app.state.streaming=false;app.tick(3000);
-  assert.equal(app.requests.length,1);
+  app.state.streaming=false;app.tickAndCheckUploads(1,3000);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Question','Answer']);
 });
 
-test('a rejected history chunk needs explicit retry on the same chat and preserves earlier receipts',()=>{
-  for (const [status,code,reason] of [
-    [409,'MESSAGE_CONFLICT',/conflicts with the original/],[409,'SESSION_LOCKED',/registered writer/],
-    [403,'SESSION_UNAVAILABLE',/private, available/],[413,'BODY_TOO_LARGE',/500 KiB/],
-  ]) {
-    const app=browser();
-    app.render(Array.from({length:22},(_,i)=>message(i+1,'Message '+i)));
-    confirmHistory(app);app.tick();app.respond();app.tick();
-    app.respond(status,1,{code,error:'Private server detail'});
-    assert.match(app.alerts.at(-1),/Chat 1 of 2.*Retry paused history sync/);
-    assert.match(app.alerts.at(-1),reason);
-    assert.doesNotMatch(app.alerts.at(-1),/Private server detail/);
-    app.action('Sync this chat now');app.change();app.hide(true);app.action(retry);app.hide(false);
-    app.tick(40000);
-    assert.equal(app.requests.length,2);
-    assertNoQueuedNavigation(app);
-    app.action(retry);app.tick();
-    assert.deepEqual(app.requests[2].data,app.requests[1].data);
-    assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(21),id(22)]);
-    assertNoQueuedNavigation(app);
-    assertHistoryAdvance(app,{duplicate:2});
-    assert.equal(app.state.tab.contextShareHistory.total,2);
-  }
+testEach('a rejected history chunk needs explicit retry on the same chat and preserves earlier receipts',[
+  [409,'MESSAGE_CONFLICT',/conflicts with the original/],[409,'SESSION_LOCKED',/registered writer/],
+  [403,'SESSION_UNAVAILABLE',/private, available/],[413,'BODY_TOO_LARGE',/500 KiB/],
+],([status,code,reason])=>{
+  const app=browser();
+  app.render(Array.from({length:22},(_,i)=>message(i+1,'Message '+i)));
+  confirmHistory(app);app.tick();app.respond();app.tick();
+  app.respond(status,1,{code,error:'Private server detail'});
+  assert.match(app.alerts.at(-1),/Chat 1 of 2.*Retry paused history sync/);
+  assert.match(app.alerts.at(-1),reason);
+  assert.doesNotMatch(app.alerts.at(-1),/Private server detail/);
+  app.action('Sync this chat now');app.change();app.hide(true);app.action(retry);app.hide(false);
+  app.tickAndCheckUploads(2,40000);
+  assertNoQueuedNavigation(app);
+  app.action(retry);app.tick();
+  assert.deepEqual(app.requests[2].data,app.requests[1].data);
+  assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),[id(21),id(22)]);
+  assertNoQueuedNavigation(app);
+  assertHistoryAdvance(app,{duplicate:2});
+  assert.equal(app.state.tab.contextShareHistory.total,2);
 });
 
 test('retry retains the obligation to verify a turn which disappeared during a pause',()=>{
@@ -114,8 +110,8 @@ test('retry cannot skip or truncate an oversized history message',()=>{
   assertNoUploadOrNavigation(app);
 });
 
-test('a stale retry command cannot revive a cancelled, expired or ineligible history queue',()=>{
-  for (const reason of ['cancel','changed','expired','sign-out','rotated','401','pagehide','temporary']) {
+testEach('a stale retry command cannot revive a cancelled, expired or ineligible history queue',
+  ['cancel','changed','expired','sign-out','rotated','401','pagehide','temporary'],reason=>{
     const app=browser({history:true});
     app.tick();
     const restart=[...app.menus.values()].find(item=>item.name==='ContextShare · '+retry).fn;
@@ -133,8 +129,7 @@ test('a stale retry command cannot revive a cancelled, expired or ineligible his
     app.tick(3000);
     assertNoQueuedNavigation(app);
     if (reason==='401') assert.equal(app.state.config.enabled,false);
-  }
-});
+  });
 
 test('a final transcript remounting during acknowledgement prevents premature history navigation',()=>{
   const user={...message(1,'Question'),turn:1};
@@ -145,13 +140,12 @@ test('a final transcript remounting during acknowledgement prevents premature hi
   app.remountPanels([panel(id(91),[user,{...reply,text:'Loading',annotated:true}])]);app.tick(5000);
   assert.deepEqual(app.state.navigations,[]);
   assert.equal(app.requests.length,1);
-  app.remountPanels([main]);app.tick(3500);
-  assert.equal(app.requests.length,1);
+  app.remountPanels([main]);app.tickAndCheckUploads(1,3500);
   assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
 });
 
-test('confirmed history pauses on an ambiguous prompt before scrolling and remains cancellable',()=>{
-  for (const cancel of [false,true]) {
+testEach('confirmed history pauses on an ambiguous prompt before scrolling and remains cancellable',
+  [false,true],cancel=>{
     const turns=messagePair(1,'Prompt','Answer',{turn:1});
     const main=panel(id(91),[{...turns[0],searchIds:id(1)+' '+id(3)},turns[1]]);
     const app=historyPage(main);app.tick(4000);
@@ -159,12 +153,10 @@ test('confirmed history pauses on an ambiguous prompt before scrolling and remai
     assert.deepEqual(app.requests,[]);
     app.assertStatus(/unique message ID/);
     if (cancel) app.action('Cancel history sync');
-    app.tick(32000);
-    assert.deepEqual(app.requests,[]);
+    app.tickWithoutUploads(32000);
     assertNoQueuedNavigation(app);
     if (!cancel) assert.match(app.alerts.at(-1),/History sync paused.*unique message ID/);
-  }
-});
+  });
 
 test('history waits for a readable legacy prompt and reply with verified IDs',()=>{
   const [prompt,reply]=messagePair(1,'Prompt');
@@ -188,8 +180,7 @@ test('history waits for a readable legacy prompt and reply with verified IDs',()
 test('a legacy reply seen without its ID during upload must return before history advances',()=>{
   const app=browser(), prompt=message(1,'Prompt');
   app.render([prompt]);
-  confirmHistory(app);app.tick(3000);
-  assert.equal(app.requests.length,1);
+  confirmHistory(app);app.tickAndCheckUploads(1,3000);
   app.render([prompt,{role:'assistant',text:'Waiting'}]);
   app.render([prompt]);
   app.respond();app.tick(4000);
@@ -272,8 +263,7 @@ test('an unverified body that vanishes during upload must return in its own turn
     [{...reply,annotated:true},reply],
     [{...prompt,searchIds:''},null],
   ]) {
-    const app=historyPage(layout());app.tick(3000);
-    assert.equal(app.requests.length,1);
+    const app=historyPage(layout());app.tickAndCheckUploads(1,3000);
     app.remountPanels([layout(preview)]);
     app.remountPanels([layout()]);
     acknowledgeOrder(app);app.tick(5200);
@@ -314,8 +304,7 @@ test('ordinary sync never moves a chat or sends a collapsed prompt as its perman
   const main=panel(id(91),[{...message(1),turn:1,nodes:[prompt],buttons:[more]},
     {...message(2,'Answer','assistant'),turn:1}]);
   const app=browser({panels:[main]});
-  app.tick(5000);
-  assert.equal(app.requests.length,0);
+  app.tickAndCheckUploads(0,5000);
   assert.equal(main.scrollTop,300);
   app.assertStatus(/Show more/);
   prompt.nodeValue+=' complete';more.innerText='Show less';
@@ -353,8 +342,7 @@ test('confirmed history reveals each native math or code preview once and waits 
   const body=main.querySelectorAll(bodiesSelector)[0];
   body.childNodes.splice(1,1);app.change();app.tick(2000);
   app.assertStatus(/math block to return/);
-  body.childNodes.splice(1,2);app.change();app.tick(3000);
-  assert.deepEqual(app.requests,[]);
+  body.childNodes.splice(1,2);app.change();app.tickWithoutUploads(3000);
   assert.deepEqual([a.clicks,b.clicks],[1,0]);
   body.childNodes.splice(1,0,a.block,b.block,wrapped);app.change();app.tick(2000);
   assert.equal(a.clicks,1);
@@ -367,8 +355,8 @@ test('confirmed history reveals each native math or code preview once and waits 
   assert.deepEqual([a.clicks,b.clicks],[1,1]);
 });
 
-test('the native Show source icon can use a single text-only screen reader label',()=>{
-  for (const codePreview of [false,true]) {
+testEach('the native Show source icon can use a single text-only screen reader label',
+  [false,true],codePreview=>{
     const sample=mathSample('visible source',{accessible:true,editable:null,codePreview});
     if (codePreview) sample.flagged[0].attributes.push({name:'data-tooltip-enablement-target',value:'true'});
     const app=mathPage([sample]);
@@ -378,28 +366,25 @@ test('the native Show source icon can use a single text-only screen reader label
     sample.reveal();app.change();app.tick(4000);
     assert.equal(sample.clicks,1);
     assert.equal(app.requests[0].data.messages[0].content,'Before\nvisible source\nAfter');
-  }
-});
+  });
 
-test('an accessible source label cannot hide extra or interactive toolbar contents',()=>{
-  for (const change of [
-    label=>{label.innerText='Show preview';},
-    label=>{label.textContent='Show source link';},
-    label=>{label.getClientRects=()=>[];},
-    label=>{label.childElementCount=1;},
-    label=>{label.matches=()=>false;},
-    label=>{label.attributes.push({name:'role',value:'link'});},
-    label=>{label.attributes.push({name:'data-tooltip-enablement-target',value:'false'});},
-    label=>{label.closest=()=>element();},
-    (label,{copy})=>{label.parentElement=copy;},
-    (label,{flagged})=>{flagged.push({...label});},
-    (_label,{flagged})=>{flagged.push(element({tagName:'A'}));},
-    (_label,{show})=>{show.getAttribute=attributes({});},
-  ]) {
-    const sample=mathSample('unread',{accessible:true,editable:null});
-    change(sample.flagged[0],sample);
-    assertBlockedSource(sample);
-  }
+testEach('an accessible source label cannot hide extra or interactive toolbar contents',[
+  label=>{label.innerText='Show preview';},
+  label=>{label.textContent='Show source link';},
+  label=>{label.getClientRects=()=>[];},
+  label=>{label.childElementCount=1;},
+  label=>{label.matches=()=>false;},
+  label=>{label.attributes.push({name:'role',value:'link'});},
+  label=>{label.attributes.push({name:'data-tooltip-enablement-target',value:'false'});},
+  label=>{label.closest=()=>element();},
+  (label,{copy})=>{label.parentElement=copy;},
+  (label,{flagged})=>{flagged.push({...label});},
+  (_label,{flagged})=>{flagged.push(element({tagName:'A'}));},
+  (_label,{show})=>{show.getAttribute=attributes({});},
+],change=>{
+  const sample=mathSample('unread',{accessible:true,editable:null});
+  change(sample.flagged[0],sample);
+  assertBlockedSource(sample);
 });
 
 test('a visible code preview never substitutes for a hidden source during a view change',()=>{
@@ -521,8 +506,8 @@ function promptPage(node,buttons,history) {
   return browser({panels:[main],history});
 }
 
-test('removing Show more before the expanded text arrives cannot commit the preview',()=>{
-  for (const history of [false,true]) {
+testEach('removing Show more before the expanded text arrives cannot commit the preview',
+  [false,true],history=>{
     const prompt=textNode('p'.repeat(10240));
     let clicks=0;
     const more=element({tagName:'BUTTON',innerText:'Show more',click:()=>{
@@ -538,16 +523,14 @@ test('removing Show more before the expanded text arrives cannot commit the prev
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
     assert.equal(app.requests[0].data.active_leaf_id,id(2));
     assert.equal(clicks,history?1:0);
-  }
-});
+  });
 
 test('a fully mounted prompt becomes readable when its CSS height limit is lifted',()=>{
   const prompt=textNode('p'.repeat(10240));
   const box=element({style:{overflowY:'hidden'},clientHeight:80,scrollHeight:900,childNodes:[prompt]});
   const more=element({tagName:'BUTTON',innerText:'Show more',click:()=>{more.innerText='Show less';}});
   const app=promptPage(box,[more],true);
-  app.tick(4500);
-  assert.deepEqual(app.requests,[]);
+  app.tickWithoutUploads(4500);
   box.clientHeight=box.scrollHeight;
   app.tick(4000);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[prompt.nodeValue,'Answer']);
@@ -613,16 +596,15 @@ test('confirmed history omits a page title echoing the opening prompt for a New 
   app.assertStatus(/History sync finished/);
 });
 
-test('an empty visible prompt blocks its answer until the text arrives',()=>{
-  for (const history of [false,true]) {
+testEach('an empty visible prompt blocks its answer until the text arrives',
+  [false,true],history=>{
     const prompt=textNode('  ');
     const app=promptPage(prompt,[],history);
     assertNoUploadOrNavigation(app,4500);
     prompt.nodeValue='Loaded';
     app.change();app.tick(4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Loaded','Answer']);
-  }
-});
+  });
 
 test('confirmed history follows overlapping turns from the top and expands only the matched user prompt',()=>{
   const prompt=textNode('x'.repeat(10240));
@@ -684,8 +666,7 @@ test('confirmed history rechecks the beginning when older turns mount while stil
   confirmHistory(app,[historyLink(mainPath)]);app.tick(400);
   loaded=true;
   main.scrollHeight+=108;
-  app.tick(2000);
-  assert.deepEqual(app.requests,[]);
+  app.tickWithoutUploads(2000);
   assert.equal(main.scrollTop,0);
   app.tick(2100);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(1),id(2),id(3),id(4)]);
@@ -733,8 +714,7 @@ test('history exposes five, then ten, then eleven turns before the first upload 
     id:id(i+1),role:i%2?'assistant':'user',content:(i%2?'Answer ':'Question ')+Math.floor(i/2),
   })));
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
-  app.tick(10000);
-  assert.equal(app.requests.length,1);
+  app.tickAndCheckUploads(1,10000);
   assert.equal(app.main.scrollTop,0);
   app.respond();app.tick(3000);
   assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(21),id(22)]);
@@ -800,8 +780,7 @@ test('a near-limit prepend can omit the URL but must keep its acknowledged succe
     app.render([message(1,content),known,message(3,'New tail')]);app.tick();
     if (length>ordered) {
       app.assertStatus(/ordering information exceed the 500 KiB import limit/);
-      app.change();app.tick(10000);
-      assert.equal(app.requests.length,1);
+      app.change();app.tickAndCheckUploads(1,10000);
       continue;
     }
     const prepend=app.requests[1];
@@ -819,15 +798,14 @@ test('a near-limit prepend can omit the URL but must keep its acknowledged succe
   }
 });
 
-test('late turns split at the byte cap and acknowledged boundary only for servers advertising support',()=>{
-  for (const supported of [true,false]) {
+testEach('late turns split at the byte cap and acknowledged boundary only for servers advertising support',
+  [true,false],supported=>{
     const app=browser(), known=message(3,'Saved');
     app.render([known]);app.tick();
     assert.equal(app.requests[0].data.following_message_ids,undefined);
     if (supported) acknowledgeOrder(app); else app.respond();
     app.render([message(1,'字'.repeat(103562)),message(2,'文'.repeat(103562)),known,message(4,'New tail')]);
-    app.tick(8000);
-    assert.equal(app.requests.length,2);
+    app.tickAndCheckUploads(2,8000);
     assert.deepEqual(app.requests[1].data.messages.map(m=>m.id),[id(1)]);
     app.respond();app.tick();
     assert.deepEqual(app.requests[2].data.messages.map(m=>m.id),supported?[id(2)]:[id(2),id(4)]);
@@ -835,14 +813,12 @@ test('late turns split at the byte cap and acknowledged boundary only for server
       assert.ok(Buffer.byteLength(request.details.data)<=500*1024);
       assert.deepEqual(request.data.following_message_ids,supported?[id(3)]:undefined);
     }
-    app.respond();app.tick();
-    assert.equal(app.requests.length,supported?4:3);
+    app.respond();app.tickAndCheckUploads(supported?4:3);
     if (supported) {
       assert.deepEqual(app.requests[3].data.messages.map(m=>m.id),[id(4)]);
       assert.equal(app.requests[3].data.following_message_ids,undefined);
     }
-  }
-});
+  });
 
 test('a growing transcript can displace both the original beginning and the overlapping turn',()=>{
   const app=delayedHistory({
@@ -879,8 +855,8 @@ test('cycling Home identities stop without sending, advancing or resuming from a
   assertNoUploadOrNavigation(app);
 });
 
-test('lost overlap or failed expansion stops the queue with guidance instead of skipping a gap',()=>{
-  for (const blocked of ['overlap','expansion','cancel']) {
+testEach('lost overlap or failed expansion stops the queue with guidance instead of skipping a gap',
+  ['overlap','expansion','cancel'],blocked=>{
     let clicks=0;
     const more=element({tagName:'BUTTON',innerText:'Show more',click:()=>{clicks++;}});
     const first={turn:1,offset:84,height:blocked==='expansion'?200:20000,mounted:top=>top<19000};
@@ -899,8 +875,7 @@ test('lost overlap or failed expansion stops the queue with guidance instead of 
     assert.deepEqual(app.requests,[]);
     if (blocked==='cancel') assert.equal(main.scrollTop,300);
     else assert.match(app.alerts.at(-1),/History sync paused.*retry/);
-  }
-});
+  });
 
 function syncedChat(options) {
   const app=browser(options);
@@ -918,8 +893,7 @@ test('large histories keep the regular row for pinned duplicates and recheck an 
     ...paths.slice().reverse().map(path=>historyLink(path))]);
   assert.match(app.state.confirmations.at(-1),/611 visible history chats/);
   assert.deepEqual(app.state.navigations,[]);
-  app.tick();
-  assert.equal(app.requests.length,2);
+  app.tickAndCheckUploads(2);
   assert.deepEqual(app.requests[0].data,app.requests[1].data);
   app.acknowledgeDuplicate(1);app.tick();
   assert.deepEqual(app.state.navigations,[origin+project]);

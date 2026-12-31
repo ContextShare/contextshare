@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertHistoryAdvance, assertNoQueuedNavigation, assertNoUploadOrNavigation, browser, confirmHistory, historyLink,
-  id, mainPath, message, messagePair, origin, setup, singleScreen, token,
+  id, mainPath, message, messagePair, origin, setup, singleScreen, testEach, token,
 } from './chatgpt-fixture.mjs';
 
 const config={...setup,revision:'active'};
@@ -31,21 +31,19 @@ function finalChat() {
   return app;
 }
 
-test('a busy transcript root holds automatic and queued uploads until the final reply is visible',()=>{
-  for (const history of [false,true]) {
+testEach('a busy transcript root holds automatic and queued uploads until the final reply is visible',
+  [false,true],history=>{
     const root=singleScreen(messagePair(1,'Question','Still writing'));
     root.matches=selector=>selector.includes('[aria-busy="true"]');
     const app=browser({panels:[root],history});
     assertNoUploadOrNavigation(app,5500);
     assert.match(status(app),/Waiting for the current reply to finish/);
     app.remountPanels([singleScreen(messagePair())]);
-    app.tick(4000);
-    assert.equal(app.requests.length,1);
+    app.tickAndCheckUploads(1,4000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Question','Answer']);
     if (history) assertHistoryAdvance(app);
     else assertNoQueuedNavigation(app);
-  }
-});
+  });
 
 test('automatic sync reports unique receipts on demand after unrelated renders without another upload',()=>{
   const app=browser({config});
@@ -83,8 +81,7 @@ test('duplicate receipts count once and a repeated leaf waits for a fresh acknow
   app.tick(7000);
   app.acknowledgeDuplicate(2);
   assertSummary(app,two);
-  app.tick(5000);
-  assert.equal(app.requests.length,3);
+  app.tickAndCheckUploads(3,5000);
   assertSummary(app,two);
 });
 
@@ -108,8 +105,7 @@ test('receipt counts include only acknowledged chunks and omit a rejected update
   app.action('Cancel history sync');
   assertSummary(app,'History sync cancelled. Normal sync remains enabled. 21 messages confirmed in this chat.');
   app.change();
-  app.tick(5000);
-  assert.equal(app.requests.length,3);
+  app.tickAndCheckUploads(3,5000);
   assert.deepEqual(app.state.navigations,[]);
 });
 
@@ -131,8 +127,8 @@ test('manual sync forgets the old receipts until the server confirms the recheck
   assertSummary(app,one);
 });
 
-test('a branch change cannot replace the receipt for an interrupted or rejected active leaf',()=>{
-  for (const reason of ['503','409','hidden','timeout']) {
+testEach('a branch change cannot replace the receipt for an interrupted or rejected active leaf',
+  ['503','409','hidden','timeout'],reason=>{
     const app=browser({config});
     app.render(turns);
     confirmHistory(app);
@@ -152,8 +148,7 @@ test('a branch change cannot replace the receipt for an interrupted or rejected 
     assert.equal(app.requests[2].data.active_leaf_id,id(3));
     app.respond();
     app.acknowledgeDuplicate(1);
-    app.tick(40000);
-    assert.equal(app.requests.length,3);
+    app.tickAndCheckUploads(3,40000);
     assertNoQueuedNavigation(app);
     app.assertStatus(/History sync paused.*unconfirmed message update.*2 messages confirmed in this chat/);
     app.render([turns[0]]);
@@ -164,8 +159,7 @@ test('a branch change cannot replace the receipt for an interrupted or rejected 
     assertSummary(app,'Chat 1 of 2. 3 messages confirmed in this chat.');
     app.tick(3000);
     assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
-  }
-});
+  });
 
 test('a completed history count survives harmless renders on the same chat and appears only once',()=>{
   const app=finalChat();
@@ -188,28 +182,26 @@ test('a completed history count survives harmless renders on the same chat and a
   assertSummary(app,'History sync finished for 1 chat. '+two);
 });
 
-test('an old completion and its counts never follow another chat, account, page or connection',()=>{
-  for (const change of [
-    app=>app.navigate('/c/'+id(90)),app=>app.navigate('/share/'+id(91)),
-    app=>{app.location.search='?temporary-chat=true';app.change();},
-    app=>{app.state.account=false;app.change();},
-    app=>app.remote({...config,revision:'rotated'}),
-    app=>app.remote({...config,token:'pcp_cgpt_'+'a'.repeat(64)}),
-    app=>{app.leave();app.restore();},app=>app.action('Pause sync'),
-    app=>{app.answers.push(true);app.action('Disconnect');},
-  ]) {
-    const app=finalChat();
-    assertSummary(app,completed);
-    change(app);
-    app.tick(600);
-    assert.doesNotMatch(status(app),/confirmed in this chat|finished for/);
-    app.state.account=true;
-    app.location.search='';
-    app.navigate(mainPath);
-    app.change();
-    app.tick(600);
-    assert.doesNotMatch(status(app),/confirmed in this chat|finished for/);
-  }
+testEach('an old completion and its counts never follow another chat, account, page or connection',[
+  app=>app.navigate('/c/'+id(90)),app=>app.navigate('/share/'+id(91)),
+  app=>{app.location.search='?temporary-chat=true';app.change();},
+  app=>{app.state.account=false;app.change();},
+  app=>app.remote({...config,revision:'rotated'}),
+  app=>app.remote({...config,token:'pcp_cgpt_'+'a'.repeat(64)}),
+  app=>{app.leave();app.restore();},app=>app.action('Pause sync'),
+  app=>{app.answers.push(true);app.action('Disconnect');},
+],change=>{
+  const app=finalChat();
+  assertSummary(app,completed);
+  change(app);
+  app.tick(600);
+  assert.doesNotMatch(status(app),/confirmed in this chat|finished for/);
+  app.state.account=true;
+  app.location.search='';
+  app.navigate(mainPath);
+  app.change();
+  app.tick(600);
+  assert.doesNotMatch(status(app),/confirmed in this chat|finished for/);
 });
 
 test('only the newly opened chat contributes after a single-page navigation',()=>{
@@ -221,13 +213,12 @@ test('only the newly opened chat contributes after a single-page navigation',()=
   assertSummary(app,one);
   app.navigate(mainPath);
   app.render(turns);
-  app.tick();
-  assert.equal(app.requests.length,2);
+  app.tickAndCheckUploads(2);
   assert.doesNotMatch(status(app),/confirmed in this chat|finished for/);
 });
 
-test('the Status menu checks for a missed pause, disconnect or rotation before reporting receipts',()=>{
-  for (const value of [undefined,{...config,enabled:false},{...config,revision:'rotated'}]) {
+testEach('the Status menu checks for a missed pause, disconnect or rotation before reporting receipts',
+  [undefined,{...config,enabled:false},{...config,revision:'rotated'}],value=>{
     const app=finalChat();
     const stale=[...app.menus.values()].find(item=>item.name==='ContextShare · Status').fn;
     assertSummary(app,completed);
@@ -238,5 +229,4 @@ test('the Status menu checks for a missed pause, disconnect or rotation before r
     else if (!value.enabled) assertSummary(app,'Sync is paused.');
     else assertSummary(app,'Checking the open conversation.');
     assert.equal(app.requests.length,1);
-  }
-});
+  });

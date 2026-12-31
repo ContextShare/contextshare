@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   assertHistoryAdvance, assertNoQueuedNavigation, messagePair,
   attributes, bodiesSelector, browser, codeSample, confirmHistory, element, id, mainPath, message,
-  metadata, origin, panel, setup, textNode, token, tool,
+  metadata, origin, panel, setup, testEach, textNode, token, tool,
 } from './chatgpt-fixture.mjs';
 
 test('runs only in the top-level ChatGPT origin and asks before enabling',()=>{
@@ -100,8 +100,7 @@ test('unsettled responses do not leak into another chat or resume after pause an
   app.tick(550);app.render([message(1,'changed')]);app.tick(1800);assert.equal(app.requests.length,0);
   app.tick();assert.equal(app.requests.length,1);
   app.navigate('/c/'+id(81));
-  assert.ok(app.requests[0].aborted);app.respond();app.tick();
-  assert.equal(app.requests.length,1);
+  assert.ok(app.requests[0].aborted);app.respond();app.tickAndCheckUploads(1);
   app.render([message(2,'New chat')]);app.tick();assert.equal(app.requests[1].data.conversation_id,id(81));
   app.action('Pause sync');assert.ok(app.requests[1].aborted);
   app.change();app.tick();assert.equal(app.requests.length,2);
@@ -142,12 +141,11 @@ test('sends ordered bounded batches, skips local duplicates and never truncates 
   assert.ok(Buffer.byteLength(app.requests[2].details.data)<500*1024);
   app.respond();app.tick();assert.equal(app.requests[3].data.messages[0].id,id(41));
   assert.equal(app.requests[3].data.active_leaf_id,id(41));
-  app.respond();app.render([message(42,'x'.repeat(500*1024+1))]);app.tick();
-  assert.equal(app.requests.length,4);
+  app.respond();app.render([message(42,'x'.repeat(500*1024+1))]);app.tickAndCheckUploads(4);
 });
 
-test('invalid text and oversized UTF-8 or escaped replies stop sync before the next turn',()=>{
-  for (const content of ['字'.repeat(171000),'"'.repeat(256000),'bad\ud800','bad\udc00','bad\0']) {
+testEach('invalid text and oversized UTF-8 or escaped replies stop sync before the next turn',
+  ['字'.repeat(171000),'"'.repeat(256000),'bad\ud800','bad\udc00','bad\0'],content=>{
     const app=browser();
     app.render([message(1,'Before'),message(2,content,'assistant'),message(3,'After')]);
     app.tick();
@@ -155,10 +153,8 @@ test('invalid text and oversized UTF-8 or escaped replies stop sync before the n
     assert.equal(app.requests[0].data.active_leaf_id,undefined);
     app.respond();app.tick();
     app.assertStatus(/ChatGPT sync stopped/);
-    app.change();app.tick(10000);
-    assert.equal(app.requests.length,1);
-  }
-});
+    app.change();app.tickAndCheckUploads(1,10000);
+  });
 
 test('a rejected first batch never points at the unsent final reply',()=>{
   const turns=Array.from({length:22},(_,i)=>({...message(i+1,'Turn '+i,i%2?'assistant':'user'),turn:i>>1}));
@@ -166,8 +162,7 @@ test('a rejected first batch never points at the unsent final reply',()=>{
   app.tick();
   assert.equal(app.requests[0].data.messages.length,20);
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
-  app.respond(409);app.tick(4000);
-  assert.equal(app.requests.length,1);
+  app.respond(409);app.tickAndCheckUploads(1,4000);
   app.action('Sync this chat now');app.tick();
   assert.equal(app.requests[1].data.active_leaf_id,undefined);
   app.respond();app.tick();
@@ -175,33 +170,29 @@ test('a rejected first batch never points at the unsent final reply',()=>{
   assert.equal(app.requests[2].data.active_leaf_id,id(22));
 });
 
-test('retained or remounted shared and temporary turns stay excluded after navigation',()=>{
-  for (const path of ['/share/'+id(91),'/']) {
+testEach('retained or remounted shared and temporary turns stay excluded after navigation',
+  ['/share/'+id(91),'/'],path=>{
     const app=browser({path});
     if (path==='/') app.location.search='?temporary-chat=true';
     const old=message(10,'Excluded text');
     app.render([old]);app.tick();
     app.location.search='';
-    app.navigate('/c/'+id(75));app.tick(5000);
-    assert.equal(app.requests.length,0);
+    app.navigate('/c/'+id(75));app.tickAndCheckUploads(0,5000);
     app.render([old,message(11,'New chat')]);app.tick();
     assert.deepEqual(app.requests[0].data.messages,[{id:id(11),role:'user',content:'New chat'}]);
     assert.equal(app.requests[0].data.conversation_id,id(75));
-  }
-});
+  });
 
-test('new chats can render their first message before receiving a conversation URL',()=>{
-  for (const path of ['/','/g/g-test','/g/g-p-math/project']) {
+testEach('new chats can render their first message before receiving a conversation URL',
+  ['/','/g/g-test','/g/g-p-math/project'],path=>{
     const app=browser({path});
-    app.render([message(10,'First message')]);app.tick();
-    assert.equal(app.requests.length,0);
+    app.render([message(10,'First message')]);app.tickAndCheckUploads(0);
     app.navigate('/c/'+id(75));app.tick();
     assert.equal(app.requests[0].data.messages[0].content,'First message');
-  }
-});
+  });
 
-test('old browser titles cannot follow fresh messages into a different conversation',()=>{
-  for (const path of [mainPath,'/share/'+id(91)]) {
+testEach('old browser titles cannot follow fresh messages into a different conversation',
+  [mainPath,'/share/'+id(91)],path=>{
     const app=browser({path});
     app.document.title='Excluded title';app.render([message(1,'Old chat')]);
     app.navigate('/c/'+id(75));app.render([message(10,'Fresh chat')]);app.tick();
@@ -210,8 +201,7 @@ test('old browser titles cannot follow fresh messages into a different conversat
     app.navigate('/c/'+id(76));app.document.title='New title – ChatGPT';
     app.render([message(11,'Another fresh chat')]);app.tick();
     assert.equal(app.requests[1].data.title,'New title');
-  }
-});
+  });
 
 test('untitled conversations never use a generic label or the opening prompt as their title',()=>{
   const opening='Private Café\n  notes';
@@ -252,8 +242,8 @@ test('the displayed conversation title takes priority while prompts and folders 
   }
 });
 
-test('streaming turns and turns past the batch limit stay with the original chat',()=>{
-  for (const streaming of [true,false]) {
+testEach('streaming turns and turns past the batch limit stay with the original chat',
+  [true,false],streaming=>{
     const app=browser();
     app.state.streaming=streaming;
     const old=Array.from({length:21},(_,i)=>message(i,'Old chat turn '+i));
@@ -267,22 +257,19 @@ test('streaming turns and turns past the batch limit stay with the original chat
     assert.deepEqual(app.requests[initial].data.messages,[{id:id(22),role:'user',content:'New chat'}]);
     app.respond();app.navigate(mainPath);app.render(old);app.tick();
     assert.equal(app.requests.at(-1).data.conversation_id,id(91));
-  }
-});
+  });
 
-test('restoring a frozen page checks for remote pause and disconnect even without a listener event',()=>{
-  for (const changed of [undefined,{...setup,enabled:false}]) {
+testEach('restoring a frozen page checks for remote pause and disconnect even without a listener event',
+  [undefined,{...setup,enabled:false}],changed=>{
     const app=browser();
     app.leave();app.change();app.navigate(mainPath);app.tick();
     assert.equal(app.requests.length,0);
-    app.state.config=changed;app.restore();app.tick();
-    assert.equal(app.requests.length,0);
+    app.state.config=changed;app.restore();app.tickAndCheckUploads(0);
     app.assertStatus(/paused|Not configured/);
     const hidden=browser();
     hidden.hide(true);hidden.state.config=changed;hidden.hide(false);hidden.tick();
     assert.equal(hidden.requests.length,0);
-  }
-});
+  });
 
 test('the final send rechecks storage and a late rejection cannot undo a disconnect or rotation',()=>{
   for (const changed of [undefined,{...setup,enabled:false}, {...setup,token:'pcp_cgpt_'+'a'.repeat(64)}]) {
@@ -298,80 +285,65 @@ test('the final send rechecks storage and a late rejection cannot undo a disconn
   assert.equal(app.requests.length,0);
 });
 
-test('initial account, panel and message visibility can settle without a DOM mutation',()=>{
-  for (const missing of ['account','panel','turn']) {
+testEach('initial account, panel and message visibility can settle without a DOM mutation',
+  ['account','panel','turn'],missing=>{
     const main=panel(id(91),messagePair());
     if (missing==='panel') main.clientHeight=0;
     const app=browser({panels:missing==='panel'?[main]:[]});
     if (missing==='account') app.state.account=false;
     if (missing==='turn') app.state.turns[0].getClientRects=()=>[];
-    app.tick(6000);
-    assert.equal(app.requests.length,0);
+    app.tickAndCheckUploads(0,6000);
     main.clientHeight=500;
     app.state.account=true;
     app.state.turns[0].getClientRects=()=>[{}];
-    app.tick(1600);
-    assert.equal(app.requests.length,0);
-    app.tick(3000);
-    assert.equal(app.requests.length,1);
+    app.tickAndCheckUploads(0,1600);
+    app.tickAndCheckUploads(1,3000);
     assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),missing==='panel'?[id(1),id(2)]:[id(1)]);
-    app.respond();app.tick(30000);
-    assert.equal(app.requests.length,1);
+    app.respond();app.tickAndCheckUploads(1,30000);
     assert.equal(app.state.historyReads,0);
     assert.deepEqual(app.state.navigations,[]);
-  }
-});
+  });
 
-test('ordinary render checks stop, then a resize or mutation can resume sync',()=>{
-  for (const wake of ['resize','change']) {
+testEach('ordinary render checks stop, then a resize or mutation can resume sync',
+  ['resize','change'],wake=>{
     const app=browser();app.state.account=false;
     app.tick(20000);
-    app.state.account=true;app.tick(60000);
-    assert.equal(app.requests.length,0);
-    app[wake]();app.tick();
-    assert.equal(app.requests.length,1);
-  }
-});
+    app.state.account=true;app.tickAndCheckUploads(0,60000);
+    app[wake]();app.tickAndCheckUploads(1);
+  });
 
 test('an expired render window does not carry over to the next conversation',()=>{
   const app=browser();app.state.account=false;app.tick(20000);
   app.navigate('/c/'+id(92));
   app.render([message(3,'Next chat')]);app.tick(6000);
-  app.state.account=true;app.tick(5000);
-  assert.equal(app.requests.length,1);
+  app.state.account=true;app.tickAndCheckUploads(1,5000);
   assert.equal(app.requests[0].data.conversation_id,id(92));
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.id),[id(3)]);
 });
 
-test('late rendering cannot sync after leaving the chat or disabling sync',()=>{
-  for (const leave of [
-    app=>app.hide(true),app=>app.leave(),app=>app.action('Pause sync'),
-    app=>app.navigate('/share/'+id(91)),app=>{app.location.search='?temporary-chat=true';},
-  ]) {
-    const app=browser();app.state.account=false;app.tick(3000);
-    leave(app);app.state.account=true;app.resize();app.tick(30000);
-    assert.equal(app.requests.length,0);
-    assert.equal(app.state.historyReads,0);
-  }
+testEach('late rendering cannot sync after leaving the chat or disabling sync',[
+  app=>app.hide(true),app=>app.leave(),app=>app.action('Pause sync'),
+  app=>app.navigate('/share/'+id(91)),app=>{app.location.search='?temporary-chat=true';},
+],leave=>{
+  const app=browser();app.state.account=false;app.tick(3000);
+  leave(app);app.state.account=true;app.resize();app.tick(30000);
+  assert.equal(app.requests.length,0);
+  assert.equal(app.state.historyReads,0);
 });
 
 test('a CSS-only end to streaming triggers collection without a mutation',()=>{
-  const app=browser();app.state.streaming=true;app.tick(6000);
-  assert.equal(app.requests.length,0);
-  app.state.streaming=false;app.tick(4000);
-  assert.equal(app.requests.length,1);
+  const app=browser();app.state.streaming=true;app.tickAndCheckUploads(0,6000);
+  app.state.streaming=false;app.tickAndCheckUploads(1,4000);
 });
 
 test('explicit sync rechecks acknowledged IDs for conflicts without resending unrelated chats',()=>{
   const app=browser();app.tick();app.respond();
   app.navigate('/c/'+id(75));app.render([message(2,'First answer','assistant')]);app.tick();app.respond();
-  app.render([message(2,'Changed answer','assistant')]);app.tick();
-  assert.equal(app.requests.length,2);
+  app.render([message(2,'Changed answer','assistant')]);app.tickAndCheckUploads(2);
   app.action('Sync this chat now');app.tick();
   assert.equal(app.requests[2].data.messages[0].content,'Changed answer');
   app.respond(409);app.tick(6000);app.assertStatus(/409/);
-  app.navigate(mainPath);app.render([message(1,'Question')]);app.tick();
-  assert.equal(app.requests.length,3);
+  app.navigate(mainPath);app.render([message(1,'Question')]);app.tickAndCheckUploads(3);
 });
 
 test('redacts structured credentials in titles, labels and messages before sending',()=>{
@@ -453,8 +425,8 @@ async function pendingMetadata() {
   return {app,reply,late};
 }
 
-test('a metadata retry needs its own receipt after a failure, timeout or aborted upload',async()=>{
-  for (const reason of ['503','timeout','abort','hidden','bad receipt']) {
+testEach('a metadata retry needs its own receipt after a failure, timeout or aborted upload',
+  ['503','timeout','abort','hidden','bad receipt'],async reason=>{
     const {app}=await pendingMetadata();
     if (reason==='hidden') {
       app.hide(true);
@@ -472,29 +444,26 @@ test('a metadata retry needs its own receipt after a failure, timeout or aborted
     app.tick(5000);
     assertNoQueuedNavigation(app);
     assertHistoryAdvance(app,{duplicate:2});
-  }
-});
+  });
 
-test('a repeated metadata upload cannot lose fields, change values, or replay edited text',async()=>{
-  for (const change of [
-    late=>({...late,attributes:{'data-model':'late'}}),
-    late=>({...late,attributes:{...late.attributes,'data-duration-ms':'126'}}),
-    late=>({...late,text:'Changed'}),
-    late=>({...late,role:'user'}),
-  ]) {
-    const {app,late}=await pendingMetadata();
-    app.respond(503);
-    app.render([change(late)]);
-    app.tick(10000);await flushDigests();
-    assert.equal(app.requests.length,2);
-    assert.deepEqual(app.state.navigations,[]);
-    app.assertStatus(/unconfirmed message update/);
-    app.render([late]);
-    app.tick(3000);await flushDigests();
-    assert.equal(app.requests.length,3);
-    assert.equal(app.requests[2].details.data,app.requests[1].details.data);
-    assertHistoryAdvance(app,{duplicate:2});
-  }
+testEach('a repeated metadata upload cannot lose fields, change values, or replay edited text',[
+  late=>({...late,attributes:{'data-model':'late'}}),
+  late=>({...late,attributes:{...late.attributes,'data-duration-ms':'126'}}),
+  late=>({...late,text:'Changed'}),
+  late=>({...late,role:'user'}),
+],async change=>{
+  const {app,late}=await pendingMetadata();
+  app.respond(503);
+  app.render([change(late)]);
+  app.tick(10000);await flushDigests();
+  assert.equal(app.requests.length,2);
+  assert.deepEqual(app.state.navigations,[]);
+  app.assertStatus(/unconfirmed message update/);
+  app.render([late]);
+  app.tick(3000);await flushDigests();
+  assert.equal(app.requests.length,3);
+  assert.equal(app.requests[2].details.data,app.requests[1].details.data);
+  assertHistoryAdvance(app,{duplicate:2});
 });
 
 test('missing metadata pauses history and only the previously attempted addition can retry after one minute',async()=>{
@@ -555,8 +524,7 @@ test('the complete JSON request can fill 500 KiB and late metadata must fit too'
   assert.ok(Buffer.byteLength(app.requests[1].details.data)<=limit);
 
   const over=browser();
-  over.render([{...reply,text:content+'x'}]);over.tick();
-  assert.equal(over.requests.length,0);
+  over.render([{...reply,text:content+'x'}]);over.tickAndCheckUploads(0);
   over.assertStatus(/import size limit/);
 });
 
@@ -577,8 +545,7 @@ test('one stable replay adds only missing metadata to identical redacted text',a
     tools:[tool({'data-tool-name':'web.search','data-tool-arguments':'private'}),
       tool({'data-tool-name':'unknown'}),tool({'data-tool-name':'python'},true)]};
   app.render([late]);
-  await flushDigests();app.tick(1000);
-  assert.equal(app.requests.length,1);
+  await flushDigests();app.tickAndCheckUploads(1,1000);
   app.tick(1800);await flushDigests();
   const replay=app.requests[1];
   assert.deepEqual(replay.data.messages,[{id:id(2),role:'assistant',content:'Answer [credential removed]',
@@ -591,8 +558,8 @@ test('one stable replay adds only missing metadata to identical redacted text',a
   assert.deepEqual(app.state.tab,{});
 });
 
-test('late metadata cannot replay edited, stale or unverifiable text',async()=>{
-  for (const scenario of ['edited','changed role','expired','unsupported','failed']) {
+testEach('late metadata cannot replay edited, stale or unverifiable text',
+  ['edited','changed role','expired','unsupported','failed'],async scenario=>{
     const app=browser({subtle:scenario==='unsupported'?undefined:
       scenario==='failed'?{digest:async()=>{throw Error('unavailable');}}:subtle});
     const reply=message(2,'Answer','assistant');
@@ -600,10 +567,8 @@ test('late metadata cannot replay edited, stale or unverifiable text',async()=>{
     if (scenario==='expired') app.tick(61000);
     app.render([{...reply,role:scenario==='changed role'?'user':'assistant',text:scenario==='edited'?'Edited':'Answer',
       attributes:{'data-parent-id':id(1),'data-model':'late'}}]);
-    app.tick(4000);await flushDigests();app.tick(4000);
-    assert.equal(app.requests.length,1,scenario);
-  }
-});
+    app.tick(4000);await flushDigests();app.tickAndCheckUploads(1,4000,scenario);
+  });
 
 test('navigation during the digest check cancels the metadata replay',async()=>{
   let finish,first=true;
@@ -667,10 +632,8 @@ test('modern ChatGPT imports the matching main pane, final response and breadcru
     messages:[{id:id(1),role:'user',content:'Question'},
       {id:id(2),role:'assistant',content:'Answer',tool_calls:[{name:'web.search',state:'complete'}]}],
   });
-  app.respond();app.change();app.tick();
-  assert.equal(app.requests.length,1);
-  app.navigate('/g/g-p-'+id(33)+'-another/c/'+id(93));app.tick();
-  assert.equal(app.requests.length,1);
+  app.respond();app.change();app.tickAndCheckUploads(1);
+  app.navigate('/g/g-p-'+id(33)+'-another/c/'+id(93));app.tickAndCheckUploads(1);
   app.remountPanels([panel(id(93),[message(30,'New','assistant')])]);app.tick(6000);
   assert.equal(app.requests[1].data.project_id,'g-p-'+id(33));
   assert.equal(app.requests[1].data.project_label_unavailable,true);
@@ -691,16 +654,14 @@ test('assistant code stays identical across editor hydration, acknowledgements a
   }
   const app=browser({panels:layout(false)});
   app.tick(600);
-  app.remountPanels(layout(true));app.tick(1900);
-  assert.equal(app.requests.length,1);
+  app.remountPanels(layout(true));app.tickAndCheckUploads(1,1900);
   assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),[
     'Before\n'+code.replace(token,'[credential removed]')+'Between\n'+short+'\nAfter',
     '\tindented\n  \n',short,
   ]);
   assert.ok(!app.requests[0].details.data.includes(token));
   app.respond();
-  app.remountPanels(layout(false));app.tick();
-  assert.equal(app.requests.length,1);
+  app.remountPanels(layout(false));app.tickAndCheckUploads(1);
   app.action('Sync this chat now');app.tick();
   assert.deepEqual(app.requests[1].data,app.requests[0].data);
 });
@@ -715,8 +676,7 @@ test('hidden or unrelated copy attributes are ignored and incomplete visible edi
   for (const options of [{hiddenButton:true},{foreign:true},{action:'Copy link'},{action:'Copy code link'},
     {extraCopy:true},{extraCopy:true,hydrated:false},
     {language:false,markdownCopy:true,hiddenButton:true},{language:false,markdownCopy:true,hydrated:false,foreign:true}]) {
-    const app=browser({panels:render(options)});app.tick(5000);
-    assert.deepEqual(app.requests,[]);
+    const app=browser({panels:render(options)});app.tickWithoutUploads(5000);
     app.assertStatus(/complete code block/);
     app.remountPanels(render({untrusted:false}));app.tick(3500);
     assert.equal(app.requests[0].data.messages[0].content,'Visible\nUnverified source');
@@ -729,27 +689,24 @@ test('Markdown copy blocks without a language omit the toolbar before and after 
     textNode('Before'),codeSample(code,{hydrated,language:false,markdownCopy:true}),textNode('After'),
   ]}])];
   const app=browser({panels:layout(false)});
-  app.tick(600);app.remountPanels(layout(true));app.tick(1900);
-  assert.equal(app.requests.length,1);
+  app.tick(600);app.remountPanels(layout(true));app.tickAndCheckUploads(1,1900);
   assert.equal(app.requests[0].data.messages[0].content,'Before\n'+code+'\nAfter');
   app.respond();
   app.state.panels=layout(false);app.action('Sync this chat now');app.tick();
   assert.deepEqual(app.requests[1].data,app.requests[0].data);
 });
 
-test('an annotated preview never establishes the reply ID, even when its search IDs agree',()=>{
-  for (const other of [id(2),id(42)]) {
+testEach('an annotated preview never establishes the reply ID, even when its search IDs agree',
+  [id(2),id(42)],other=>{
     const user={...message(1,'Question'),turn:1};
     const preview={...message(2,'Partial','assistant'),annotated:true,turn:1,
       ownerAttributes:{'data-chatgpt-search-message-ids':id(2)+' '+other}};
     const complete={...message(2,'Full answer','assistant'),localFinal:true,turn:1};
     const app=browser({panels:[panel(id(91),[user,preview])]});
-    app.tick(5500);
-    assert.deepEqual(app.requests,[]);
+    app.tickWithoutUploads(5500);
     app.assertStatus(/loading a final assistant reply/);
     app.state.panels=[panel(id(91),[user,{...complete,selection:id(42)}])];
-    app.tick(2500);
-    assert.deepEqual(app.requests,[]);
+    app.tickWithoutUploads(2500);
     // Hydration can finish without a mutation observed by the userscript.
     app.state.panels=[panel(id(91),[user,complete,{...preview,hidden:true},{...preview,final:false}])];
     app.tick(3500);
@@ -758,10 +715,8 @@ test('an annotated preview never establishes the reply ID, even when its search 
     ]);
     assert.equal(app.requests[0].data.active_leaf_id,id(2));
     const wrong=browser({panels:[panel(id(91),[user,complete,{...preview,conversation:id(44)}])]});
-    wrong.tick(5000);
-    assert.deepEqual(wrong.requests,[]);
-  }
-});
+    wrong.tickWithoutUploads(5000);
+  });
 
 for (const [shape,second] of [['distinct search IDs',id(41)],['a repeated response ID',id(2)]]) {
   test('a final body without a selection message ID verifies its owner with '+shape,()=>{
@@ -782,28 +737,24 @@ for (const [shape,second] of [['distinct search IDs',id(41)],['a repeated respon
       {extraBody:true},{foreignBody:true},{extraSelection:true},{nestedGroup:true},
       {foreignTurn:true},{foreignSelection:true},{hiddenSelection:true},{conversation:id(41)},{selection:id(43)},{selection:''}]) {
       const blocked=browser({panels:layout(invalid)});
-      blocked.tick(5000);
-      assert.deepEqual(blocked.requests,[]);
+      blocked.tickWithoutUploads(5000);
     }
     const shared=browser({path:'/share/'+id(91),panels:[panel(id(91),[reply])]});
     shared.state.panels=[panel(id(91),[{...reply}])];
-    shared.navigate(mainPath);shared.tick(5000);
-    assert.deepEqual(shared.requests,[]);
+    shared.navigate(mainPath);shared.tickWithoutUploads(5000);
   });
 }
 
 test('a visible prompt must have one verified ID before ordinary sync can send its answer',()=>{
   const turns=messagePair(1,'Prompt','Answer',{turn:1});
   const legacy=browser();
-  legacy.render([{role:'user',text:'Waiting'},turns[1]]);legacy.tick(5000);
-  assert.deepEqual(legacy.requests,[]);
+  legacy.render([{role:'user',text:'Waiting'},turns[1]]);legacy.tickWithoutUploads(5000);
   legacy.render(turns);legacy.tick(4000);
   assert.deepEqual(legacy.requests[0].data.messages.map(m=>m.id),[id(1),id(2)]);
   for (const searchIds of ['',id(1)+' '+id(3),'invalid']) {
     const main=panel(id(91),[{...turns[0],searchIds},turns[1]]);
     const app=browser({panels:[main]});
-    app.tick(5000);
-    assert.deepEqual(app.requests,[]);
+    app.tickWithoutUploads(5000);
     assert.equal(main.scrollTop,300);
     app.assertStatus(/unique message ID/);
     app.state.panels=[panel(id(91),turns)];
@@ -872,8 +823,7 @@ test('ambiguous, mismatched, hidden and streaming panes cannot fall back to unre
     [panel(id(91),turns),panel(id(91),turns)], [panel(id(91),turns,{streaming:true})],
     [panel(id(91),[turns[0]])],
   ]) {
-    const app=browser({panels});app.tick(6000);
-    assert.equal(app.requests.length,0);
+    const app=browser({panels});app.tickAndCheckUploads(0,6000);
   }
 });
 
@@ -882,8 +832,7 @@ test('an empty final response never claims an active branch or submits a blank a
   app.tick();
   assert.deepEqual(app.requests[0].data.messages,[{id:id(1),role:'user',content:'Question'}]);
   assert.equal(app.requests[0].data.active_leaf_id,undefined);
-  app.respond();app.tick();
-  assert.equal(app.requests.length,1);
+  app.respond();app.tickAndCheckUploads(1);
   app.remountPanels([panel(id(91),messagePair(1,'Question','Final'))]);app.tick();
   assert.deepEqual(app.requests[1].data.messages,[{id:id(2),role:'assistant',content:'Final'}]);
   assert.equal(app.requests[1].data.active_leaf_id,id(2));
@@ -891,8 +840,7 @@ test('an empty final response never claims an active branch or submits a blank a
 
 test('modern turns retained after a temporary or shared view stay excluded',()=>{
   const app=browser({path:'/share/'+id(91),panels:[panel(id(91),[message(1,'Hidden','assistant')])]});
-  app.navigate(mainPath);app.tick();
-  assert.equal(app.requests.length,0);
+  app.navigate(mainPath);app.tickAndCheckUploads(0);
   app.remountPanels([panel(id(91),[message(1,'Hidden','assistant'),message(2,'New','assistant')])]);app.tick();
   assert.deepEqual(app.requests[0].data.messages,[{id:id(2),role:'assistant',content:'New'}]);
 });

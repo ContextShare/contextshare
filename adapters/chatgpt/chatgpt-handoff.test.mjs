@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertHistoryAdvance, assertNoQueuedNavigation, assertNoUploadOrNavigation, attributes, batchCommand, browser, confirmHistory,
-  element, id, mainPath, message, origin, setup, token,
+  element, id, mainPath, message, origin, setup, testEach, token,
 } from './chatgpt-fixture.mjs';
 
 const config={...setup,revision:'confirmed'};
@@ -33,8 +33,7 @@ function cancelAndLeave(values,elapsed=0) {
 
 function checkOrdinaryArrival(tab,values) {
   const app=browser({config,tab,values});
-  app.tick();
-  assert.equal(app.requests.length,1);
+  app.tickAndCheckUploads(1);
   app.respond();app.tick(6000);
   assertNoQueuedNavigation(app,other);
   return app;
@@ -56,8 +55,7 @@ function changeTabDuringRead(app,replace) {
 function assertRecoveredChat(app,chat,delay,tab=other) {
   assert.deepEqual(app.alerts,[navigationError]);
   assert.deepEqual(app.state.tab,tab);
-  app.tick();
-  assert.equal(app.requests.length,1);
+  app.tickAndCheckUploads(1);
   assert.equal(app.requests[0].data.conversation_id,id(chat));
   app.respond();
   app.tick(delay);
@@ -78,8 +76,8 @@ test('waits for the save callback and readback before navigating exactly once',(
   assert.deepEqual(app.requests,[]);
 });
 
-test('a thrown or blocked navigation releases ordinary sync without retrying the move',()=>{
-  for (const throws of [false,true]) {
+testEach('a thrown or blocked navigation releases ordinary sync without retrying the move',
+  [false,true],throws=>{
     const app=browser({path:'/c/'+id(77),config,tab:other});
     const assign=app.location.assign;
     if (throws) app.location.assign=url=>{assign(url);throw Error('navigation denied');};
@@ -94,8 +92,7 @@ test('a thrown or blocked navigation releases ordinary sync without retrying the
     }
     assertRecoveredChat(app,77,60000,throws?other:{unrelated:{updated:true}});
     assert.deepEqual(app.alerts,[navigationError]);
-  }
-});
+  });
 
 test('an intercepted same-document route change cannot leave sync stuck in transit',()=>{
   const app=startDeparture();
@@ -105,8 +102,8 @@ test('an intercepted same-document route change cannot leave sync stuck in trans
   assertRecoveredChat(app,91,5000);
 });
 
-test('a hidden departure waits for visibility and never forces another navigation',()=>{
-  for (const duration of [35000,31*60*1000]) {
+testEach('a hidden departure waits for visibility and never forces another navigation',
+  [35000,31*60*1000],duration=>{
     const app=startDeparture();
     app.hide(true);app.tick(duration);
     assert.deepEqual(app.alerts,[]);
@@ -115,24 +112,21 @@ test('a hidden departure waits for visibility and never forces another navigatio
     assert.deepEqual(app.alerts,[navigationError]);
     assert.deepEqual(app.state.tab,other);
     assert.deepEqual(app.state.navigations,[origin+mainPath]);
-  }
+  });
+
+testEach('cancelling, pausing or changing configuration disarms a pending departure',[
+  app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
+  app=>app.remote({...config,revision:'new'}),
+],interrupt=>{
+  const app=startDeparture();
+  app.tick(5000);interrupt(app);app.tick(60000);
+  assert.deepEqual(app.alerts,[]);
+  assert.deepEqual(app.state.tab,other);
+  assert.deepEqual(app.state.navigations,[origin+mainPath]);
 });
 
-test('cancelling, pausing or changing configuration disarms a pending departure',()=>{
-  for (const interrupt of [
-    app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
-    app=>app.remote({...config,revision:'new'}),
-  ]) {
-    const app=startDeparture();
-    app.tick(5000);interrupt(app);app.tick(60000);
-    assert.deepEqual(app.alerts,[]);
-    assert.deepEqual(app.state.tab,other);
-    assert.deepEqual(app.state.navigations,[origin+mainPath]);
-  }
-});
-
-test('pagehide preserves a successful handoff and a restored document cannot remove a newer queue',()=>{
-  for (const elapsed of [1000,30500]) {
+testEach('pagehide preserves a successful handoff and a restored document cannot remove a newer queue',
+  [1000,30500],elapsed=>{
     const app=startDeparture({read:[{},{},{},{delay:2000}]});
     app.tick(elapsed);app.leave();
     assert.equal(app.state.tab.contextShareHistory.total,2);
@@ -142,11 +136,10 @@ test('pagehide preserves a successful handoff and a restored document cannot rem
     assert.deepEqual(app.alerts,[]);
     assert.equal(app.state.tab,newer);
     assert.deepEqual(app.state.navigations,[origin+mainPath]);
-  }
-});
+  });
 
-test('explicit cancellation survives pagehide before cleanup including a pending navigation timeout',()=>{
-  for (const elapsed of [0,30000]) {
+testEach('explicit cancellation survives pagehide before cleanup including a pending navigation timeout',
+  [0,30000],elapsed=>{
     const values=new Map();
     const source=cancelAndLeave(values,elapsed);
     const {transfer,until}=source.state.tab.contextShareHistory;
@@ -155,8 +148,7 @@ test('explicit cancellation survives pagehide before cleanup including a pending
     const arrival=checkOrdinaryArrival(source.state.tab,values);
     assert.deepEqual(arrival.alerts,[]);
     assert.equal(values.size,0);
-  }
-});
+  });
 
 test('independent cancellations do not stop a replacement or a slow but successful navigation',()=>{
   const values=new Map();
@@ -172,8 +164,8 @@ test('independent cancellations do not stop a replacement or a slow but successf
   assert.equal(values.size,0);
 });
 
-test('cancellation during a delayed outgoing readback disarms a saved transfer',()=>{
-  for (const delay of [0,3000]) {
+testEach('cancellation during a delayed outgoing readback disarms a saved transfer',
+  [0,3000],delay=>{
     const values=new Map();
     const source=startDeparture({read:[{},{},{delay:2000}]},other,values);
     source.action('Cancel history sync');source.leave();
@@ -185,8 +177,7 @@ test('cancellation during a delayed outgoing readback disarms a saved transfer',
     arrival.respond();arrival.tick(6000);
     assertNoQueuedNavigation(arrival,other);
     assert.equal(values.size,0);
-  }
-});
+  });
 
 test('unverifiable cancellation storage stops history without suppressing ordinary sync',()=>{
   for (const failure of ['get','delete']) {
@@ -222,8 +213,8 @@ test('abandoned cancellations stay bounded without evicting live markers and exp
   assert.ok([...values.values()].some(marker=>marker.transfer===renewed.state.tab.contextShareHistory.transfer));
 });
 
-test('departure recovery never overwrites a replacement job even if storage fails',()=>{
-  for (const silent of [false,true]) {
+testEach('departure recovery never overwrites a replacement job even if storage fails',
+  [false,true],silent=>{
     const app=startDeparture({read:[{},{},{},{silent}]});
     const newer=structuredClone(arriving);
     app.state.tab=newer;
@@ -232,8 +223,7 @@ test('departure recovery never overwrites a replacement job even if storage fail
     if (silent) assert.match(app.alerts.at(-1),storageError);
     else assert.deepEqual(app.alerts,[navigationError]);
     assert.deepEqual(app.state.navigations,[origin+mainPath]);
-  }
-});
+  });
 
 test('blocked and cancelled departures recheck ownership after a delayed cleanup read',()=>{
   for (const cancelled of [false,true]) for (const replace of [false,true]) {
@@ -249,33 +239,30 @@ test('blocked and cancelled departures recheck ownership after a delayed cleanup
   }
 });
 
-test('hidden arrival consumes the queue once, reports on return and resumes only ordinary sync',()=>{
-  for (const elapsed of [0,250,750]) {
+testEach('hidden arrival consumes the queue once, reports on return and resumes only ordinary sync',
+  [0,250,750],elapsed=>{
     const app=browser({config,tab:arriving,visible:elapsed!==0,tabIO:{read:[{delay:500}],save:[{delay:500}]}});
     if (elapsed) {app.tick(elapsed);app.hide(true);}
     assertPendingTab(app,5000);
     assert.deepEqual(app.alerts,[]);
     app.hide(false);
     assert.deepEqual(app.alerts,[hiddenArrival]);
-    app.tick();
-    assert.equal(app.requests.length,1);
+    app.tickAndCheckUploads(1);
     app.respond();app.tick(5000);
     app.hide(true);app.hide(false);
     assert.deepEqual(app.alerts,[hiddenArrival]);
     assert.deepEqual(app.state.navigations,[]);
-  }
-});
+  });
 
-test('hidden arrival does not report an obsolete or explicitly cancelled queue',()=>{
-  for (const options of [{config,tab:arriving},{config,tab:other},{config:{...config,revision:'new'},tab:arriving}]) {
+testEach('hidden arrival does not report an obsolete or explicitly cancelled queue',
+  [{config,tab:arriving},{config,tab:other},{config:{...config,revision:'new'},tab:arriving}],options=>{
     const app=browser({...options,visible:false});
     if (options.config===config && options.tab===arriving) app.action('Cancel history sync');
     app.hide(false);app.tick();
     assert.deepEqual(app.alerts,[]);
     assert.equal(app.requests.length,1);
     assert.deepEqual(app.state.navigations,[]);
-  }
-});
+  });
 
 test('initial tab read and verified removal precede ordinary and manual uploads',()=>{
   const app=browser({config,tab:arriving,tabIO:{
@@ -288,8 +275,7 @@ test('initial tab read and verified removal precede ordinary and manual uploads'
   app.change();
   assertPendingTab(app,5999,arriving);
   assertPendingTab(app,2000);
-  app.tick(2301);
-  assert.equal(app.requests.length,1);
+  app.tickAndCheckUploads(1,2301);
   app.assertStatus(/Chat 1 of 2/);
   app.tick(5000);
   assert.deepEqual(app.state.navigations,[]);
@@ -301,46 +287,40 @@ test('initial tab read and verified removal precede ordinary and manual uploads'
 test('a delayed empty tab releases ordinary sync and absent tab APIs still allow it',()=>{
   const app=browser({tabIO:{read:[{delay:3500}]}});
   assertNoUploadOrNavigation(app,3499);
-  app.tick();
-  assert.equal(app.requests.length,1);
+  app.tickAndCheckUploads(1);
   const unsupported=browser({tabIO:null});
   unsupported.action(batchCommand);
   assert.match(unsupported.alerts.at(-1),/needs Tampermonkey tab access/);
-  unsupported.tick();
-  assert.equal(unsupported.requests.length,1);
+  unsupported.tickAndCheckUploads(1);
 });
 
-test('refuses any change in the approved job, including later paths and permissions',()=>{
-  for (const edit of [
-    job=>job.paths.pop(),job=>job.paths.reverse(),job=>{job.paths[1]='/c/'+id(67);},
-    job=>{delete job.paths[0];job.paths.extra=mainPath;},
-    job=>{job.paths[1]='https://example.invalid'+next;},job=>{job.total++;},
-    job=>{job.until++;},job=>{job.revision='other';},job=>{job.scroll=false;},
-    job=>{job.showSource=false;},job=>{delete job.showCodeSource;},job=>{job.extra=true;},
-  ]) {
-    const app=startDeparture({save:[{delay:50,edit:value=>edit(value.contextShareHistory)}]},{});
-    assertPendingTab(app,15000,{});
-    app.assertStatus(storageError);
-  }
+testEach('refuses any change in the approved job, including later paths and permissions',[
+  job=>job.paths.pop(),job=>job.paths.reverse(),job=>{job.paths[1]='/c/'+id(67);},
+  job=>{delete job.paths[0];job.paths.extra=mainPath;},
+  job=>{job.paths[1]='https://example.invalid'+next;},job=>{job.total++;},
+  job=>{job.until++;},job=>{job.revision='other';},job=>{job.scroll=false;},
+  job=>{job.showSource=false;},job=>{delete job.showCodeSource;},job=>{job.extra=true;},
+],edit=>{
+  const app=startDeparture({save:[{delay:50,edit:value=>edit(value.contextShareHistory)}]},{});
+  assertPendingTab(app,15000,{});
+  app.assertStatus(storageError);
 });
 
-test('save errors and readback failures stop a handoff even if a callback arrives later',()=>{
-  for (const tabIO of [
-    {save:[{error:true}]},{save:[{discard:true}]},{save:[{silent:true}]},{save:[{delay:12000}]},
-    {read:[{},{error:true}]},{read:[{},{silent:true}]},
-    {read:[{},{},{error:true}]},{read:[{},{},{silent:true}]},{read:[{},{},{delay:5500}],save:[{delay:5000}]},
-  ]) {
-    const app=startDeparture(tabIO);
-    app.tick(10000);
-    assert.match(app.alerts.at(-1),storageError);
-    app.action(batchCommand);
-    assertPendingTab(app,5000);
-    assert.equal(app.state.confirmations.length,1);
-  }
+testEach('save errors and readback failures stop a handoff even if a callback arrives later',[
+  {save:[{error:true}]},{save:[{discard:true}]},{save:[{silent:true}]},{save:[{delay:12000}]},
+  {read:[{},{error:true}]},{read:[{},{silent:true}]},
+  {read:[{},{},{error:true}]},{read:[{},{},{silent:true}]},{read:[{},{},{delay:5500}],save:[{delay:5000}]},
+],tabIO=>{
+  const app=startDeparture(tabIO);
+  app.tick(10000);
+  assert.match(app.alerts.at(-1),storageError);
+  app.action(batchCommand);
+  assertPendingTab(app,5000);
+  assert.equal(app.state.confirmations.length,1);
 });
 
-test('history saves preserve fields added since arrival and refuse to replace another queue',()=>{
-  for (const replaced of [false,true]) {
+testEach('history saves preserve fields added since arrival and refuse to replace another queue',
+  [false,true],replaced=>{
     const app=browser({path:'/',config});
     const latest={...(replaced?arriving:{}),unrelated:{updated:true}};
     app.state.tab=latest;
@@ -352,11 +332,10 @@ test('history saves preserve fields added since arrival and refuse to replace an
       assert.deepEqual(app.state.tab.unrelated,latest.unrelated);
       assert.deepEqual(app.state.navigations,[origin+mainPath]);
     }
-  }
-});
+  });
 
-test('a stale arrival snapshot cannot consume a newer job or roll back unrelated data',()=>{
-  for (const replaced of [false,true]) {
+testEach('a stale arrival snapshot cannot consume a newer job or roll back unrelated data',
+  [false,true],replaced=>{
     const app=browser({config,tab:arriving,tabIO:{read:[{delay:500}]}});
     const latest={unrelated:{updated:true}};
     const job={...history,until:replaced?65000:60000};
@@ -370,8 +349,7 @@ test('a stale arrival snapshot cannot consume a newer job or roll back unrelated
       assertNoQueuedNavigation(app,latest);
       assert.equal(app.requests.length,1);
     }
-  }
-});
+  });
 
 test('a cancelled or timed-out readback never erases a replacement or newer tab fields',()=>{
   for (const delay of [500,12000]) for (const replace of [false,true]) {
@@ -395,8 +373,8 @@ test('failed saves and removals recheck ownership without releasing ordinary syn
   }
 });
 
-test('both cleanup reads share one deadline and ignore repeated callbacks',()=>{
-  for (const failedSave of [false,true]) {
+testEach('both cleanup reads share one deadline and ignore repeated callbacks',
+  [false,true],failedSave=>{
     const cleanup=[{delay:5000,repeat:10},{delay:5500}];
     const app=failedSave?startDeparture({read:[{},{},...cleanup],save:[{silent:true}]}):
       startDeparture({read:[{},{},{},...cleanup]});
@@ -407,37 +385,32 @@ test('both cleanup reads share one deadline and ignore repeated callbacks',()=>{
     assert.deepEqual(app.state.navigations,failedSave?[]:[origin+mainPath]);
     assert.deepEqual(app.requests,[]);
     app.assertStatus(storageError);
-  }
+  });
+
+testEach('unverified restoration stays stopped across mutations, retries and delayed callbacks',[
+  {read:[{error:true}]},{read:[{silent:true}]},{read:[{delay:12000}]},
+  {save:[{error:true}]},{save:[{discard:true}]},{save:[{silent:true}]},
+  {read:[{},{error:true}]},{read:[{},{},{error:true}]},{read:[{delay:4000},{},{delay:4000}],save:[{delay:3000}]},
+],tabIO=>{
+  const app=browser({config,tab:arriving,tabIO});
+  app.tick(10000);
+  assert.match(app.alerts.at(-1),storageError);
+  app.change();
+  app.action('Sync this chat now');
+  assertNoUploadOrNavigation(app,10000);
+  app.assertStatus(storageError);
 });
 
-test('unverified restoration stays stopped across mutations, retries and delayed callbacks',()=>{
-  for (const tabIO of [
-    {read:[{error:true}]},{read:[{silent:true}]},{read:[{delay:12000}]},
-    {save:[{error:true}]},{save:[{discard:true}]},{save:[{silent:true}]},
-    {read:[{},{error:true}]},{read:[{},{},{error:true}]},{read:[{delay:4000},{},{delay:4000}],save:[{delay:3000}]},
-  ]) {
-    const app=browser({config,tab:arriving,tabIO});
-    app.tick(10000);
-    assert.match(app.alerts.at(-1),storageError);
-    app.change();
-    app.action('Sync this chat now');
-    assertNoUploadOrNavigation(app,10000);
-    app.assertStatus(storageError);
-  }
-});
-
-test('cancelling a pending write cannot leave an approved queue or navigate after it settles',()=>{
-  for (const interrupt of [
-    app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
-    app=>app.remote({...config,revision:'changed'}),app=>{app.state.account=false;},
-    app=>{app.hide(true);app.hide(false);},app=>{app.leave();app.restore();},
-    app=>{app.navigate('/g/g-different');app.navigate('/');},app=>{app.location.search='?temporary-chat=true';},
-  ]) {
-    const app=startDeparture({save:[{delay:500,repeat:3000},{delay:500}]});
-    app.tick(100);
-    interrupt(app);
-    assertPendingTab(app,15000);
-  }
+testEach('cancelling a pending write cannot leave an approved queue or navigate after it settles',[
+  app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
+  app=>app.remote({...config,revision:'changed'}),app=>{app.state.account=false;},
+  app=>{app.hide(true);app.hide(false);},app=>{app.leave();app.restore();},
+  app=>{app.navigate('/g/g-different');app.navigate('/');},app=>{app.location.search='?temporary-chat=true';},
+],interrupt=>{
+  const app=startDeparture({save:[{delay:500,repeat:3000},{delay:500}]});
+  app.tick(100);
+  interrupt(app);
+  assertPendingTab(app,15000);
 });
 
 test('a timed-out save cannot revive a cancelled job after a route change',()=>{
@@ -450,18 +423,16 @@ test('a timed-out save cannot revive a cancelled job after a route change',()=>{
   assertNoUploadOrNavigation(app);
 });
 
-test('cancelling during initial restoration consumes the job without reviving it',()=>{
-  for (const elapsed of [100,900]) {
+testEach('cancelling during initial restoration consumes the job without reviving it',
+  [100,900],elapsed=>{
     const app=browser({config,tab:arriving,tabIO:{read:[{delay:500}],save:[{delay:1000}]}});
     app.tick(elapsed);
     app.action('Cancel history sync');
-    app.tick(5000);
-    assert.equal(app.requests.length,1);
+    app.tickAndCheckUploads(1,5000);
     app.respond();
     app.tick(5000);
     assertNoQueuedNavigation(app,other);
-  }
-});
+  });
 
 test('an arriving job that expires during removal cannot resume history',()=>{
   const app=browser({config,tab:arriving,start:59000,tabIO:{save:[{delay:2000}]}});
@@ -471,8 +442,8 @@ test('an arriving job that expires during removal cannot resume history',()=>{
   assertNoQueuedNavigation(app,other);
 });
 
-test('a late verified breadcrumb is included in the first ordinary or history upload',()=>{
-  for (const history of [false,true]) {
+testEach('a late verified breadcrumb is included in the first ordinary or history upload',
+  [false,true],history=>{
     const app=browser({path:projectPath,config,tab:history?arriving:{}});
     app.tick(2800);
     app.assertStatus(/Waiting for the project name/);
@@ -480,8 +451,7 @@ test('a late verified breadcrumb is included in the first ordinary or history up
     app.state.breadcrumb=element({getAttribute:attributes({'aria-label':'Project actions for Billing'})});
     app.change();
     assertNoUploadOrNavigation(app,500);
-    app.tick(1800);
-    assert.equal(app.requests.length,1);
+    app.tickAndCheckUploads(1,1800);
     const {data}=app.requests[0];
     assert.equal(data.project_id,project);
     assert.equal(data.project_label,'Billing');
@@ -490,11 +460,10 @@ test('a late verified breadcrumb is included in the first ordinary or history up
     app.respond();
     app.tick(3000);
     assert.deepEqual(app.state.navigations,history?[origin+next]:[]);
-  }
-});
+  });
 
-test('missing or unsafe labels wait at most five seconds from readiness, once per imported chat',()=>{
-  for (const label of [undefined,token,'x'.repeat(257)]) {
+testEach('missing or unsafe labels wait at most five seconds from readiness, once per imported chat',
+  [undefined,token,'x'.repeat(257)],label=>{
     const app=browser({path:projectPath});
     app.state.label=label;
     app.render(Array.from({length:21},(_,i)=>message(i+1,'Question '+i)));
@@ -509,8 +478,7 @@ test('missing or unsafe labels wait at most five seconds from readiness, once pe
     app.tick();
     assert.equal(app.requests[1].data.messages.length,1);
     assert.equal(app.state.historyReads,0);
-  }
-});
+  });
 
 test('project grace starts with a ready snapshot and is reset on navigation',()=>{
   const app=browser({path:projectPath});
@@ -524,8 +492,7 @@ test('project grace starts with a ready snapshot and is reset on navigation',()=
   assertNoUploadOrNavigation(app,4000);
   app.navigate('/c/'+id(93));
   app.render([message(3,'No project')]);
-  app.tick();
-  assert.equal(app.requests.length,1);
+  app.tickAndCheckUploads(1);
   assert.equal(app.requests[0].data.conversation_id,id(93));
   assert.equal(app.requests[0].data.project_id,undefined);
 });
