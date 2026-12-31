@@ -240,7 +240,7 @@ function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) 
   return root;
 }
 
-function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},tabIO={},
+function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},tabIO={},values=new Map(),
   panels=[],start=1000,subtle,history=false}={}) {
   const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
   let counter=0, listener, records, watch, now=start;
@@ -307,8 +307,18 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
       observe(){records=this.fn;}
       disconnect(){records=undefined;}
     },
-    GM_getValue:()=>{if (state.storageUnavailable) throw Error('storage unavailable');return state.config;},
-    GM_setValue:(_key,v)=>{state.config=v;}, GM_deleteValue:()=>{state.config=undefined;},
+    GM_getValue:key=>{
+      if (state.storageUnavailable) throw Error('storage unavailable');
+      return key==='contextshare-chatgpt-1'?state.config:structuredClone(values.get(key));
+    },
+    GM_setValue:(key,value)=>{
+      if (key==='contextshare-chatgpt-1') state.config=value;
+      else values.set(key,structuredClone(value));
+    },
+    GM_deleteValue:key=>{
+      if (key==='contextshare-chatgpt-1') state.config=undefined;
+      else values.delete(key);
+    },
     GM_addValueChangeListener:(_key,fn)=>{listener=fn;},
     GM_getTab:tabIO && (callback=>tabOperation('read',callback)),
     GM_saveTab:tabIO && ((value,callback)=>tabOperation('save',callback,value)),

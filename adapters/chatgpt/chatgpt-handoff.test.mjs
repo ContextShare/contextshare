@@ -18,7 +18,27 @@ const storageError=/Tampermonkey could not verify.*Reload/;
 const navigationError='ContextShare · History sync stopped because the next chat did not open. Start history sync again to retry.';
 const hiddenArrival='ContextShare · History sync stopped because the tab was hidden while opening a chat. Keep the tab visible and start history sync again.';
 
-const startDeparture=(tabIO,tab=other)=>browser({path:'/',config,tab,tabIO,history:true});
+const startDeparture=(tabIO,tab=other,values)=>browser({path:'/',config,tab,tabIO,history:true,values});
+
+function cancelAndLeave(values,elapsed=0) {
+  const app=startDeparture({read:[{},{},{},{delay:2000,repeat:10}]},other,values);
+  app.tick(elapsed);
+  app.action('Cancel history sync');
+  app.leave();app.tick(2500);
+  assert.deepEqual(app.state.navigations,[origin+mainPath]);
+  assert.deepEqual(app.requests,[]);
+  assert.deepEqual(app.state.config,config);
+  return app;
+}
+
+function checkOrdinaryArrival(tab,values) {
+  const app=browser({config,tab,values});
+  app.tick();
+  assert.equal(app.requests.length,1);
+  app.respond();app.tick(6000);
+  assertNoQueuedNavigation(app,other);
+  return app;
+}
 
 function assertPendingTab(app,delay,expected=other) {
   assertNoUploadOrNavigation(app,delay);
@@ -123,6 +143,83 @@ test('pagehide preserves a successful handoff and a restored document cannot rem
     assert.equal(app.state.tab,newer);
     assert.deepEqual(app.state.navigations,[origin+mainPath]);
   }
+});
+
+test('explicit cancellation survives pagehide before cleanup including a pending navigation timeout',()=>{
+  for (const elapsed of [0,30000]) {
+    const values=new Map();
+    const source=cancelAndLeave(values,elapsed);
+    const {transfer,until}=source.state.tab.contextShareHistory;
+    assert.deepEqual([...values.values()],[{transfer,until}]);
+    assert.deepEqual(source.alerts,[]);
+    const arrival=checkOrdinaryArrival(source.state.tab,values);
+    assert.deepEqual(arrival.alerts,[]);
+    assert.equal(values.size,0);
+  }
+});
+
+test('independent cancellations do not stop a replacement or a slow but successful navigation',()=>{
+  const values=new Map();
+  const sources=[cancelAndLeave(values),cancelAndLeave(values)];
+  assert.equal(values.size,2);
+  const allowed=startDeparture({read:[{},{},{},{delay:2000}]},other,values);
+  allowed.tick(30500);allowed.leave();allowed.tick(2000);
+  const replacement=browser({config,tab:allowed.state.tab,values});
+  replacement.tick();
+  assertHistoryAdvance(replacement);
+  assert.equal(values.size,2);
+  for (const source of sources) checkOrdinaryArrival(source.state.tab,values);
+  assert.equal(values.size,0);
+});
+
+test('cancellation during a delayed outgoing readback disarms a saved transfer',()=>{
+  for (const delay of [0,3000]) {
+    const values=new Map();
+    const source=startDeparture({read:[{},{},{delay:2000}]},other,values);
+    source.action('Cancel history sync');source.leave();
+    const arrival=browser({config,tab:source.state.tab,values,tabIO:{save:[{delay}]}});
+    source.tick(12000);
+    assertNoUploadOrNavigation(source);
+    arrival.tick(delay+2500);
+    assert.equal(arrival.requests.length,1);
+    arrival.respond();arrival.tick(6000);
+    assertNoQueuedNavigation(arrival,other);
+    assert.equal(values.size,0);
+  }
+});
+
+test('unverifiable cancellation storage stops history without suppressing ordinary sync',()=>{
+  for (const failure of ['get','delete']) {
+    const values=new Map();
+    const source=cancelAndLeave(values);
+    values[failure]=()=>{throw Error('synthetic storage error');};
+    const arrival=checkOrdinaryArrival(source.state.tab,values);
+    assert.match(arrival.alerts[0],/could not verify cancellation/);
+  }
+  for (const write of [()=>{},()=>{throw Error('synthetic storage error');}]) {
+    const values=new Map();
+    values.set=write;
+    const source=cancelAndLeave(values);
+    assert.match(source.alerts[0],/could not save the cancellation/);
+  }
+});
+
+test('abandoned cancellations stay bounded without evicting live markers and expired slots are reused',()=>{
+  const values=new Map();
+  const first=cancelAndLeave(values);
+  for (let i=1;i<16;i++) cancelAndLeave(values);
+  const full=cancelAndLeave(values);
+  assert.match(full.alerts[0],/could not save the cancellation/);
+  assert.equal(values.size,16);
+  checkOrdinaryArrival(first.state.tab,values);
+  assert.equal(values.size,15);
+  cancelAndLeave(values);
+  const renewed=browser({path:'/',config,tab:other,history:true,start:1801001,values,
+    tabIO:{read:[{},{},{},{delay:2000}]}});
+  renewed.action('Cancel history sync');
+  assert.deepEqual(renewed.alerts,[]);
+  assert.equal(values.size,16);
+  assert.ok([...values.values()].some(marker=>marker.transfer===renewed.state.tab.contextShareHistory.transfer));
 });
 
 test('departure recovery never overwrites a replacement job even if storage fails',()=>{

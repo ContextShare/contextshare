@@ -50,21 +50,23 @@ function documentFor(n,alternate) {
     </main>`;
 }
 
-async function openChat(page,source,n,{tab={},accepted=[],alternate=false}={}) {
+async function openChat(page,source,n,{tab={},accepted=[],alternate=false,values={}}={}) {
   await page.goto('about:blank');
   await page.setContent(documentFor(n,alternate));
-  await page.evaluate(({origin,pathname,revision,tab,accepted})=>{
+  await page.evaluate(({origin,pathname,revision,tab,accepted,values})=>{
     const token = 'pcp_cgpt_'+'0'.repeat(64);
     const menus = new Map(), seen = new Set(accepted);
     const main = document.querySelector('main');
     main.scrollTop = main.scrollHeight;
-    const log = window.fixture = {initialTop:main.scrollTop,posts:[],saved:[],routes:[],confirmations:[],alerts:[],tabEvents:[]};
+    const log = window.fixture = {initialTop:main.scrollTop,posts:[],saved:[],routes:[],confirmations:[],alerts:[],tabEvents:[],values};
     Object.assign(window,{
       syntheticLocation:{origin,pathname,search:'',assign:url=>{ log.tabEvents.push('navigate'); log.routes.push(url); }},
       command:name=>menus.get('ContextShare · '+name)(),
       alert:text=>log.alerts.push(text),
       confirm:text=>{ log.confirmations.push(text); return window.approveHistory===true; },
-      GM_getValue:key=>key==='contextshare-chatgpt-1' ? {token,revision,enabled:true} : undefined,
+      GM_getValue:key=>key==='contextshare-chatgpt-1' ? {token,revision,enabled:true} : structuredClone(values[key]),
+      GM_setValue:(key,value)=>{ values[key] = structuredClone(value); },
+      GM_deleteValue:key=>{ delete values[key]; },
       GM_addValueChangeListener:()=>{},
       GM_registerMenuCommand:(label,action)=>{ menus.set(label,action); return label; },
       // A read started before the save callback must see the previous value.
@@ -95,7 +97,7 @@ async function openChat(page,source,n,{tab={},accepted=[],alternate=false}={}) {
         return {abort:()=>{}};
       },
     });
-  },{origin,pathname:path(n),revision,tab,accepted});
+  },{origin,pathname:path(n),revision,tab,accepted,values});
   // Run the reviewed installer verbatim inside a lexical location binding.
   // No provider URL ever becomes a browser navigation or network request.
   await page.addScriptTag({content:'((location)=>{\n'+source+'\n})(window.syntheticLocation);'});
@@ -184,6 +186,37 @@ async function verifyDelayedSidebar(page,source) {
   assert.equal(await readStatus(page),'ContextShare · '+receipts);
 }
 
+async function verifyCancelledNavigation(page,source) {
+  await openChat(page,source,2);
+  await page.clock.runFor(100);
+  await page.evaluate(()=>{
+    window.approveHistory = true;
+    window.command('Sync visible history (oldest first)');
+  });
+  await page.clock.runFor(300);
+  // Discard the departing document before its asynchronous cleanup can run.
+  const departed = await page.evaluate(()=>{
+    window.command('Cancel history sync');
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    return window.fixture;
+  });
+  const tab = handoff(departed,[path(1),path(2)]);
+  const {transfer,until} = tab.contextShareHistory;
+  assert.deepEqual(Object.values(departed.values),[{transfer,until}]);
+  assert.deepEqual(departed.alerts,[]);
+  await openChat(page,source,1,{tab,values:departed.values});
+  await page.clock.runFor(20000);
+  const arrived = await page.evaluate(()=>window.fixture);
+  assert.deepEqual(arrived.values,{});
+  assert.deepEqual(arrived.saved,[{}]);
+  assert.deepEqual(arrived.routes,[]);
+  assert.deepEqual(arrived.alerts,[]);
+  // Ordinary sync can acknowledge the open chat without scrolling or moving on.
+  assert.ok(arrived.initialTop>0);
+  assert.deepEqual(arrived.posts.map(p=>[p.valid,p.top,p.accepted]),[[true,arrived.initialTop,2]]);
+  assert.equal(await readStatus(page),'ContextShare · '+receipts);
+}
+
 async function verifyInterruptedBranch(page,leaf) {
   const selectReply = key=>page.evaluate(key=>{
     document.querySelector('[data-response-body]').dataset.responseBody = key;
@@ -210,7 +243,7 @@ async function verifyStalledHistory(page,source,queue,accepted,expected) {
   await openChat(page,source,1,{tab:queue,accepted});
   const reply = page.locator('[data-response-body]');
   await reply.evaluate(body=>{
-    body.dataset.isStreaming = 'true';
+    body.closest('main').setAttribute('aria-busy','true');
     body.querySelector('span').firstChild.data = 'Lake';
   });
   await page.clock.runFor(20000);
@@ -220,7 +253,7 @@ async function verifyStalledHistory(page,source,queue,accepted,expected) {
   await page.clock.runFor(12000);
   await reply.evaluate(body=>{
     body.querySelector('span').firstChild.data += ' is blue.';
-    delete body.dataset.isStreaming;
+    body.closest('main').removeAttribute('aria-busy');
   });
   await page.clock.runFor(4000);
   const paused = await page.evaluate(()=>window.fixture);
@@ -358,6 +391,7 @@ export async function verifyChatgptUserscript(browser,source) {
     assert.ok([...start.posts,...older.posts].every(post=>post.valid));
     await verifyPausedHistory(page,source,next,accepted,older.posts);
     await verifyStalledHistory(page,source,next,accepted,older.posts);
+    await verifyCancelledNavigation(page,source);
     await verifyDelayedSidebar(page,source);
     await verifyLateLayout(page,source,automatic.posts);
     assert.deepEqual(context.pages(),[page]);

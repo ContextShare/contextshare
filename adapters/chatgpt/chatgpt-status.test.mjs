@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assertNoQueuedNavigation, browser, confirmHistory, historyLink, id, mainPath, message, messagePair, origin, setup, token,
+  assertHistoryAdvance, assertNoQueuedNavigation, assertNoUploadOrNavigation, browser, confirmHistory, historyLink,
+  id, mainPath, message, messagePair, origin, setup, singleScreen, token,
 } from './chatgpt-fixture.mjs';
 
 const config={...setup,revision:'active'};
@@ -29,6 +30,22 @@ function finalChat() {
   app.tick(3000);
   return app;
 }
+
+test('a busy transcript root holds automatic and queued uploads until the final reply is visible',()=>{
+  for (const history of [false,true]) {
+    const root=singleScreen(messagePair(1,'Question','Still writing'));
+    root.matches=selector=>selector.includes('[aria-busy="true"]');
+    const app=browser({panels:[root],history});
+    assertNoUploadOrNavigation(app,5500);
+    assert.match(status(app),/Waiting for the current reply to finish/);
+    app.remountPanels([singleScreen(messagePair())]);
+    app.tick(4000);
+    assert.equal(app.requests.length,1);
+    assert.deepEqual(app.requests[0].data.messages.map(m=>m.content),['Question','Answer']);
+    if (history) assertHistoryAdvance(app);
+    else assertNoQueuedNavigation(app);
+  }
+});
 
 test('automatic sync reports unique receipts on demand after unrelated renders without another upload',()=>{
   const app=browser({config});
