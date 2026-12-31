@@ -52,10 +52,7 @@ export function MessageList({ sessionId, messages, onChanged, hasCompactions = f
         if (data.disabled) { setMedia({}); return; }
         const grouped: Record<string, Attachment[]> = Object.create(null);
         for (const item of data.attachments) (grouped[item.messageId] ||= []).push(item);
-        // Reuse unchanged lists so appending a message does not revoke the
-        // object URL and interrupt playback in an earlier message.
-        setMedia(previous => Object.fromEntries(Object.entries(grouped).map(([id, items]) =>
-          [id, JSON.stringify(previous[id]) === JSON.stringify(items) ? previous[id] : items])));
+        setMedia(grouped);
       })
       .catch(() => {
         if (!controller.signal.aborted) {
