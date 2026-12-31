@@ -21,7 +21,7 @@ import { TextField } from '@/components/form-field';
 import { DiagnosticsPanel } from '@/components/diagnostics-panel';
 import { useFormChange } from '@/components/use-form-change';
 import { jsonMutation } from '@/lib/client-request';
-import { type SignedInUser, csrfCookie, BREAK_GLASS_STORAGE_KEY, breakGlassToken, fetchSignedInUser } from '@/lib/client-auth';
+import { type SignedInUser, BREAK_GLASS_STORAGE_KEY, breakGlassToken, watchSignedInUser } from '@/lib/client-auth';
 import { SettingsLayout } from '@/components/settings-navigation';
 import { readPanelWidth, sessionSidebar, taskDetails } from '@/components/use-panel-width';
 import { ScopedTokenManager } from '@/components/dashboard/scoped-token-manager';
@@ -32,42 +32,10 @@ const action = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-l
 export default function SettingsPage() {
   const router = useRouter();
   const [user, setUser] = useState<SignedInUser | null>(null);
-  useEffect(() => {
-    let current = true;
-    let csrf = csrfCookie();
-    let recovery = breakGlassToken();
-    let generation = 0;
-    function load() {
-      const pending = ++generation;
-      fetchSignedInUser().then(result => {
-        if (!current || pending !== generation) return;
-        if (result) setUser(result);
-        else router.replace('/login?next=' + encodeURIComponent('/settings' + window.location.search + window.location.hash));
-      });
-    }
-    function changed() {
-      if (csrf === csrfCookie() && recovery === breakGlassToken()) {
-        if (!document.hidden) load();
-        return;
-      }
-      csrf = csrfCookie();
-      recovery = breakGlassToken();
-      setUser(null);
-      load();
-    }
-    load();
-    document.addEventListener('visibilitychange',changed);
-    window.addEventListener('pageshow',changed);
-    window.addEventListener('focus',changed);
-    window.addEventListener('storage',changed);
-    return () => {
-      current = false;
-      document.removeEventListener('visibilitychange',changed);
-      window.removeEventListener('pageshow',changed);
-      window.removeEventListener('focus',changed);
-      window.removeEventListener('storage',changed);
-    };
-  }, [router]);
+  useEffect(() => watchSignedInUser(setUser, {
+    revalidate: true,
+    onAnonymous: () => router.replace('/login?next=' + encodeURIComponent('/settings' + window.location.search + window.location.hash)),
+  }), [router]);
 
   const personal = user?.method === 'oidc';
   return (
@@ -87,7 +55,7 @@ export default function SettingsPage() {
             if (personal) {
               if (page === 'notifications') return <NotificationSettingsPanel />;
               if (page === 'chatgpt-import') return <ChatGPTImportSettings />;
-              if (page === 'installed-plugins') return <PluginInstances />;
+              if (page === 'installed-plugins') return <PluginInstances userId={user.user_id} admin={user.is_admin} />;
               if (page === 'credentials') return <CredentialsSettings allowGlobal={user.is_admin} />;
             }
             return <>

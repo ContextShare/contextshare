@@ -88,20 +88,80 @@ export function formatSessionTime(remainingMs: number): string {
     .map(value => String(value).padStart(2, '0')).join(':');
 }
 
-/** Current user, or null when anonymous (401). */
-export async function fetchSignedInUser(): Promise<SignedInUser | null> {
+async function readSignedInUser(headers: Record<string, string>): Promise<SignedInUser | null> {
   try {
-    const res = await fetch('/api/v1/auth/me', { headers: uiAuthHeaders(), cache: 'no-store' });
+    const res = await fetch('/api/v1/auth/me', { headers, cache: 'no-store' });
     if (!res.ok) return null;
-    return (await res.json()) as SignedInUser;
+    const user = await res.json() as SignedInUser;
+    return sameUiAccount(headers) ? user : null;
   } catch {
     return null;
   }
+}
+
+// Navigation and the page often mount together. Share only a pending browser
+// request for the same sign-in. Never cache a completed identity or a failure.
+let pendingUser: {
+  matches: (headers: Record<string, string>) => boolean;
+  result: Promise<SignedInUser | null>;
+} | undefined;
+
+export function fetchSignedInUser(): Promise<SignedInUser | null> {
+  let headers: Record<string, string>;
+  try { headers = uiAuthHeaders(); } catch { return Promise.resolve(null); }
+  if (pendingUser?.matches(headers)) return pendingUser.result;
+  pendingUser = undefined;
+  const read = readSignedInUser(headers);
+  if (typeof window === 'undefined' || (!headers.Authorization && !headers['X-PCP-CSRF'])) return read;
+  const result: Promise<SignedInUser | null> = read.then(user => {
+    // A superseded response must neither restore an old account nor clear its replacement.
+    if (pendingUser?.result !== result) return null;
+    pendingUser = undefined;
+    return user;
+  });
+  pendingUser = { matches: next => sameUiAccount(headers, next), result };
+  return result;
+}
+
+/** Clear the old identity on a sign-in change. Settings also rechecks
+ * permissions whenever the tab returns, even with unchanged credentials. */
+export function watchSignedInUser(
+  setUser: (user: SignedInUser | null) => void,
+  { revalidate = false, onAnonymous }: { revalidate?: boolean; onAnonymous?: () => void } = {},
+) {
+  const events = new AbortController();
+  const { signal } = events;
+  let owner = browserSession();
+  let generation = 0;
+  const current = () => owner ? owner.current() : !browserSession();
+  function refresh() {
+    const request = ++generation;
+    fetchSignedInUser().then(user => {
+      if (signal.aborted || request !== generation) return;
+      if (!current()) return changed();
+      setUser(user);
+      if (!user) onAnonymous?.();
+    });
+  }
+  function changed() {
+    if (!current()) {
+      owner = browserSession();
+      setUser(null);
+      refresh();
+    } else if (revalidate && !document.hidden) refresh();
+  }
+  refresh();
+  document.addEventListener('visibilitychange', changed, { signal });
+  window.addEventListener('pageshow', changed, { signal });
+  window.addEventListener('focus', changed, { signal });
+  window.addEventListener('storage', changed, { signal });
+  return () => events.abort();
 }
 
 export async function signOut() {
   const headers = uiAuthHeaders();
   const response = await fetch('/auth/logout', { method: 'POST', headers });
   if (!response.ok) throw new Error('Unable to sign out. Reload the page and try again.');
+  pendingUser = undefined;
   localStorage.removeItem(BREAK_GLASS_STORAGE_KEY);
 }

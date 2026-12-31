@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { control, link, panel } from '@cdk/styles';
 import { useSitePreferences } from '@/components/site-preferences';
 import { ContextHelp } from '@/components/context-help';
-import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 import { ScopedTokenManager } from './dashboard/scoped-token-manager';
 import type { PluginConfig } from '@/lib/plugin-contract';
 import { type Change, type Editor, type Instance, type Release, type Session, when } from './connections/connection';
@@ -31,7 +31,7 @@ async function send(path: string, body: unknown, method = 'POST') {
   return data;
 }
 
-export function PluginInstances() {
+export function PluginInstances({ userId, admin }: { userId: string; admin: boolean }) {
   const { connectionsSeconds } = useSitePreferences();
   const [instances, setInstances] = useState<Instance[] | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -43,7 +43,7 @@ export function PluginInstances() {
   const [label, setLabel] = useState(''); const [expiry, setExpiry] = useState('24h');
   const [token, setToken] = useState(''); const [tokenSession, setTokenSession] = useState('');
   const [error, setError] = useState(''); const [status, setStatus] = useState(''); const [busy, setBusy] = useState(false);
-  const [admin, setAdmin] = useState(false); const [legacy, setLegacy] = useState(false);
+  const [legacy, setLegacy] = useState(false);
   const [origin, setOrigin] = useState(''); const [highlight, setHighlight] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const generation = useRef(0);
@@ -69,12 +69,12 @@ export function PluginInstances() {
   useEffect(() => {
     setOrigin(location.origin);
     let current = true;
-    Promise.all([fetchSignedInUser(), fetch('/api/v1/sessions', { headers: uiAuthHeaders(), cache: 'no-store' }).then(r => r.json())])
-      .then(([user, data]) => {
-        if (!current || !user) return;
-        setAdmin(user.is_admin);
+    const headers = uiAuthHeaders();
+    fetch('/api/v1/sessions', { headers, cache: 'no-store' }).then(r => r.json())
+      .then(data => {
+        if (!current || !sameUiAccount(headers)) return;
         setSessions((data.sessions || []).filter((s: { archived: boolean; class: string; owner_user_id: string }) =>
-          !s.archived && s.class !== 'group' && s.owner_user_id === user.user_id));
+          !s.archived && s.class !== 'group' && s.owner_user_id === userId));
       }).catch(() => { if (current) setError('Could not load sessions for this connection. Check your network and reload the page.'); });
     try {
       const marker = sessionStorage.getItem('pcp.plugin.just-bound');
@@ -85,7 +85,7 @@ export function PluginInstances() {
       }
     } catch { /* Session storage can be disabled. */ }
     return () => { current = false; };
-  }, []);
+  }, [userId]);
   const loaded = !!instances;
   useEffect(() => {
     if (!loaded) return;

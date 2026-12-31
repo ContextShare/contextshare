@@ -10,7 +10,7 @@ import { PageFind } from './page-find';
 import { AccountMenu } from './account-menu';
 import { NotificationBell } from './notifications/inbox';
 import { ThemeToggle } from './theme-toggle';
-import { csrfCookie, fetchSignedInUser, signOut, SignedInUser } from '@/lib/client-auth';
+import { signOut, type SignedInUser, watchSignedInUser } from '@/lib/client-auth';
 import { APP_VERSION } from '@/lib/version';
 
 const ENTRY = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-slate-200 px-2 py-2 text-sm text-slate-600 hover:bg-slate-100 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-sky-500 sm:px-2.5 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white';
@@ -26,33 +26,10 @@ export function SiteNav({ localFindOnly = false, onSessionChange }: {
   const settings = useComponentSettings();
   const searchAccess = settings?.components.filter(item => item.enabled).map(item => item.id).join(',');
 
-  useEffect(() => {
-    let active = true;
-    let csrf = csrfCookie();
-    function refresh() {
-      const current = csrf;
-      fetchSignedInUser().then(user => {
-        if (active && current === csrfCookie()) {
-          setUser(user);
-          onSessionChange?.(user?.method ?? null);
-        }
-      });
-    }
-    // A fresh login in another tab rotates both cookies, including the readable CSRF cookie.
-    function onVisible() {
-      if (document.hidden) return;
-      const next = csrfCookie();
-      if (next === csrf) return;
-      csrf = next;
-      refresh();
-    }
-    refresh();
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      active = false;
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [onSessionChange]);
+  useEffect(() => watchSignedInUser(current => {
+    setUser(current);
+    onSessionChange?.(current?.method ?? null);
+  }), [onSessionChange]);
 
   async function logout() {
     await signOut();
