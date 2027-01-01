@@ -31,7 +31,10 @@ and action under **Drafts & preview** before publishing.
 ## Copy rules between projects
 
 In **All project rules**, select up to 50 published rules across pages.
-Choose **Copy to project**, select the destination and choose **Copy drafts**.
+The project total includes rules published on tasks you can access.
+Choose **Copy to project**. Open **Full action** to read the selected
+publication, even if someone has saved a newer draft. Projects with the
+same display name include their ID. Choose a destination and **Copy drafts**.
 For a task rule, confirm that publishing the copy would make it available
 throughout the destination project. Review the change scope before publishing.
 

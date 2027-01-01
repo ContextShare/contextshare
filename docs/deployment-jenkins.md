@@ -88,6 +88,14 @@ control. Existing bind-mount paths and backup procedures are unchanged.
 
 ### Main job
 
+Jenkins builds the documentation once with strict Sphinx checks. A
+successful full build archives `reports/docs/site.tar.gz` and
+`reports/docs/SHA256SUMS`. The static site includes `.nojekyll`, the
+release in `VERSION` and the source revision in `SOURCE_COMMIT`. For a
+Pages update, use the contents of that verified archive at the root of
+`gh-pages`. The manual Pages workflow only transfers those files to the
+host. Pushing documentation to `main` runs no second Sphinx build.
+
 Run PostgreSQL suites on the disposable server with at most two Vitest
 workers, matching the container CPU limit. Setup and teardown hooks have
 30 seconds for the restored schemas. The normal test timeout and the

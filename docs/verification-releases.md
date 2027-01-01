@@ -179,3 +179,13 @@ the backup and the deployment. Migration 075 supplied a scope for older
 rules. In the synthetic refresh fixture, the initial L1 response body was
 1,401 bytes. A subsequent unchanged read returned a verified empty body.
 This measurement excludes headers and does not estimate model tokens.
+
+## 0.4.99 · January 1, 2027
+
+Push `dc82d12` started Jenkins 286. All 86 standalone, 928 application
+and 622 database checks passed. The worker verified the backup, browser
+workflows and deployed revision with Rules 0.4.21 and Stats 0.6.13.
+The copy checks covered independent drafts, selection across pages,
+duplicate detection and confirmation before broadening task scope.
+The synthetic L1 response body measured 1,430 bytes on first read and
+zero on the unchanged refresh.
