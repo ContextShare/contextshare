@@ -14,6 +14,8 @@ const history={
 const arriving={...other,contextShareHistory:{...history,until:60000}};
 const project='g-p-'+id(40);
 const projectPath='/g/'+project+'-example'+mainPath;
+const projectArrival={...other,contextShareHistory:{...arriving.contextShareHistory,paths:[projectPath,next]}};
+const otherProject='/g/g-p-'+id(41)+'-example'+mainPath;
 const storageError=/Tampermonkey could not verify.*Reload/;
 const navigationError='ContextShare · History sync stopped because the next chat did not open. Start history sync again to retry.';
 const hiddenArrival='ContextShare · History sync stopped because the tab was hidden while opening a chat. Keep the tab visible and start history sync again.';
@@ -440,6 +442,43 @@ test('an arriving job that expires during removal cannot resume history',()=>{
   app.respond();
   app.tick(5000);
   assertNoQueuedNavigation(app,other);
+});
+
+testEach('a queued project chat cannot fall back to ordinary sync after losing or changing projects',
+  [{path:mainPath},{path:otherProject},{path:otherProject,visible:false},{path:projectPath,redirect:otherProject}],
+  ({path,visible=true,redirect})=>{
+    const app=browser({path,visible,config,tab:projectArrival,tabIO:{save:[{delay:500}]}});
+    app.state.label='Unapproved project';
+    if (redirect) app.navigate(redirect);
+    app.tick(500);
+    if (!visible) assert.deepEqual(app.alerts,[]);
+    app.hide(true);app.hide(false);app.change();
+    assertNoUploadOrNavigation(app,40000);
+    assertNoQueuedNavigation(app,other);
+    assert.equal(app.alerts.length,1);
+    assert.match(app.alerts[0],/approved project link/);
+    assert.doesNotMatch(app.alerts[0],/Unapproved project|g-p-/);
+  });
+
+test('a renamed project slug keeps the approved ID and uses the current visible label',()=>{
+  const app=browser({path:'/g/'+project+'-renamed'+mainPath,config,tab:projectArrival});
+  app.state.label='Billing';
+  app.tickAndCheckUploads(1);
+  assert.equal(app.requests[0].data.project_id,project);
+  assert.equal(app.requests[0].data.project_label,'Billing');
+  assertHistoryAdvance(app);
+});
+
+test('switching projects during an upload stops history even when the conversation ID is unchanged',()=>{
+  const app=browser({path:projectPath,config,tab:projectArrival});
+  app.state.label='Billing';
+  app.tickAndCheckUploads(1);
+  app.navigate(otherProject);
+  assert.equal(app.requests[0].aborted,true);
+  app.respond();app.change();
+  app.tickAndCheckUploads(1,40000);
+  assertNoQueuedNavigation(app,other);
+  assert.match(app.alerts.at(-1),/approved project link/);
 });
 
 testEach('a late verified breadcrumb is included in the first ordinary or history upload',

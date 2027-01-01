@@ -88,6 +88,26 @@ testEach('a rejected history chunk needs explicit retry on the same chat and pre
   assert.equal(app.state.tab.contextShareHistory.total,2);
 });
 
+testEach('cancelling a rejected history upload keeps the chat stopped across visibility changes',
+  ['manual','navigate'],resume=>{
+    const app=browser({history:true});
+    app.tick();app.respond(409,0,{code:'MESSAGE_CONFLICT'});
+    app.action('Cancel history sync');
+    app.hide(true);app.tick();app.hide(false);app.change();
+    app.tickAndCheckUploads(1,40000);
+    app.assertStatus(/History sync cancelled/);
+    assertNoQueuedNavigation(app);
+    if (resume==='manual') app.action('Sync this chat now');
+    else {
+      app.navigate('/c/'+id(99));
+      app.render([message(8,'Another chat')]);
+    }
+    app.tickAndCheckUploads(2);
+    assert.equal(app.requests[1].data.conversation_id,resume==='manual'?id(91):id(99));
+    app.respond();app.tick(5000);
+    assertNoQueuedNavigation(app);
+  });
+
 test('retry retains the obligation to verify a turn which disappeared during a pause',()=>{
   const app=browser(), prompt=message(1,'Prompt');
   app.render([prompt,{role:'assistant',text:'Incomplete'}]);
