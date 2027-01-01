@@ -77,7 +77,8 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
       session = await lockSession(tx,session.id);
       // An import, retry, continuation or pending spawn must never establish
       // a Rules link. A launched child inherits the existing task hierarchy.
-      if ('action' in body && body.action==='start' && body.project_key && !body.resume_from && !body.parent_native_id) {
+      if ('action' in body && body.action==='start' && (body.project_key || body.workspace_keys?.length)
+          && !body.resume_from && !body.parent_native_id) {
         await bindNewRootRules(tx,instance,session.id,assigned,body.project_key,body.workspace_keys);
       }
     }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sha256Hex } from './server-digest';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { redactSecrets } from './ingest-export';
 import { oidcMember } from './oidc-access';
 import type { Connection } from './plugin-auth';
@@ -22,15 +22,15 @@ export function ruleDeliveryEnabled(owner: string): boolean {
 
 const key = (value: string) => value.trim().normalize('NFC').toLowerCase();
 
-// Grouping uses account rules only. A new root may use a specific project's
-// publications. Neither can rely on a path match before files are known.
+// Grouping requires an unrestricted account rule. A project association
+// can expose a file condition for later evaluation by the L1 path resolver.
 // Drafts leave the last published or retired revision in effect.
-function publications(owner: string, scope = sql`n.project_id IS NULL AND n.repository='pcp:global'`) {
+function publications(owner: string, scope = sql`n.project_id IS NULL AND n.repository='pcp:global' AND v.paths='[]'::jsonb`) {
   return sql`SELECT n.id,v.revision,v.title FROM rule_nodes n
     JOIN LATERAL (
       SELECT revision,title,state,paths,applicability,digest FROM rule_revisions
       WHERE owner_id=n.owner_id AND node_id=n.id AND state<>'draft' ORDER BY revision DESC LIMIT 1
-    ) v ON v.state='published' AND v.paths='[]'::jsonb
+    ) v ON v.state='published'
     JOIN rule_bodies b ON b.owner_id=n.owner_id AND b.digest=v.digest
     WHERE n.owner_id=${owner} AND n.kind='addition' AND n.task_id IS NULL
       AND ${scope} AND v.applicability ~ '[^[:space:]]'
@@ -103,12 +103,12 @@ async function rulesEnabled(tx: LifecycleTx, owner: string) {
 // Assignment already rejects stale or unrelated root keys. For a private
 // link the longest local checkout must also identify this project on its
 // own, even if a different project's curated remotes excluded it earlier.
-async function workspaceAgrees(tx: LifecycleTx, instance: Connection, project: string, keys: string[]) {
-  if (!keys.length) return true;
+async function workspaceEvidence(tx: LifecycleTx, instance: Connection, project: string, keys: string[]) {
+  if (!keys.length) return 'missing';
   const {eligibleWorkspace,LOCAL_DISK,workspaceRootKey} = await import('./workspace-keys');
   const selected = new Set(keys);
   selected.delete(workspaceRootKey(instance.id,LOCAL_DISK));
-  if (!selected.size) return true;
+  if (!selected.size) return 'missing';
   const rows = await tx.execute<{id:string; directory:string; deviceKind:string; curated:boolean}>(sql`
     SELECT p.id,w.directory,w.device_kind AS "deviceKind",p.sync_clock_json#>>'{workspaces,device}'='web' AS curated
     FROM project_workspaces w JOIN projects p ON p.id=w.project_id JOIN users u ON u.id=${instance.ownerUserId}
@@ -123,16 +123,42 @@ async function workspaceAgrees(tx: LifecycleTx, instance: Connection, project: s
     longest = path.length;
     matches.add(row.id);
   }
-  return matches.size===1 && matches.has(project);
+  return matches.size===1 && matches.has(project) ? 'verified' : 'conflict';
+}
+
+function savedOrigin(remotes: SQL, remote: string) {
+  return sql`EXISTS (SELECT FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${remotes})='array'
+    THEN ${remotes} ELSE '[]'::jsonb END) AS git(value) WHERE 'git:'||lower(git.value)=${remote})`;
+}
+
+// A web edit replaces all inferred remotes, including when the owner clears
+// the list. Without it, require two independent matches. An alias can reveal
+// a conflicting definition but can never establish a private link.
+function registeredProject(remote: string | undefined, verified: boolean) {
+  if (!remote) return sql`${verified} AND p.canonical_key LIKE 'name:%'
+    AND p.git_remotes_json='[]'::jsonb AND p.sync_clock_json#>>'{git_remotes,device}' IS DISTINCT FROM 'web'
+    AND NOT EXISTS (SELECT FROM project_aliases a WHERE a.project_id=p.id AND a.alias_key LIKE 'git:%')`;
+  return sql`${savedOrigin(sql`p.git_remotes_json`,remote)}
+    AND (${verified} OR p.sync_clock_json#>>'{workspaces,device}' IS DISTINCT FROM 'web')
+    AND (p.sync_clock_json#>>'{git_remotes,device}'='web' OR (${verified} AND p.canonical_key=${remote}))
+    AND NOT EXISTS (
+      SELECT FROM projects other WHERE other.id<>p.id AND NOT other.archived
+        AND (other.owner_user_id=u.id OR (u.is_admin AND other.owner_user_id IS NULL))
+        AND (${savedOrigin(sql`other.git_remotes_json`,remote)}
+          OR (other.sync_clock_json#>>'{git_remotes,device}' IS DISTINCT FROM 'web'
+            AND (other.canonical_key=${remote} OR EXISTS (SELECT FROM project_aliases a
+              WHERE a.project_id=other.id AND a.alias_key=${remote})))))`;
 }
 
 // Called only in the fresh lifecycle transaction after the normal assignment
 // has resolved and locked the definitions. A private link contributes Rules
 // without creating a board tag, context grant or launch policy.
 export async function bindNewRootRules(tx: LifecycleTx, instance: Connection, session: string,
-  project: string, remote: string, workspaceKeys: string[] = []) {
+  project: string, remote?: string, workspaceKeys: string[] = []) {
   const owner=instance.ownerUserId;
-  if (!await rulesEnabled(tx,owner) || !await workspaceAgrees(tx,instance,project,workspaceKeys)) return;
+  if (!await rulesEnabled(tx,owner)) return;
+  const evidence=await workspaceEvidence(tx,instance,project,workspaceKeys);
+  if (evidence==='conflict') return;
   await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(51,hashtext(${owner}))`);
   const published = publications(owner,sql`n.project_id=p.id AND n.repository=p.canonical_key`);
   await tx.execute(sql`
@@ -143,16 +169,14 @@ export async function bindNewRootRules(tx: LifecycleTx, instance: Connection, se
       JOIN projects p ON p.id=s.project_id
     WHERE s.id=${session} AND u.id=${owner} AND p.id=${project} AND ${oidcMember({strict:true})}
       AND t.parent_id IS NULL AND NOT t.completed AND NOT s.archived AND NOT s.public
-      AND s.class='trusted' AND s.mode<>'locked'
+      AND s.class='trusted' AND s.mode<>'locked' AND s.device_id=${instance.deviceId}
+      AND NOT EXISTS (SELECT FROM sessions other WHERE other.task_id=t.id AND other.id<>s.id)
       AND NOT p.archived AND p.maintenance_device_id IS NULL
       AND (p.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_+.-]+)+$' OR p.canonical_key ~ '^name:[^[:cntrl:]]+$')
       AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))
-      AND p.sync_clock_json#>>'{git_remotes,device}'='web'
-      AND EXISTS (SELECT FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.git_remotes_json)='array'
-          THEN p.git_remotes_json ELSE '[]'::jsonb END) AS git(value)
-        WHERE 'git:'||lower(git.value)=${remote})
+      AND ${registeredProject(remote,evidence==='verified')}
       AND NOT EXISTS (SELECT FROM task_context_policies c WHERE c.task_id=t.id
-        OR (c.owner_user_id=u.id AND c.launch_key=${remote}))
+        OR (c.owner_user_id=u.id AND c.launch_key IN (p.canonical_key,${remote ?? null})))
       AND NOT EXISTS (SELECT FROM task_projects WHERE task_id=t.id)
       AND NOT EXISTS (SELECT FROM rule_task_projects WHERE task_id=t.id)
       AND EXISTS (${published})
