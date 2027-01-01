@@ -199,3 +199,24 @@ and checked the adapters, browser workflows, backup and deployed revision.
 The running app matched the push. The expanded L1 fixture returned 1,671
 body bytes initially and zero on an unchanged refresh. This measures
 response bodies only.
+
+## 0.4.101 · January 1, 2027
+
+Push `e9c18e6` started Jenkins 288. All 86 standalone, 931 application
+and 622 database checks passed. The application and database suite covered
+126 files with no skips. Jenkins verified the adapters, browser workflows,
+restore, production backup and deployed revision. Component updates now
+run the complete application and database suites.
+
+Rules 27 published 0.4.22 at `dfed21e`. The downstream Jenkins 289 run
+verified 932 application and 623 database checks in 126 files with no
+skips. Chromium checked task publication counts, full Markdown review,
+keyboard focus and a copy of the active publication despite a newer
+draft. The restore, production backup and deployment checks passed.
+The running manifest matched the publication.
+
+Artifacts 19 published 0.3.15 at `73a9435`. Jenkins 290 ran 945 application
+and 623 database checks in the same 126 files without skips. Account
+isolation, folder navigation, previews, download checksums and the other
+browser workflows passed. The worker verified restore, backup and the
+running revision. The deployed manifest included the new Artifacts package.
