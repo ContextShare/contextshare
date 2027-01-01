@@ -138,9 +138,14 @@ try {
   const description = drawer.getByRole('textbox', { name: 'Description', exact: true });
   await description.fill('Pending task description');
   await taskRow.getByTitle('1 bound session', { exact: true }).waitFor();
-  const linked = await account('sessions', { title: 'Live board link ' + id });
+  const linkedTitle = 'Live board link ' + id;
+  const linked = await account('sessions', { title: linkedTitle });
   await account('tasks/' + run.taskId + '/sessions', { session_id: linked.id });
-  await drawer.getByText(linked.id, { exact: true }).waitFor();
+  const card = drawer.getByRole('list', { name: 'Task sessions' }).getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: linkedTitle, exact: true }),
+  });
+  await card.locator('summary').click();
+  await card.getByText(linked.id, { exact: true }).waitFor();
   await taskRow.getByTitle('2 bound sessions', { exact: true }).waitFor();
   assert.equal(await description.inputValue(), 'Pending task description');
   console.log('Verified simulated Windows upload, incremental review retry, preserved edits, live board and drawer, owner isolation, heartbeat expiry, recovery and Stop without page reload.');

@@ -39,12 +39,13 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
       VALUES(${owner},${id},1,'Review the recipient','published',${digest(text)},'Verify scope','When sending work.')`;
     return id;
   }
-  async function read(identity:{native_id:string;run_id:string}) {
+  async function read(identity:{native_id:string;run_id:string},path?:string) {
     const grants=await import('../src/app/api/v1/plugin/context-grants/route');
     const context=await import('../src/app/api/v1/agent/context/route');
     const {native_id,run_id}=identity;
     const grant=await expectJson(grants.POST(jsonRequest('/api/v1/plugin/context-grants','POST',token,{native_id,run_id})));
-    return expectJson(context.GET(jsonRequest('/api/v1/agent/context?level=L1','GET',grant.access_token)));
+    const query=path ? '&path='+encodeURIComponent(path) : '';
+    return expectJson(context.GET(jsonRequest('/api/v1/agent/context?level=L1'+query,'GET',grant.access_token)));
   }
 
   beforeAll(async()=>{
@@ -142,7 +143,7 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     await noLink({},adminToken);
   });
 
-  it('excludes stale, task-only, restricted, draft and retired publications and never backfills a retry',async()=>{
+  it('excludes stale, task-only, draft and retired publications and never backfills a retry',async()=>{
     await publish('member',remote);
     const prior=await noLink();
     const id=await publish();
@@ -150,9 +151,7 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     await raw`UPDATE rule_nodes SET task_id=${prior.task} WHERE id=${id}`;
     await noLink();
     await raw`UPDATE rule_nodes SET task_id=NULL WHERE id=${id}`;
-    await raw`UPDATE rule_revisions SET paths='["docs/**"]' WHERE node_id=${id}`;
-    await noLink();
-    await raw`UPDATE rule_revisions SET paths='[]',state='draft' WHERE node_id=${id}`;
+    await raw`UPDATE rule_revisions SET state='draft' WHERE node_id=${id}`;
     await noLink();
     await raw`UPDATE rule_revisions SET state='published' WHERE node_id=${id}`;
     await raw`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability)
@@ -160,7 +159,25 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     await noLink();
   });
 
-  it('requires enabled delivery and an active component with an explicit remote',async()=>{
+  it('offers a path-only publication after a separate L1 read without disclosing the action',async()=>{
+    const id=await publish();
+    await raw`UPDATE rule_revisions SET paths='["docs/**"]' WHERE node_id=${id}`;
+    const root=await begin();
+    expect(await links(root.task)).toHaveLength(standalone ? 0 : 1);
+    expect(await raw`SELECT FROM task_context_grants WHERE session_id=${root.session}`).toHaveLength(0);
+    expect(await raw`SELECT FROM rule_deliveries WHERE session_id=${root.session}`).toHaveLength(0);
+    const unknown=await read(root.body);
+    if (standalone) return expect(unknown.rules).toBeNull();
+    const candidate={condition:'When sending work.',decision:'pending',paths:['docs/**']};
+    expect(unknown.rules).toMatchObject({status:'paths_required',text:null,candidates:[{...candidate,needsPaths:true}]});
+    const miss=await read(root.body,'src/app.ts');
+    expect(miss.rules).toMatchObject({status:'ready',text:'',candidates:[]});
+    const match=await read(root.body,'docs/guide.md');
+    expect(match.rules).toMatchObject({status:'ready',text:'',candidates:[candidate]});
+    expect(JSON.stringify([unknown,miss,match])).not.toMatch(/Check the receiver|actionRange/);
+  });
+
+  it('requires enabled delivery and an active component and rejects an unverified remote',async()=>{
     await publish();
     vi.stubEnv('PCP_RULES_DELIVERY','owner-sha256:'+digest('other'));
     await noLink();
@@ -175,6 +192,88 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     await noLink();
     await raw`INSERT INTO project_aliases(alias_key,project_id) VALUES('git:example.test/team/alias','selected')`;
     await noLink({project_key:'git:example.test/team/alias'});
+  });
+
+  it('requires a unique saved canonical origin and a current same-device checkout without web approval',async()=>{
+    await publish();
+    await raw`UPDATE projects SET sync_clock_json='{}' WHERE id='selected'`;
+    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES('work','selected','device','linux','/code'),('other','selected','second','linux','/elsewhere')`;
+    const hints={project_key:canonical,workspace_keys:[workspace('/code')]};
+    const root=await start(hints);
+    expect(await links(root.task)).toEqual(standalone ? [] : [
+      {owner_id:'member',project_id:'selected',repository:canonical},
+    ]);
+    expect(await raw`SELECT FROM task_context_grants WHERE session_id=${root.session}`).toHaveLength(0);
+    expect(await raw`SELECT FROM task_projects WHERE task_id=${root.task}`).toHaveLength(0);
+    const payload=await read(root.body);
+    expect(payload.history).toEqual([]);
+    if (standalone) expect(payload.rules).toBeNull();
+    else expect(payload.rules).toMatchObject({text:'',candidates:[{decision:'pending',condition:'When sending work.'}]});
+    await noLink({project_key:canonical});
+    await noLink({...hints,workspace_keys:[workspace('/elsewhere')]});
+    await noLink({...hints,workspace_keys:[...hints.workspace_keys,workspace('/old')]});
+    await noLink({...hints,project_key:remote});
+    await noLink({...hints,project_key:'git:example.test/team/unknown'});
+    await raw`UPDATE projects SET git_remotes_json='[]' WHERE id='selected'`;
+    await noLink(hints);
+  });
+
+  it('keeps duplicate origins and web-cleared assignments out of private links',async()=>{
+    await publish();
+    const hints={project_key:canonical,workspace_keys:[workspace('/code')]};
+    await raw`UPDATE projects SET sync_clock_json='{}' WHERE id='selected'`;
+    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES('work','selected','device','linux','/code')`;
+    await raw`INSERT INTO projects(id,owner_user_id,display_name,canonical_key,git_remotes_json)
+      VALUES('duplicate','member','Other project','name:duplicate','["example.test/team/original"]')`;
+    await noLink(hints);
+    await raw`UPDATE projects SET archived=true WHERE id='duplicate'`;
+    await raw`UPDATE projects SET sync_clock_json='{"git_remotes":{"device":"web"}}',
+      git_remotes_json='["example.test/team/current"]' WHERE id='selected'`;
+    await noLink(hints);
+    await raw`UPDATE projects SET git_remotes_json='[]' WHERE id='selected'`;
+    await noLink(hints);
+    await raw`UPDATE projects SET sync_clock_json='{"git_remotes":{"device":"web"},"workspaces":{"device":"web"}}',
+      git_remotes_json='["example.test/team/original"]' WHERE id='selected'`;
+    expect(await links((await start(hints)).task)).toHaveLength(standalone ? 0 : 1);
+    await raw`DELETE FROM project_workspaces WHERE id='work'`;
+    await noLink(hints);
+    await noLink({project_key:canonical});
+  });
+
+  it('allows a name-only project only with a unique, verified checkout and no Git identity',async()=>{
+    await raw`UPDATE projects SET canonical_key='name:notes',git_remotes_json='[]',sync_clock_json='{}'
+      WHERE id='selected'`;
+    await publish('member','name:notes');
+    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES('work','selected','device','linux','/notes'),('scratch','selected','device','linux','/home/user/.codex/tmp')`;
+    const hints={workspace_keys:[workspace('/notes')]};
+    const root=await start(hints);
+    expect(await links(root.task)).toEqual(standalone ? [] : [
+      {owner_id:'member',project_id:'selected',repository:'name:notes'},
+    ]);
+    const payload=await read(root.body);
+    if (standalone) expect(payload.rules).toBeNull();
+    else expect(payload.rules).toMatchObject({text:'',candidates:[{decision:'pending',condition:'When sending work.'}]});
+    await noLink(hints);
+    expect(await links((await start({workspace_keys:[workspace('/home/user/.codex/tmp')]})).task)).toHaveLength(0);
+    await raw`INSERT INTO projects(id,owner_user_id,display_name,canonical_key)
+      VALUES('overlap','member','Other notes','name:other')`;
+    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES('also','overlap','device','linux','/notes')`;
+    expect(await links((await start(hints)).task)).toHaveLength(0);
+    await raw`DELETE FROM project_workspaces WHERE id='also'`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('parent','Owner policy','member')`;
+    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
+      VALUES('parent','member',false,'[]','name:notes')`;
+    expect(await links((await start(hints)).task)).toHaveLength(0);
+    await raw`DELETE FROM task_context_policies WHERE task_id='parent'`;
+    await raw`INSERT INTO project_aliases(alias_key,project_id) VALUES(${canonical},'selected')`;
+    expect(await links((await start(hints)).task)).toHaveLength(0);
+    await raw`DELETE FROM project_aliases WHERE project_id='selected'`;
+    await raw`UPDATE projects SET sync_clock_json='{"git_remotes":{"device":"web"}}' WHERE id='selected'`;
+    expect(await links((await start(hints)).task)).toHaveLength(0);
   });
 
   it('rejects ambiguous, stale or conflicting workspaces while accepting a matching checkout',async()=>{
