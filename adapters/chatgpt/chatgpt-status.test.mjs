@@ -9,7 +9,8 @@ const config={...setup,revision:'active'};
 const turns=messagePair(1,'Private question '+token,'Private reply');
 const one='1 message confirmed in this chat.';
 const two='2 messages confirmed in this chat.';
-const completed='History sync finished for 2 chats. '+two;
+const completed='History sync finished for 2 chats. 0 remaining. '+two;
+const first='Chat 1 of 2. 0 chats confirmed, 2 remaining. ';
 
 function status(app) {
   app.action('Status');
@@ -17,7 +18,7 @@ function status(app) {
 }
 
 function assertSummary(app,summary) {
-  assert.equal(status(app),'ContextShare · '+summary);
+  assert.equal(status(app),'ContextShare v1.1.21 · '+summary);
 }
 
 function finalChat() {
@@ -30,6 +31,68 @@ function finalChat() {
   app.tick(3000);
   return app;
 }
+
+test('Status reports the installed version before configuration without reading sidebar history',()=>{
+  const app=browser({config:null});
+  assertSummary(app,'Not configured.');
+  assert.equal(app.state.historyReads,0);
+  assertNoUploadOrNavigation(app,5000);
+});
+
+test('a single confirmed queue carries only numeric progress across pages and counts repeated IDs once',()=>{
+  const initial=browser({config});
+  initial.render(turns);
+  confirmHistory(initial);
+  initial.tick();
+  initial.respond(409,0,{code:'SESSION_LOCKED',error:'Private diagnostic'});
+  assert.match(status(initial),/0 chats confirmed, 2 remaining\. 1 rejected upload attempt\. History sync paused/);
+  initial.action('Retry paused history sync');
+  initial.tick();
+  initial.respond(200,1,{ok:true,session_id:'synthetic',accepted:1});
+  initial.tick(3000);
+  const next='/c/'+id(50);
+  assert.deepEqual(initial.state.navigations,[origin+next]);
+  const {tab}=initial.state, {until,transfer}=tab.contextShareHistory;
+  assert.deepEqual(tab,{contextShareHistory:{
+    paths:[next],total:2,revision:config.revision,until,transfer,scroll:true,showSource:true,showCodeSource:true,
+    confirmedMessages:2,addedMessages:1,rejectedUploads:1,
+  }});
+  const final=browser({config,tab,path:next});
+  final.render(messagePair(5,'Private second question','Private second reply'));
+  final.tick();
+  const progress='Chat 2 of 2. 1 chat confirmed, 1 remaining. 2 messages in completed chats (1 new, 1 already recorded). '+
+    '1 rejected upload attempt. ';
+  assertSummary(final,progress+'Syncing visible messages.');
+  final.respond(503);
+  assertSummary(final,progress+'ChatGPT sync could not confirm delivery. Retrying while this conversation is open.');
+  final.tick(7000);
+  final.acknowledgeDuplicate(1);
+  final.tick(3000);
+  assertSummary(final,'History sync finished for 2 chats. 0 remaining. '+
+    '4 messages in completed chats (1 new, 3 already recorded). 1 rejected upload attempt. '+two);
+  assertNoQueuedNavigation(final);
+  assert.equal(final.state.confirmations.length,0);
+  assert.doesNotMatch([...initial.alerts,...final.alerts].join(' '),/Private|pcp_cgpt_|https:|a654d321|synthetic|active/);
+  final.action('Pause sync');
+  assertSummary(final,'Sync is paused.');
+});
+
+testEach('invalid saved totals cannot restore a history queue',[
+  {confirmedMessages:2},{confirmedMessages:1,addedMessages:2,rejectedUploads:0},
+  {confirmedMessages:'Private diagnostic',addedMessages:0,rejectedUploads:1},
+  {confirmedMessages:1,addedMessages:1,rejectedUploads:-1},
+  {confirmedMessages:1,addedMessages:1,rejectedUploads:1.5},
+  {confirmedMessages:Number.MAX_SAFE_INTEGER+1,addedMessages:1,rejectedUploads:0},
+],counts=>{
+  const app=browser({config,tab:{contextShareHistory:{
+    paths:[mainPath,'/c/'+id(50)],total:3,revision:config.revision,until:60000,scroll:true,...counts,
+  }}});
+  app.tick();
+  app.respond();
+  app.tick(4000);
+  assertSummary(app,one);
+  assertNoQueuedNavigation(app);
+});
 
 testEach('a busy transcript root holds automatic and queued uploads until the final reply is visible',
   [false,true],history=>{
@@ -92,15 +155,15 @@ test('receipt counts include only acknowledged chunks and omit a rejected update
   app.tick();
   app.respond();
   app.tick();
-  assertSummary(app,'Chat 1 of 2. Syncing visible messages. 20 messages confirmed in this chat.');
+  assertSummary(app,first+'Syncing visible messages. 20 messages confirmed in this chat.');
   app.acknowledgeDuplicate(1);
-  assertSummary(app,'Chat 1 of 2. 22 messages confirmed in this chat.');
+  assertSummary(app,first+'22 messages confirmed in this chat.');
   app.render([message(1,'Private turn 0')]);
   app.tick();
   assert.deepEqual(app.requests[2].data.messages.map(item=>item.id),[id(1)]);
   app.respond(409,2,{code:'MESSAGE_CONFLICT',error:'Private diagnostic'});
   const paused=status(app);
-  assert.match(paused,/Chat 1 of 2\. History sync paused.*Retry paused history sync.*21 messages confirmed in this chat\.$/);
+  assert.match(paused,/Chat 1 of 2\..*1 rejected upload attempt\. History sync paused.*Retry paused history sync.*21 messages confirmed in this chat\.$/);
   assert.doesNotMatch(paused,/Private|22 messages|finished for/);
   app.action('Cancel history sync');
   assertSummary(app,'History sync cancelled. Normal sync remains enabled. 21 messages confirmed in this chat.');
@@ -156,7 +219,7 @@ testEach('a branch change cannot replace the receipt for an interrupted or rejec
     app.tick();
     assert.equal(app.requests[3].details.data,app.requests[1].details.data);
     app.acknowledgeDuplicate(3);
-    assertSummary(app,'Chat 1 of 2. 3 messages confirmed in this chat.');
+    assertSummary(app,first+(reason==='409'?'1 rejected upload attempt. ':'')+'3 messages confirmed in this chat.');
     app.tick(3000);
     assert.deepEqual(app.state.navigations,[origin+'/c/'+id(50)]);
   });
@@ -176,10 +239,10 @@ test('a completed history count survives harmless renders on the same chat and a
   assertNoQueuedNavigation(app);
   confirmHistory(app,[historyLink(mainPath)]);
   app.tick();
-  assertSummary(app,'Chat 1 of 1. Syncing visible messages.');
+  assertSummary(app,'Chat 1 of 1. 0 chats confirmed, 1 remaining. Syncing visible messages.');
   app.acknowledgeDuplicate(1);
   app.tick(3000);
-  assertSummary(app,'History sync finished for 1 chat. '+two);
+  assertSummary(app,'History sync finished for 1 chat. 0 remaining. 2 messages in completed chats (0 new, 2 already recorded). '+two);
 });
 
 testEach('an old completion and its counts never follow another chat, account, page or connection',[

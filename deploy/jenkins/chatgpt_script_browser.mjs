@@ -5,6 +5,7 @@ const path = n=>'/c/'+id(n);
 const origin = 'https://chatgpt.com';
 const revision = id(7);
 const receipts = '2 messages confirmed in this chat.';
+const statusPrefix = 'ContextShare v1.1.21 · ';
 
 // Match the entire requested alert so private titles, IDs and tokens cannot slip through.
 const readStatus = page=>page.evaluate(()=>{
@@ -103,7 +104,7 @@ async function openChat(page,source,n,{tab={},accepted=[],alternate=false,values
   await page.addScriptTag({content:'((location)=>{\n'+source+'\n})(window.syntheticLocation);'});
 }
 
-function handoff(log,paths,total=2) {
+function handoff(log,paths,total=2,{messages=2,rejectedUploads=0}={}) {
   assert.deepEqual(log.routes,[origin+paths[0]]);
   const initial = paths.length===total;
   assert.deepEqual(log.tabEvents,initial ? ['read','read','saved','read','navigate'] :
@@ -114,7 +115,8 @@ function handoff(log,paths,total=2) {
   assert.match(transfer,/^[a-f0-9]{32}$/);
   // Check every write, including consumption on arrival. A token, transcript
   // or other additional field in any intermediate queue must fail the check.
-  const expected = {contextShareHistory:{paths,total,revision,scroll:true,showSource:true,showCodeSource:true,until,transfer}};
+  const totals = initial ? {} : {confirmedMessages:messages,addedMessages:messages,rejectedUploads};
+  const expected = {contextShareHistory:{paths,total,revision,scroll:true,showSource:true,showCodeSource:true,until,transfer,...totals}};
   assert.deepEqual(log.saved,initial?[expected]:[{},expected]);
   return saved;
 }
@@ -138,7 +140,7 @@ async function verifyLateLayout(page,source,expected) {
     assert.deepEqual(ready.posts,expected);
     assert.deepEqual(ready.routes,[]);
     assert.deepEqual(ready.saved,[]);
-    assert.equal(await readStatus(page),'ContextShare · '+receipts);
+    assert.equal(await readStatus(page),statusPrefix+receipts);
   }
 }
 
@@ -183,7 +185,7 @@ async function verifyDelayedSidebar(page,source) {
   assert.deepEqual(blocked.routes,done.routes);
   assert.deepEqual(blocked.saved,[...done.saved,{}]);
   assert.deepEqual(blocked.posts.map(post=>[post.valid,post.body.conversation_id,post.accepted]),[[true,id(2),2]]);
-  assert.equal(await readStatus(page),'ContextShare · '+receipts);
+  assert.equal(await readStatus(page),statusPrefix+receipts);
 }
 
 async function verifyCancelledNavigation(page,source) {
@@ -214,7 +216,7 @@ async function verifyCancelledNavigation(page,source) {
   // Ordinary sync can acknowledge the open chat without scrolling or moving on.
   assert.ok(arrived.initialTop>0);
   assert.deepEqual(arrived.posts.map(p=>[p.valid,p.top,p.accepted]),[[true,arrived.initialTop,2]]);
-  assert.equal(await readStatus(page),'ContextShare · '+receipts);
+  assert.equal(await readStatus(page),statusPrefix+receipts);
 }
 
 async function verifyInterruptedBranch(page,leaf) {
@@ -236,7 +238,7 @@ async function verifyInterruptedBranch(page,leaf) {
   const recovered = await page.evaluate(()=>window.fixture);
   assert.deepEqual(recovered.posts.at(-1),leaf);
   assert.deepEqual(recovered.alerts,stopped.alerts);
-  handoff(recovered,[path(2)]);
+  handoff(recovered,[path(2)],2,{messages:3});
 }
 
 async function verifyStalledHistory(page,source,queue,accepted,expected) {
@@ -314,13 +316,13 @@ async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
     }
     await page.evaluate(()=>window.finishLeaf());
     // The retried reply was already included in the first two-message receipt.
-    assert.equal(await readStatus(page),'ContextShare · Chat 1 of 2. '+receipts);
+    assert.equal(await readStatus(page),statusPrefix+'Chat 1 of 2. 0 chats confirmed, 2 remaining. 1 rejected upload attempt. '+receipts);
     await page.clock.runFor(10000);
     const resumed = await page.evaluate(()=>window.fixture);
     assert.equal(resumed.posts.length,retry.posts.length);
     assert.deepEqual(resumed.posts.at(-1),leaf);
     assert.deepEqual(resumed.alerts,paused.alerts);
-    handoff(resumed,[path(2)]);
+    handoff(resumed,[path(2)],2,{rejectedUploads:1});
   }
 }
 
@@ -335,7 +337,7 @@ export async function verifyChatgptUserscript(browser,source) {
     await page.clock.pauseAt(new Date('2026-03-01T01:00:00Z'));
     await openChat(page,source,2);
     await page.clock.runFor(5000);
-    assert.equal(await readStatus(page),'ContextShare · '+receipts);
+    assert.equal(await readStatus(page),statusPrefix+receipts);
     const automatic = await page.evaluate(()=>window.fixture);
     assert.deepEqual(automatic.posts.map(p=>p.accepted),[2]);
     assert.deepEqual(automatic.routes,[]);
@@ -377,7 +379,8 @@ export async function verifyChatgptUserscript(browser,source) {
     const last = handoff(older,[path(2)]);
     await openChat(page,source,2,{tab:last,accepted:[...accepted,id(3),id(5)]});
     await page.clock.runFor(10000);
-    const finished = 'ContextShare · History sync finished for 2 chats. '+receipts;
+    const finished = statusPrefix+'History sync finished for 2 chats. 0 remaining. '+
+      '4 messages in completed chats (2 new, 2 already recorded). '+receipts;
     assert.equal(await readStatus(page),finished);
     await page.evaluate(()=>{ document.body.append(document.createElement('aside')); });
     await page.clock.runFor(3000);
