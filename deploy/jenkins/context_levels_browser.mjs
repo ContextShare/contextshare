@@ -123,7 +123,8 @@ async function verifyDelegatedStart(sql) {
   const prompt={...start,hook_event_name:'UserPromptSubmit',parent_thread_id:native};
   const hook=async (payload,config=settings)=>(await promptContext(cfg,config,payload)).hookSpecificOutput.additionalContext;
   const context=(...args)=>packagedCommand(delegated,'context',args);
-  const lookup=()=>sql`SELECT s.id,s.task_id,t.parent_id FROM sessions s JOIN tasks t ON s.task_id=t.id
+  const lookup=()=>sql`SELECT s.id,s.task_id,t.parent_id,s.project_id,e.parent_id AS parent_session_id
+    FROM sessions s JOIN tasks t ON s.task_id=t.id LEFT JOIN session_spawns e ON e.child_id=s.id
     WHERE s.external_key=${delegatedKey} AND s.owner_user_id='reviewer'`;
   phase='withhold stale rules until the native child has a parent and title';
   const waiting=await hook(start);
@@ -137,6 +138,8 @@ async function verifyDelegatedStart(sql) {
   assert.equal(rows.length,1);
   const registered=rows[0];
   assert.equal(registered.parent_id,home);
+  assert.equal(registered.parent_session_id,reader);
+  assert.equal(registered.project_id,project);
   assert.notEqual(registered.task_id,home);
   assert.notEqual(registered.id,reader);
   assert.ok(title.includes(registered.task_id) && title.includes(registered.id));

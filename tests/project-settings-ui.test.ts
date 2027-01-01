@@ -4,9 +4,9 @@ import { taskFixture } from './task-fixture';
 import {
   projectLabels, projectScope, sessionAcceptsProject, taskAcceptsProject, taskProjectAssignment, unassignedTasks,
 } from '../src/components/projects/assignment-options';
-import { saveAssignmentBatches } from '../src/components/projects/assignment-review';
+import * as assignmentReview from '../src/components/projects/assignment-review';
 import { ProjectSettings } from '../src/components/projects/project-settings';
-import { copyProjectIds, ProjectApprovalLink } from '../src/components/projects/project-definitions';
+import { copyProjectIds, ProjectApprovalLink, ProjectDefinitions } from '../src/components/projects/project-definitions';
 import { DefinitionEditor } from '../src/components/projects/definition-editor';
 import * as componentSettings from '../src/lib/use-component-settings';
 import { projectRulesHref, type ProjectSummary } from '../src/components/projects/types';
@@ -29,6 +29,7 @@ function row(id:string, project_ids:string[], parent_id:string|null=null): TaskI
 }
 
 describe('Project assignment review', () => {
+  const {saveAssignmentBatches} = assignmentReview;
   const rows = ['a','b','c','d'].map(id => ({id}));
 
   it('requires a successful confirmation of exactly the selected task projects, in any order', () => {
@@ -85,6 +86,68 @@ describe('Project assignment review', () => {
 describe('Project settings', () => {
   const user: SignedInUser = {user_id:'owner', display_name:'Owner', picture_url:null, is_admin:false,
     method:'oidc', session_expires_at:null, server_time:'2026-12-01'};
+  const twins = [
+    {id:'north',display_name:'Twin',canonical_key:'name:north'},
+    {id:'south',display_name:'Twin',canonical_key:'name:south'},
+    {id:'custom',display_name:'Twin · name:north',canonical_key:'name:custom'},
+  ];
+
+  it('reserves authored names before generating labels, including normalized and archived labels', () => {
+    const expected = {north:'Twin · name:north (2)',south:'Twin · name:south',custom:'Twin · name:north'};
+    for (const catalog of [twins,[...twins].reverse()]) {
+      expect(Object.fromEntries(projectLabels(catalog))).toEqual(expected);
+      expect(projectLabels(catalog,'choice').get('north')).toBe(expected.north);
+    }
+    const labels = projectLabels([...twins,
+      {id:'next',display_name:'Ｔｗｉｎ  · NAME:north (2)',canonical_key:'name:next'},
+      {id:'old',display_name:'Old',canonical_key:'name:old',archived:true},
+      {id:'active',display_name:'Old · Archived',canonical_key:'name:active'},
+    ]);
+    expect(labels.get('north')).toBe('Twin · name:north (3)');
+    expect(labels.get('old')).toBe('Old · Archived (2)');
+    expect(labels.get('active')).toBe('Old · Archived');
+  });
+
+  it('assigns identical generated choices by project ID regardless of catalog order', () => {
+    const choices = [
+      {id:'a',name:'Twin',key:'name:north · name:main'},
+      {id:'b',name:'Twin · name:north',key:'name:main'},
+    ];
+    for (const catalog of [choices,[...choices].reverse()]) {
+      expect(Object.fromEntries(projectLabels(catalog,'choice'))).toEqual({
+        a:'Twin · name:north · name:main',b:'Twin · name:north · name:main (2)',
+      });
+    }
+  });
+
+  it('keeps project links and controls distinct after filtering without changing editable names', () => {
+    const projects: ProjectSummary[] = twins.map(row => ({
+      ...row,editable:row.id!=='south',owner_user_id:'owner',archived:false,description:null,git_remotes:[],
+      session_count:0,workspace_count:0,device_kinds:[],last_activity_at:null,updated_at:'2026-12-01',
+    }));
+    const snapshot = {projects,current:()=>true};
+    const review = vi.spyOn(assignmentReview,'useAssignmentReview');
+    const enabled = vi.spyOn(componentSettings,'useComponentEnabled').mockReturnValue(true);
+    const render = (term='') => {
+      review.mockReturnValue({
+        snapshot,busy:false,assign:async()=>undefined,target:'',choose:vi.fn(),term,
+        toolbar:{query:term,search:vi.fn(),choose:vi.fn(),busy:false,reload:vi.fn(),notice:undefined,error:''},
+      });
+      return renderHtml(ProjectDefinitions,{user});
+    };
+    try {
+      const html = render();
+      expectFragments(html,'>Twin · name:north (2)</a>','>Twin · name:south</a>','>Twin · name:north</a>',
+        'aria-label="View Twin · name:south"','aria-label="Select Twin · name:north"','href="/projects/custom#definition"');
+      const filtered = render('twin · name:north (2)');
+      expectFragments(filtered,'href="/projects/north#definition"','href="/rules?project_id=north"',
+        'aria-label="Select Twin · name:north (2)"','aria-label="Rules for Twin · name:north (2)"',
+        'aria-label="Approval previews for Twin · name:north (2)"','aria-label="Edit Twin · name:north (2)"');
+      expect(filtered).not.toContain('/projects/custom');
+      expect(filtered).not.toContain('/projects/south');
+      expect(projects.map(p=>p.display_name)).toEqual(['Twin','Twin','Twin · name:north']);
+    } finally { review.mockRestore(); enabled.mockRestore(); }
+  });
 
   it('links eligible owners to new task rules for the exact project', () => {
     const project = {id:'project #1', editable:true, owner_user_id:'owner', archived:false} as ProjectSummary;

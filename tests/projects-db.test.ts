@@ -815,6 +815,70 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     await expectStatus(registerWorkspace(normalized,winner), 200);
   });
 
+  it('rejects a duplicate folder and Git checkout in either discovery order or concurrently', async () => {
+    for (const order of ['local-first','git-first','concurrent']) {
+      const workspace = {device_id:'win-'+order,device_kind:'windows',directory:'D:/Sources/Tools/'};
+      const folder = {canonical_key:'name:tools-'+order,display_name:'Ｔools   '+order,workspace,
+        aliases:['name:folder-alias-'+order]};
+      const repo = {display_name:'tools '+order,git_remotes:['repo.test/'+order+'/tools'],
+        workspace:{...workspace,directory:'d:\\sources\\TOOLS'},aliases:['name:git-alias-'+order]};
+      const [first,second] = order==='git-first' ? [repo,folder] : [folder,repo];
+      const responses = order==='concurrent'
+        ? await expectConcurrentStatuses([createProject(first),createProject(second)], [201,409])
+        : [await expectStatus(createProject(first),201),await expectStatus(createProject(second),409)];
+      const winner = responses.find(r=>r.status===201)!.body.project.id;
+      const rejected = responses.find(r=>r.status===409)!.body;
+      expect(rejected.code).toBe('PROJECT_DEFINITION_CONFLICT');
+      expect(JSON.stringify(rejected)).not.toContain(winner);
+      expect(await raw`SELECT id FROM projects WHERE canonical_key IN (${folder.canonical_key},${'git:'+repo.git_remotes[0]})`)
+        .toEqual([{id:winner}]);
+      expect(await raw`SELECT project_id FROM project_aliases WHERE alias_key IN (${folder.aliases[0]},${repo.aliases[0]})`)
+        .toEqual([{project_id:winner}]);
+      expect(await raw`SELECT project_id FROM project_workspaces WHERE device_id=${workspace.device_id}`)
+        .toEqual([{project_id:winner}]);
+    }
+  });
+
+  it('limits the reverse checkout guard to the same owner, name and exact directory', async () => {
+    const workspace = {device_id:'linux-local',device_kind:'linux',directory:'/srv/local'};
+    const local = {display_name:'Local catalog',workspace};
+    const remote = {...local,git_remotes:['repo.test/team/catalog']};
+    const browser = aliceBrowser;
+    const folder = await expectStatus(call('projects','POST',{browser,body:local}),201);
+    const rejected = await expectStatus(call('projects','POST',{browser,body:remote}),409);
+    expect(JSON.stringify(rejected.body)).not.toContain(folder.body.project.id);
+    // Reporting a remote with an explicit new folder key is still a new claim.
+    await expectStatus(call('projects','POST',{browser,body:{...remote,canonical_key:'name:alternate-catalog'}}),409);
+    const independent = await expectStatus(call('projects','POST',{browser:adminBrowser,body:remote}),201);
+    expect(independent.body.project.id).not.toBe(folder.body.project.id);
+    expect(independent.body.project.owner_user_id).toBe('usr_admin');
+
+    const original = {...workspace,device_id:'linux-separate'};
+    await expectStatus(createProject({display_name:'Shared label',workspace:original}),201);
+    for (const [suffix,root] of [['nested',{...original,directory:'/srv/local/tools'}],
+      ['separate',{...original,device_id:'linux-another'}],['renamed',original]] as const) {
+      await expectStatus(createProject({display_name:suffix==='renamed'?'Different label':'Shared label',
+        git_remotes:['repo.test/'+suffix+'/local'],workspace:root}),201);
+    }
+    const existing = await expectStatus(createProject({display_name:'Shared label',git_remotes:['repo.test/reviewed/local']}),201);
+    const id = existing.body.project.id;
+    await expectStatus(call('workspaces','POST',{browser:adminBrowser,body:original},{id}),201);
+    await expectStatus(registerWorkspace(original,id),200);
+  });
+
+  it('preserves repository evidence on name-keyed projects and skips archived checkouts', async () => {
+    for (const source of ['saved','alias','archived']) {
+      const workspace = {device_id:'linux-'+source+'-evidence',device_kind:'linux',directory:'/srv/checkout'};
+      const local = {display_name:'Checkout '+source,workspace};
+      const old = 'repo.test/original/'+source;
+      const folder = await expectStatus(createProject({...local,canonical_key:'name:prior-'+source,
+        git_remotes:source==='saved'?[old]:[],aliases:source==='alias'?['git:'+old]:[]}),201);
+      if (source==='archived') await raw`UPDATE projects SET archived=true WHERE id=${folder.body.project.id}`;
+      const next = await expectStatus(createProject({...local,git_remotes:['repo.test/other/'+source]}),201);
+      expect(next.body.project.id).not.toBe(folder.body.project.id);
+    }
+  });
+
   it('keeps distinct Git origins and serializes concurrent canonical and alias claims', async () => {
     const workspace = {device_id:'linux-origin',device_kind:'linux',directory:'/srv/clone'};
     const one = await expectStatus(createProject({display_name:'Clone',git_remotes:['repo.test/one/clone'],workspace}), 201);
