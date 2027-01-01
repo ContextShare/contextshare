@@ -7,6 +7,7 @@ import { ContextHelp } from '@/components/context-help';
 import { BulkTable } from '@cdk/bulk-table';
 import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
+import { sendPrivateJson } from '@/lib/client-request';
 import { projectScope, sessionAcceptsProject } from './assignment-options';
 
 type Project = { id:string; name:string; key:string; maintenance_device_id?:string|null };
@@ -56,8 +57,9 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
     return project && sessionAcceptsProject(row, project) ? project : undefined;
   };
   const suggestion = (row:Session) => compatible(row,row.project_id);
-  const available = (row:Session) => !readOnly && row.blocked === null && !!row.revision;
-  const suggested = (row:Session) => available(row) && !!suggestion(row);
+  const ready = (row:Session) => row.blocked === null && !!row.revision;
+  const available = (row:Session) => !readOnly && ready(row);
+  const suggested = (row:Session) => ready(row) && !!suggestion(row);
   const destination = (row:Session, useSuggestion:boolean) => useSuggestion ? suggestion(row) : compatible(row,target);
   const candidates = (row:Session) => row.candidates.map(id=>compatible(row,id)).filter((p):p is Project=>!!p);
   const matches = data?.sessions.filter(row => {
@@ -90,11 +92,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
         const assignments = batch.map(row => ({
           id: row.id, revision: row.revision, project_id: destination(row, useSuggestion)!.id,
         }));
-        const response = await fetch(endpoint, {
-          method: 'POST', headers: {...uiAuthHeaders(), 'Content-Type':'application/json'},
-          cache: 'no-store', redirect: 'error', signal,
-          body: JSON.stringify({suggested: useSuggestion, assignments}),
-        });
+        const response = await sendPrivateJson(endpoint, 'POST', {suggested: useSuggestion, assignments}, uiAuthHeaders(), signal);
         const result = await response.json();
         if (!response.ok) return typeof result.error === 'string' && result.error || 'Could not save this batch.';
         return { assigned: result.assigned, skipped: result.skipped };
@@ -110,7 +108,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
         <option value="suggested">Suggested</option>
         <option value="review">Needs review</option>
       </select>
-      <ContextHelp label="Unassigned sessions" help="Apply each selected session’s suggested project or choose one project for all selected sessions. You can review the destinations before saving." />
+      {!readOnly && <ContextHelp label="Unassigned sessions" help="Apply each selected session’s suggested project or choose one project for all selected sessions. You can review the destinations before saving." />}
     </AssignmentToolbar>
     {!!data?.sessions.length && matches && <>
         {!readOnly && <label className="flex flex-wrap items-center gap-2">Manual destination
@@ -124,7 +122,7 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
           storageKey="pcp_unassigned_sessions_columns"
           rowId={row=>row.id} rowLabel={row=>row.title || row.id} selectable={available} busy={busy} pageSize={20}
           className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere]"
-          operations={[
+          operations={readOnly ? [] : [
             {id:'suggestions',label:'Apply suggestions',eligible:suggested,
               review:rows=>review(rows,true),run:(rows,signal)=>assignSessions(rows,true,signal)},
             // Include the destination ID so changing it cancels a pending CDK review,

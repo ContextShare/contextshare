@@ -26,7 +26,7 @@ const columns = [
 ] as const;
 
 const ColumnLayout = createContext<ReturnType<typeof useColumnWidths> | null>(null);
-export const boardGrid = 'grid grid-cols-[var(--board-columns)] items-center gap-3 px-3';
+export const boardGrid = 'grid items-center lg:grid-cols-[var(--board-columns)] lg:gap-3 lg:px-3';
 // Horizontal padding and the six gaps in boardGrid.
 const spacing = 24 + (columns.length - 1) * 12;
 
@@ -45,8 +45,8 @@ export function BoardColumns({ storageKey, children }: { storageKey: string; chi
 export function BoardTable({ children, sorting }: { children: ReactNode; sorting: ReturnType<typeof boardSorting> }) {
   const { handle } = useContext(ColumnLayout)!;
   return <div className="overflow-x-auto">
-    <div className="min-w-[var(--board-width)]">
-      <div className={`${boardGrid} mb-1 select-none border-b border-slate-200 text-xs font-semibold uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400`}>
+    <div className="lg:min-w-[var(--board-width)]">
+      <div className={`${boardGrid} mb-1 select-none border-b border-slate-200 text-xs font-semibold uppercase text-slate-500 max-lg:hidden dark:border-slate-800 dark:text-slate-400`}>
         {columns.map((track, index) => {
           const started = sorting.value === 'started' && track.key === 'Updated';
           const label = started ? 'Started' : track.key;
@@ -91,7 +91,8 @@ export function CellMenu({ children, className }: { children: ReactNode; classNa
   }, []);
 
   return (
-    <div ref={ref} className={`fixed z-30 max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-auto rounded-md border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900 ${className}`} onClick={event => event.stopPropagation()}>
+    <div ref={ref} className={`fixed z-30 max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-auto rounded-md border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900
+      max-lg:[overflow-wrap:anywhere] max-lg:[&_:is(button,input,select)]:min-h-11 max-lg:[&_button]:min-w-11 max-lg:[&_input]:text-base ${className}`} onClick={event => event.stopPropagation()}>
       {children}
     </div>
   );

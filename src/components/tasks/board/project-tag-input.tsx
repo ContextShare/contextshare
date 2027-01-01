@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { GitBranch, Plus, Star, X } from 'lucide-react';
+import { touchTarget } from '@cdk/touch-card';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
 import { projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
 import { projectInput, taskControl } from '../styles';
@@ -159,7 +160,7 @@ export function ProjectTagInput({ task, projects, onSave, onCreate }: {
         ref={trigger}
         disabled={busy}
         type="button"
-        className="inline-flex w-full items-center gap-1 rounded-md border border-transparent px-2 py-1 text-xs text-slate-500 hover:border-slate-200 hover:text-slate-700 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200"
+        className={touchTarget + ' inline-flex w-full items-center gap-1 rounded-md border border-transparent px-2 py-1 text-left text-xs text-slate-500 hover:border-slate-200 hover:text-slate-700 max-lg:px-1 max-lg:text-sm max-lg:text-sky-800 max-lg:dark:text-sky-300 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200'}
         onClick={(e) => {
           e.stopPropagation();
           if (open) closeEditor();
@@ -167,8 +168,8 @@ export function ProjectTagInput({ task, projects, onSave, onCreate }: {
         }}
         title={label} aria-expanded={open}
       >
-        <GitBranch size={12} />
-        <span className="truncate">{label}</span>
+        <GitBranch size={12} className="shrink-0 max-lg:size-4" />
+        <span className="min-w-0 max-lg:line-clamp-2 max-lg:[overflow-wrap:anywhere] lg:truncate">{label}</span>
       </button>
 
       {open && (

@@ -50,7 +50,7 @@ export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
 
   return <section aria-label="Unassigned tasks" className={panel+' space-y-3 p-3 text-sm'}>
     <AssignmentToolbar toolbar={toolbar} kind="tasks" total={snapshot?.tasks.length} placeholder="Find a task, category or device">
-      <ContextHelp label="Unassigned tasks" help="These tasks have no linked project on the board. Assigning a primary project leaves each session’s project unchanged." />
+      {!readOnly && <ContextHelp label="Unassigned tasks" help="These tasks have no linked project on the board. Assigning a primary project leaves each session’s project unchanged." />}
     </AssignmentToolbar>
     {!!snapshot?.tasks.length && <>
         {!readOnly && <label className="flex flex-wrap items-center gap-2">Primary project

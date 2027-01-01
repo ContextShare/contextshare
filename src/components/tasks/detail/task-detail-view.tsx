@@ -368,7 +368,9 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
                 edges busy={busy} change={page => { if (page !== pendingPage) void load(undefined, false, page); }} />
               <CopyTaskId id={task.id} key={task.id} />
             </div>
-            <SessionsTable sessions={detail.sessions} onUnlink={unlinkSession} onGenerateLink={generateLink} busy={busy || paging} />
+            {/* The board drawer is always narrower than the seven-column table. */}
+            <SessionsTable compact={hideNavigation} sessions={detail.sessions}
+              onUnlink={unlinkSession} onGenerateLink={generateLink} busy={busy || paging} />
             <div className="mt-3">
               <LinkSessionPanel onLink={linkSession} busy={busy || paging} />
             </div>

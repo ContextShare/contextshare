@@ -3,6 +3,7 @@
 import { Fragment, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, Folder, GitBranch, Inbox, Pencil, Settings } from 'lucide-react';
+import { touchTarget } from '@cdk/touch-card';
 import type { TaskCategory, TaskItem } from '@/lib/task-types';
 import { activityGroups, groupRows } from '@/lib/activity-groups';
 import { RenameButton } from '@/components/inline-rename';
@@ -57,7 +58,7 @@ function GroupSummary({ id, title, count, draggedId, category }: {
 
   return (
     <summary
-      className={`flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 ${category?.selectedKey === id || hovering ? 'ring-2 ring-inset ring-sky-400' : ''}`}
+      className={`${touchTarget} flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 hover:bg-slate-100 max-lg:px-1.5 max-lg:py-1 dark:hover:bg-slate-800 ${category?.selectedKey === id || hovering ? 'ring-2 ring-inset ring-sky-400' : ''}`}
       onClick={() => category?.onSelectCategory(categoryId)}
       onDragOver={(e) => {
         if (!category || !draggedId) return;
@@ -77,13 +78,13 @@ function GroupSummary({ id, title, count, draggedId, category }: {
       <Icon size={14} className="shrink-0 text-slate-400" />
       {category && categoryId !== null ? (
         <RenameButton label="Category name" value={title} save={next => category.onRenameCategory(categoryId, next)}
-          className="flex-1 border-sky-400 px-2 py-0.5 text-sm font-semibold dark:bg-slate-950"
-          buttonClassName="group/rename inline-flex min-w-0 flex-1 items-center gap-1">
-          <span className="min-w-0 truncate text-sm font-semibold text-slate-900 hover:underline dark:text-slate-100">{title}</span>
-          <Pencil size={12} className="shrink-0 text-slate-400 opacity-0 transition-opacity group-hover/rename:opacity-100" />
+          className="flex-1 border-sky-400 px-2 py-0.5 text-sm font-semibold max-lg:min-h-11 max-lg:text-base dark:bg-slate-950"
+          buttonClassName={touchTarget + ' group/rename inline-flex min-w-0 flex-1 items-center gap-1 text-left'}>
+          <span className="min-w-0 text-sm font-semibold text-slate-900 hover:underline max-lg:[overflow-wrap:anywhere] lg:truncate dark:text-slate-100">{title}</span>
+          <Pencil size={12} className="shrink-0 text-slate-400 transition-opacity group-hover/rename:opacity-100 lg:opacity-0" />
         </RenameButton>
       ) : (
-        <span className="min-w-0 truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</span>
+        <span className="min-w-0 text-sm font-semibold text-slate-900 max-lg:[overflow-wrap:anywhere] lg:truncate dark:text-slate-100">{title}</span>
       )}
       <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
         {count} task{count === 1 ? '' : 's'}
@@ -94,7 +95,7 @@ function GroupSummary({ id, title, count, draggedId, category }: {
         prefetch={false}
         aria-label={'Project settings for ' + title}
         title={'Project settings for ' + title}
-        className="sticky right-2 -my-2 ml-auto inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white text-slate-600 hover:bg-sky-100 hover:text-sky-900 focus-visible:ring-2 focus-visible:ring-sky-500 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-sky-900 dark:hover:text-sky-100"
+        className={touchTarget + ' sticky right-2 ml-auto inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white text-slate-600 hover:bg-sky-100 hover:text-sky-900 focus-visible:ring-2 focus-visible:ring-sky-500 lg:-my-2 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-sky-900 dark:hover:text-sky-100'}
         onClick={event => event.stopPropagation()}>
         <Settings size={17} aria-hidden />
       </Link>}
@@ -137,10 +138,11 @@ export function BoardGroups(props: CategoryActions & {
         const branch = rootsByCategory
           ? { roots: rootsByCategory.get(group.id) ?? [], children: forest.children }
           : buildForest(group.items, props.chronological);
-        return <details key={group.id} open className="group rounded-md bg-white ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+        return <details key={group.id} open data-board-group={group.id}
+          className="group rounded-md lg:bg-white lg:ring-1 lg:ring-inset lg:ring-slate-200 dark:lg:bg-slate-900 dark:lg:ring-slate-800">
           <GroupSummary id={group.id} title={group.title} count={branch.roots.length}
             category={category ? props : undefined} draggedId={state.rowProps.draggedId} />
-          <div className="pb-2">
+          <div className="pb-2 max-lg:space-y-2">
             {!branch.roots.length && <p className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">No tasks.</p>}
             <TaskTree forest={branch} state={state} />
           </div>
