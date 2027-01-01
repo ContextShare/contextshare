@@ -80,6 +80,49 @@ testEach('Configure checks the exact token, enabled flag and fresh revision',[
   assertNoQueuedNavigation(app);
 });
 
+testEach('Configure preserves a change made in another tab while a dialog is open',[
+  [active,undefined], [active,{...active,enabled:false}], [active,{...active,token:replacement}],
+  [active,{...active,revision:'newer'}], [null,active],
+],([config,newer])=>{
+  const app=browser({config});
+  // Simulate a missed storage event during confirmation and a delivered one during entry.
+  if (config) app.answers.shift=()=>{app.state.config=newer;return true;};
+  else app.prompts.shift=()=>{app.remote(newer);return replacement;};
+  configure(app);
+  assert.equal(app.state.config,newer);
+  assert.match(app.alerts[0],/Configure canceled.*another tab.*Configure again/);
+  assert.doesNotMatch(app.alerts[0],/pcp_cgpt_/);
+  app.tickWithoutUploads(60000);
+  assertNoQueuedNavigation(app);
+});
+
+test('declining Configure leaves the paused connection unchanged',()=>{
+  const paused={...active,enabled:false};
+  const app=browser({config:paused});
+  app.prompts.push(replacement);
+  app.answers.push(false);
+  app.action('Configure');
+  assert.equal(app.state.config,paused);
+  app.tickWithoutUploads();
+});
+
+testEach('Configure stops on a failed settings read until an explicit retry',['entry','confirmation'],stage=>{
+  const app=browser({config:null});
+  if (stage==='entry') app.state.storageUnavailable=true;
+  else {
+    app.prompts.push(replacement);
+    app.answers.shift=()=>{app.state.storageUnavailable=true;return true;};
+  }
+  app.action('Configure');
+  assert.equal(app.state.config,null);
+  assert.equal(app.state.confirmations.length,stage==='entry'?0:1);
+  assertStopped(app);
+  delete app.answers.shift;
+  configure(app);
+  app.tickAndCheckUploads(1);
+  assert.equal(app.requests[0].details.headers.Authorization,'Bearer '+replacement);
+});
+
 testEach('a missed connection change cannot make a stop command adopt or overwrite the replacement',
   ['Pause sync','Disconnect'],action=>{
     const app=browser({config:active});
