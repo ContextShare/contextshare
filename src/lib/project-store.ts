@@ -17,6 +17,7 @@ import {
   nameCanonicalKey,
   normalizeDirectory,
   normalizeRemote,
+  projectNameKey,
   remoteCanonicalKey,
   workspacePath,
 } from './project-identity';
@@ -229,8 +230,9 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
     if (!created && (remotesAdded.length || aliasesAdded.length)) {
       await audit(tx, 'project.extended', actor, { project_id: project.id, remotes_added: remotesAdded, aliases_added: aliasesAdded }, now);
     }
-    const nameOnly = canonicalKey.startsWith('name:') && !remotes.length;
-    const workspace = input.workspace ? await registerWorkspace(tx,project,input.workspace,actor,now,nameOnly) : undefined;
+    const claim = canonicalKey.startsWith('name:') && !remotes.length ? 'name-only'
+      : created ? 'new-remote' : 'existing';
+    const workspace = input.workspace ? await registerWorkspace(tx,project,input.workspace,actor,now,claim) : undefined;
     return { project, created, remotesAdded, aliasesAdded, aliasConflicts, workspace };
   });
 }
@@ -280,11 +282,12 @@ export async function upsertWorkspace(projectId: string, input: WorkspaceInput, 
     const [project] = await tx.select().from(projects).where(eq(projects.id,projectId)).for('update');
     if (!project || (owner && project.ownerUserId!==owner)) throw new ProjectOwnerConflict();
     const nameOnly = actor.startsWith('scoped:') && project.canonicalKey.startsWith('name:') && !activeProjectRemotes(project).length;
-    return registerWorkspace(tx,project,input,actor,now,nameOnly);
+    return registerWorkspace(tx,project,input,actor,now,nameOnly ? 'name-only' : 'existing');
   });
 }
 
-async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceInput, actor:string, now:Date, nameOnly:boolean) {
+async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceInput, actor:string, now:Date,
+  claim: 'name-only' | 'new-remote' | 'existing') {
     if (project.archived || project.maintenanceDeviceId) throw new ProjectMatchConflict();
     const projectId = project.id;
     const seenAt = new Date(Math.min(input.seenAt.getTime(), now.getTime()));
@@ -306,11 +309,22 @@ async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceIn
     // Existing overlaps, reviewed edits by ID and distinct origins remain valid.
     if (!known && eligibleWorkspace(input)) {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(54, hashtext(${input.deviceId + '\n' + key}))`);
-      if (nameOnly) {
-        const occupied = await tx.select({directory:projectWorkspaces.directory, deviceKind:projectWorkspaces.deviceKind})
+      if (claim !== 'existing') {
+        // A local folder can be discovered before its Git origin. Recheck after
+        // the lock so concurrent first registrations cannot both claim it.
+        const localOnly = claim === 'new-remote' ? sql`
+          ${projects.ownerUserId} IS NOT DISTINCT FROM ${project.ownerUserId}::text
+          AND ${projects.canonicalKey} LIKE 'name:%'
+          AND ${projects.gitRemotesJson}='[]'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM project_aliases a
+            WHERE a.project_id=${projects.id} AND lower(a.alias_key) LIKE 'git:%')` : undefined;
+        const occupied = await tx.select({directory:projectWorkspaces.directory, deviceKind:projectWorkspaces.deviceKind,
+          name:projects.displayName})
           .from(projectWorkspaces).innerJoin(projects,eq(projects.id,projectWorkspaces.projectId))
-          .where(and(eq(projectWorkspaces.deviceId,input.deviceId),ne(projects.id,projectId),eq(projects.archived,false)));
-        if (occupied.some(ws => workspacePath(ws.directory,ws.deviceKind) === key)) throw new ProjectMatchConflict();
+          .where(and(eq(projectWorkspaces.deviceId,input.deviceId),ne(projects.id,projectId),eq(projects.archived,false),localOnly));
+        const name = projectNameKey(project.displayName);
+        if (occupied.some(ws => workspacePath(ws.directory,ws.deviceKind) === key &&
+          (claim === 'name-only' || projectNameKey(ws.name) === name))) throw new ProjectMatchConflict();
       }
     }
     const [inserted] = await tx

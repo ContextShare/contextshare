@@ -28,6 +28,12 @@ export type DeviceKind = (typeof DEVICE_KINDS)[number];
 
 export const MAX_REMOTES = 20;
 export const MAX_DEFINITION_REMOTES = 200;
+
+/** Compare display names for conflicts and labels. Project IDs remain authoritative. */
+export function projectNameKey(name: string): string {
+  return name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /** `git:<remote>` or `name:<basename>`; a directory name may contain inner spaces. */
 export const CANONICAL_KEY_PATTERN = /^(git|name):(?=\S)[^\u0000-\u001f\u007f]{1,300}(?<=\S)$/;
 
