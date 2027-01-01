@@ -80,6 +80,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
       mComplete: await import('../src/app/api/v1/manager/merge-tasks/[id]/complete/route'),
       projects: await import('../src/app/api/v1/projects/route'),
       project: await import('../src/app/api/v1/projects/[id]/route'),
+      workspaces: await import('../src/app/api/v1/projects/[id]/workspaces/route'),
       sessionContext: await import('../src/app/api/v1/sessions/[id]/context/route'),
       conflicts: await import('../src/app/api/v1/conflicts/route'),
       conflict: await import('../src/app/api/v1/conflicts/[id]/route'),
@@ -740,6 +741,95 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     expect(await resolve('&device_id=linux-dev&directory=/srv/work/app')).toMatchObject({project:{id:one.body.project.id}});
     await save('/srv/work');
     expect(await resolve('&device_id=linux-dev&directory=/srv/work/app')).toEqual({found:false});
+  });
+
+  it('normalizes explicit names and refuses ambiguous legacy keys without creating a third project', async () => {
+    const first = await expectStatus(createProject({canonical_key:'name:Example-Folder'}), 201);
+    expect(first.body.project.canonical_key).toBe('name:example-folder');
+    expect((await expectStatus(createProject({display_name:'Example-Folder'}), 200)).body.project.id).toBe(first.body.project.id);
+    await raw`INSERT INTO projects(id,canonical_key,display_name) VALUES ('old_case','name:Old-Case','Legacy')`;
+    expect((await expectStatus(createProject({canonical_key:'name:OLD-CASE'}), 200)).body.project.id).toBe('old_case');
+    await raw`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:old-case',${first.body.project.id})`;
+    await expectStatus(createProject({canonical_key:'name:Old-CASE',git_remotes:['repo.test/other/legacy']}), 409);
+    expect((await resolveProject('?name=old-case')).body).toEqual({found:false});
+    expect(await raw`SELECT id FROM projects WHERE lower(canonical_key)='name:old-case'`).toEqual([{id:'old_case'}]);
+  });
+
+  it('protects a merged name alias, ownership and the Git target against unrelated origins', async () => {
+    const workspace = {device_id:'win-alias',device_kind:'windows',directory:'D:/work/Repo'};
+    const origin = 'repo.test/team/repo';
+    const created = await expectStatus(createProject({git_remotes:[origin],workspace}), 201);
+    const id = created.body.project.id;
+    await raw`INSERT INTO projects(id,canonical_key,display_name,archived) VALUES ('alias_source','archived:alias_source','Archived duplicate',true)`;
+    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES ('prior_checkout','alias_source','win-alias','windows','D:/work/Repo')`;
+    await raw`INSERT INTO project_aliases(alias_key,project_id,source) VALUES ('name:Repo-Folder',${id},'prior')`;
+    const canonical_key = 'name:REPO-FOLDER';
+    const replay = await expectStatus(createProject({canonical_key,workspace}), 200);
+    expect(replay.body).toMatchObject({created:false,project:{id},workspace:{created:false}});
+    expect((await resolveProject('?name=repo-folder&remote=repo.test/other/repo')).body).toEqual({found:false});
+    await expectStatus(createProject({canonical_key,git_remotes:['repo.test/other/repo'],aliases:['name:wrong-repo']}), 409);
+    expect(await raw`SELECT FROM project_aliases WHERE alias_key='name:wrong-repo'`).toHaveLength(0);
+    const denied = await expectStatus(call('projects','POST',{browser:aliceBrowser,body:{canonical_key}}), 409);
+    expect(JSON.stringify(denied.body)).not.toContain(id);
+    expect(await raw`SELECT FROM projects WHERE lower(canonical_key)='name:repo-folder'`).toHaveLength(0);
+    const allowed = await expectStatus(createProject({canonical_key,git_remotes:[origin,'mirror.test/team/repo']}), 200);
+    expect(allowed.body.remotes_added).toEqual(['mirror.test/team/repo']);
+    await expectStatus(call('project','PATCH',{browser:adminBrowser,body:{add_git_remotes:['backup.test/team/repo']}},{id}), 200);
+    expect((await resolveProject('?name=repo-folder')).body.project.git_remotes).toEqual([origin,'mirror.test/team/repo','backup.test/team/repo']);
+  });
+
+  it('rejects archived registrations and workspace writes through both APIs', async () => {
+    const id = 'archived_project';
+    const workspace = {device_id:'linux-archive',device_kind:'linux',directory:'/src/old'};
+    await raw`INSERT INTO projects(id,canonical_key,display_name,archived) VALUES (${id},'name:archived-project','Retired',true)`;
+    await raw`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:retired-alias',${id})`;
+    for (const canonical_key of ['name:Archived-Project','name:RETIRED-ALIAS']) {
+      await expectStatus(createProject({canonical_key,aliases:['name:bad-extension'],workspace}), 409);
+    }
+    await expectStatus(registerWorkspace(workspace,id), 409);
+    const browser = adminBrowser;
+    await expectStatus(call('project','PATCH',{browser,body:{add_aliases:['name:bad-extension']}},{id}), 409);
+    await expectStatus(call('workspaces','POST',{browser,body:workspace},{id}), 409);
+    expect(await raw`SELECT FROM project_aliases WHERE alias_key='name:bad-extension'`).toHaveLength(0);
+    expect(await raw`SELECT FROM project_workspaces WHERE project_id=${id}`).toHaveLength(0);
+  });
+
+  it('serializes name-only checkout claims and preserves reviewed overlap, nested paths and different devices', async () => {
+    const workspace = {device_id:'win-race',device_kind:'windows',directory:'D:/Sources/Shared/'};
+    const normalized = {...workspace,directory:'d:\\sources\\SHARED'};
+    const raced = await expectConcurrentStatuses([
+      createProject({display_name:'checkout-claim-a',aliases:['name:claim-alias-a'],workspace}),
+      createProject({display_name:'checkout-claim-b',aliases:['name:claim-alias-b'],workspace:normalized}),
+    ], [201,409]);
+    const winner = raced.find(r => r.status === 201)!.body.project.id;
+    expect(await raw`SELECT id FROM projects WHERE canonical_key LIKE 'name:checkout-claim-%'`).toEqual([{id:winner}]);
+    expect(await raw`SELECT project_id FROM project_aliases WHERE alias_key LIKE 'name:claim-alias-%'`).toEqual([{project_id:winner}]);
+    const existing = await expectStatus(createProject({display_name:'checkout-secondary'}), 201);
+    const id = existing.body.project.id;
+    await expectStatus(registerWorkspace(normalized,id), 409);
+    await expectStatus(createProject({display_name:'checkout-secondary',workspace}), 409);
+    await expectStatus(createProject({display_name:'nested-checkout',workspace:{...workspace,directory:'D:/Sources/Shared/pkg'}}), 201);
+    await expectStatus(createProject({display_name:'other-machine',workspace:{...workspace,device_id:'win-second'}}), 201);
+    await expectStatus(call('workspaces','POST',{browser:adminBrowser,body:workspace},{id}), 201);
+    await expectStatus(registerWorkspace(normalized,id), 200);
+    await expectStatus(registerWorkspace(normalized,winner), 200);
+  });
+
+  it('keeps distinct Git origins and serializes concurrent canonical and alias claims', async () => {
+    const workspace = {device_id:'linux-origin',device_kind:'linux',directory:'/srv/clone'};
+    const one = await expectStatus(createProject({display_name:'Clone',git_remotes:['repo.test/one/clone'],workspace}), 201);
+    const two = await expectStatus(createProject({display_name:'Clone',git_remotes:['repo.test/two/clone'],workspace}), 201);
+    expect(two.body.project.id).not.toBe(one.body.project.id);
+    await expectStatus(createProject({display_name:'Guess',workspace}), 409);
+    const [repo,folder] = await Promise.all([
+      createProject({git_remotes:['repo.test/core/race'],aliases:['name:Claim-Race']}),
+      createProject({canonical_key:'name:CLAIM-RACE'}),
+    ]);
+    expect(repo.status).toBe(201);
+    expect([200,201]).toContain(folder.status);
+    expect(await raw`SELECT id FROM projects WHERE canonical_key='name:claim-race'
+      UNION ALL SELECT project_id FROM project_aliases WHERE alias_key='name:claim-race'`).toEqual([{id:folder.body.project.id}]);
   });
 
 });

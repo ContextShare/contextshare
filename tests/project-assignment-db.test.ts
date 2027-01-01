@@ -227,4 +227,48 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     expect((await save([select(unowned,'p4')],false,admin)).assigned).toEqual(['s4']);
     expect((await raw`SELECT owner_user_id FROM sessions WHERE id='s4'`)[0].owner_user_id).toBeNull();
   });
+
+  it('rejects stale project IDs on task creation, replacement, sync and restore without changing current links',async()=>{
+    const {createTask,ensureTaskByExternalKey,setTaskProjects,revertTaskVersion}=await import('../src/lib/task-store');
+    const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES ('past','name:past','One','u1')`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id,external_key) VALUES ('edited','Unchanged','u1','project-test-edit')`;
+    await setTaskProjects('edited',['past'],'past','human:u1');
+    await setTaskProjects('edited',['p1'],'p1','human:u1');
+    const [undo]=await raw`SELECT id FROM task_versions WHERE task_id='edited' AND action='task.project_unlinked'`;
+    await raw`UPDATE projects SET archived=true WHERE id='past'`;
+    await expect(createTask({ownerUserId:'u1',title:'Rejected',externalKey:'project-test-create',projectIds:['past']},'human:u1'))
+      .rejects.toMatchObject({status:409});
+    await expect(setTaskProjects('edited',['p1','past'],'past','human:u1')).rejects.toMatchObject({status:409});
+    await expect(ensureTaskByExternalKey({externalKey:'project-test-edit',title:'Rejected',projectId:'past'},'plugin:fixture'))
+      .rejects.toMatchObject({status:409});
+    await expect(revertTaskVersion('edited',undo.id,actor)).rejects.toMatchObject({status:409});
+    expect(await raw`SELECT title FROM tasks WHERE external_key IN ('project-test-create','project-test-edit')`).toEqual([{title:'Unchanged'}]);
+    expect(await raw`SELECT project_id,is_primary FROM task_projects WHERE task_id='edited'`).toEqual([{project_id:'p1',is_primary:true}]);
+  });
+
+  it('refuses archived session and definition writes but allows removal of the old session link',async()=>{
+    const {applySessionContext,applyProjectFields}=await import('../src/lib/sync-store');
+    const {replaceDefinition}=await import('../src/lib/project-definition');
+    const {projectDetailFor}=await import('../src/lib/project-views');
+    const {taskDetail}=await import('../src/lib/task-views');
+    const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('retired','name:retired','Two','u1')`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('retired-task','Old session','u1')`;
+    await raw`INSERT INTO sessions(id,title,owner_user_id,project_id,task_id)
+      VALUES ('retired-session','Past','u1','retired','retired-task'),('current-session','Active','u1','p1',NULL)`;
+    await raw`UPDATE projects SET archived=true WHERE id='retired'`;
+    const write={at:new Date(),device:'web'};
+    const conflict={ok:false,status:409,code:'PROJECT_CHANGED'};
+    expect(await applySessionContext('current-session',{project_id:'retired',context_title:'Rejected'},write,'human:u1')).toMatchObject(conflict);
+    expect(await applyProjectFields('retired',{display_name:'Rejected'},write,'human:u1')).toMatchObject(conflict);
+    const detail=await projectDetailFor(actor,'retired');
+    await expect(replaceDefinition(actor,'retired',{revision:detail!.revision!,display_name:'Rejected',
+      description:null,git_remotes:[],workspaces:[]})).rejects.toMatchObject({status:409,code:'PROJECT_CHANGED'});
+    expect(await raw`SELECT project_id,context_title FROM sessions WHERE id='current-session'`).toEqual([{project_id:'p1',context_title:null}]);
+    expect(await raw`SELECT display_name FROM projects WHERE id='retired'`).toEqual([{display_name:'Two'}]);
+    expect((await taskDetail(actor,'retired-task'))?.task.project_ids).toEqual([]);
+    expect(await applySessionContext('retired-session',{project_id:null},write,'human:u1')).toMatchObject({ok:true,applied:['project_id']});
+  });
 });

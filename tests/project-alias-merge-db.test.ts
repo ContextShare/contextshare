@@ -1,4 +1,5 @@
 import {createHash, randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
 import {beforeAll, beforeEach, expect, it} from 'vitest';
 import {mergeProjectAliases} from '../scripts/merge-project-aliases.mjs';
 import {postgresSuite, seedContextPolicy, seedMemberAndAdmin, seedSyncPlugin, type TestSql} from './isolated-postgres';
@@ -114,6 +115,39 @@ postgresSuite('project_merge','Explicit project alias repair',fixture=>{
     await mergeProjectAliases(db,request,preview.fingerprint);
     expect(await db`SELECT alias_key,project_id,source FROM project_aliases`)
       .toEqual([{alias_key:'name:tools',project_id:'repo',source:'prior'}]);
+  });
+
+  it('keeps legacy organizer replays on the verified target and rejects stale, ambiguous or private aliases',async()=>{
+    const {linkProject} = createRequire(import.meta.url)('../scripts/organize-tasks.js');
+    const preview = await plan();
+    await mergeProjectAliases(db,request,preview.fingerprint);
+    await db`INSERT INTO tasks(id,owner_user_id,title) VALUES ('next','admin','Next task'),('other','member','Private task 2')`;
+    expect(await linkProject(db,'next','ToOlS')).toBe(true);
+    expect(await linkProject(db,'next','tools')).toBe(false);
+    expect(await linkProject(db,'other','Tools')).toBe(false);
+    expect(await db`SELECT FROM projects WHERE lower(canonical_key)='name:tools'`).toHaveLength(0);
+    expect(await db`SELECT project_id FROM task_projects WHERE task_id='next'`).toEqual([{project_id:'repo'}]);
+    await db`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:retired','folder'),('name:TOOLS','folder')`;
+    expect(await linkProject(db,'next','Retired')).toBe(false);
+    expect(await linkProject(db,'next','tools')).toBe(false);
+    expect(await linkProject(db,'other','Fresh-Folder')).toBe(true);
+    expect(await db`SELECT canonical_key,owner_user_id FROM projects WHERE display_name='Fresh-Folder'`)
+      .toEqual([{canonical_key:'name:fresh-folder',owner_user_id:'member'}]);
+  });
+
+  it('keeps current task tags when an old script sees an archived target and preserves reserved names',async()=>{
+    const {repointTask,removeUnusedNames} = createRequire(import.meta.url)('../scripts/reconcile-projects.js');
+    await db`UPDATE projects SET archived=true WHERE id='folder'`;
+    await db`UPDATE task_projects SET project_id='repo' WHERE task_id='work'`;
+    expect(await repointTask(db,'old')).toBe(false);
+    expect(await db`SELECT project_id FROM task_projects WHERE task_id='work'`).toEqual([{project_id:'repo'}]);
+    await db`UPDATE sessions SET project_id='repo' WHERE id='old'`;
+    expect(await repointTask(db,'old')).toBe(true);
+    await db`INSERT INTO projects(id,display_name,canonical_key) VALUES
+      ('reserved','Reserved','name:reserved'),('holder','Alias holder','name:holder'),('unused','Unused','name:unused')`;
+    await db`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:Reserved','holder')`;
+    expect(await removeUnusedNames(db)).toEqual([{id:'unused',canonical_key:'name:unused'}]);
+    expect(await db`SELECT id FROM projects WHERE archived`).toEqual([{id:'folder'}]);
   });
 
   it('requires explicit disjoint pairs and an administrator with the same ownership',async()=>{

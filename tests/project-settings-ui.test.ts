@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectFragments, renderHtml } from './render-html';
 import { taskFixture } from './task-fixture';
 import {
-  projectScope, sessionAcceptsProject, taskAcceptsProject, taskProjectAssignment, unassignedTasks,
+  projectLabels, projectScope, sessionAcceptsProject, taskAcceptsProject, taskProjectAssignment, unassignedTasks,
 } from '../src/components/projects/assignment-options';
 import { saveAssignmentBatches } from '../src/components/projects/assignment-review';
 import { ProjectSettings } from '../src/components/projects/project-settings';
@@ -14,6 +14,7 @@ import type { SignedInUser } from '../src/lib/client-auth';
 import { UnassignedWarning } from '../src/components/projects/unassigned-warning';
 import { BoardGroups, UNASSIGNED_GROUP_KEY } from '../src/components/tasks/board/board-groups';
 import { commitProjectTags } from '../src/components/tasks/board/project-tag-input';
+import { ProjectPicker } from '../src/components/tasks/detail/project-picker';
 import { buildForest } from '../src/components/tasks/board/forest';
 import type { RowContext } from '../src/components/tasks/board/types';
 import type { TaskItem } from '../src/lib/task-types';
@@ -168,7 +169,7 @@ describe('Project settings', () => {
       row('Loose task',[]),
       {...row('Second root',[]),topic_id:'work'},
     ];
-    const projects=['p1','p2'].map(id=>({id,canonical_key:id,display_name:id}));
+    const projects=['p1','p2'].map(id=>({id,canonical_key:id,display_name:'Twin'}));
     const categories=['work','empty'].map(id=>({id,title:id,open_count:0,completed_count:0}));
     const render=(view:'category'|'project',collapsed=true) => renderHtml(BoardGroups, {
       view, chronological:false, forest:buildForest(tasks), allTasks:tasks, categories, selectedKey:null,
@@ -181,7 +182,8 @@ describe('Project settings', () => {
     expect(project.match(/>Tagged child</g)).toHaveLength(2);
     expect(project).not.toContain('First root');
     expect(project).not.toContain('Loose task');
-    for(const id of ['p1','p2']) expectFragments(group(project,id),'href="/projects/'+id+'#definition"','>Tagged child<');
+    for(const id of ['p1','p2']) expectFragments(group(project,id),'href="/projects/'+id+'#definition"',
+      'Project settings for Twin · '+id,'>Tagged child<','title="Twin · p1, Twin · p2"');
     const collapsed=render('category');
     expect(collapsed).not.toContain('Tagged child');
     expectFragments(group(collapsed,'work'),'3 sessions','1 directly linked and 2 in subtasks.','50% of target');
@@ -191,6 +193,32 @@ describe('Project settings', () => {
     expectFragments(group(category,'empty'), '>empty</span>', '0 tasks', 'No tasks.');
     expectFragments(group(category,UNASSIGNED_GROUP_KEY), '>Unassigned</span>', '1 task', '>Loose task<');
     expect(group(category,'work')).toMatch(/>work<.*2 tasks.*>First root<.*1 session.*>Tagged child<.*2 sessions.*>Second root</);
+  });
+
+  it('distinguishes duplicate names across the full catalog without guessing a project from a pasted name', async () => {
+    const projects=[
+      {id:'p1',display_name:'Twin',canonical_key:'name:north'},
+      {id:'p2',display_name:'twin',canonical_key:'name:south'},
+      {id:'p3',display_name:'Solo',canonical_key:'name:solo'},
+      {id:'p4',display_name:'Old',canonical_key:'name:old',archived:true},
+    ];
+    const picker=renderHtml(ProjectPicker,{task:row('picker',['p1','p2','p3','p4']),projects,busy:false,onSave:vi.fn()});
+    expectFragments(picker,'Twin · name:north','twin · name:south','>Solo<','Old · Archived');
+    expect(picker).not.toContain('name:solo');
+    const save=vi.fn();
+    expect(await commitProjectTags(row('new',[]),projects,'Twin',save)).toEqual({token:'Twin',create:undefined});
+    expect(save).not.toHaveBeenCalled();
+    const assignments=projects.map(({id,display_name:name,canonical_key:key})=>({id,name,key}));
+    const labels=projectLabels(assignments);
+    expect(labels.get('p1')).toBe('Twin · name:north');
+    expect(labels.get('p2')).toBe('twin · name:south');
+    const devices=assignments.slice(0,2).map(p=>({...p,maintenance_device_id:'same-device'}));
+    const local=projectLabels(devices);
+    expect(local.get('p1')).toBe('Twin · same-device · p1');
+    expect(local.get('p2')).toBe('twin · same-device · p2');
+    const choices=projectLabels(devices,'choice');
+    expect(choices.get('p1')).toBe('Twin · same-device · Local only · All local drives · p1');
+    expect(choices.get('p2')).toBe('twin · same-device · Local only · All local drives · p2');
   });
 
   it('limits maintenance choices to the reviewed project even if different accounts share a device name', () => {
