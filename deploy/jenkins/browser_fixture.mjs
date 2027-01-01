@@ -210,6 +210,16 @@ export async function assertAbsent(...locators) {
   }
 }
 
+export async function pagingTargets(pages, phone, ...adjacent) {
+  const controls = ['First','Previous','Next','Last'].map(name => button(pages,name+' page'));
+  await fitsHorizontally(pages);
+  if (phone) return touchTargets(...controls,...adjacent);
+  for (const control of [...controls,...adjacent]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.height > 0 && box.height < 44, 'Expected compact desktop control '+control);
+  }
+}
+
 export async function touchTargets(...controls) {
   for (const control of controls) {
     const box = await control.boundingBox();

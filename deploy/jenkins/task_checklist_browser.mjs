@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse, failCheck,
   role, button, region, text, help, waitForTexts, assertAbsent, assertFields, fitsHorizontally,
-  expectVisibleAfter, expectHiddenAfter, touchTargets,
+  expectVisibleAfter, expectHiddenAfter, touchTargets, pagingTargets,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -152,16 +152,6 @@ async function verifySessionPages(page) {
     assert.equal(await handle.getAttribute('aria-valuenow'),String(wider));
   }
   await handle.press('Home');
-}
-
-async function pagingTargets(pages, phone, ...adjacent) {
-  const controls = ['First','Previous','Next','Last'].map(name => button(pages,name+' page'));
-  await fitsHorizontally(pages);
-  if (phone) return touchTargets(...controls,...adjacent);
-  for (const control of [...controls,...adjacent]) {
-    const box = await control.boundingBox();
-    assert.ok(box && box.height > 0 && box.height < 44, 'Expected compact desktop control '+control);
-  }
 }
 
 async function verifySessionCards(scope, phone) {

@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
   role, button, text as exact, primaryNav, fitsScreen, expectResponse, help, pluginPost,
-  expectVisibleAfter, expectHiddenAfter, touchTargets,
+  expectVisibleAfter, expectHiddenAfter, touchTargets, pagingTargets,
   waitForTexts, assertAbsent, assertFields, assertTextMatches, accountRequest, inspectStatsMetric,
 } from './browser_fixture.mjs';
 
@@ -432,7 +432,12 @@ async function charts(page, phone, data) {
   assert.equal((path.match(/L/g) || []).length, 1, 'Adjacent measured days must be connected');
   await role(iris, 'cell', '40').waitFor();
   await role(iris, 'cell', '220').waitFor();
-  if (phone) await button(details, 'Previous day').tap(); else await day.press('ArrowLeft');
+  if (phone) {
+    if (!['0.6.12','0.6.13','0.6.14'].includes(process.env.PCP_STATS_COMPONENT_VERSION)) {
+      await touchTargets(button(details, 'Previous day'), button(details, 'Next day'));
+    }
+    await button(details, 'Previous day').tap();
+  } else await day.press('ArrowLeft');
   await iris.getByText('Unmeasured', { exact: true }).waitFor();
   assert.match(await day.getAttribute('aria-valuetext'), /Iris Unmeasured/);
   await expectVisibleAfter(day.press('ArrowLeft'), exact(iris, '40'));
@@ -548,7 +553,9 @@ async function pages(page, phone, report, initial) {
   await table.locator('tbody tr').first().getByRole('heading', {name:'Comparison 12',exact:true}).waitFor();
   const recent = await update(() => sort.selectOption('recent'), {page:1,sort:'recent',order:'desc'});
   assert.ok(recent.has_more && !recent.sessions.some(row => row.id === 'stats-extra-12'));
-  await update(() => button(report, 'Next page').click(), { page: 2, sort: 'recent' });
+  const next = button(report, 'Next page');
+  await pagingTargets(role(report,'navigation','Session pages'),phone);
+  await update(() => phone ? next.tap() : next.click(), { page: 2, sort: 'recent' });
   await role(table, 'heading', 'Comparison 12').waitFor();
   const input = await update(() => phone ? sort.selectOption('input') : button(report, 'Sort by input tokens').press('Enter'),
     { page: 1, sort: 'input', order: 'desc' });
@@ -583,10 +590,7 @@ async function pages(page, phone, report, initial) {
 }
 
 async function sessionCard(page, row, report) {
-  for (const control of [button(row,'Details'),role(row,'link','View timeline')]) {
-    const box = await control.boundingBox();
-    assert.ok(box && box.width >= 44 && box.height >= 44, String(control));
-  }
+  await touchTargets(button(row,'Details'),role(row,'link','View timeline'));
   const input = row.locator('[data-metric="input"] summary');
   const tokens = row.locator('[data-metric="tokens"] summary');
   const cached = row.getByText(/Cached input\s*·/);
