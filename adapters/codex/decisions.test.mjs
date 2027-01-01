@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertFields, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json, load, VERSION } from './lib/instance.mjs';
-import { lifecycleFile } from './lib/lifecycle.mjs';
+import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 import { visibleText } from './lib/transcript.mjs';
 import { capabilities } from './lib/capabilities.mjs';
 import { approvalStatus } from './lib/approval-status.mjs';
@@ -57,6 +57,8 @@ decisionTest('a new session and its untitled first prompt both carry the route, 
     assert.match(text(result), /contextshare-approval.*Approvals/);
     assert.match(text(result), /Continue independent work/);
     assert.match(text(result), /native tool permissions local/);
+    assert.match(text(result), /Discard earlier PCP Rules/);
+    assert.match(text(result), event === 'SessionStart' ? /first prompt.*registration/ : /Check the returned L1 Rules/);
     assert.equal(text(result).includes('pcp-title.mjs'), event === 'UserPromptSubmit');
     assert.equal(visibleText(text(result) + '\nrequest'), 'request');
     assert.doesNotMatch(JSON.stringify(result), /pcpi_|private local prompt|ready to install/);
@@ -222,6 +224,114 @@ decisionTest('a worker identified by its registered parent cannot consume a main
   const first = { ...f.prompt, parent_session_id: randomUUID(), task_title: 'Check worker registration' };
   for (const prompt of [first, f.prompt]) {
     assert.doesNotMatch(text(await promptContext(f.cfg,f.settings,prompt,f.request)),/ready to install/);
+  }
+});
+
+decisionTest('a late parent binds only the waiting child and loads fresh Rules under its own writer', async f => {
+  const id = f.prompt.session_id, parent = randomUUID();
+  const hook = payload => promptContext(f.cfg, f.settings, { session_id:id, ...payload }, request);
+  const requests = [], grants = [];
+  const binding = {home_session_id:'ses_home',task_id:'tsk_home'};
+  const request = async (url, options) => {
+    if (url.endsWith('/context-grants')) {
+      grants.push(JSON.parse(options.body));
+      return Response.json({enabled:true,binding,access_token:'pcpc_'+'c'.repeat(64),
+        expires_at:new Date(Date.now()+600_000).toISOString()});
+    }
+    if (!url.endsWith('/context')) return f.request(url, options);
+    requests.push(options.headers);
+    return Response.json({...binding,level:'L1',revision:'1'.repeat(64),rules_revision:'2'.repeat(64),
+      unchanged:false,rules_unchanged:false,rules:{status:'ready',text:'Verified child action'},
+      briefs:[],sources:[],siblings:[]});
+  };
+  f.data.release=release('9.0.0');
+  const pending = await hook({hook_event_name:'SessionStart',source:'subagent'});
+  const file = lifecycleFile(f.cfg,id), waiting = await json(file);
+  assert.equal(waiting.status,'starting');
+  const next = await hook(f.prompt);
+  for (const output of [pending,next]) {
+    assert.match(text(output), /Discard earlier PCP Rules.*verified parent.*own writer/);
+    assert.doesNotMatch(text(output), /pcp-title\.mjs|ready to install|Verified child action/);
+  }
+  assert.ok((await runLifecycle(f.cfg,{session_id:id},request,{poll:true})).needsParent);
+  assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
+  assert.equal(grants.length,0);
+  const named = await hook({...f.prompt,parent_thread_id:parent});
+  assert.match(text(named), /pcp-title\.mjs/);
+  assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
+  const active = await hook({...f.prompt,task_title:'Review the child assignment'});
+  assert.match(text(active), /Verified child action/);
+  const starts = f.calls.filter(c=>c.path.endsWith('/lifecycle')).map(c=>JSON.parse(c.options.body));
+  assert.equal(starts.length,1);
+  assertFields(starts[0],{native_id:id,parent_native_id:parent,run_id:waiting.runId,title:'Review the child assignment'});
+  assert.deepEqual(grants,[{native_id:id,run_id:waiting.runId}]);
+  assert.equal(requests.length,1);
+  assertFields(requests[0],{'x-pcp-context-level':'L1','x-pcp-l1-revision':undefined,'x-pcp-rules-revision':undefined});
+  const conflict = await hook({...f.prompt,parent_thread_id:randomUUID()});
+  assert.match(text(conflict), /Discard earlier PCP Rules.*fresh child/);
+  assert.doesNotMatch(text(conflict), /Verified child action/);
+  assert.equal(requests.length,1);
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/lifecycle')).length,1);
+  assertFields(await json(file),{parentNativeId:parent,runId:waiting.runId,context:null});
+});
+
+decisionTest('missing or inconsistent parent hints cannot register a named worker as a root', async f => {
+  const id = f.prompt.session_id;
+  for (const hints of [{agent_type:'reviewer'},{agent_id:randomUUID()},{parent_thread_id:id.toUpperCase()},
+    {parent_session_id:'invalid'},{parent_thread_id:randomUUID(),parent_session_id:randomUUID()}]) {
+    const result = await promptContext(f.cfg,f.settings,{...f.prompt,task_title:'Review child changes',...hints},f.request);
+    assert.match(text(result), /Discard earlier PCP Rules.*verified parent/);
+    assert.doesNotMatch(text(result), /pcp-title\.mjs|Review child changes/);
+  }
+  assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
+});
+
+decisionTest('an existing conversation never changes parent on a late delegation signal', async f => {
+  const run = patch => promptContext(f.cfg,f.settings,{...f.prompt,...patch},f.request);
+  await run({task_title:'Review an existing conversation'});
+  const file=lifecycleFile(f.cfg,f.prompt.session_id), bound=await json(file);
+  f.calls.length=0;
+  assert.match(text(await run({parent_thread_id:randomUUID()})),/Discard earlier PCP Rules.*fresh child/);
+  assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
+  assertFields(await json(file),{parentNativeId:undefined,remoteId:bound.remoteId,taskId:bound.taskId,runId:bound.runId});
+});
+
+decisionTest('a named parent cannot supply a child title or a replacement writer lease', async f => {
+  const id=f.prompt.session_id, parent=randomUUID();
+  const start={hook_event_name:'SessionStart',session_id:id,source:'subagent',parent_thread_id:parent};
+  const pending=await promptContext(f.cfg,f.settings,start,f.request);
+  assert.match(text(pending),/Discard earlier PCP Rules.*concrete assignment.*pcp-title\.mjs/);
+  assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
+  const file=lifecycleFile(f.cfg,id), waiting=await json(file);
+  assertFields(waiting,{status:'starting',parentNativeId:parent,taskTitle:undefined});
+  const output=await promptContext(f.cfg,f.settings,{...f.prompt,task_title:'Review child output'},async (url,options)=>{
+    const response=await f.request(url,options);
+    if (!url.endsWith('/lifecycle')) return response;
+    const body=await response.json();
+    body.lease.run_id=randomUUID();
+    return Response.json(body);
+  });
+  assert.match(text(output),/Discard earlier PCP Rules/);
+  assert.ok(!f.calls.some(c=>c.path.endsWith('/context-grants')));
+  assertFields(await json(file),{status:'starting',runId:waiting.runId,remoteId:undefined});
+});
+
+decisionTest('delegated startup rejects unbound and foreign grants before reading any actions', async f => {
+  const parent = randomUUID();
+  const hook = {...f.prompt,task_title:'Review the task',source:{subagent:{thread_spawn:{parent_thread_id:parent}}}};
+  for (const binding of [undefined,{home_session_id:'ses_foreign',task_id:'tsk_home'}]) {
+    const requested=[];
+    const result=await promptContext(f.cfg,f.settings,hook,async (url, options)=>{
+      requested.push(new URL(url).pathname.split('/').at(-1));
+      if (!url.endsWith('/context-grants')) return f.request(url,options);
+      return Response.json({enabled:true,binding,access_token:'pcpc_'+'d'.repeat(64),
+        expires_at:new Date(Date.now()+600_000).toISOString()});
+    });
+    assert.match(text(result),/Discard earlier PCP Rules/);
+    assert.doesNotMatch(text(result),/ses_foreign|pcpc_/);
+    assert.ok(requested.includes('context-grants'));
+    assert.ok(!requested.includes('context'));
+    assertFields(await json(lifecycleFile(f.cfg,f.prompt.session_id)),{parentNativeId:parent,context:null});
   }
 });
 

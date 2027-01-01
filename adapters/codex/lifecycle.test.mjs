@@ -432,6 +432,28 @@ test('retired tickets cannot register or track a session, even on retry', async 
   assert.equal(state.taskId,'task_home');
   assert.ok(!Object.hasOwn(calls[0].body,'launch_ticket'));
 });
+lifecycleTest('a late structured spawn resolves only the pending child and rejects conflicting hints', async f => {
+  const pending=await f.dispatch({source:'subagent'});
+  assert.ok(pending.needsParent);
+  await f.transcript();
+  const parent=otherRun;
+  const source={subagent:{thread_spawn:{parent_thread_id:parent,agent_nickname:'Vega'}}};
+  await writeFile(f.hook.transcript_path,lines([{type:'session_meta',payload:{id,source}},
+    {type:'event_msg',payload:{type:'task_started'}},message('user','Review the task')])+'\n');
+  await assert.rejects(f.dispatch({parent_thread_id:'01a26797-4086-7f02-919f-aa29fb245142'}),
+    {code:'SESSION_PARENT_CONFLICT'});
+  assert.equal(f.calls.length,0);
+  const active=await f.poll(async (url,options)=>{
+    const reply=await f.request(url,options);
+    if (!url.endsWith('/lifecycle')) return reply;
+    const data=await reply.json();
+    data.lease.run_id=pending.runId;
+    return Response.json(data);
+  });
+  assertFields(active,{status:'active',parentNativeId:parent,runId:pending.runId});
+  assertFields(f.calls[0].body,{native_id:id,parent_native_id:parent,title:'Subagent: Vega',run_id:pending.runId});
+});
+
 rolloutTest('forked subagents do not upload or resume from copied parent history', async ({ hook, calls, run }) => {
   const parent='01a26797-4086-7f02-919f-aa29fb245141';
   const source={subagent:{thread_spawn:{parent_thread_id:parent,depth:2}}};
