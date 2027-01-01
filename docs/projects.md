@@ -108,6 +108,33 @@ keeps the canonical identifier assigned when it was created.
 3. **Aliases.** Anything else that should resolve to a project is an explicit
    row in `project_aliases`. PCP never folds two projects together by guessing.
 
+Folder names and their aliases ignore case. A new name alone cannot claim
+an existing checkout on the same device. If registration returns a conflict,
+open **Projects**, check the owner, origin and directory, and select the
+existing project or supply the verified origin. Two independent projects
+can share a display name. Pickers add identifying details when needed.
+Archived projects retain their history and cannot receive new assignments.
+
+### Consolidate a verified duplicate
+
+An administrator can consolidate a folder registration with its existing
+project after verifying the ownership, name and exact persistent workspace.
+Keep a verified backup. In the deployed application, supply a private JSON
+object with the owner ID in `owner` and up to 20 disjoint `source` and
+`target` pairs in `pairs`. The source is the folder registration.
+
+1. Run `node scripts/merge-project-aliases.mjs --plan` with the JSON on
+   standard input. Compare session, task and matching draft counts with the
+   reviewed inventory.
+2. Reuse the identical input with `--apply <fingerprint>` only if every
+   pair matches. A changed plan, ambiguous workspace, unmatched draft,
+   active grant or conflicting assignment stops the transaction.
+3. Check the project, alias, memberships and `project.alias_merged` event.
+   The archive keeps the original history. Resolve any conflicts and
+   review a fresh plan before retrying.
+
+### Resolve a registration
+
 The resolver at `GET /api/v1/manager/projects/resolve` combines remote and
 directory evidence. It filters by the supplied device ID, then picks the
 longest matching directory among compatible projects. For example,

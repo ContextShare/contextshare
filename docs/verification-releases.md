@@ -164,3 +164,18 @@ check covered growing replies, stalled generation and retry. Browser
 workflows, migration replay and backup restore passed. The healthy app
 and broker matched the push. The notification worker and PostgreSQL
 were healthy. The public installer served version 1.1.18.
+
+## 0.4.97 · December 31, 2026
+
+Push `e16318e` started Jenkins 280. All 81 standalone, 918 application
+and 579 database checks passed. The worker verified browser workflows,
+the backup and the deployment. The public installer served 1.1.19.
+
+## 0.4.98 · January 1, 2027
+
+Push `0b57dab` started Jenkins 284. All 81 standalone, 919 application
+and 602 database checks passed. The worker verified browser workflows,
+the backup and the deployment. Migration 075 supplied a scope for older
+rules. In the synthetic refresh fixture, the initial L1 response body was
+1,401 bytes. A subsequent unchanged read returned a verified empty body.
+This measurement excludes headers and does not estimate model tokens.
