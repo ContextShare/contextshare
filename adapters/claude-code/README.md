@@ -84,6 +84,19 @@ no-expire credential used only to open the active connection; each actual sync
 should mint a fresh temporary link (see the PCP dashboard key icon) so multiple
 writers cannot interleave.
 
+## Conditional Rules
+
+With the optional [task context hooks](../../docs/session-lifecycle.md)
+enabled, use the command shown by the hook for the current Claude session.
+Append `level L1` while the affected files are unknown. Once you know the
+scope, append `level L1 --path docs/guide.md` and repeat `--path` for each
+affected file. Use `level L1 --no-files` only when the task affects no files.
+Refresh L1 if the scope changes.
+
+If a condition check conflicts with a saved task decision, follow the
+Rules link and ask the owner to review the decision. Only the owner can
+approve a **Temporary session exception**. Refresh L1 after review.
+
 ## Manual sync
 
 Run the `/claude-code-pcp:pcp-sync` command to push this conversation (direct

@@ -30,6 +30,16 @@ Registration uses the account upload connection described in the
 [device setup instructions](../codex/README.md). Imported sessions and v2 forks
 are excluded. The existing presence-only and manual import workflows stay separate.
 
+Use the current session's task context command with `level L1` while the
+affected files are unknown. Once you know the scope, use
+`level L1 --path src/main.ts` and repeat `--path` for each affected file.
+Use `level L1 --no-files` only when the task affects no files. Refresh L1
+if the scope changes.
+
+If your observation conflicts with a saved task decision, follow the Rules
+link and ask the owner to review it. Only the owner can approve a
+**Temporary session exception**. Refresh L1 after review.
+
 Installing this recorder and enabling the shared device Stats setting authorizes
 upload of the visible, redacted transcript **including history available in the
 current native session**. Review the destination and account first. Enable

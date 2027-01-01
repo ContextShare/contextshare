@@ -64,14 +64,25 @@ restrictions and refresh by the earliest exception expiry. Only the signed-in
 owner can approve a temporary session exception. An existing task choice
 remains in effect for other sessions.
 
-When L1 includes `checked`, test the condition in this session even if
-another session chose the task decision. An inherited Apply choice stays
-pending until this session supplies evidence or the owner grants an exception.
-Record only what you observed.
+When L1 requests file paths, repeat `--path FILE` for each affected
+repository-relative file. If the task touches no files, use
+`--level L1 --no-files` in Codex or `level L1 --no-files` in Claude Code
+and OpenCode. This excludes file-specific rules while preserving other
+eligible conditions. Omit both flags while the scope is unknown. Refresh
+with the actual paths before starting file work. Repeat the same scope
+when reading a long rule list or actions omitted from the hook. Use that
+response’s retrieval ID for those actions.
+
+When `checked` is false, test the condition in this session even if
+another session chose Apply or Skip. An inherited Apply choice stays
+pending until this session supplies evidence or the owner grants an
+exception. Record only what you observed.
 For example, use `--rule KEY apply "The change adds a schema migration."`
-or `--rule KEY skip "Only documentation changed."`. Include the affected
-relative paths on the L1 refresh. Request owner review if a prior choice
-conflicts with your observation. Respect any active session exception.
+or `--rule KEY skip "Only documentation changed."`. If a prior choice
+conflicts with your observation, pause that action and request owner
+review. The owner can open the rule in the linked task and approve a
+**Temporary session exception**. Respect active exceptions and refresh
+L1 after review.
 
 After using a received instruction, run
 `node bin/pcp-context.mjs THREAD_ID --report-rule RETRIEVAL_ID KEY applied "Ran the migration twice on a disposable database."`

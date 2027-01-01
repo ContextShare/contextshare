@@ -120,8 +120,8 @@ preserves human edits, and verifies final sync before
 release. The startup and prompt hooks deliver L1 for the current task.
 Changes to published Rules and task history refresh separately.
 Review each pending L1 condition against the task, then run
-`node bin/pcp-context.mjs THREAD_ID --rule KEY apply` or
-`node bin/pcp-context.mjs THREAD_ID --rule KEY skip`. Fetch L1 again.
+`node bin/pcp-context.mjs THREAD_ID --rule KEY apply "Observed fact"`
+or replace `apply` with `skip`. Fetch L1 again with the same file scope.
 Use the selected instruction text and respect any session exception expiry. A compacted
 thread can receive both again on its next prompt.
 
@@ -144,12 +144,14 @@ owner's default applies only to unlabeled work.
 
 ### Condition checks and application reports
 
-When L1 includes `checked`, test the condition in this session even if
-another session chose the task decision. Record only what you observed.
+When `checked` is false, evaluate the condition in this session even if
+another session chose Apply or Skip. Respect any active session exception.
+Record only what you observed.
 For example, use `--rule KEY apply "The change adds a schema migration."`
-or `--rule KEY skip "Only documentation changed."`. Include the affected
-relative paths on the L1 refresh. Request owner review if a prior choice
-conflicts with your observation. Respect any active session exception.
+or `--rule KEY skip "Only documentation changed."`. If the task decision
+conflicts with your observation, pause that action and request owner review.
+The CLI links to Rules, where the signed-in owner can open the rule and
+approve a **Temporary session exception**. Refresh L1 after review.
 
 After using a received instruction, run
 `node bin/pcp-context.mjs THREAD_ID --report-rule RETRIEVAL_ID KEY applied "Ran the migration twice on a disposable database."`
@@ -185,7 +187,7 @@ and options. Help works without a connection.
 | A known task in your account | `--task TASK_ID` |
 | A previous description | `--task TASK_ID --versions`, then `--task TASK_ID --revision ID` |
 | A recorded conversation | `SESSION_ID --task TASK_ID` |
-| Your task or conditional Rules | `--level L1` with optional `--path FILE` |
+| Your task or conditional Rules | `--level L1` with optional `--path FILE` or `--no-files` |
 | Parent, siblings or approved shortcuts | `--level L2` |
 | Same root or shared projects | `--level L3` |
 
@@ -217,14 +219,20 @@ contacting the server. The optional `context_reason` field records a category
 such as `scope_changed`, `temporary`, `disabled` or `denied`. It contains no
 message text, request details or credentials.
 
-When an authorized manifest reports `rules.status = paths_required`, use
-the injected command with one `--path` per intended file. For example,
-from the installed adapter directory, replace `NATIVE_ID` with the current
-thread ID and run the following command.
+When `rules.status = paths_required`, read L1 with one `--path` per
+intended file. Use the current thread ID from the hook.
 
 ```sh
-node bin/pcp-context.mjs NATIVE_ID --path src/main.ts --path 'docs/release notes.md'
+node bin/pcp-context.mjs THREAD_ID --level L1 --path src/main.ts --path 'docs/release notes.md'
 ```
+
+For work that touches no files, run
+`node bin/pcp-context.mjs THREAD_ID --level L1 --no-files`. This sends
+`no_files=1` and excludes only file-specific rules. Use it once, on L1
+only, without `--path`. If the file scope is unknown, omit both flags.
+Refresh with the actual paths before starting file work. If the hook
+omits a long list or action, read the full L1 selection for that scope and
+use the new response’s `retrieval_id` for reports.
 
 Use up to 256 distinct repository-relative names of at most 512 characters
 each, with forward slashes and no wildcards, empty segments, `.` or `..`.
@@ -233,8 +241,8 @@ history do not accept paths. The adapter sends the names as URL query
 parameters to the bound PCP server without inspecting files or saving
 the selection. Shell history and upstream access logs may retain names.
 Keep secrets out of file names and use a shorter selection if a URL exceeds
-the server limit. A ready manifest includes applicable rules in the last
-brief. If blocked, check the issues in the manifest and the Rules preview.
+the server limit. A ready L1 response includes selected actions in
+`rules.text`. If blocked, check the issues in the manifest and the Rules preview.
 
 ## Approval previews and confidence
 
