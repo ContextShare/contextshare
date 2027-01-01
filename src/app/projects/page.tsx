@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { TASK_SORT_KEYS } from '@/lib/task-types';
 import { Loader2 } from 'lucide-react';
 import { Pager } from '@cdk/pager';
+import { touchTarget } from '@cdk/touch-card';
 import { UnassignedWarning } from '@/components/projects/unassigned-warning';
 import { taskProjectAssignment } from '@/components/projects/assignment-options';
 import { ErrorBanner } from '@/components/form-card';
@@ -14,6 +15,7 @@ import { jsonMutation, requestContext, submitChange } from '@/lib/client-request
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import type { BoardView, SortDir, TaskItem, TaskProjectRef, TaskSortKey } from '@/lib/task-types';
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
+import { taskPageButton } from '@/components/tasks/styles';
 import { BoardGroups, TaskTree, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
 import { BoardColumns, boardSorting, BoardTable } from '@/components/tasks/board/board-columns';
 import { splitBranches, isDescendant, siblingKey, type Forest } from '@/components/tasks/board/forest';
@@ -297,7 +299,7 @@ export default function ProjectsPage() {
       {view === 'list' && total > 0 && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500 dark:text-slate-400">
           <span>{total} task{total === 1 ? '' : 's'}</span>
-          <Pager label={forest === activeForest ? 'Active task' : 'Archived task'}
+          <Pager label={forest === activeForest ? 'Active task' : 'Archived task'} buttonClassName={taskPageButton}
             edges total={total} limit={PAGE_SIZE} page={current} change={changePage} />
         </div>
       )}
@@ -341,7 +343,7 @@ export default function ProjectsPage() {
 
                       {archivedTasks.length > 0 && (
                         <details className="mt-6 rounded-md bg-white pb-3 ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
-                          <summary className="cursor-pointer px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
+                          <summary className={touchTarget + ' cursor-pointer px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 max-lg:py-3 dark:text-slate-200 dark:hover:bg-slate-800'}>
                             Archived ({archivedTasks.length})
                           </summary>
                           {renderTable(archivedForest, archivedTasks, archivedPage, setArchivedPage)}

@@ -10,7 +10,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Loader2, Plus, Trash2 } from 'lucide-react';
 import { Pager } from '@cdk/pager';
-import { propertyLabel, taskControl } from '../styles';
+import { propertyLabel, taskControl, taskPageButton } from '../styles';
 import { jsonMutation, requestContext, submitChange } from '@/lib/client-request';
 import { fetchSignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import { progressLabel, TASK_SESSION_PAGE_SIZE, taskSessionPage, type TaskDetail } from '@/lib/task-types';
@@ -364,7 +364,7 @@ export function TaskDetailView({ id, creation: boardCreation, onBack, onDeleted,
                 Sessions ({task.session_count}){paging && <Loader2 aria-hidden size={14} className="animate-spin" />}
               </h2>
               {/* Leave the focused button enabled during navigation. A newer page supersedes a pending one. */}
-              <Pager label="Task session" page={detail.sessionPage} total={task.session_count} limit={TASK_SESSION_PAGE_SIZE}
+              <Pager label="Task session" buttonClassName={taskPageButton} page={detail.sessionPage} total={task.session_count} limit={TASK_SESSION_PAGE_SIZE}
                 edges busy={busy} change={page => { if (page !== pendingPage) void load(undefined, false, page); }} />
               <CopyTaskId id={task.id} key={task.id} />
             </div>
