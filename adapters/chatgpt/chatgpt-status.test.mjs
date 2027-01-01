@@ -18,7 +18,7 @@ function status(app) {
 }
 
 function assertSummary(app,summary) {
-  assert.equal(status(app),'ContextShare v1.1.21 · '+summary);
+  assert.equal(status(app),'ContextShare v1.1.22 · '+summary);
 }
 
 function finalChat() {

@@ -5,7 +5,7 @@ const path = n=>'/c/'+id(n);
 const origin = 'https://chatgpt.com';
 const revision = id(7);
 const receipts = '2 messages confirmed in this chat.';
-const statusPrefix = 'ContextShare v1.1.21 · ';
+const statusPrefix = 'ContextShare v1.1.22 · ';
 
 // Match the entire requested alert so private titles, IDs and tokens cannot slip through.
 const readStatus = page=>page.evaluate(()=>{
