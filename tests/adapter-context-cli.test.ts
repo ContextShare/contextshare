@@ -493,11 +493,58 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expectFullContext(await claude('UserPromptSubmit'));
   },15_000);
 
+  it.each(['claude','opencode'] as const)('rejects foreign explicit L1 reads on a legacy %s grant before acknowledging them',async adapter=>{
+    await hook(adapter);
+    conditionCheck='apply';
+    for (const mismatch of ['wrong-session','wrong-task'] as const) {
+      fault=mismatch;
+      const scope=mismatch==='wrong-session'?['--path','docs/guide.md']:['--no-files'];
+      await expect(cli(adapter,'level','L1',...scope)).rejects.toMatchObject({code:1,stdout:''});
+      expect(acknowledgements).toHaveLength(0);
+      const saved=await state(adapter);
+      expect(saved.grant).toBeNull();
+      expect(saved.seen).toBeUndefined();
+    }
+    fault=undefined;
+    const recovered=JSON.parse(await cli(adapter,'level','L1'));
+    expect(recovered).toMatchObject({...home,rules:{text:'Verify in a browser.'}});
+    expect(acknowledgements).toMatchObject([{method:'read',receipt:retrieval}]);
+  },15_000);
+
+  it('checks OpenCode 1.x session identity before using its parent and skips imported or archived records',async()=>{
+    binding={...home};
+    const result=await node(['--input-type=module','--eval',`
+      import {PcpTaskContext} from './adapters/opencode/task-context.mjs';
+      const sessionID=${JSON.stringify(adapters.opencode)}, valid={id:sessionID};
+      const responses=[],warnings=[];
+      console.warn=message=>warnings.push(message);
+      let data;
+      const plugin=await PcpTaskContext({client:{session:{get:async()=>({data})}}});
+      for (data of [valid,valid,{id:'ses_foreign',parentID:'ses_other',directory:'foreign-directory'}, {},
+          {...valid,metadata:{imported:true}}, {...valid,time:{archived:1}}, valid]) {
+        const output={system:[]};
+        await plugin['experimental.chat.system.transform']({sessionID},output);
+        responses.push(output.system);
+      }
+      console.log(JSON.stringify({responses,warnings}));
+    `]);
+    const {responses,warnings}=JSON.parse(result);
+    expectFullContext(responses[0][0]);
+    expect(responses[1][0]).not.toContain('First task brief');
+    for (const [guard] of responses.slice(2,4)) expect(guard).toContain('Discard earlier PCP Rules');
+    expect(responses.slice(4,6)).toEqual([[],[]]);
+    expectFullContext(responses[6][0]);
+    expect(warnings).toHaveLength(2);
+    expect(result).not.toMatch(/ses_foreign|ses_other|foreign-directory/);
+    expect(registrations).toHaveLength(3);
+    expect(reads.map(r=>r.l1)).toEqual([undefined,revision,undefined]);
+  },15_000);
+
   it('delivers Rules to every fresh OpenCode system array and restores history only on reset',async()=>{
     await boundHook('opencode');
     const result=await node(['--input-type=module','--eval',`
       import {PcpTaskContext} from './adapters/opencode/task-context.mjs';
-      const options={client:{session:{get:async()=>({data:{}})}}};
+      const options={client:{session:{get:async({path})=>({data:{id:path.id}})}}};
       const sessionID=${JSON.stringify(adapters.opencode)};
       let plugin=await PcpTaskContext(options);
       const responses=[];
@@ -536,7 +583,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     errors.push('', 'CONTEXT_ACCOUNT_REQUIRED');
     const result=await node(['--input-type=module','--eval',`
       import {PcpTaskContext} from './adapters/opencode/task-context.mjs';
-      const plugin=await PcpTaskContext({client:{session:{get:async()=>({data:{}})}}});
+      const plugin=await PcpTaskContext({client:{session:{get:async({path})=>({data:{id:path.id}})}}});
       const sessionID=${JSON.stringify(adapters.opencode)};
       const responses=[],warnings=[];
       console.warn=message=>warnings.push(message);
