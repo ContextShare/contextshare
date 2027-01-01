@@ -59,8 +59,7 @@ pipeline {
     stage('Documentation checks') {
       when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
-        sh '''timeout 8m docker run --rm --cpus=2 --memory=1g -v "$PWD/docs:/source:ro" -v "$PWD/VERSION:/tmp/VERSION:ro" python:3.12-slim \
-          sh -ec 'cp -R /source /tmp/docs && cd /tmp/docs && pip install -q --disable-pip-version-check -r requirements.txt && sphinx-build -q -W --keep-going -b html . /tmp/html' '''
+        sh 'timeout 8m bash deploy/jenkins/docs.sh'
       }
     }
     stage('Database tests') {
@@ -129,6 +128,7 @@ pipeline {
     success {
       script {
         if (env.INTEGRATION_ONLY != 'true') {
+          archiveArtifacts artifacts: 'reports/docs/site.tar.gz,reports/docs/SHA256SUMS', fingerprint: true
           archiveArtifacts artifacts: 'reports/codex/pcp-codex-v*.tar.gz,reports/codex/SHA256SUMS', fingerprint: true
           sh 'mkdir -p /var/lib/jenkins/pcp-verified && touch "/var/lib/jenkins/pcp-verified/$GIT_COMMIT"'
         }
