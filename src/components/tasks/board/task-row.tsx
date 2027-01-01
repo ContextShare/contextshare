@@ -3,7 +3,7 @@
 import { InlineRename } from '@/components/inline-rename';
 import { useLights, PresenceLight } from '@/components/presence';
 import { TouchDetail, touchCard, touchHeading, touchTarget } from '@cdk/touch-card';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { DragEvent, MouseEvent } from 'react';
 import { CalendarDays, CheckCircle2, ChevronRight, Circle, Clock, MessageSquare, Pencil } from 'lucide-react';
 import { progressLabel } from '@/lib/task-types';
@@ -32,6 +32,7 @@ export function TaskRow(props: TaskRowProps) {
   const { task, depth, hasChildren, collapsed, sessionCount, selected, projects, draggedId } = props;
   const [editing, setEditing] = useState<'title' | 'due' | null>(null);
   const [editingPriority, setEditingPriority] = useState(false);
+  const priorityTrigger = useRef<HTMLButtonElement>(null);
   const [dueDraft, setDueDraft] = useState('');
   const [overZone, setOverZone] = useState<DropZone | null>(null);
 
@@ -51,6 +52,12 @@ export function TaskRow(props: TaskRowProps) {
   const sessions = `${sessionCount} session${sessionCount === 1 ? '' : 's'}`;
   const turns = `${task.current_turns} turn${task.current_turns === 1 ? '' : 's'}`;
   const nested = depth === 0 ? '' : depth === 1 ? 'max-lg:ml-2' : 'max-lg:ml-4';
+  const priorityLabel = task.priority === null ? 'Set priority' : `Priority ${task.priority}`;
+
+  function closePriority() {
+    setEditingPriority(false);
+    priorityTrigger.current?.focus();
+  }
 
   return (
     <div
@@ -182,11 +189,22 @@ export function TaskRow(props: TaskRowProps) {
           </button>
         )}
 
-        <div className="relative shrink-0" onClick={stop}>
+        <div className="relative shrink-0" onClick={stop}
+          onBlur={event => {
+            if (editingPriority && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setEditingPriority(false);
+          }}
+          onKeyDown={event => {
+            if (!editingPriority || event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            closePriority();
+          }}>
           <button
+            ref={priorityTrigger}
             className={`${touchTarget} inline-flex w-full items-center justify-center rounded px-1.5 py-0.5 text-xs ${task.priority === 0 ? 'bg-rose-100 font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 ' + (task.priority === null ? 'lg:text-slate-300 dark:lg:text-slate-600' : 'lg:text-slate-400 dark:lg:text-slate-500')}`}
             onClick={(e) => { stop(e); setEditingPriority((v) => !v); }}
-            title={task.priority === null ? 'Set priority' : `Priority ${task.priority}`}
+            title={priorityLabel}
+            aria-label={priorityLabel}
             aria-expanded={editingPriority}
             type="button"
           >
@@ -194,13 +212,14 @@ export function TaskRow(props: TaskRowProps) {
           </button>
           {editingPriority && (
             <>
-              <button className="fixed inset-0 z-10 cursor-default" onClick={(e) => { stop(e); setEditingPriority(false); }} aria-label="Close priority picker" tabIndex={-1} type="button" />
+              <button className="fixed inset-0 z-10 cursor-default" onClick={closePriority} aria-label="Close priority picker" tabIndex={-1} type="button" />
               <CellMenu className="w-28 p-1">
                 {[null, 0, 1, 2, 3].map((p) => (
                   <button
                     key={String(p)}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800 ${task.priority === p ? 'font-semibold text-sky-700 dark:text-sky-300' : 'text-slate-700 dark:text-slate-200'}`}
-                    onClick={() => { setEditingPriority(false); props.onSetPriority(task, p); }}
+                    aria-pressed={task.priority === p}
+                    onClick={() => { closePriority(); props.onSetPriority(task, p); }}
                     type="button"
                   >
                     <span>{p === null ? 'Empty' : `P${p}`}</span>
