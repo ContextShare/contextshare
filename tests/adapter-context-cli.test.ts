@@ -26,9 +26,11 @@ const expires = () => new Date(Date.now()+600_000).toISOString();
 describe('shared context CLI for Claude Code and OpenCode', () => {
   let server:Server, dir:string, grants:number;
   let conditional:boolean;
-  let fault:'offline'|'disabled'|'wrong-session'|undefined;
+  let fault:'offline'|'disabled'|'wrong-session'|'wrong-task'|'long-rule'|undefined;
   let conditionCheck:'pending'|'apply'|undefined;
   const retrieval=randomUUID();
+  const acknowledgements:Record<string,unknown>[]=[];
+  const registrations:Record<string,unknown>[]=[];
   let binding:{home_session_id:string;task_id:string;continuation?:{source_id:string;parent_id:string;revision:string;state:string}}|undefined;
   let currentRevision:string, currentRules:string, nextMinimal:Record<string,string>|undefined;
   const reads:Array<{url:string; token?:string; l1?:string; rules?:string; prefer?:string}> = [];
@@ -39,6 +41,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
   beforeEach(async () => {
     dir=await mkdtemp(join(tmpdir(),'pcp-adapter-context-'));
     reads.length=errors.length=grants=0;
+    acknowledgements.length=registrations.length=0;
     fault=undefined;
     conditional=false;
     conditionCheck=undefined;
@@ -47,18 +50,33 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     currentRevision=revision;
     currentRules=rules;
     server=createServer((req,res)=>{
-      req.resume();
       const send = (value:unknown,status=200) => {
         res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));
       };
       const url=req.url ?? '/';
-      if (url==='/api/v1/plugin/lifecycle') {
-        if (fault==='offline') return req.socket.destroy();
-        return send({session_id:'home_session',task_id:'home'});
+      if (url==='/api/v1/plugin/lifecycle' || url==='/api/v1/plugin/context-feedback' || url==='/api/v1/plugin/rules') {
+        let payload='';
+        req.setEncoding('utf8').on('data',chunk=>{payload+=chunk;});
+        return req.on('end',()=>{
+          const body=JSON.parse(payload);
+          if (url==='/api/v1/plugin/lifecycle') {
+            registrations.push(body);
+            if (fault==='offline') return req.socket.destroy();
+            return send({session_id:'home_session',task_id:'home'});
+          }
+          if (url==='/api/v1/plugin/context-feedback') {
+            acknowledgements.push(body);
+            return send({ok:true});
+          }
+          if (body.receipt && acknowledgements.some(a=>a.rules && a.receipt===body.receipt &&
+              a.session_id===body.session_id && a.task_id===body.task_id && a.run_id===body.run_id))
+            return send({key:body.key,task_id:body.task_id,applied:body.applied,receipt:body.receipt});
+          return send({code:'RULE_ALREADY_DECIDED',message:'private server detail'},409);
+        });
       }
+      req.resume();
       if (url==='/api/v1/plugin/context-grants') return send(fault==='disabled' ? {enabled:false}
         : {enabled:true,access_token:token(++grants),expires_at:expires(),binding});
-      if (url==='/api/v1/plugin/rules') return send({code:'RULE_ALREADY_DECIDED',message:'private server detail'},409);
       if (!url.startsWith(base)) return send({},404);
       const l1=req.headers['x-pcp-l1-revision'] as string | undefined;
       const prior=req.headers['x-pcp-rules-revision'] as string | undefined;
@@ -74,11 +92,12 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
           return res.writeHead(204,headers).end();
         }
         if (conditionCheck) res.setHeader('X-PCP-Retrieval',retrieval);
-        return send({level:'L1',task_id:'home',home_session_id:fault==='wrong-session'?'other_session':'home_session',continuation:binding?.continuation,
+        const task_id=fault==='wrong-task'?'other_task':'home';
+        return send({level:'L1',task_id,home_session_id:fault==='wrong-session'?'other_session':'home_session',continuation:binding?.continuation,
           revision:currentRevision,rules_revision:currentRules,unchanged:l1===currentRevision,rules_unchanged:prior===currentRules,
-          briefs:l1===currentRevision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
+          briefs:l1===currentRevision ? [] : [{task_id,description:'First task brief'}],sources:[],siblings:[],
           rules:prior===currentRules ? undefined : conditionCheck ? {status:'ready',
-            text:conditionCheck==='apply'?'Verify in a browser.':'',candidates:[{key:'c'.repeat(64),title:'Layout',
+            text:conditionCheck==='apply'?'Verify in a browser.'.repeat(fault==='long-rule'?400:1):'',candidates:[{key:'c'.repeat(64),title:'Layout',
               condition:'When editing pages.',decision:conditionCheck,revision:2,checked:conditionCheck==='apply'}]}
             : conditional && url.includes('&no_files=1') ? {status:'ready',text:''}
             : conditional && !url.includes('&path=')
@@ -118,8 +137,8 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     return node(['adapters/core/task-context-cli.mjs',adapter,adapters[adapter],...args]);
   }
   const requestedUrl = async (adapter: Adapter, ...args: string[]) => JSON.parse(await cli(adapter, ...args)).url;
-  function hook(adapter:Adapter,reset=false) {
-    const input=JSON.stringify({adapter,id:adapters[adapter],reset});
+  function hook(adapter:Adapter,reset=false,parent?:string) {
+    const input=JSON.stringify({adapter,id:adapters[adapter],reset,parent});
     return node(['--input-type=module','--eval',
       "import {taskContext} from './adapters/core/task-context.mjs'; console.log(await taskContext("+input+") ?? '')"]);
   }
@@ -164,6 +183,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
         task_grouping:{version:1,labels:['Course notes','数学']}});
     `]);
     const prompt=await hook(adapter);
+    expect(prompt).toContain('Discard earlier PCP Rules');
     expect(prompt).toContain('First name this task');
     expect(prompt).toContain('[Label]');
     expect(prompt).toContain('["Course notes","数学"]');
@@ -179,6 +199,89 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(registered).toContain('First task brief');
     expect(registered).not.toContain('[Label]');
     expect((await state(adapter)).registered).toBe(true);
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('accepts one late native parent only before the first %s registration',async adapter=>{
+    await unlink(stateFile(adapter));
+    const parent=adapter==='claude'?randomUUID():'ses_parent1';
+    const other=adapter==='claude'?randomUUID():'ses_parent2';
+    const wrongAdapter=adapter==='claude'?adapters.opencode:adapters.claude;
+    expect(await hook(adapter,true)).toContain('Discard earlier PCP Rules');
+    const pending=await state(adapter);
+    for (const invalid of [adapters[adapter],wrongAdapter,'invalid']) {
+      await expect(hook(adapter,false,invalid)).rejects.toMatchObject({code:1,stdout:''});
+      expect(await state(adapter)).toEqual(pending);
+    }
+    expect(await hook(adapter,false,parent)).toContain('First name this task');
+    expect(await state(adapter)).toMatchObject({run_id:pending.run_id,parent_native_id:parent});
+    await expect(hook(adapter,false,other)).rejects.toMatchObject({code:1,stdout:''});
+    expect(registrations).toHaveLength(0);
+    expectFullContext(await cli(adapter,'title','Check delegated work'));
+    expect(registrations).toMatchObject([{run_id:pending.run_id,native_id:adapters[adapter],parent_native_id:parent}]);
+    await expect(hook(adapter,false,other)).rejects.toMatchObject({code:1,stdout:''});
+    expect(registrations).toHaveLength(1);
+    expectFullContext(await hook(adapter,false,parent));
+    expect(registrations[1].parent_native_id).toBe(parent);
+  },20_000);
+
+  it.each(['claude','opencode'] as const)('never fills a missing parent after a possible %s registration',async adapter=>{
+    const parent=adapter==='claude'?randomUUID():'ses_parent1';
+    await expect(hook(adapter,false,parent)).rejects.toMatchObject({code:1,stdout:''});
+    expect(registrations).toHaveLength(0);
+    await unlink(stateFile(adapter));
+    await hook(adapter,true);
+    const pending=await state(adapter);
+    for (const evidence of [{binding:home},{writer:'another-writer'},{awaitingTitle:'changed'},{awaitingTitle:undefined}]) {
+      const ambiguous={...pending,...evidence};
+      await writeFile(stateFile(adapter),JSON.stringify(ambiguous));
+      await expect(hook(adapter,false,parent)).rejects.toMatchObject({code:1,stdout:''});
+      expect((await state(adapter)).parent_native_id).toBeUndefined();
+    }
+    await writeFile(stateFile(adapter),JSON.stringify(pending));
+    fault='offline';
+    await expect(cli(adapter,'title','Check delegated work')).rejects.toMatchObject({code:1,stdout:''});
+    fault=undefined;
+    await expect(hook(adapter,false,parent)).rejects.toMatchObject({code:1,stdout:''});
+    expect((await state(adapter)).parent_native_id).toBeUndefined();
+    expect(registrations).toHaveLength(1);
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('allows a %s title receipt to support a report without suppressing the first prompt',async adapter=>{
+    await unlink(stateFile(adapter));
+    await hook(adapter,true);
+    binding={...home};
+    conditionCheck='apply';
+    const output=await cli(adapter,'title','Verify page layout');
+    expect(output).toContain('Verify in a browser.');
+    expect(output).toContain('report-rule '+retrieval);
+    const saved=await state(adapter);
+    expect(saved.seen).toBeUndefined();
+    expect(saved.grant.delivered).toBeUndefined();
+    expect(saved.generation).toBeUndefined();
+    expect(acknowledgements).toEqual([{run_id:saved.run_id,session_id:'home_session',task_id:'home',
+      method:'hook',receipt:retrieval,definition:true,history:false,rules:true}]);
+    const key='c'.repeat(64);
+    const report=await cli(adapter,'report-rule',retrieval,key,'applied','Checked the rendered layout.');
+    expect(JSON.parse(report)).toEqual({key,task_id:'home',applied:true,receipt:retrieval});
+    const first=await hook(adapter);
+    expect(first).toContain('Verify in a browser.');
+    expect(first).toContain('First task brief');
+    expect(reads.at(-1)).toMatchObject({l1:undefined,rules:undefined});
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('rejects misbound %s titles and counts only the content shown',async adapter=>{
+    conditionCheck='apply';
+    for (const mismatch of ['wrong-session','wrong-task'] as const) {
+      fault=mismatch;
+      await expect(cli(adapter,'title','Review page layout')).rejects.toMatchObject({code:1,stdout:''});
+      expect((await state(adapter)).grant).toBeNull();
+      expect(acknowledgements).toHaveLength(0);
+    }
+    fault='long-rule';
+    const brief=await cli(adapter,'title','Review page layout');
+    expect(brief).toContain('Read the complete published Rules');
+    expect(brief).not.toMatch(/Verify in a browser|report-rule/);
+    expect(acknowledgements).toMatchObject([{method:'hook',receipt:retrieval,definition:true,history:false,rules:false}]);
   },15_000);
 
   it.each(['claude','opencode'] as const)('accepts a verified minimal L1 response for %s and keeps 200 compatibility',async adapter=>{
