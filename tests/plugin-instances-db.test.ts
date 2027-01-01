@@ -1,8 +1,8 @@
 import { beforeAll, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
 import { expectConcurrentStatuses, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
-import { postgresSuite, seedMessage, seedTask, type TestSql } from './isolated-postgres';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { fixtureHash, postgresSuite, seedMessage, seedTask, writerIdentity, type TestSql } from './isolated-postgres';
+import { randomBytes, randomUUID } from 'node:crypto';
 const config = { schema_version: 1, sync_enabled: true, poll_seconds: 30 };
 const legacyConfig = { ...config, model: 'fixture-model', reasoning_effort: 'high' };
 const unknownConfig = { ...config, model: null, reasoning_effort: null };
@@ -35,7 +35,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
   async function pair(device: string) {
     const secret = 'pcpi_' + randomBytes(32).toString('hex');
     const pending = await expectJson(bindRequest.POST(req({device_id:device,label:device,plugin_version:'0.4.4',platform:'linux',
-      capabilities:[],credential_hash:createHash('sha256').update(secret).digest('hex')})), 201);
+      capabilities:[],credential_hash:fixtureHash(secret)})), 201);
     const approved = await expectJson(bindApprove.POST(req({bind_id:pending.bind_id,bind_code:pending.bind_code,config},browser)));
     return {id:approved.instance_id,token:secret};
   }
@@ -63,7 +63,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await expectStatus(instances.GET(req(undefined,token,'GET')), 401);
   });
   it('bind link requires approval and authorizes only the originating device secret', async()=>{
-    const metadata={device_id:'bind-device',label:'Bind fixture',plugin_version:'0.4.1',platform:'linux',capabilities:['settings.pull.v1'],suggested_config:legacyConfig,credential_hash:createHash('sha256').update('pcpi_'+'c'.repeat(64)).digest('hex')};
+    const metadata={device_id:'bind-device',label:'Bind fixture',plugin_version:'0.4.1',platform:'linux',capabilities:['settings.pull.v1'],suggested_config:legacyConfig,credential_hash:fixtureHash('pcpi_'+'c'.repeat(64))};
     const {bind_id, bind_code, poll_code, approval_url} = await expectJson(bindRequest.POST(req(metadata)), 201);
     const approve = (auth?: Login, settings = config) => bindApprove.POST(req({bind_id,bind_code,config:settings},auth));
     const poll = (code = poll_code) => bindPoll.POST(req({bind_id,poll_code:code}));
@@ -106,7 +106,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
   });
   it('sync is idempotent, owner-bound and cannot hand off incomplete or edited records',async()=>{
     const body={native_id:native,title:'Verify transcript replay',fingerprint,messages:[{external_id:'turn-one',role:'user',content:'hello',provider:'codex'}]};
-    const [first,second]=await Promise.all([sync.POST(req(body,token)),sync.POST(req(body,token))]);expect(first.status).toBe(200);expect(second.status).toBe(200);
+    await expectConcurrentStatuses([sync.POST(req(body,token)),sync.POST(req(body,token))], [200,200]);
     const key=`fixture:codex:${native}`;
     const [owned]=await raw`SELECT id FROM sessions WHERE external_key=${key}`;
     const resume = () => handoff.POST(req({source_key:key},token));
@@ -114,7 +114,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await expectStatus(resume(), 409);
     await expectStatus(sync.POST(req({...body,messages:[],expected_ids:['missing'],expected_hash:'a'.repeat(64)},token)), 409);
     const verify = () => sync.POST(req({...body,messages:[],expected_ids:['turn-one'],
-      expected_hash:createHash('sha256').update(JSON.stringify([['turn-one','user','hello']])).digest('hex')},token));
+      expected_hash:fixtureHash(JSON.stringify([['turn-one','user','hello']]))},token));
     const result = await expectJson(verify());
     expect(result.sync.state).toBe('synced');
     expect(Number((await raw`SELECT count(*) AS n FROM messages WHERE session_id=${result.session_id}`)[0].n)).toBe(1);
@@ -258,7 +258,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const resume = () => handoff.POST(req({session_id}, destination.token));
     const grant = (user: Login, scope: object) => authorize(req({instance_id:destination.id, session_id, ...scope}, user));
     const upload = {purpose:'upload', native_id:native};
-    const verified={...body,messages:[],expected_ids:['canonical-one'],expected_hash:createHash('sha256').update(JSON.stringify([['canonical-one','user','canonical content']])).digest('hex')};
+    const verified={...body,messages:[],expected_ids:['canonical-one'],expected_hash:fixtureHash(JSON.stringify([['canonical-one','user','canonical content']]))};
     await expectStatus(sync.POST(req(verified,source.token)), 200);
     await expectStatus(resume(), 200);
     await expectStatus(grant(other, {purpose:'resume'}), 403);
@@ -294,7 +294,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     await seedTask(raw, 'tsk_parent', 'Parent work', 'usr_plugin');
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id) VALUES('ses_original','Original','tsk_parent','usr_plugin'),('ses_hidden','Unselected','tsk_parent','usr_plugin')`;
     await seedMessage(raw, 'msg_original', 'ses_original', 1, 'user', 'First');
-    const run={native_id:randomUUID(),run_id:randomUUID()};
+    const run=writerIdentity();
     const key=`windows:codex:${run.native_id}`;
     await raw`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES('tsk_old','Continue Parent work','usr_plugin','tsk_parent')`;
     await raw`INSERT INTO sessions(id,title,task_id,owner_user_id,device_id,agent_name,external_key)
@@ -306,8 +306,8 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const post=(data=launch)=>start(req(data,device.token));
     await expectStatus(post({...launch,expected_parent:'tsk_wrong'}), 409);
     const [one,two]=await Promise.all([post(),post()]);
-    expect(one.status).toBe(200);
-    const child=await one.json();expect((await two.json()).session_id).toBe(child.session_id);
+    const child=await expectJson(one);
+    expect((await two.json()).session_id).toBe(child.session_id);
     expect(child.title).toBe('Continue Parent work');
     expect((await raw`SELECT parent_id FROM tasks WHERE id=${child.task_id}`)[0].parent_id).toBe('tsk_parent');
     await expectStatus(post({...launch,resume_from:'ses_hidden'}), 409);
@@ -392,7 +392,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
   });
   it('rotation rejects old secrets and cannot revive revoked, expired or manual credentials',async()=>{
     const {POST:rotate}=await import('../src/app/api/v1/plugin/rotate/route');
-    const old='pcpi_'+'c'.repeat(64),next='pcpi_'+'f'.repeat(64),hash=createHash('sha256').update(next).digest('hex');
+    const old='pcpi_'+'c'.repeat(64),next='pcpi_'+'f'.repeat(64),hash=fixtureHash(next);
     await expectStatus(rotate(req({credential_hash:hash},old)), 200);
     await expectStatus(checkin.POST(req({},old)), 401);
     await expectStatus(checkin.POST(req({},next)), 400);
@@ -405,7 +405,7 @@ postgresSuite('plugin_instances', 'owner scoped plugin settings and verified syn
     const {POST:start}=await import('../src/app/api/v1/plugin/lifecycle/route');
     const {GET:list}=await import('../src/app/api/v1/sessions/route');
     const device=await pair('spawn-tree');
-    const nodes=Array.from({length:5},(_,i)=>({native_id:randomUUID(),run_id:randomUUID(),title:`Explore branch ${i}`,action:'start'}));
+    const nodes=Array.from({length:5},(_,i)=>({...writerIdentity(),title:`Explore branch ${i}`,action:'start'}));
     const launch=(child:number,parent?:number,secret=device.token)=>start(req({...nodes[child],parent_native_id:parent===undefined?undefined:nodes[parent].native_id},secret));
     const ids:string[]=[],tasks:string[]=[];
     const parents=async()=>{

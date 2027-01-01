@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { expectJsonExcludes, expectStatus, authRequest, expectJson, jsonRequest } from './route-request';
+import { expectJsonExcludes, expectStatus, contextGrants, contextRequest, expectJson, jsonRequest } from './route-request';
 import { postgresSuite, seedContextPolicy, seedMessage, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 
@@ -11,21 +11,14 @@ const ack={method:'hook',definition:true,history:true,rules:true};
 postgresSuite('receipts', 'writer-confirmed context retrievals (disposable PostgreSQL)', fixture => {
   let sql:TestSql;
   const loadApi = async () => ({
-    plugin: await import('../src/lib/plugin-auth'),
-    context: await import('../src/lib/task-context'),
     index: await import('../src/app/api/v1/agent/context/route'),
     feedback: await import('../src/app/api/v1/plugin/context-feedback/route'),
     messages: await import('../src/app/api/v1/agent/context/sources/[id]/messages/route'),
   });
   let api: Awaited<ReturnType<typeof loadApi>>;
   const request=(bearer:string,path='?level=L1',extra={})=>
-    authRequest('/api/v1/agent/context'+path,'GET',bearer,undefined,{'content-type':'application/json',...extra});
-  async function grant(){
-    const device=await api.plugin.authenticatePlugin(request(cred));
-    const result=await api.context.mintContextGrant(device!,session,run);
-    if (!result.enabled) throw Error('Missing fixture read grant');
-    return result.access_token;
-  }
+    contextRequest(bearer,path,{'content-type':'application/json',...extra});
+  const {token:grant} = contextGrants(run, session, () => request(cred));
   async function post(receipt:string, fields:object,status=200, key=cred){
     const body={session_id:session,task_id:home,run_id:run,receipt,...fields};
     const reply=await expectJson(api.feedback.POST(jsonRequest('/api/v1/plugin/context-feedback','POST',key,body)),status);

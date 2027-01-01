@@ -115,11 +115,16 @@ export function seedMemberAndAdmin(sql: TestSql, memberId: string, adminId: stri
     (${memberId},'https://id.test','one','One',false),(${adminId},'https://id.test','two','Two',true)`;
 }
 
-export function seedSyncPlugin(sql: TestSql, id: string, owner: string, device: string, label: string, token: string) {
-  const hash = createHash('sha256').update(token).digest('hex');
+export const fixtureHash = (value: string) => createHash('sha256').update(value).digest('hex');
+export const pluginCredential = (id: string) => 'pcpi_' + fixtureHash(id);
+export const writerIdentity = () => ({native_id: randomUUID(), run_id: randomUUID()});
+
+export function seedSyncPlugin(sql: TestSql, id: string, owner: string, device: string, label: string,
+  token = pluginCredential(id), manualSession: string | null = null) {
   const config = sql.json({schema_version: 1, sync_enabled: true, poll_seconds: 30});
-  return sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-    VALUES (${id},${owner},${device},${label},${hash},${config},now()+interval '1 day')`;
+  return sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type,scope_session_id)
+    VALUES (${id},${owner},${device},${label},${fixtureHash(token)},${config},now()+interval '1 day',
+      ${manualSession === null ? 'plugin' : 'manual'},${manualSession})`;
 }
 
 export function seedTask(sql: TestSql, id: string, title: string, owner: string) {

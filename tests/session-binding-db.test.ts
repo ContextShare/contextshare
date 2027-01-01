@@ -1,12 +1,9 @@
 import { beforeAll, expect, it } from 'vitest';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expectStatus, expectConcurrentStatuses, jsonRequest } from './route-request';
-import { postgresSuite, seedContextPolicy, seedSyncPlugin, seedTask, type TestSql } from './isolated-postgres';
+import { fixtureHash as hash, pluginCredential as token, postgresSuite, seedContextPolicy, seedSyncPlugin, seedTask, writerIdentity as identity, type TestSql } from './isolated-postgres';
 
-const hash = (s:string) => createHash('sha256').update(s).digest('hex');
-const token = (id:string) => `pcpi_${hash(id)}`;
-const identity = () => ({native_id:randomUUID(),run_id:randomUUID()});
 const migration = readFileSync('drizzle/042_session_bindings.sql','utf8');
 
 postgresSuite('session_binding', 'immutable native thread registration (PostgreSQL)', fixture => {
@@ -17,9 +14,7 @@ postgresSuite('session_binding', 'immutable native thread registration (PostgreS
   const request = (id: string, body: object) => jsonRequest('/api/v1/plugin/lifecycle', 'POST', token(id), body);
   const start = (id:string,body:object) => lifecycle.POST(request(id,{action:'start',title:'Check device binding',...body}));
   const upload = (id:string,body:object) => sync.POST(request(id,{fingerprint:'a'.repeat(64),messages:[],...body}));
-  async function device(id:string,label=id,owner='u') {
-    await seedSyncPlugin(raw, id, owner, label, label, token(id));
-  }
+  const device = (id:string,label=id,owner='u') => seedSyncPlugin(raw, id, owner, label, label);
   beforeAll(async()=>{
     raw = await fixture.setup({}, {schema: 'deploy'});
     // Recreate the pre-042 state in this disposable database even after the

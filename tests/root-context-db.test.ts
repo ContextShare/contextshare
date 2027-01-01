@@ -1,13 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
-import { authRequest, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { postgresSuite, seedContextPolicy, seedMessage, type TestSql } from './isolated-postgres';
+import { contextGrants, contextRequest as request, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
+import { fixtureHash as hash, pluginCredential as credential, postgresSuite, seedContextPolicy, seedMessage, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
 
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-const credential = (id: string) => 'pcpi_' + hash(id);
 const byId = (row: {id: string}) => row.id;
 const byRole = (row: {role: string}) => row.role;
 const byTask = (row: {task_id: string}) => row.task_id;
@@ -19,8 +17,6 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   let sql: TestSql;
   let browser: Login;
   const loadApi = async () => ({
-    context: await import('../src/lib/task-context'),
-    plugin: await import('../src/lib/plugin-auth'),
     index: await import('../src/app/api/v1/agent/context/route'),
     listing: await import('../src/app/api/v1/agent/context/tasks/route'),
     detail: await import('../src/app/api/v1/agent/context/tasks/[id]/route'),
@@ -79,10 +75,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       FROM sessions s CROSS JOIN (VALUES (1,'system','Private system prompt'),(2,'user','Needle in a conversation'),
         (3,'tool','Private tool output'),(4,'assistant','Documented answer'),(5,'correction','Visible correction')) m(n,role,content)
       WHERE s.id IN ('s-deep','s-remote','s-remote-child','s-third','s-hidden')`;
-    const config = sql.json({ schema_version:1, sync_enabled:true, poll_seconds:30 });
-    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at,client_type,scope_session_id)
-      VALUES ('reader','owner','work','Reader',${hash(credential('reader'))},${config},now()+interval '1 day','plugin',NULL),
-        ('manual','owner','manual','Manual',${hash(credential('manual'))},${config},now()+interval '1 day','manual','scoped')`;
+    await seedSyncPlugin(sql, 'reader', 'owner', 'work', 'Reader');
+    await seedSyncPlugin(sql, 'manual', 'owner', 'manual', 'Manual', credential('manual'), 'scoped');
     await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
       SELECT 'reader',id,'upload' FROM sessions WHERE id IN ('s-home','s-child','s-root','s-remote','s-cousin')`;
     await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
@@ -90,16 +84,8 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
       FROM sessions WHERE id IN ('s-home','s-child','s-root','s-remote','s-cousin','scoped')`;
   });
 
-  const request = (bearer: string, query = '') => authRequest('/api/v1/agent/context' + query, 'GET', bearer);
-  async function issue(home = 's-home') {
-    const actor = await api.plugin.authenticatePlugin(request(credential(home === 'scoped' ? 'manual' : 'reader')));
-    return api.context.mintContextGrant(actor!, home, run);
-  }
-  async function token(home?: string) {
-    const grant = await issue(home);
-    if (!grant.enabled) throw Error('Expected an active context grant');
-    return grant.access_token;
-  }
+  const { issue, token } = contextGrants(run, 's-home', home =>
+    request(credential(home === 'scoped' ? 'manual' : 'reader')));
   const read = (reply: Promise<Response>) => expectJson(reply, 200, 'no-store');
   const readManifest = (bearer: string, query = '') => read(api.index.GET(request(bearer, query)));
   const page = (bearer: string, id: string, query = '') => api.history.GET(request(bearer, query), { params: { id } });
@@ -846,9 +832,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await expectHidden(access, 's-remote');
     expect((await read(list(access,'L2'))).tasks.some((task:{id:string}) => task.id === 'remote')).toBe(false);
     const { GET } = await import('../src/app/api/v1/plugin/capabilities/route');
-    const response = await GET(request(credential('reader')));
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(await response.json()).toMatchObject({
+    expect(await expectJson(GET(request(credential('reader'))), 200, 'private, no-store')).toMatchObject({
       instance_id: 'reader', device_id: 'work',
       approval: {id:'contextapproval',contract:'decision.wait.v1',enabled:false},
       release: {protocol:1,version:expect.any(String)},

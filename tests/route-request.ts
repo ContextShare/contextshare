@@ -64,6 +64,27 @@ export function jsonRequest(path: string, method: string, auth?: Login | string,
   return authRequest(path, method, auth, body, {'content-type': 'application/json'}, csrf);
 }
 
+export function contextRequest(bearer: string, path = '', headers: Record<string, string> = {}) {
+  return authRequest('/api/v1/agent/context' + path, 'GET', bearer, undefined, headers);
+}
+
+// Reauthenticate on each grant so changes to the writer or its policy take effect.
+export function contextGrants(run: string, home: string, requestFor: (session: string) => NextRequest) {
+  async function issue(session = home) {
+    const { authenticatePlugin } = await import('../src/lib/plugin-auth');
+    const { mintContextGrant } = await import('../src/lib/task-context');
+    const plugin = await authenticatePlugin(requestFor(session));
+    if (!plugin) throw Error('Expected an authenticated context reader');
+    return mintContextGrant(plugin, session, run);
+  }
+  async function token(session?: string) {
+    const grant = await issue(session);
+    if (!grant.enabled) throw Error('Expected an active context grant');
+    return grant.access_token;
+  }
+  return { issue, token };
+}
+
 export function routeCaller(routes: Routes) {
   return async (route: string, method: string, opts: RequestOptions & {query?: string} = {}, params: Record<string,string> = {}) => {
     const response = await routes[route][method](request('/x' + (opts.query ?? ''), {...opts, method}), {params});

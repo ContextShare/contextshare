@@ -1,23 +1,22 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
-import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
-import { authRequest, expectJson, expectJsonCode, jsonRequest } from './route-request';
+import { fixtureHash as digest, pluginCredential, postgresSuite, seedMemberAndAdmin, seedSyncPlugin, writerIdentity, type TestSql } from './isolated-postgres';
+import { contextRequest, expectJson, expectJsonCode, jsonRequest } from './route-request';
 
-const digest = (value:string)=>createHash('sha256').update(value).digest('hex');
 const remote = 'git:example.test/team/current';
 const canonical = 'git:example.test/team/original';
 const workspace = (directory:string)=>digest(JSON.stringify(['writer',directory]));
-const token = 'pcpi_'+digest('member');
-const adminToken = 'pcpi_'+digest('admin');
+const token = pluginCredential('member');
+const adminToken = pluginCredential('admin');
 
 postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
   let raw:TestSql;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   const links = (task:string)=>raw`SELECT owner_id,project_id,repository FROM rule_task_projects WHERE task_id=${task}`;
   async function start(hints:object={}, credential=token) {
-    const body = {action:'start',native_id:randomUUID(),run_id:randomUUID(),title:'Check project registration',...hints};
+    const body = {action:'start',...writerIdentity(),title:'Check project registration',...hints};
     const data = await expectJson(lifecycle.POST(jsonRequest('/api/v1/plugin/lifecycle','POST',credential,body)));
     return {task:data.task_id as string, session:data.session_id as string, body};
   }
@@ -45,7 +44,7 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     const {native_id,run_id}=identity;
     const grant=await expectJson(grants.POST(jsonRequest('/api/v1/plugin/context-grants','POST',token,{native_id,run_id})));
     return (query:string,headers:Record<string,string>={})=>
-      context.GET(authRequest('/api/v1/agent/context?'+query,'GET',grant.access_token,undefined,headers));
+      context.GET(contextRequest(grant.access_token,'?'+query,headers));
   }
   async function read(identity:{native_id:string;run_id:string},path?:string) {
     const get=await contextReader(identity);

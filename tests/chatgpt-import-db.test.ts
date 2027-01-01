@@ -1,8 +1,8 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
 import { expectJsonExcludes, expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
-import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { fixtureHash as hash, postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
 import { maxBatchBytes } from '../src/lib/chatgpt-contract';
@@ -10,7 +10,6 @@ import { historyPlan, historyUploadBatches } from '../src/lib/chatgpt-history';
 import { transcriptOrder } from '../src/components/dashboard/chatgpt-message';
 import type { Message } from '../src/components/dashboard/types';
 
-const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const prompt = (content = 'Question') => ({id:randomUUID(),role:'user',content});
 const conversation = () => ({conversation_id:randomUUID(),title:'  Conversation  ',
   messages:[prompt('  Question\r\n'),{...prompt('**Answer**\n'),role:'assistant'}]});

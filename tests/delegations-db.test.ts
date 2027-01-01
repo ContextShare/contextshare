@@ -1,16 +1,13 @@
 import { beforeAll, expect, it } from 'vitest';
-import { expectStatus, jsonRequest } from './route-request';
+import { expectJson, expectStatus, jsonRequest } from './route-request';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedSyncPlugin, writerIdentity as identity, type TestSql } from './isolated-postgres';
 
 const token = 'pcpi_'+'a'.repeat(64);
-const identity = () => ({native_id:randomUUID(),run_id:randomUUID()});
 type Agent = ReturnType<typeof identity>;
 type Assignment = Agent & {session_id:string;task_id:string};
-function request(body:object, credential=token) {
-  return jsonRequest('/api/v1/plugin', 'POST', credential, body);
-}
+const request = (body:object, credential=token) => jsonRequest('/api/v1/plugin', 'POST', credential, body);
 
 postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
   let raw:TestSql;
@@ -29,9 +26,9 @@ postgresSuite('delegations', 'dedicated delegations (PostgreSQL)', fixture => {
 
   async function start(agent:Agent=identity(), parent?:Agent):Promise<Assignment> {
     const {native_id,run_id}=agent;
-    const response=await lifecycle.POST(request({native_id,run_id,action:'start',title:'Verify assigned work',parent_native_id:parent?.native_id}));
-    const result=await response.json();
-    expect(response.status,JSON.stringify(result)).toBe(200);
+    const result=await expectJson(lifecycle.POST(request({
+      native_id,run_id,action:'start',title:'Verify assigned work',parent_native_id:parent?.native_id,
+    })));
     return {native_id,run_id,session_id:result.session_id,task_id:result.task_id};
   }
   const signal=(parent:Agent,child:Assignment)=>({action:'assignment_completed',native_id:parent.native_id,
