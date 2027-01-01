@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { role, button, region, text as exact, fitsScreen, hash, help, expectVisibleAfter } from './browser_fixture.mjs';
+import { api, role, button, region, text as exact, fitsScreen, fitsHorizontally, hash, help,
+  expectResponse, expectVisibleAfter, expectHiddenAfter } from './browser_fixture.mjs';
 
 const table = page => role(page,'table','Published rules');
 // Host changes land before the component. Require the new behavior as soon
@@ -8,7 +9,9 @@ const table = page => role(page,'table','Published rules');
 const version=process.env.PCP_RULES_COMPONENT_VERSION;
 assert.match(version ?? '',/^\d+\.\d+\.\d+$/);
 const [major,minor,patch]=version.split('.').map(Number);
-export const standardRules=major>0 || minor>4 || (minor===4 && patch>=21);
+const rulesAtLeast=minimum=>major>0 || minor>4 || (minor===4 && patch>=minimum);
+export const standardRules=rulesAtLeast(21);
+const fullReview=rulesAtLeast(22);
 export const testScope='Checkout screens and tests only.';
 
 export async function checkLayout(page) {
@@ -111,7 +114,17 @@ const copyDialog=page=>role(page,'dialog','Copy to project');
 
 async function reviewCopy(page,source,target) {
   const dialog=copyDialog(page);
-  await expectVisibleAfter(button(page,'Copy to project').click(),dialog);
+  const history=[];
+  const record=request=>{
+    const url=new URL(request.url());
+    if (url.pathname==='/api/v1/rules/library' && url.searchParams.has('rule_id')) history.push(request);
+  };
+  page.on('request',record);
+  try {
+    await expectVisibleAfter(button(page,'Copy to project').press('Enter'),dialog);
+    await destination(dialog).waitFor();
+    assert.equal(history.length,0,'Copy review must not preload action history');
+  } finally { page.off('request',record); }
   const options=await destination(dialog).locator('option').evaluateAll(nodes=>nodes.map(node=>node.value));
   assert.ok(!options.includes(source) && !options.includes('pcp:global'));
   assert.equal(options.filter(id=>id===target).length,1);
@@ -121,12 +134,32 @@ async function reviewCopy(page,source,target) {
   return dialog;
 }
 
+async function readAction(page,{project,id,title,revision,text,task,latest=revision}) {
+  const dialog=copyDialog(page);
+  const trigger=button(dialog,'Full action for '+title);
+  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+  const params=new URLSearchParams({project_id:project,rule_id:id,before:String(revision+1),limit:'1'});
+  if (task) params.set('task_id',task);
+  const reply=await expectResponse(page,'GET',api('rules/library?'+params),200,()=>trigger.press('Enter'));
+  const history=await reply.json();
+  assert.equal(history.latest,latest);
+  assert.deepEqual(history.revisions.map(r=>[r.id,r.state,r.revision,r.text]),[[id,'published',revision,text]]);
+  const panel=dialog.locator('[id="'+await trigger.getAttribute('aria-controls')+'"]');
+  await panel.getByText(text.split('\n').at(-1).replace(/^- /,''),{exact:true}).waitFor();
+  assert.equal(await trigger.getAttribute('aria-expanded'),'true');
+  await fitsHorizontally(dialog);
+  await fitsHorizontally(panel);
+  await expectHiddenAfter(trigger.press('Space'),panel);
+  await trigger.and(page.locator(':focus')).waitFor();
+}
+
 async function copyDrafts(page,change,copied,skipped) {
   const result=await change(page,button(copyDialog(page),'Copy drafts'));
   assert.deepEqual([result.copied,result.skipped],[copied,skipped]);
   await page.getByRole('status').filter({hasText:
     copied+(copied===1?' draft':' drafts')+' copied · '+skipped+(skipped===1?' duplicate':' duplicates')+' skipped.'}).waitFor();
   assert.equal(await table(page).getByRole('checkbox',{checked:true}).count(),0);
+  if (fullReview) await page.getByRole('link',{name:/^Review drafts in /}).and(page.locator(':focus')).waitFor();
 }
 
 export async function checkGlobalCopy(page,sql,{host,project,name,change}) {
@@ -151,7 +184,7 @@ export async function checkGlobalCopy(page,sql,{host,project,name,change}) {
   }
 }
 
-export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectTitle,taskText,projectText,change}) {
+export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectTitle,taskText,projectText,change,taskRule,leaf}) {
   const target=project+'-drafts', twin=project+'-twin';
   const label='Copy destination';
   const original=page.viewportSize();
@@ -163,6 +196,15 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
     await page.goto(source);
     const task=selectRule(page,taskTitle);
     await task.check();
+    if (fullReview) {
+      const sidebar=region(page,'Your projects');
+      await exact(region(page,'Project settings'),'3 published').waitFor();
+      await exact(page,'1–3 of 3 rules').waitFor();
+      await sidebar.locator('button[aria-pressed=true]').getByText(/^3 published ·/).waitFor();
+      for (const id of [target,twin]) {
+        await button(sidebar,label+' · '+id+' 0 published · 0 drafts').waitFor();
+      }
+    }
     await selectRule(page,projectTitle).check();
     const dialog=await reviewCopy(page,project,target);
     const names=await destination(dialog).locator('option').allTextContents();
@@ -178,6 +220,8 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
     assert.ok(!(await acknowledge.isChecked()) && await confirm.isDisabled());
     await destination(dialog).selectOption(target);
     await page.setViewportSize({width:320,height:680});
+    if (fullReview) await readAction(page,{project,id:taskRule.id,revision:taskRule.revision,
+      title:taskTitle,text:taskText,task:leaf});
     await fitsScreen(page);
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await acknowledge.check();
@@ -208,7 +252,7 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
   await selectRule(page,taskTitle).waitFor();
 }
 
-async function pagedCopy(page,sql,{id,target,change}) {
+async function pagedCopy(page,sql,{id,target,change,rules,draft}) {
   const first=table(page).getByRole('rowheader').first().locator('h3');
   const firstTitle=await first.innerText();
   await selectRule(page,firstTitle).check();
@@ -218,16 +262,36 @@ async function pagedCopy(page,sql,{id,target,change}) {
   assert.ok(!(await pageSelection.isChecked()));
   await pageSelection.check();
   await exact(page,'4 selected · Limit 50').waitFor();
+  const title=await first.innerText();
+  const published=rules.find(rule=>rule.title===title);
+  if (fullReview) {
+    // Leave the first page's stale-publication test independent of this draft.
+    await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${hash(draft)},${draft})`;
+    await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      SELECT owner_id,node_id,2,title,'draft',${hash(draft)},paths,'Pending review',applicability
+      FROM rule_revisions WHERE node_id=${published.id} AND owner_id='reviewer' AND revision=1`;
+  }
   await expectVisibleAfter(button(page,'Previous rules').click(),exact(page,'1–10 of 13 rules'));
   assert.ok(await selectRule(page,firstTitle).isChecked());
   const dialog=await reviewCopy(page,id,target);
   await dialog.getByText(/Copy 4 published rules/).waitFor();
   assert.equal(await dialog.getByRole('checkbox').count(),0);
+  if (fullReview) {
+    await readAction(page,{...published,project:id,revision:1,latest:2});
+    assert.ok(!(await dialog.innerText()).includes(draft));
+  }
   await dialog.press('Escape');
   await dialog.waitFor({state:'hidden'});
+  if (fullReview) await button(page,'Copy to project').and(page.locator(':focus')).waitFor();
   assert.ok(await selectRule(page,firstTitle).isChecked());
   await reviewCopy(page,id,target);
   await copyDrafts(page,change,4,0);
+  if (fullReview) {
+    const rows=await sql`SELECT v.digest FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+      WHERE n.project_id=${target} AND n.owner_id='reviewer' AND v.title=${title}`;
+    assert.deepEqual([...rows],[{digest:published.digest}]);
+    console.log('Verified project counts, lazy action review, keyboard focus and a published copy with a newer draft.');
+  }
   await selectRule(page,firstTitle).check();
   await table(page).getByRole('checkbox').nth(1).check();
   await reviewCopy(page,id,target);
@@ -253,9 +317,10 @@ async function pagedCopy(page,sql,{id,target,change}) {
 export async function checkPagination(page,sql,{host,project,change}) {
   const id=project+'-pages', repository='git:example.test/owner/'+id;
   const target=id+'-drafts';
+  const draft='Do not display this pending edit for '+id;
   const rules=Array.from({length:13},(_,i)=>{
     const text='Perform step '+(i+1)+' for '+id+'.\n\n- **Check** the result.\n- Keep the complete action.';
-    return { id: randomUUID(), text, digest: hash(text) };
+    return { id: randomUUID(), title:'Phase '+i, text, digest: hash(text) };
   });
   await sql.begin(async tx=>{
     await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
@@ -267,7 +332,7 @@ export async function checkPagination(page,sql,{host,project,change}) {
         VALUES(${rule.id},'reviewer',${id},${repository},'addition')`;
       await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('reviewer',${rule.digest},${rule.text})`;
       await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
-        VALUES('reviewer',${rule.id},1,${'Phase '+i},'published',${rule.digest},'[]','Review',${'When starting phase '+i+'.'})`;
+        VALUES('reviewer',${rule.id},1,${rule.title},'published',${rule.digest},'[]','Review',${'When starting phase '+i+'.'})`;
     }
   });
   try {
@@ -292,9 +357,9 @@ export async function checkPagination(page,sql,{host,project,change}) {
     assert.equal(await next.count(),0);
     await rowsAfter(limit.selectOption('10'),'1–10 of 13 rules',10);
     await checkLayout(page);
-    if (standardRules) await pagedCopy(page,sql,{id,target,change});
+    if (standardRules) await pagedCopy(page,sql,{id,target,change,rules,draft});
   } finally {
     await sql`DELETE FROM projects WHERE id IN (${id},${target}) AND owner_user_id='reviewer'`;
-    await sql`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest IN ${sql(rules.map(r=>r.digest))}`;
+    await sql`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest IN ${sql([...rules.map(r=>r.digest),hash(draft)])}`;
   }
 }

@@ -485,7 +485,7 @@ async function linkedPrompt(page, original, sql) {
     taskText,projectText,defaultText,omit:[mirrorText,sharedText,repository,mirrorHash,sharedHash,...alternatives.map(a=>a.text)]});
   if (standardRules) {
     phase='copy authorized task and project rules as independent drafts';
-    await checkProjectCopy(page,sql,{host,project,taskTitle:title('addition'),projectTitle:title('cart'),taskText,projectText,change});
+    await checkProjectCopy(page,sql,{host,project,taskTitle:title('addition'),projectTitle:title('cart'),taskText,projectText,change,taskRule,leaf});
     console.log('Verified project and task copies, independent drafts, scope confirmation and duplicate destination labels.');
   }
   await read(other,null,404,library+'?activity=export&project_id='+project);
