@@ -1,0 +1,85 @@
+# Codex plugin 0.4.0
+
+PCP stores settings and recorded context. Codex runs locally. This release adds
+owner-scoped installed instances, pull-only model/sync settings, observed versions
+and capabilities, durable diagnostics, and verified transcript snapshots.
+
+## Install or update locally
+
+Requires Node.js 22 and Codex with plugin support (tested with Codex 0.162.1).
+Download `pcp-codex-v0.4.0.tar.gz` and `SHA256SUMS` from this GitHub release.
+Verify the archive before extracting, keep the extracted directory in a stable
+location, then run:
+
+```sh
+sha256sum -c SHA256SUMS
+# macOS: shasum -a 256 -c SHA256SUMS
+# Windows: compare Get-FileHash -Algorithm SHA256 with SHA256SUMS
+tar -xzf pcp-codex-v0.4.0.tar.gz
+node pcp-codex-v0.4.0/install.mjs
+```
+
+The installer checks every packaged file against `release.json`, installs through
+Codex's marketplace command, and retains enrollment, receipts, and configuration.
+The manifest records protocol, capabilities, and source commit. Checksums detect
+corruption; obtain the archive and checksum from the trusted GitHub release.
+Restart Codex after installing so its hooks load the new version. Old polling
+processes exit at their next interval when an installed update changes the version.
+
+Sign in to PCP, open Settings → Installed plugins → Connect Codex. Use the existing
+stable device ID if known, and a model available through your local provider. Run:
+
+```sh
+node pcp-codex-v0.4.0/adapters/codex/bin/pcp-instance.mjs enroll
+```
+
+Paste the one-time credential at the local prompt. Do not place it in command
+arguments or shell history. The credential file is private. Start a new Codex
+session to activate hooks, or run the CLI's `watch` command for continuous polling.
+Use `status` for local diagnostics and `once` for an immediate check.
+
+## Scope and limits
+
+- PCP holds desired model, reasoning effort, sync enablement and poll interval.
+  Local provider URLs and credentials remain local. No remote shell, installation
+  commands, file browser, or arbitrary host log collection is exposed.
+- A local watcher checks every 30–300 seconds with jitter/backoff. Offline machines
+  keep their last applied config. Model defaults affect new sessions; explicit
+  CLI options and project/profile settings may override them. Running sessions
+  retain their existing model. The UI reports applied defaults, not proof of the
+  active model in every agent session.
+- SessionStart, Stop and SessionEnd hooks track native Codex transcripts. Existing
+  archives are not automatically bulk imported. Retries replay stable message IDs
+  without duplicating turns; unchanged sources are reverified at least every five
+  minutes while polling. Hidden reasoning and tool output are excluded; user and
+  assistant transcript text is redacted for known secret patterns.
+- Reports contain structured diagnostic codes and unresolved sync count, not raw
+  logs or credentials. Detailed source files remain local.
+- Previously imported unowned sessions require the existing administrator claim
+  flow before an owner-scoped instance can append them. Enrollment never silently
+  takes ownership of existing records.
+- Handoff refuses queued, failed, empty, inaccessible or changed snapshots. It saves
+  a new transcript file; it does not transplant native agent state. An offline
+  source may have newer unsynced turns. Compacted source identities that are no
+  longer present remotely fail verification instead of claiming complete migration.
+- Package updates are explicit local installations. Remote settings cannot install
+  executable code. Automatic updates, additional provider adapters, source-flush
+  challenges and automatic bug reports remain future work.
+
+Example cross-machine recorded-context handoff, using the second machine's own
+instance credential for the same user:
+
+```sh
+node adapters/codex/bin/pcp-instance.mjs handoff \
+  --key DEVICE:codex:NATIVE_UUID --output context-snapshot.md
+```
+
+## Maintainer release
+
+Run plugin tests, server tests including PostgreSQL, typecheck and production build.
+Commit and push `main` to deploy through Jenkins. Verify webhook cause, exact commit,
+health and migration. Create a new `pcp-codex-vVERSION` tag on the verified commit;
+the GitHub Actions release workflow tests, packages and publishes the archive and
+checksum without overwriting existing releases. Server and plugin versions are
+independent. Self-hosters can build the same source or run
+`node scripts/plugins/package-codex.mjs` locally.

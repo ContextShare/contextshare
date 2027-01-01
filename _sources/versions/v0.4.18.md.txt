@@ -1,0 +1,20 @@
+# PCP 0.4.18
+
+Settings now groups plugins, standalone helpers, and narrow bearer credentials
+under Connections. Browser pairing hides credentials from the user; Advanced
+requires a name, upload/resume purpose, one-session scope, and explicit expiry.
+
+The shared authorization gate checks current owner, session scope, purpose,
+revocation, and expiry. Destination sessions require explicit authorization and
+retain canonical session/message identity. Capable clients rotate credentials
+safely; manual credentials cannot extend themselves. Helper login uses OAuth
+device authorization and supports verified uploads without a plugin.
+
+Migration 031 preserves stored messages and connections, adopts only unambiguous
+legacy device/session pairs, and sets existing credentials to expire in 30 days.
+Upgrade to Codex plugin 0.4.4 for automatic rotation. Approve any session missing
+an adopted grant in Connections. Legacy manager integrations stay separate;
+verify the replacement connection before revoking their old credential.
+
+See [connection protocol](../plugin-protocol.md) and
+[plugin release](../releases/codex-0.4.4.md) for exact commands and limitations.
