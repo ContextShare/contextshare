@@ -486,9 +486,10 @@ async function linkedPrompt(page, original, sql) {
   if (standardRules) {
     phase='copy authorized task and project rules as independent drafts';
     await checkProjectCopy(page,sql,{host,project,taskTitle:title('addition'),projectTitle:title('cart'),taskText,projectText,change});
+    console.log('Verified project and task copies, independent drafts, scope confirmation and duplicate destination labels.');
   }
   await read(other,null,404,library+'?activity=export&project_id='+project);
-  phase = 'rule activity filters and history';
+  phase = 'activity sorting by triggers, repeated bytes and helpful votes';
   const activity=role(page,'region','Rule activity');
   const sortRules = role(activity,'combobox','Sort rules');
   await button(activity,'Sort by triggered').press('Enter');
@@ -496,17 +497,20 @@ async function linkedPrompt(page, original, sql) {
   assert.equal(await sortRules.inputValue(), 'applies');
   await expectVisibleAfter(sortRules.selectOption('cost'), exact(activity,'0 B repeated').first());
   await expectVisibleAfter(sortRules.selectOption('useful'), exact(activity,'1/1 helpful'));
+  phase = 'rule check and application history';
   await button(activity,'History for '+title('addition')).press('Enter');
   const log=role(activity,'region','Access history');
   await waitForTexts(log, '1 of 1 rated helpful', 'In prompt', 'Selected for task',
     'Checked · Applies', 'Reported applied', observation, evidenceText);
   assert.equal(await log.getByRole('time').count(),4);
   assert.equal(await role(log,'link','Test exception').first().getAttribute('href'),'/dashboard?session='+recording);
+  phase = 'project defaults and task properties';
   await expectVisibleAfter(picker.selectOption(''), button(activity,'History for '+title('default')));
   assert.equal(await button(activity,'History for '+title('addition')).count(),0);
   await expectVisibleAfter(picker.selectOption(leaf), exact(activity,'Applies'));
   await button(activity,'Properties for '+title('addition')).click();
   await role(page,'region','Rule properties').getByText('Applies to this task',{exact:true}).waitFor();
+  phase = 'draft preview for project defaults and a selected task';
   await picker.selectOption('');
   await button(page,'Drafts & preview').click();
   assert.equal(await picker.locator('option').first().textContent(), 'New task defaults');
@@ -515,13 +519,17 @@ async function linkedPrompt(page, original, sql) {
   await entry(page, 'cart').getByText('No matching files', {exact:true}).waitFor();
   await assertAbsent(entry(page, 'mirror'), entry(page, 'addition'));
   await picker.selectOption(leaf);
-  await waitForTexts(entry(page, 'addition'), 'Applies to task', taskText);
+  const summary = entry(page, 'addition').locator('summary');
+  await waitForTexts(summary, 'Applies to task', standardRules ? 'Action · '+taskText : taskText);
+  if (standardRules) await waitForTexts(summary, 'Summary · '+title('addition'),
+    'Condition · When the task updates this project.', 'Scope of change · '+testScope);
   await entry(page, 'default').getByText('Pending decision', {exact:true}).waitFor();
   await picker.locator('option[value="'+branch+'"]').waitFor({state:'attached'});
   await expectVisibleAfter(picker.selectOption(branch), button(instructions(page), 'New task rule'));
   assert.equal(await entry(page, 'addition').count(), 0);
   await expectVisibleAfter(picker.selectOption(''), button(instructions(page), 'New project rule'));
   assert.equal(await prompt(page).count(), 0);
+  phase = 'applied-only tasks and file-specific prompt review';
   await expectVisibleAfter(button(page, 'Task prompts').click(), promptFor(page, 'leaf'));
   await assertAbsent(promptFor(page,'root'), promptFor(page,'branch'), promptFor(page,'private'));
   await expectVisibleAfter(role(page,'checkbox','Show all tasks').check(), promptFor(page,'root'));
