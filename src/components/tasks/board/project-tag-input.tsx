@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { GitBranch, Plus, Star, X } from 'lucide-react';
 import { touchTarget } from '@cdk/touch-card';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
-import { projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
+import { projectLabels, projectScope, taskAcceptsProject } from '@/components/projects/assignment-options';
 import { projectInput, taskControl } from '../styles';
 import { CellMenu } from './board-columns';
 import type { TaskRowProps } from './types';
@@ -63,7 +63,8 @@ export function ProjectTagInput({ task, projects, onSave, onCreate }: {
 
   const selected = task.project_ids;
   const primaryId = task.project?.id ?? null;
-  const nameOf = (id: string) => projects.find(p => p.id === id)?.display_name ?? id;
+  const labels = projectLabels(projects);
+  const nameOf = (id: string) => labels.get(id) ?? id;
 
   function closeEditor(restoreFocus = true) {
     if (pending.current) return;
@@ -142,7 +143,7 @@ export function ProjectTagInput({ task, projects, onSave, onCreate }: {
   const q = name.toLowerCase();
   const exactMatch = q && projects.some(p => p.display_name.toLowerCase() === q);
   const suggestions = open && !creating ? projects.filter(p => !selected.includes(p.id) &&
-    (!q || p.display_name.toLowerCase().includes(q)) && canAdd(task, projects, selected, p)).slice(0, 8) : [];
+    (!q || nameOf(p.id).toLowerCase().includes(q)) && canAdd(task, projects, selected, p)).slice(0, 8) : [];
   const label = selected.length ? selected.map(nameOf).join(', ') : 'No project';
 
   return (
@@ -186,7 +187,7 @@ export function ProjectTagInput({ task, projects, onSave, onCreate }: {
                       onClick={() => change(() => save(selected, id))}>
                       <Star size={12} className={id === primaryId ? '' : 'text-slate-400'} />
                     </button>
-                    <span className="max-w-[8rem] truncate">{nameOf(id)}</span>
+                    <span className="max-w-[12rem] [overflow-wrap:anywhere]">{nameOf(id)}</span>
                     <button type="button" aria-label={`Remove ${nameOf(id)}`} disabled={busy}
                       onClick={() => change(() => save(selected.filter(x => x !== id), primaryId))}
                       className="flex size-6 items-center justify-center rounded hover:text-rose-500"><X size={12} /></button>
@@ -256,8 +257,9 @@ export function ProjectTagInput({ task, projects, onSave, onCreate }: {
                   <button key={p.id} type="button" disabled={busy} onClick={() => change(async () => {
                     if (await add(p)) setToken(rest.join(', '));
                   })} className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
-                    <span className="truncate">{p.display_name}</span>
-                    <span className="truncate text-xs text-slate-400">{projectScope(p) ?? p.canonical_key}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{nameOf(p.id)}</span>
+                    {(p.maintenance_device_id || nameOf(p.id)===p.display_name) &&
+                      <span className="truncate text-xs text-slate-400">{projectScope(p) ?? p.canonical_key}</span>}
                   </button>
                 ))}
                 {!q && suggestions.length === 0 && <p className="px-2 py-1.5 text-xs text-slate-400">No projects yet — type a name to create one.</p>}

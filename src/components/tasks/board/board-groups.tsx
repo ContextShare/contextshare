@@ -6,6 +6,7 @@ import { ChevronRight, Folder, GitBranch, Inbox, Pencil, Settings } from 'lucide
 import { touchTarget } from '@cdk/touch-card';
 import type { TaskCategory, TaskItem } from '@/lib/task-types';
 import { activityGroups, groupRows } from '@/lib/activity-groups';
+import { projectLabels } from '@/components/projects/assignment-options';
 import { RenameButton } from '@/components/inline-rename';
 import { useLights } from '@/components/presence';
 import { buildForest, visibleSessionCount, type Forest } from './forest';
@@ -116,9 +117,10 @@ export function BoardGroups(props: CategoryActions & {
 
   const lights = useLights();
   const category = props.view === 'category';
+  const labels = category ? undefined : projectLabels(state.rowProps.projects);
   const definitions = category
     ? [...props.categories, { id: UNASSIGNED_GROUP_KEY, title: 'Unassigned' }]
-    : state.rowProps.projects.map(p => ({ id: p.id, title: p.display_name }));
+    : state.rowProps.projects.map(p => ({ id: p.id, title: labels?.get(p.id) ?? p.display_name }));
   const categoryKey = (task: TaskItem) => task.topic_id ?? UNASSIGNED_GROUP_KEY;
   const rootsByCategory = category && groupRows(forest.roots, categoryKey);
   const groups = activityGroups(definitions, props.allTasks,

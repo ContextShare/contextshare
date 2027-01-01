@@ -8,7 +8,7 @@ import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { sendPrivateJson } from '@/lib/client-request';
 import type { BoardView, TaskItem, TaskProjectRef } from '@/lib/task-types';
-import { projectScope, taskAcceptsProject, taskProjectAssignment, unassignedTasks } from './assignment-options';
+import { projectLabels, taskAcceptsProject, taskProjectAssignment, unassignedTasks } from './assignment-options';
 
 type Snapshot = Pick<BoardView, 'tasks' | 'projects'>;
 const source = {
@@ -21,10 +21,10 @@ const source = {
     return { tasks: unassignedTasks(data.tasks), projects: data.projects };
   },
 };
-const label = (project: TaskProjectRef) => project.display_name + ' · ' + (projectScope(project) ?? project.canonical_key);
-
 export function UnassignedTasks({readOnly}: {readOnly: boolean}) {
   const { snapshot, busy, assign, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
+  const choices = projectLabels(snapshot?.projects ?? [],'choice');
+  const label = (project: TaskProjectRef) => choices.get(project.id) ?? project.display_name;
   const matches = snapshot?.tasks.filter(row =>
     [row.title,row.id,row.topic_title,row.maintenance_device_id].some(value => value?.toLowerCase().includes(term))) ?? [];
   const localProjects = new Set(matches.flatMap(task => task.maintenance_project_ids ?? []));

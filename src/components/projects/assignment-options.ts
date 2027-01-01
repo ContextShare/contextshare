@@ -1,4 +1,4 @@
-import type { TaskItem } from '@/lib/task-types';
+import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
 
 type DeviceProject = { maintenance_device_id?: string | null };
 
@@ -34,4 +34,34 @@ export function sessionAcceptsProject(session: {device_id: string | null; mainte
 
 export function projectScope(project: DeviceProject) {
   return project.maintenance_device_id ? project.maintenance_device_id + ' · Local only · All local drives' : null;
+}
+
+type NamedProject = TaskProjectRef | (DeviceProject & {id:string; name:string; key:string});
+// Board rows share one immutable catalog per response. Group by name once,
+// before filtering out incompatible options or paginating the assignments.
+const namesByCatalog = new WeakMap<readonly NamedProject[], ReadonlyMap<string,string>>();
+const choicesByCatalog = new WeakMap<readonly NamedProject[], ReadonlyMap<string,string>>();
+export function projectLabels(projects: readonly NamedProject[], mode: 'compact'|'choice' = 'compact') {
+  const cache=mode==='choice' ? choicesByCatalog : namesByCatalog;
+  const cached=cache.get(projects);
+  if (cached) return cached;
+  const counts=new Map<string,number>();
+  const options=projects.map(project=>{
+    const name='display_name' in project ? project.display_name : project.name;
+    const device=mode==='choice' ? projectScope(project) : project.maintenance_device_id;
+    const detail=device || ('canonical_key' in project ? project.canonical_key : project.key) || project.id;
+    const group=name.trim().toLowerCase();
+    const choice=group+'\0'+detail.toLowerCase();
+    for (const key of [group,choice]) counts.set(key,(counts.get(key) ?? 0)+1);
+    return {project,name,group,choice,detail};
+  });
+  const names=new Map<string,string>();
+  for (const {project,name,group,choice,detail} of options) {
+    const suffix=mode==='compact' && counts.get(group)===1 ? '' : ' · '+detail;
+    const identity=counts.get(choice)===1 ? '' : ' · '+project.id;
+    const status='archived' in project && project.archived ? ' · Archived' : '';
+    names.set(project.id,name+suffix+identity+status);
+  }
+  cache.set(projects,names);
+  return names;
 }

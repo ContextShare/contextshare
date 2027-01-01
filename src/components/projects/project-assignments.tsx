@@ -8,7 +8,7 @@ import { BulkTable } from '@cdk/bulk-table';
 import { control, link, panel, quiet } from '@cdk/styles';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { sendPrivateJson } from '@/lib/client-request';
-import { projectScope, sessionAcceptsProject } from './assignment-options';
+import { projectLabels, sessionAcceptsProject } from './assignment-options';
 
 type Project = { id:string; name:string; key:string; maintenance_device_id?:string|null };
 type Session = {
@@ -43,15 +43,15 @@ function readable(reason:string) {
   return reason.replaceAll('_',' ').replace(/^./, ch => ch.toUpperCase());
 }
 
-function projectLabel(project:Project) {
-  return project.name + ' · ' + (projectScope(project) ?? project.key);
-}
-
 export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
   const [filter, setFilter] = useState('all');
   const { snapshot: data, busy, assign, target, choose, term, toolbar } = useAssignmentReview<Snapshot>(source);
 
   const projects = new Map(data?.projects.map(project=>[project.id,project]));
+  const labels = projectLabels(data?.projects ?? []);
+  const choices = projectLabels(data?.projects ?? [],'choice');
+  const nameOf = (project:Project) => labels.get(project.id) ?? project.name;
+  const projectLabel = (project:Project) => choices.get(project.id) ?? project.name;
   const compatible = (row:Session, id:string | null) => {
     const project = id && projects.get(id);
     return project && sessionAcceptsProject(row, project) ? project : undefined;
@@ -147,10 +147,10 @@ export function ProjectAssignments({readOnly}: {readOnly:boolean}) {
               </th>
               <td className="hidden p-2 text-xs md:table-cell">{device || 'Unknown'}</td>
               <td className="p-2">
-                {project ? <Link className={link} href={'/projects/'+encodeURIComponent(project.id)}>{project.name}</Link>
+                {project ? <Link className={link} href={'/projects/'+encodeURIComponent(project.id)}>{nameOf(project)}</Link>
                   : <span>Needs review</span>}
                 <span className={quiet+' block text-xs'}>{readable(row.reason)}</span>
-                {!!alternatives.length && <span className="block text-xs">Candidates include {alternatives.map(p=>p.name).join(', ')}</span>}
+                {!!alternatives.length && <span className="block text-xs">Candidates include {alternatives.map(nameOf).join(', ')}</span>}
                 {row.blocked !== null && <span className="block text-xs text-amber-800 dark:text-amber-300">Blocked · {readable(row.blocked)}</span>}
               </td>
             </>;
