@@ -27,6 +27,90 @@ async function instrument(t) {
 
 const feedbackTest = testWith(instrument);
 
+feedbackTest('an inherited Skip still asks this session to check the condition, unless an exception applies',async f=>{
+  const rule={key:'a'.repeat(64),decision:'skip',checked:false,condition:'When exporting a file.',paths:[]};
+  f.response.rules={status:'ready',text:'',candidates:[rule]};
+  const hook=await f.hookText();
+  const manual=withRetrieval(await f.read(root+'?level=L1&no_files=1'));
+  for (const text of [hook,manual.rule_guidance]) {
+    assert.match(text,/including inherited decisions/);
+    assert.match(text,/--rule KEY apply\|skip/);
+    assert.doesNotMatch(text,/carry out the authorized action|--report-rule/);
+  }
+  assert.match(hook,/When exporting a file/);
+  assert.equal(f.reports[0].rules,false);
+  rule.checked=true;
+  assert.equal(ruleGuidance(f.response,false),'');
+  rule.checked=false;
+  rule.overrideUntil='2030-01-01T00:00:00.000Z';
+  assert.match(ruleGuidance(f.response,false),/approved session exception/);
+  assert.doesNotMatch(ruleGuidance(f.response,false),/--rule KEY/);
+});
+
+feedbackTest('an explicit no-files L1 resolves a large set without consuming the unknown-scope hook validators',async f=>{
+  const candidates=Array.from({length:24},(_,i)=>({
+    key:i.toString(16).padStart(64,'0'),revision:1,scope:'project',decision:'pending',checked:false,
+    title:'Condition '+i,condition:'When preparing a review of task results for the project owner.',paths:[],
+  }));
+  const pathRule={...candidates[0],key:'f'.repeat(64),needsPaths:true,paths:['docs/**']};
+  f.response.rules={status:'paths_required',text:null,candidates:[...candidates,pathRule]};
+  const hook=await f.hookText();
+  assert.match(hook,/Read the full list in rules\.candidates with L1/);
+  assert.match(hook,/--level L1 --path REPO_RELATIVE_FILE.*--level L1 --no-files/);
+  assert.doesNotMatch(hook,/Condition 0|--report-rule/);
+  assert.ok(Buffer.byteLength(hook)<8192);
+  assert.equal(f.reports[0].rules,false);
+  const prior=(await f.local()).context.seen;
+  const requests=[],intercept=f.intercept;
+  f.intercept=(path,options,params)=>{
+    if(path===root) requests.push({params:[...params],headers:options.headers});
+    return intercept(path,options);
+  };
+  f.receipt=randomUUID();
+  f.response.rules_revision='3'.repeat(64);
+  f.response.rules={status:'ready',text:'',candidates};
+  const read=withRetrieval(await f.read(root+'?level=L1&no_files=1'));
+  assert.deepEqual(read.rules.candidates,candidates);
+  assert.match(read.rule_guidance,/--rule KEY/);
+  assert.doesNotMatch(read.rule_guidance,/--path|--report-rule/);
+  assertFields(f.reports.at(-1),{method:'read',receipt:read.retrieval_id});
+  assert.deepEqual(requests[0].params,[['level','L1'],['no_files','1']]);
+  assertFields(requests[0].headers,{'x-pcp-l1-revision':undefined,'x-pcp-rules-revision':undefined});
+  assert.deepEqual((await f.local()).context.seen,prior);
+  Object.assign(f.response,{rules_revision:prior.rules,rules_unchanged:true,unchanged:true,rules:undefined});
+  assert.equal(await f.hook(),undefined);
+  assert.deepEqual(requests[1].params,[]);
+  assertFields(requests[1].headers,{'x-pcp-l1-revision':prior.l1,'x-pcp-rules-revision':prior.rules});
+  assert.doesNotMatch(JSON.stringify(await f.local()),/no_files|Condition 0|docs\/\*\*/);
+});
+
+test('path guidance survives a response with no inline candidates',()=>{
+  const manifest={level:'L1',rules:{status:'paths_required',text:null}};
+  assert.match(ruleGuidance(manifest,false),/--level L1 --path REPO_RELATIVE_FILE.*--level L1 --no-files/);
+  assert.match(ruleGuidance(manifest,true),/Use level L1 --path REPO_RELATIVE_FILE.*use level L1 --no-files/);
+});
+
+feedbackTest('long actions omitted by the hook can be read and reported with the explicit no-files receipt',async f=>{
+  const text='Review each step.\n'.repeat(320);
+  const key='a'.repeat(64);
+  f.response.rules={status:'ready',text,candidates:[{key,decision:'apply',checked:true,actionRange:[0,text.length]}]};
+  const hook=await f.hookText();
+  assert.match(hook,/Read the complete published Rules.*retrieval_id/);
+  assert.doesNotMatch(hook,/Review each step|--report-rule/);
+  assert.equal(f.reports[0].rules,false);
+  f.receipt=randomUUID();
+  const read=withRetrieval(await f.read(root+'?level=L1&no_files=1'));
+  assert.equal(read.rules.text,text);
+  assert.ok(read.rule_guidance.includes('--report-rule '+f.receipt));
+  assert.ok(!read.rule_guidance.includes(f.reports[0].receipt));
+  assertFields(f.reports.at(-1),{method:'read',receipt:f.receipt});
+  const request=f.ruleRequest(body=>{
+    assertFields(body,{key,receipt:f.receipt,applied:true});
+    return body;
+  });
+  await reportBoundRule(f.cfg,f.id,{key,receipt:read.retrieval_id,outcome:'applied',evidence:'Reviewed all steps.'},request);
+});
+
 feedbackTest('checks inherited conditions and binds both outcomes to a received instruction and this writer', async f => {
   const key='a'.repeat(64);
   f.response.rules.candidates=[{key,revision:2,scope:'project',decision:'apply',checked:false,

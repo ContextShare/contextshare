@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
 import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
-import { expectJson, jsonRequest } from './route-request';
+import { authRequest, expectJson, expectJsonCode, jsonRequest } from './route-request';
 
 const digest = (value:string)=>createHash('sha256').update(value).digest('hex');
 const remote = 'git:example.test/team/current';
@@ -39,13 +39,18 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
       VALUES(${owner},${id},1,'Review the recipient','published',${digest(text)},'Verify scope','When sending work.')`;
     return id;
   }
-  async function read(identity:{native_id:string;run_id:string},path?:string) {
+  async function contextReader(identity:{native_id:string;run_id:string}) {
     const grants=await import('../src/app/api/v1/plugin/context-grants/route');
     const context=await import('../src/app/api/v1/agent/context/route');
     const {native_id,run_id}=identity;
     const grant=await expectJson(grants.POST(jsonRequest('/api/v1/plugin/context-grants','POST',token,{native_id,run_id})));
+    return (query:string,headers:Record<string,string>={})=>
+      context.GET(authRequest('/api/v1/agent/context?'+query,'GET',grant.access_token,undefined,headers));
+  }
+  async function read(identity:{native_id:string;run_id:string},path?:string) {
+    const get=await contextReader(identity);
     const query=path ? '&path='+encodeURIComponent(path) : '';
-    return expectJson(context.GET(jsonRequest('/api/v1/agent/context?level=L1'+query,'GET',grant.access_token)));
+    return expectJson(get('level=L1'+query));
   }
 
   beforeAll(async()=>{
@@ -175,6 +180,71 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     const match=await read(root.body,'docs/guide.md');
     expect(match.rules).toMatchObject({status:'ready',text:'',candidates:[candidate]});
     expect(JSON.stringify([unknown,miss,match])).not.toMatch(/Check the receiver|actionRange/);
+  });
+
+  it('accepts exactly one explicit L1 no-files flag and still requires a context grant',async()=>{
+    const root=await begin(), get=await contextReader(root.body);
+    const context=await import('../src/app/api/v1/agent/context/route');
+    await expectJsonCode(context.GET(jsonRequest('/api/v1/agent/context?level=L1&no_files=1','GET',token)),
+      401,'CONTEXT_TOKEN_REJECTED');
+    for (const query of ['no_files=1','level=L1&no_files','level=L1&no_files=0','level=L1&no_files=true',
+      'level=L1&no_files=01','level=L1&no_files=%201','level=L1&no_files=1&no_files=1',
+      'level=L1&no_files=1&no_files=0','level=L1&no_files=1&path=','level=L1&path=guide.md&no_files=1']) {
+      await expectJsonCode(get(query),400,'INVALID_RULE_PATHS');
+    }
+    await expectJsonCode(get('level=L2&no_files=1'),400,'INVALID_CONTEXT_LEVEL');
+    expect(await expectJson(get('no_files=1',{'x-pcp-context-level':'L1'})))
+      .toMatchObject({level:'L1',task_id:root.task,rules:null});
+    expect(await raw`SELECT FROM rule_deliveries WHERE session_id=${root.session}`).toHaveLength(0);
+  });
+
+  it('keeps global and project rules for no-file work and refreshes stale validators on every scope change',async()=>{
+    const account=await publish(), file=await publish();
+    await publish();
+    await raw`UPDATE rule_nodes SET project_id=NULL,repository='pcp:global' WHERE id=${account}`;
+    await raw`UPDATE rule_revisions SET paths='["docs/**"]' WHERE node_id=${file}`;
+    const root=await begin(), get=await contextReader(root.body);
+    const unknown=await expectJson(get('level=L1'));
+    const none='level=L1&no_files=1';
+    if (standalone) {
+      expect(unknown.rules).toBeNull();
+      expect((await expectJson(get(none))).rules).toBeNull();
+      return;
+    }
+    const current={scope:'global',decision:'pending'}, project={scope:'project',decision:'pending',paths:[]};
+    const path={scope:'project',decision:'pending',paths:['docs/**']};
+    expect(unknown.rules).toMatchObject({status:'paths_required',text:null,
+      candidates:[current,project,{...path,needsPaths:true}]});
+    const key=unknown.rules.candidates[0].key;
+    await raw`INSERT INTO rule_task_decisions(owner_id,task_id,node_id,revision,scope_hash,applies,decided_by)
+      VALUES('member',${root.task},${account},1,${key},true,${root.session})`;
+    await raw`INSERT INTO rule_condition_checks(owner_id,task_id,node_id,revision,scope_hash,session_id,evidence)
+      VALUES('member',${root.task},${account},1,${key},${root.session},'Sending work to the recipient.')`;
+    const refresh=async (query:string,prior:{revision:string;rules_revision:string})=>{
+      const next=await expectJson(get(query,{'x-pcp-l1-revision':prior.revision,
+        'x-pcp-rules-revision':prior.rules_revision,prefer:'return=minimal'}));
+      expect(next).toMatchObject({unchanged:true,rules_unchanged:false});
+      expect(next.rules_revision).not.toBe(prior.rules_revision);
+      return next;
+    };
+    const pending=await refresh('level=L1',unknown);
+    expect(pending.rules).toMatchObject({status:'paths_required',text:null});
+    const resolved=await refresh(none,pending);
+    const applied={scope:'global',key,decision:'apply',checked:true};
+    expect(resolved.rules).toMatchObject({status:'ready',text:'Check the receiver.',candidates:[applied,project]});
+    const reverted=await refresh('level=L1',resolved);
+    expect(reverted.rules_revision).toBe(pending.rules_revision);
+    expect(reverted.rules).toMatchObject({status:'paths_required',text:null});
+    expect(JSON.stringify(reverted)).not.toMatch(/Check the receiver|actionRange/);
+    const matched=await refresh('level=L1&path=docs/guide.md',reverted);
+    expect(matched.rules.candidates).toMatchObject([applied,project,path]);
+    const cleared=await refresh(none,matched);
+    expect(cleared.rules).toEqual(resolved.rules);
+    expect(cleared.rules_revision).toBe(resolved.rules_revision);
+    const unmatched=await refresh('level=L1&path=src/app.ts',cleared);
+    expect(unmatched.rules.candidates).toEqual(cleared.rules.candidates);
+    vi.stubEnv('PCP_RULES_DELIVERY','false');
+    expect((await refresh(none,unmatched)).rules).toBeNull();
   });
 
   it('requires enabled delivery and an active component and rejects an unverified remote',async()=>{

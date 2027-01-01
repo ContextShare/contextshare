@@ -8,9 +8,9 @@ import { join } from 'node:path';
 import { atomic, json } from './lib/instance.mjs';
 import { runLifecycle } from './lib/lifecycle.mjs';
 import { diagnose } from './lib/doctor.mjs';
-import { contextQuery, hookContext } from './lib/context.mjs';
+import { contextQuery, hookContext, ruleDecisionError } from './lib/context.mjs';
 
-import { assertFields, runCli, testWith } from './adapter-fixture.mjs';
+import { assertFields, loopback, runCli, testWith } from './adapter-fixture.mjs';
 import { root, history, write, fixture, levelResponse, homeBinding } from './context-fixture.mjs';
 
 const contextTest = testWith(fixture);
@@ -894,9 +894,44 @@ test('only distinct, literal repository paths can accompany a manifest query', (
   invalid([...names,'--path','extra']);
 });
 
+test('no files is explicit, L1 only, and never mixed with a path, source or query',()=>{
+  const get=(...args)=>contextQuery(['writer',...args]).path;
+  assert.equal(get('--level','L1'),root+'?level=L1');
+  assert.equal(get('--level','L1','--no-files'),root+'?level=L1&no_files=1');
+  assert.equal(get('--no-files','--level=L1','--offset','50'),root+'?level=L1&offset=50&no_files=1');
+  for (const args of [[],['--level','L2'],['--level','L3'],['--task','task'],['--search','query'],
+    ['--level','L1','--path','file'],['--level=L1','--path='],['--level=L1','--no-files'],
+    ['--level=L1','--search','query'],['--level=L1','--task','task'],['--level=L1','session']]) {
+    assert.throws(()=>get(...args,'--no-files'),{message:'INVALID_CONTEXT_ARGS'});
+  }
+  for (const flag of ['--no-files=','--no-files=1','--no-files=false']) {
+    assert.throws(()=>get('--level=L1',flag),{message:'INVALID_CONTEXT_ARGS'});
+  }
+});
+
+test('a conflicting task decision directs only the signed-in owner to the current task without leaking details',async t=>{
+  const f=await fixture(t);
+  const key='b'.repeat(64), conflict={code:'RULE_ALREADY_DECIDED',message:'private-server-detail'};
+  const url=await loopback(t,(path,body,res)=>{
+    res.statusCode=409;
+    return JSON.stringify(conflict);
+  });
+  await write(f.cfg.configFile,{...f.cfg,baseUrl:url});
+  await write(f.file,{...f.state,baseUrl:url});
+  await rejectContextCli(f,f.id,['--rule',key,'apply','private-evidence'],
+    /Pause that action and request owner review at http:\/\/127\.0\.0\.1:\d+\/rules\?task_id=tsk_home\s+Only the signed-in owner can approve a Temporary session exception.*Refresh L1/,
+    /private-|pcpc_|pcpi_|b{64}|Unable to save/);
+  assert.equal(ruleDecisionError({code:'RULE_CHECK_CONFLICT'},url),undefined);
+  for (const base of [undefined,'https://user:password@example.com','https://example.com/?private-query']) {
+    const safe=ruleDecisionError(conflict,base,f.cfg.token);
+    assert.match(safe,/request owner review.*\/rules/);
+    assert.doesNotMatch(safe,/private-|pcpi_|password|example\.com/);
+  }
+});
+
 contextTest('invalid CLI file selections never echo option values, URLs or parser diagnostics', async f => {
   for (const args of [['--path','../private-file'],['--path','--private-file'],
-    ['--search','private-query','--path','private-file']]) {
+    ['--search','private-query','--path','private-file'],['--level','L1','--no-files','--path','private-file']]) {
     await rejectContextCli(f, f.id, args, /arguments/,
       /private-file|private-query|https:|pcpc_|pcpi_|ERR_PARSE_ARGS/);
   }

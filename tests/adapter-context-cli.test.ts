@@ -52,6 +52,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       const url=req.url ?? '/';
       if (url==='/api/v1/plugin/lifecycle') return send({session_id:'home_session',task_id:'home'});
       if (url==='/api/v1/plugin/context-grants') return send({enabled:true,access_token:token(++grants),expires_at:expires(),binding});
+      if (url==='/api/v1/plugin/rules') return send({code:'RULE_ALREADY_DECIDED',message:'private server detail'},409);
       if (!url.startsWith(base)) return send({},404);
       const l1=req.headers['x-pcp-l1-revision'] as string | undefined;
       const prior=req.headers['x-pcp-rules-revision'] as string | undefined;
@@ -73,6 +74,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
           rules:prior===currentRules ? undefined : conditionCheck ? {status:'ready',
             text:conditionCheck==='apply'?'Verify in a browser.':'',candidates:[{key:'c'.repeat(64),title:'Layout',
               condition:'When editing pages.',decision:conditionCheck,revision:2,checked:conditionCheck==='apply'}]}
+            : conditional && url.includes('&no_files=1') ? {status:'ready',text:''}
             : conditional && !url.includes('&path=')
             ? {status:'paths_required',text:null} : {status:'ready',text:'Published task rule'}});
       }
@@ -418,7 +420,9 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
 
   it.each(['claude','opencode'] as const)('reads conditional Rules using only literal paths for %s',async adapter=>{
     conditional=true;
-    expect(await hook(adapter)).toContain('level L1 [offset] --path REPO_RELATIVE_FILE');
+    const guidance=await hook(adapter);
+    expect(guidance).toContain('level L1 --path REPO_RELATIVE_FILE');
+    expect(guidance).toContain('level L1 --no-files');
     const files=['src/features/決定.ts','docs/a b#key&offset=2+test.md'];
     const selected=await cli(adapter,'level','L1','12','--path',files[0],'--path='+files[1]);
     expect(JSON.parse(selected).rules.text).toBe('Published task rule');
@@ -431,10 +435,35 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(await requestedUrl(adapter,'manifest','--path','src/a.ts')).toBe(base+'?offset=0&path=src%2Fa.ts');
   },15_000);
 
+  it.each(['claude','opencode'] as const)('distinguishes no affected files from unknown scope for %s',async adapter=>{
+    conditional=true;
+    const empty=JSON.parse(await cli(adapter,'level','L1','--no-files'));
+    expect(empty.rules).toEqual({status:'ready',text:''});
+    expect(reads.at(-1)?.url).toBe(base+'?level=L1&offset=0&no_files=1');
+    const unknown=JSON.parse(await cli(adapter,'level','L1'));
+    expect(unknown.rules.status).toBe('paths_required');
+    expect(reads.at(-1)?.url).toBe(base+'?level=L1&offset=0');
+  },15_000);
+
+  it.each(['claude','opencode'] as const)('directs %s to the task owner when a rule observation conflicts',async adapter=>{
+    const failure=await cli(adapter,'rule','c'.repeat(64),'skip','private observation')
+      .then(()=>undefined,(error:{code:number;stdout:string;stderr:string})=>error);
+    expect(failure).toMatchObject({
+      code:1,stdout:'',stderr:expect.stringMatching(/request owner review/i),
+    });
+    expect(failure?.stderr).toContain('/rules?task_id=home');
+    expect(failure?.stderr).toContain('Temporary session exception');
+    expect(failure?.stderr).not.toMatch(/private observation|private server detail|pcpi_|pcpc_/);
+    expect(reads).toHaveLength(0);
+  },15_000);
+
   it('rejects invalid selections locally and omits the private path from diagnostics',async()=>{
     for(const args of [
       ['level','L1','--path','../private-file'],['level','L3','--path','private-file'],
       ['level','L1','--path','a','--path=a'],['manifest','--path','src/*'],['level','L1','1','2'],
+      ['level','L1','--no-files','--path','private-file'],['level','L1','--no-files','--no-files'],
+      ['level','L1','--no-files=1'],['level','L1','--no-files=false'],
+      ['level','L2','--no-files'],['level','L3','--no-files'],['manifest','--no-files'],
       ['level','L1',...Array.from({length:257},(_,i)=>'--path=src/f'+i)],
     ]) await expect(cli('claude',...args)).rejects.toMatchObject({code:1,stdout:'',stderr:expect.not.stringContaining('private-file')});
     expect(reads).toHaveLength(0);
