@@ -17,8 +17,10 @@ const id = label => 'tsk_levels_'+tag+'_'+label;
 const [parent,home,sibling,child,linked,projectPeer,known] =
   ['parent','home','sibling','child','linked','project','known'].map(id);
 const project = 'levels-'+tag, repository = 'git:example.test/owner/'+project;
-const rule = 'Use the synthetic project convention '+tag+'.';
 const [reader,source,standalone] = [randomUUID(),randomUUID(),randomUUID()].map(i=>'ses_'+i);
+const globalNode = randomUUID();
+const globalRule = 'Verify that the active session is `'+reader+'`.';
+const rule = 'Verify that only `'+home+'` appears in the task briefs.';
 const deviceId = 'ci-levels-'+tag.slice(0,8), instanceId = 'levels-'+tag, externalKey = deviceId+':codex:'+native;
 const token = 'pcpi_'+randomSecret();
 const stateDir = '/tmp/context-levels-'+tag;
@@ -42,10 +44,13 @@ async function seed(sql) {
       VALUES (${home},${project},true),(${projectPeer},${project},true)`;
     const node = randomUUID();
     await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-      VALUES (${node},'reviewer',${project},${repository},'addition')`;
-    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('reviewer',${hash(rule)},${rule})`;
+      VALUES (${globalNode},'reviewer',NULL,'pcp:global','addition'),
+        (${node},'reviewer',${project},${repository},'addition')`;
+    await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES
+      ('reviewer',${hash(globalRule)},${globalRule}),('reviewer',${hash(rule)},${rule})`;
     await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
-      VALUES ('reviewer',${node},1,'Context levels','published',${hash(rule)},'[]','Isolated CI rule','When the task uses project conventions.')`;
+      VALUES ('reviewer',${globalNode},1,'Session identity','published',${hash(globalRule)},'[]','Isolated CI rule','When reading a session.'),
+        ('reviewer',${node},1,'Context levels','published',${hash(rule)},'[]','Isolated CI rule','When reviewing task briefs.')`;
     await tx`INSERT INTO sessions(id,title,task_id,project_id,owner_user_id,class,agent_name,device_id,external_key)
       VALUES (${reader},'Home session',${home},${project},'reviewer','trusted','codex',${deviceId},${externalKey}),
         (${source},'Direct session',${known},NULL,'reviewer','trusted',NULL,NULL,NULL),
@@ -106,7 +111,7 @@ function cli(args,denied=false) {
   return JSON.parse(child.stdout);
 }
 
-async function verify() {
+async function verify(sql) {
   const {refreshContext,hookContext} = await import(pathToFileURL(resolve('adapters/codex/lib/context.mjs')));
   const headers = [];
   const replies = [];
@@ -133,14 +138,17 @@ async function verify() {
   assertFields(first, { level: 'L1', unchanged: false, rules_unchanged: false }, 'first');
   assert.equal(first.rules?.status,'ready');
   assert.equal(first.rules.text,'');
-  const [candidate]=first.rules.candidates;
-  assertFields(candidate, { decision: 'pending', condition: 'When the task uses project conventions.' });
+  const [account,candidate]=first.rules.candidates;
+  assert.deepEqual(first.rules.candidates.map(c=>c.scope),['global','project']);
+  assertFields(account, { decision:'pending', checked:false, condition:'When reading a session.' });
+  assertFields(candidate, { decision:'pending', checked:false, condition:'When reviewing task briefs.' });
   assert.deepEqual(first.briefs.map(x=>x.task_id),[home]);
   assert.deepEqual(first.sources.map(x=>x.id),[reader]);
   assert.deepEqual(first.siblings,[]);
   const message = hookContext('SessionStart',native,first).hookSpecificOutput.additionalContext;
-  assert.ok(message.includes(candidate.condition) && message.includes('Home task description'));
-  assert.ok(!message.includes(rule));
+  assert.ok(message.includes(account.condition) && message.includes(candidate.condition) && message.includes('Home task description'));
+  assert.ok(message.includes('--rule KEY apply|skip "observed fact"'));
+  assert.ok(!message.includes(globalRule) && !message.includes(rule));
   assert.doesNotMatch(message,/Private|Direct message|Direct task description/);
   assert.deepEqual(headers,[['L1',null,null]]);
 
@@ -197,7 +205,7 @@ async function verify() {
   assert.equal(detail.sessions[0].recent_truncated,true);
   assert.ok(detail.sessions[0].recent.every(turn=>turn.truncated && turn.content.length===768));
   assert.ok(detail.sessions[0].history_url.endsWith('?task_id='+known));
-  assert.ok(!JSON.stringify(detail).includes(rule));
+  assert.ok(!JSON.stringify(detail).includes(globalRule) && !JSON.stringify(detail).includes(rule));
 
   phase = 'task and source must match, then paged direct conversation';
   cli([source,'--task',sibling],true);
@@ -284,14 +292,45 @@ async function verify() {
   console.log('Verified three authorized L1 reads with one grant and a stable transcript cursor.');
   console.log('Verified project-only sessions on demand and measured external text without a task.');
   console.log('Verified task version and description reads without a session list or L1 preflight.');
-  phase='task rule decision from the registered writer';
-  assert.equal(cli(['--rule',candidate.key,'apply']).applies,true);
+  phase='global and project condition checks from the registered writer';
+  const checks=[
+    {key:account.key,observation:'The L1 response identifies a home session.',outcome:'The session ID matches the active writer.'},
+    {key:candidate.key,observation:'The L1 response contains a task brief.',outcome:'The only brief belongs to the current task.'},
+  ];
+  for (const {key,observation} of checks) {
+    assertFields(cli(['--rule',key,'apply',observation]),{key,task_id:home,applies:true,checked:true});
+  }
   const accepted=await refreshContext(cfg,native,request);
   assertFields(accepted, { unchanged: true, rules_unchanged: false }, 'accepted');
-  assert.equal(accepted.rules.candidates[0].decision,'apply');
-  assert.equal(accepted.rules.text,rule);
-  assert.ok(hookContext('UserPromptSubmit',native,accepted).hookSpecificOutput.additionalContext.includes(rule));
-  console.log('Verified condition-only delivery, a task decision and a Rules-only refresh.');
+  assert.equal(accepted.rules.text,globalRule+'\n\n'+rule);
+  const refreshed=hookContext('UserPromptSubmit',native,accepted).hookSpecificOutput.additionalContext;
+  assert.ok(refreshed.includes(globalRule) && refreshed.includes(rule) && !refreshed.includes('Home task description'));
+
+  phase='verified actions reported against the exact L1 receipt';
+  const selected=cli(['--level','L1']);
+  assert.deepEqual(selected.rules,accepted.rules);
+  assert.deepEqual(selected.rules.candidates.map(c=>c.key),checks.map(c=>c.key));
+  assert.deepEqual(selected.rules.candidates.map(c=>{
+    assertFields(c,{checked:true,decision:'apply'});
+    return selected.rules.text.slice(...c.actionRange);
+  }),[globalRule,rule]);
+  const receipt=selected.retrieval_id;
+  assert.match(receipt,/^[a-f0-9-]{36}$/);
+  assert.ok(selected.rule_guidance.includes('--report-rule '+receipt));
+  assert.equal(selected.home_session_id,reader);
+  assert.deepEqual(selected.briefs.map(b=>b.task_id),[home]);
+  for (const {key,outcome} of checks) {
+    assertFields(cli(['--report-rule',receipt,key,'applied',outcome]),{key,task_id:home,receipt,applied:true});
+  }
+  const reports=await sql`SELECT a.rule_key AS key,c.evidence AS observation,a.evidence AS outcome
+    FROM context_retrievals r JOIN rule_application_reports a ON a.event_id=r.event_id
+    JOIN rule_condition_checks c ON c.owner_id=r.owner_id AND c.task_id=r.task_id AND c.session_id=r.session_id
+      AND c.scope_hash=a.rule_key
+    WHERE r.owner_id='reviewer' AND r.session_id=${reader} AND r.task_id=${home} AND r.run_id=${runId}
+      AND r.receipt=${receipt} AND r.rules_included AND r.received_at IS NOT NULL AND a.applied`;
+  assert.equal(reports.length,checks.length);
+  for (const check of checks) assert.deepEqual(reports.find(row=>row.key===check.key),check);
+  console.log('Verified global and project conditions, selected Markdown actions and evidence for both reports.');
 }
 
 async function cleanup(sql) {
@@ -304,7 +343,8 @@ async function cleanup(sql) {
     await tx`DELETE FROM messages WHERE session_id IN (${source},${standalone})`;
     await tx`DELETE FROM sessions WHERE id IN (${reader},${source},${standalone}) AND owner_user_id='reviewer'`;
     await tx`DELETE FROM projects WHERE id=${project} AND owner_user_id='reviewer'`;
-    await tx`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest=${hash(rule)}`;
+    await tx`DELETE FROM rule_nodes WHERE id=${globalNode} AND owner_id='reviewer' AND project_id IS NULL`;
+    await tx`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest IN (${hash(globalRule)},${hash(rule)})`;
     await tx`DELETE FROM tasks WHERE id IN (${parent},${linked},${projectPeer},${known}) AND owner_user_id='reviewer'`;
   });
 }
@@ -318,7 +358,7 @@ async function main() {
     await seed(sql);
     seeded=true;
     await writeState();
-    await verify();
+    await verify(sql);
     console.log('Verified packaged Codex L1 receipts, suppression, L2 and L3 discovery, direct paged reads and drift evidence.');
   } finally {
     try { if (seeded) await cleanup(sql); }

@@ -26,6 +26,7 @@ const expires = () => new Date(Date.now()+600_000).toISOString();
 describe('shared context CLI for Claude Code and OpenCode', () => {
   let server:Server, dir:string, grants:number;
   let conditional:boolean;
+  let fault:'offline'|'disabled'|'wrong-session'|undefined;
   let conditionCheck:'pending'|'apply'|undefined;
   const retrieval=randomUUID();
   let binding:{home_session_id:string;task_id:string;continuation?:{source_id:string;parent_id:string;revision:string;state:string}}|undefined;
@@ -38,6 +39,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
   beforeEach(async () => {
     dir=await mkdtemp(join(tmpdir(),'pcp-adapter-context-'));
     reads.length=errors.length=grants=0;
+    fault=undefined;
     conditional=false;
     conditionCheck=undefined;
     binding=undefined;
@@ -50,8 +52,12 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
         res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));
       };
       const url=req.url ?? '/';
-      if (url==='/api/v1/plugin/lifecycle') return send({session_id:'home_session',task_id:'home'});
-      if (url==='/api/v1/plugin/context-grants') return send({enabled:true,access_token:token(++grants),expires_at:expires(),binding});
+      if (url==='/api/v1/plugin/lifecycle') {
+        if (fault==='offline') return req.socket.destroy();
+        return send({session_id:'home_session',task_id:'home'});
+      }
+      if (url==='/api/v1/plugin/context-grants') return send(fault==='disabled' ? {enabled:false}
+        : {enabled:true,access_token:token(++grants),expires_at:expires(),binding});
       if (url==='/api/v1/plugin/rules') return send({code:'RULE_ALREADY_DECIDED',message:'private server detail'},409);
       if (!url.startsWith(base)) return send({},404);
       const l1=req.headers['x-pcp-l1-revision'] as string | undefined;
@@ -68,7 +74,7 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
           return res.writeHead(204,headers).end();
         }
         if (conditionCheck) res.setHeader('X-PCP-Retrieval',retrieval);
-        return send({level:'L1',task_id:'home',home_session_id:'home_session',continuation:binding?.continuation,
+        return send({level:'L1',task_id:'home',home_session_id:fault==='wrong-session'?'other_session':'home_session',continuation:binding?.continuation,
           revision:currentRevision,rules_revision:currentRules,unchanged:l1===currentRevision,rules_unchanged:prior===currentRules,
           briefs:l1===currentRevision ? [] : [{task_id:'home',description:'First task brief'}],sources:[],siblings:[],
           rules:prior===currentRules ? undefined : conditionCheck ? {status:'ready',
@@ -331,6 +337,58 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(await claude('UserPromptSubmit')).toContain('Published task rule');
     expect(await claude('UserPromptSubmit')).toBe('');
   },20_000);
+
+  it('withdraws Claude Rules on a denied resume or disabled grant and restores them only after authorization',async()=>{
+    binding={...home};
+    expectFullContext(await claude('SessionStart','startup'));
+    errors.push('CONTEXT_ACCOUNT_REQUIRED');
+    const denied=await claude('SessionStart','resume');
+    expect(denied).toContain('Discard earlier PCP Rules');
+    expect(denied).not.toMatch(/Published task rule|First task brief|CONTEXT_ACCOUNT_REQUIRED/);
+    expect((await state('claude')).grant).toBeNull();
+    const count=reads.length;
+    fault='disabled';
+    const disabled=await claude('UserPromptSubmit');
+    expect(disabled).toContain('Never substitute local files');
+    expect(disabled).not.toMatch(/Published task rule|First task brief/);
+    expect(reads).toHaveLength(count);
+    expect((await state('claude')).seen).toBeUndefined();
+    fault=undefined;
+    expectFullContext(await claude('UserPromptSubmit'));
+    expect(reads.at(-1)).toMatchObject({l1:undefined,rules:undefined});
+    expect(await claude('UserPromptSubmit')).toBe('');
+    expect(await claude('SessionEnd')).toBe('');
+  },15_000);
+
+  it('replays the full Claude selection after losing the writer connection or encountering a busy prompt',async()=>{
+    binding={...home};
+    expectFullContext(await claude('SessionStart','startup'));
+    const lock=stateFile('claude')+'.lock';
+    for (const failure of ['offline','busy']) {
+      const count=reads.length;
+      if (failure==='offline') fault='offline';
+      else await writeFile(lock,String(process.pid));
+      const lost=await claude('UserPromptSubmit');
+      expect(lost).toContain('Discard earlier PCP Rules');
+      expect(lost).not.toMatch(/Published task rule|First task brief/);
+      expect(reads).toHaveLength(count);
+      fault=undefined;
+      if (failure==='busy') await unlink(lock);
+      expectFullContext(await claude('UserPromptSubmit'));
+      expect(reads.at(-1)).toMatchObject({l1:undefined,rules:undefined,prefer:undefined});
+      expect(await claude('UserPromptSubmit')).toBe('');
+    }
+  },20_000);
+
+  it('withholds a different Claude session’s Rules even on a legacy grant without a binding',async()=>{
+    fault='wrong-session';
+    const rejected=await claude('SessionStart','resume');
+    expect(rejected).toContain('Discard earlier PCP Rules');
+    expect(rejected).not.toMatch(/Published task rule|First task brief|other_session/);
+    expect((await state('claude')).grant).toBeNull();
+    fault=undefined;
+    expectFullContext(await claude('UserPromptSubmit'));
+  },15_000);
 
   it('delivers Rules to every fresh OpenCode system array and restores history only on reset',async()=>{
     await boundHook('opencode');
