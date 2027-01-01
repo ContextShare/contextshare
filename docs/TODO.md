@@ -746,7 +746,9 @@ transcript is now the canonical, human-readable wire format in both directions.
 
 ## Integration release follow-ups
 
-- [ ] Remote promotion and webhook deployment after GitHub authentication is restored.
+- [x] Verify the push webhook and downstream component deployment in Jenkins.
+- [ ] Verify the Codex candidate on a native Windows Jenkins worker before advertising the release.
+- [ ] Confirm a live opt-in Tampermonkey history run with matching import receipts.
 - [ ] Provision isolated group executors before adding groups in `/adapters`; initial allowlist stays empty.
 - [ ] Documents/audio/video, resumable media upload, historical media mapping, OCR/captions and media retention/GC.
 - [ ] Independent watchdog/LKG, build/deploy isolation and OpenClaw state relocation from the checkout.

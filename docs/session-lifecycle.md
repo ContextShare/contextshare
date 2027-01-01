@@ -187,6 +187,20 @@ Only values still marked as generated are replaced. Human-renamed sessions,
 human-edited task descriptions, and consolidated multi-session task names survive.
 The summary is explicitly generated reference material, not an approved goal.
 
+### Task context hooks
+
+For the optional Claude Code and OpenCode hooks, the title command
+checks the returned task and session before showing the brief. Its
+receipt covers only the content shown. A long action that requires a
+separate read stays unconfirmed until that read. The first automatic
+prompt still requests a complete selection.
+
+An untitled run can accept a late parent identifier from the same
+connection before the first registration attempt. Once that attempt
+starts, even a lost response closes the window for changing parents.
+A mismatch requires a fresh child session under the intended parent.
+Until startup succeeds, discard earlier rules and briefs.
+
 ## Writer lease and failures
 
 Codex 0.4.14 can add [session measurements](components/stats.md) after a

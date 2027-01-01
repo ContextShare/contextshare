@@ -38,6 +38,10 @@ same display name include their ID. Choose a destination and **Copy drafts**.
 For a task rule, confirm that publishing the copy would make it available
 throughout the destination project. Review the change scope before publishing.
 
+Choose **Review drafts** in the confirmation to open the destination’s
+project drafts. Publishing a draft activates it. **Back to activity**
+returns to the destination’s published table.
+
 Copies keep the summary, condition, action, scope and file filters.
 They start with a new history and no usage counts. Existing equivalent
 instructions are skipped. If a selected publication changes, refresh the
@@ -113,7 +117,8 @@ so you can write the first rule for one.
 
 Use **Export Markdown** for all pages in the current selection, or the
 download button on one row for just that rule. Each entry includes the
-condition, any file patterns, full Markdown action and statistics.
+summary, condition, scope of change, any file patterns, full Markdown
+action and statistics.
 **Triggered** counts positive task decisions across revisions. **Applied**
 counts distinct task and session pairs that reported applying the rule.
 The file lists each such pair once. A read alone contributes no application.

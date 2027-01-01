@@ -81,6 +81,10 @@ in place. **Confirm link** associates every revision with this project.
 The files, decision and session stay unchanged. **Open project** opens the
 project and the breadcrumb lists its other approval folders.
 
+When you return to a hidden tab, the folder refreshes for the account
+that opened it. If a confirmation closes, review the project again.
+Refreshing a folder never submits a pending link or retries a failed one.
+
 Changing the primary project leaves earlier folders in place. Removing the
 original task link hides a task-linked folder. You cannot move a linked
 folder by selecting a different project.

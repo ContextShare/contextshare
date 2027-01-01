@@ -29,6 +29,13 @@ Keep imported drafts and historical snapshots for review. Never inject
 them as a fallback. A rule cannot expand a device’s permissions or
 authorize access to another task.
 
+At first startup a new conversation may still need a title. Follow the
+registration prompt and check the returned L1. A delegated conversation
+also needs a verified link to its parent. If that link is missing, tell
+the coordinator and pause the work that depends on it. Retry with the
+child’s own writer once the parent is registered. If the child is already
+bound elsewhere, start a new child from the intended parent.
+
 ## Name a new task
 
 When an enrolled agent asks you to name a new task, use a short action

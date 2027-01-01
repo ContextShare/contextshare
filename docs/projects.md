@@ -13,6 +13,11 @@ linked projects. A child with a different project from its parent appears
 in its own group. Use the gear at the right of a project heading to open
 its definition. The gear appears only in **Project** view.
 
+In **List**, open **Archived** to browse completed tasks without losing
+your place among active tasks. Each list has its own page controls.
+On a phone, open a task card for more details. Under **Sessions**, use
+the arrows to change pages or **Copy task ID** to hand off that task.
+
 When the board first loads with tasks that have no visible project, a
 warning links to **Settings → Projects**. It fades after three seconds.
 You can keep working or return later through the account menu.

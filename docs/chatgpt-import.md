@@ -48,6 +48,9 @@ chats. A later visit with sync enabled can still import earlier turns.
 4. Open a normal signed-in conversation and wait for the reply to finish.
    Check **ContextShare · Status** and then **Sessions** in ContextShare.
    Use a fictional test message for the first check.
+5. For older chats, open the sidebar and choose **ContextShare · Sync all
+   sidebar history (oldest first)**. Review the count before you start.
+   See [history sync](#sync-your-history-in-one-tab) for ordering and limits.
 
 If the menu has no ContextShare commands, check that the script is
 enabled for `chatgpt.com`. In Chrome, check Tampermonkey’s **Allow User
@@ -139,6 +142,11 @@ confirming removal and reuses expired slots. If Tampermonkey cannot save
 the cancellation, cancel again in the arriving chat. Ordinary sync stays
 on. Choose **Pause sync** to stop both.
 
+Starting with 1.1.22, a queued project link must open under the same
+project ID. Renaming a project is fine. If the project changes or
+disappears, check the link and restart history sync. A link without a
+project can still open inside one.
+
 ### Resume a paused chat
 
 Since version 1.1.18, a busy indicator with no growth in the visible reply
@@ -169,7 +177,10 @@ deadline ends the queue. Start history sync again to continue. Repeated
 message IDs are safe. If the token was rejected, configure a new import
 token first. **Cancel history sync** leaves ordinary sync enabled, but a
 failed chat stays stopped until you choose **Sync this chat now** or
-leave that chat. **Pause sync** stops both.
+leave that chat. In 1.1.22 switching tabs keeps that stop in effect.
+Reloading or changing the connection resets it. An upload that was
+already in flight may have reached ContextShare. Check **Status** and the
+saved session before retrying. **Pause sync** stops both.
 
 ## What the script can import
 

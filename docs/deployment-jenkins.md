@@ -66,6 +66,12 @@ Rules 0.4.21 and Stats 0.6.13 require this host. The previous packages
 remain usable during the rollout. Confirm the component versions and
 source commits from the downstream build.
 
+Deploy core 0.4.102 before Rules 0.4.23. It supplies the shared project
+fixture used by the packaged database suites. The host accepts Rules
+0.4.21 and 0.4.22 during the transition. With 0.4.23 the downstream
+browser check follows the copy receipt directly into project drafts,
+reloads the page and exercises browser navigation.
+
 Run the browser checks with the packaged Codex adapter. Verify
 the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner

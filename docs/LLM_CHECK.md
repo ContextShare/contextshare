@@ -27,6 +27,8 @@ and prepare checks in the workspace. Never execute a local suite or build.
 - [ ] Database changes have passed fresh installation and migration replay on Jenkins
 - [ ] Changed endpoints have passed the relevant Jenkins API checks
 - [ ] Component changes passed the full application and database suite inventory in the downstream Jenkins build
+- [ ] For a rule copy, verify the destination draft link, retained fields, skipped duplicates and the original published revision
+- [ ] For adapter changes, verify the title and first prompt use their own delivery receipts and reject a different task or session
 - [ ] If token flows changed: verified token hashing + validation
 - [ ] No `.env` files staged: `git status --short`
 - [ ] No files over 1000 lines: check new/modified files
