@@ -25,12 +25,15 @@ export function contextQuery(args) {
   try {
     parsed = parseArgs({args,allowPositionals:true,options:{
       level:{type:'string'},task:{type:'string'},offset:{type:'string'},cursor:{type:'string'},search:{type:'string'},path:{type:'string',multiple:true},
+      'no-files':{type:'boolean'},
       versions:{type:'boolean'},revision:{type:'string'},ordinal:{type:'string'},snapshot:{type:'string'},
     }});
   } catch { throw Error('INVALID_CONTEXT_ARGS'); }
   const {positionals,values} = parsed;
   const [id,source,after='0',snapshot] = positionals;
   const paths = values.path ?? [];
+  const noFiles = values['no-files'];
+  if (noFiles && (values.level!=='L1' || positionals.length!==1 || paths.length)) throw Error('INVALID_CONTEXT_ARGS');
   if (paths.length && (positionals.length !== 1 || values.search !== undefined ||
       paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
     throw Error('INVALID_CONTEXT_ARGS');
@@ -38,7 +41,7 @@ export function contextQuery(args) {
   const {level,task,offset,cursor,versions,revision,ordinal} = values;
   const single = (key) => args.filter(arg => arg==='--'+key || arg.startsWith('--'+key+'=')).length<=1;
   const identifier = value => /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) && !['.','..'].includes(value);
-  if (positionals.length>4 || !['level','task','offset','cursor','search','versions','revision','ordinal','snapshot'].every(single) ||
+  if (positionals.length>4 || !['level','task','offset','cursor','search','versions','revision','ordinal','snapshot','no-files'].every(single) ||
       (level!==undefined && (!['L1','L2','L3'].includes(level) || source!==undefined || task!==undefined ||
         values.search!==undefined || (level!=='L1' && paths.length))) ||
       (task!==undefined && (!identifier(task) || values.search!==undefined || paths.length)) ||
@@ -72,6 +75,7 @@ export function contextQuery(args) {
   const query = new URLSearchParams();
   if (level) query.set('level',level);
   if (offset!==undefined) query.set('offset',offset);
+  if (noFiles) query.set('no_files','1');
   for (const file of paths) query.append('path',file);
   return {id, path:root + (query.toString() ? '?' + query : '')};
 }
@@ -237,12 +241,30 @@ function validEvidence(value) {
   return typeof value==='string' && value.trim().length>0 && value.length<=500 &&
     !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value);
 }
+
+// Only link to the configured instance and this writer's own task. Never
+// include server diagnostics, condition evidence, credentials or rule keys.
+export function ruleDecisionError(error,baseUrl,taskId) {
+  if (error?.code!=='RULE_ALREADY_DECIDED') return;
+  let link='/rules';
+  try {
+    link=origin(baseUrl)+link;
+    if (typeof taskId==='string' && /^(?!pcp[a-z]*_)[a-zA-Z0-9_-]{1,160}$/i.test(taskId)) link+='?task_id='+taskId;
+  } catch {}
+  return 'This task already has a conflicting rule decision. Pause that action and request owner review at '+link+
+    '\nOnly the signed-in owner can approve a Temporary session exception. Refresh L1 after review.';
+}
+
 export async function submitRule(cfg,session,key,choice,request=fetch,evidence) {
   if (evidence!==undefined && !validEvidence(evidence)) throw Error('INVALID_CONTEXT_ARGS');
   if (!digest(key) || !['apply','skip'].includes(choice) || !uuid.test(session.run_id) ||
       !session.session_id || !session.task_id) throw Error('INVALID_CONTEXT_ARGS');
   const applies=choice==='apply';
-  const result=await call(cfg,'rules',{...session,key,applies,evidence},request,10000);
+  const result=await call(cfg,'rules',{...session,key,applies,evidence},request,10000).catch(error=>{
+    const guidance=ruleDecisionError(error,cfg.baseUrl,session.task_id);
+    if (guidance) error.ruleGuidance=guidance;
+    throw error;
+  });
   if (result.key!==key || result.task_id!==session.task_id || result.applies!==applies ||
       (evidence!==undefined && result.checked!==true))
     throw Error('CONTEXT_RECEIPT_INVALID');

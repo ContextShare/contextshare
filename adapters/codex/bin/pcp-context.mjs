@@ -13,7 +13,8 @@ the next agent only the task ID. All reads require the active writer.
   --task TASK_ID                      Open an eligible task by ID
   --task TASK_ID --versions           List earlier descriptions
   --task TASK_ID --revision ID        Read ID, current or before:ID
-  --level L1 [--path FILE]            This task and published Rules
+  --level L1 [--path FILE | --no-files]
+                                      This task and published Rules
   --rule KEY apply|skip "EVIDENCE"    Check a task condition, then refresh L1
   --report-rule RETRIEVAL_ID KEY applied|not_applied "EVIDENCE"
                                       Report how a received instruction was used
@@ -29,8 +30,9 @@ the next agent only the task ID. All reads require the active writer.
 Continue lists, task details and revisions with --cursor=NEXT_CURSOR
 when supplied. Otherwise use --offset NEXT_OFFSET. For a partial task
 description use --revision current --cursor=DESCRIPTION_CURSOR along
-with --task TASK_ID. Repeat --path for affected
-repository-relative files. For an unassigned session, omit --task.
+with --task TASK_ID. Repeat --path for affected repository-relative
+files. Only use --no-files when the task touches no files. If the files
+are unknown, omit both. For an unassigned session, omit --task.
 Only Rules from your current task path supply inherited instructions.`);
 } else try {
   const decision=args[1]==='--rule';
@@ -54,9 +56,9 @@ Only Rules from your current task path supply inherited instructions.`);
     : args[1]==='--report-rule'
     ? 'Rule report unsaved. Check the Rules receipt, revision key, note and current writer. A prior report cannot be replaced.'
     : args[1]==='--rule'
-    ? 'Unable to save this task decision. The rule, active writer or task may have changed. Refresh L1 and check the current choice.'
+    ? error.ruleGuidance || 'Unable to save this task decision. The rule, active writer or task may have changed. Refresh L1 and check the current choice.'
     : error.message === 'INVALID_CONTEXT_ARGS' || [400,413,414,431].includes(error.status)
-    ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. For a long turn use SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset OFFSET. Shorten large selections.'
+    ? 'Check the context CLI arguments and cursor. Use --path only with a manifest, once per distinct repository-relative file. Use --no-files only with --level L1 and without --path. For task history use --task TASK_ID with either --versions or --revision REVISION_ID. For a long turn use SESSION_ID --snapshot SNAPSHOT_ID --ordinal N --offset OFFSET. Shorten large selections.'
     : error.message === 'CONTEXT_DISCOVERY_UNAVAILABLE'
     ? 'This PCP server does not provide L2 or L3 discovery. Run the manifest command without --level to list available sources.'
     : error.message === 'CONTEXT_DESCRIPTION_CHANGED'

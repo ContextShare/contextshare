@@ -32,7 +32,9 @@ function history(id, args, single) {
 }
 
 function listing(id,action,args) {
-  const {positionals,values} = parseArgs({args,allowPositionals:true,options:{path:{type:'string',multiple:true},cursor:{type:'string',multiple:true}}});
+  const {positionals,values} = parseArgs({args,allowPositionals:true,options:{
+    path:{type:'string',multiple:true},'no-files':{type:'boolean',multiple:true},cursor:{type:'string',multiple:true},
+  }});
   const level=action==='level' ? positionals.shift() : undefined;
   if ((action==='level' && !level) || positionals.length>1) throw Error('INVALID_ARGS');
   // Share the exact path, count and duplicate checks with the Codex client.
@@ -41,7 +43,8 @@ function listing(id,action,args) {
   if (cursors.length && positionals.length) throw Error('INVALID_CURSOR');
   const query=contextQuery([id,...(level ? ['--level',level] : []),
     ...(cursors.length ? cursors.map(v=>'--cursor='+v) : ['--offset',offset(positionals[0])]),
-    ...(values.path ?? []).map(file=>'--path='+file)]);
+    ...(values.path ?? []).map(file=>'--path='+file),
+    ...(values['no-files'] ?? []).map(()=>'--no-files')]);
   return query.path.slice(contextRoot.length);
 }
 
@@ -86,12 +89,12 @@ try {
   console.log(await taskContext({adapter,id,...input}) || 'No shared brief.');
 } catch (error) {
   // Argument parser errors can echo identifiers or search text. Never print them.
-  console.error(error.message==='CONTEXT_BUSY'
+  console.error(error.ruleGuidance ?? (error.message==='CONTEXT_BUSY'
     ? 'PCP is refreshing context. Retry the command shortly.'
     : error.code==='CONTEXT_DESCRIPTION_CHANGED'
     ? 'The task description changed. Request the first page again or open a specific revision.'
     : error.message==='CONTEXT_SNAPSHOT_EXPIRED'
     ? 'This transcript snapshot has expired. Request the first page again.'
-    : 'Unable to read task context. Check the native ID, arguments, connection and run.');
+    : 'Unable to read task context. Check the native ID, arguments, connection and run.'));
   process.exitCode=1;
 }

@@ -53,7 +53,8 @@ function rulePlan(rules, shared, receipt, command='') {
   const expires=candidates.map(c=>c.overrideUntil).filter(Boolean).sort()[0];
   if (expires) checks.push('Respect the approved session exception. Refresh L1 by '+escaped(expires)+' and discard expired selections.');
   const paths=rules?.status==='paths_required' || candidates.some(c=>c.needsPaths && !c.checked)
-    ? 'Conditional Rules need paths. Request L1 with --path REPO_RELATIVE_FILE for each affected file.' : '';
+    ? 'Conditional Rules need paths. Use '+prefix+'level L1 --path REPO_RELATIVE_FILE for each affected file. '+
+      'Only if the task touches no files, use '+prefix+'level L1 --no-files. Refresh with actual paths if the scope changes.' : '';
   const ready=rules?.status==='ready' && rules.text?.trim() && (!candidates.length || selected.length);
   const index=ready ? indexActions(rules.text,selected) : undefined;
   if (index===null) checks.push('The Rules action ranges are inconsistent. Refresh L1 before using or reporting those actions.');
@@ -75,7 +76,7 @@ function rulePlan(rules, shared, receipt, command='') {
 export function ruleGuidance(manifest, shared, receipt) {
   if (manifest?.level!=='L1' || manifest.rules_unchanged) return;
   if (manifest.rules?.status==='blocked') return blockedGuidance;
-  if (!manifest.rules?.candidates?.length) return;
+  if (manifest.rules?.status!=='paths_required' && !manifest.rules?.candidates?.length) return;
   const {checks,paths,action,report,index}=rulePlan(manifest.rules,shared,receipt);
   if (index) checks.push('For each selected candidate, read rules.text.slice(...candidate.actionRange) in UTF-16 units with an exclusive end.');
   return [...checks,paths,action,report].filter(Boolean).join(' ');
