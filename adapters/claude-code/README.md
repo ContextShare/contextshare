@@ -86,8 +86,17 @@ writers cannot interleave.
 
 ## Conditional Rules
 
-With the optional [task context hooks](../../docs/session-lifecycle.md)
-enabled, use the command shown by the hook for the current Claude session.
+Conditional Rules require an enrolled account device. Keep the adapter
+checkout intact and register the optional [task context hook](../../docs/session-lifecycle.md)
+for `SessionStart`, `UserPromptSubmit` and `SessionEnd`. The manager plugin
+above only checks session status.
+
+On startup, resume or compaction the enrolled hook requests fresh context.
+If a check fails or access is disabled, discard earlier Rules and treat
+earlier briefs as stale. The hook retries on the next prompt. Wait for fresh
+Rules before continuing affected work.
+
+Use the command shown by the hook for the current Claude session.
 Append `level L1` while the affected files are unknown. Once you know the
 scope, append `level L1 --path docs/guide.md` and repeat `--path` for each
 affected file. Use `level L1 --no-files` only when the task affects no files.
