@@ -12,6 +12,7 @@ const [major,minor,patch]=version.split('.').map(Number);
 const rulesAtLeast=minimum=>major>0 || minor>4 || (minor===4 && patch>=minimum);
 export const standardRules=rulesAtLeast(21);
 const fullReview=rulesAtLeast(22);
+const openDrafts=rulesAtLeast(23);
 export const testScope='Checkout screens and tests only.';
 
 export async function checkLayout(page) {
@@ -228,7 +229,8 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
     await copyDrafts(page,change,2,0);
     await page.setViewportSize(original);
     const link=role(page,'link','Review drafts in '+label+' · '+target);
-    assert.equal(await link.getAttribute('href'),'/rules?project_id='+target);
+    const projectPath='/rules?project_id='+target;
+    assert.equal(await link.getAttribute('href'),projectPath+(openDrafts?'&drafts=1':''));
     const copies=await sql`SELECT n.project_id,n.task_id,v.revision,v.state,v.title,v.applicability,v.change_scope,v.paths,b.body
       FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
       JOIN rule_bodies b ON b.digest=v.digest AND b.owner_id=n.owner_id
@@ -242,8 +244,29 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
     }
     await link.click();
     await exact(region(page,'Project settings'),'0 published').waitFor();
-    await button(page,'2 drafts').click();
-    for (const title of [taskTitle,projectTitle]) await region(page,'Rules in scope').locator('summary').filter({hasText:title}).waitFor();
+    if (!openDrafts) await button(page,'2 drafts').click();
+    const drafts=region(page,'Rules in scope');
+    for (const title of [taskTitle,projectTitle]) await drafts.locator('summary').filter({hasText:title}).waitFor();
+    if (openDrafts) {
+      const scope=role(page,'combobox','Task in project');
+      assert.equal(await scope.inputValue(),'');
+      await page.reload();
+      await drafts.locator('summary').filter({hasText:taskTitle}).waitFor();
+      await page.goBack();
+      await selectRule(page,taskTitle).waitFor();
+      assert.equal(page.url(),source);
+      await page.goForward();
+      await drafts.locator('summary').filter({hasText:projectTitle}).waitFor();
+      await button(page,'Back to activity').press('Enter');
+      await scope.locator('option:checked').filter({hasText:'All project rules'}).waitFor({state:'attached'});
+      await page.waitForURL(host+projectPath);
+      for (const flag of ['0','1&drafts=1']) {
+        await page.goto(source+'&drafts='+flag);
+        await selectRule(page,taskTitle).waitFor();
+        assert.equal(await drafts.count(),0);
+      }
+      console.log('Verified destination draft review on arrival, reload, history and return to all published rules.');
+    }
   } finally {
     await page.setViewportSize(original);
     await sql`DELETE FROM projects WHERE id IN (${target},${twin}) AND owner_user_id='reviewer'`;
