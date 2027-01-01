@@ -379,7 +379,8 @@ async function verifyChecklist(browser,sql) {
   const fixture = n => button(n > 31 ? archived : page,'Paging fixture '+n);
   await expectVisibleAfter(page.reload(), fixture(1));
   await expectVisibleAfter(button(activePages,'Next page').click(), fixture(31));
-  await expectVisibleAfter(archived.locator('summary').click(), fixture(32));
+  // Each task card also has a disclosure. Open only the archive itself.
+  await expectVisibleAfter(archived.locator(':scope > summary').click(), fixture(32));
   await expectVisibleAfter(button(archivedPages,'Next page').click(), fixture(62));
   assert.equal(await fixture(31).count(),1);
   await expectVisibleAfter(button(activePages,'Previous page').click(), fixture(1));
@@ -778,4 +779,7 @@ async function main() {
   console.log('Verified checklist counts, expansion, concurrent edits, version history, reviewed restores, task-specific Rules, drawer and phone access.');
 }
 
-main().catch(error => failCheck('Task checklist verification', phase, error.name));
+main().catch(error => {
+  const line = error.stack?.match(/\/checks\/run\.mjs:(\d+):\d+/)?.[1];
+  failCheck('Task checklist verification', phase, error.name, line && 'line ' + line);
+});
