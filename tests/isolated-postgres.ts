@@ -127,6 +127,14 @@ export function seedSyncPlugin(sql: TestSql, id: string, owner: string, device: 
       ${manualSession === null ? 'plugin' : 'manual'},${manualSession})`;
 }
 
+export function seedProject(sql: TestSql, id: string, canonicalKey: string, displayName: string, owner: string | null) {
+  return sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES (${id},${canonicalKey},${displayName},${owner})`;
+}
+
+export function seedAdditionNode(sql: TestSql, id: string, owner: string, project: string | null, repository: string) {
+  return sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind) VALUES (${id},${owner},${project},${repository},'addition')`;
+}
+
 export function seedTask(sql: TestSql, id: string, title: string, owner: string) {
   return sql`INSERT INTO tasks(id,title,owner_user_id) VALUES (${id},${title},${owner})`;
 }

@@ -7,7 +7,7 @@
  */
 import { it, expect, beforeAll, vi } from 'vitest';
 import { expectConcurrentStatuses, browserFor, expectStatus, request, routeCaller, loginPair, type Browser, type Routes } from './route-request';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedMessage, type TestSql } from './isolated-postgres';
 import { createRequire } from 'module';
 import { standalone } from '../src/lib/component-mode';
 
@@ -649,8 +649,7 @@ postgresSuite('projects', 'projects, workspaces and sync conflicts (database, up
     await raw`insert into tasks(id,title) values ('tsk_sug','Nebulous'), ('tsk_sug_private','Nebclassified')`;
     await raw`insert into sessions(id,title,owner_user_id) values
       ('ses_sug','Notes','usr_alice'), ('ses_sug_private','Nebconfidential',null)`;
-    await raw`insert into messages(id,session_id,ordinal,role,content,observed_at) values
-      ('msg_sug','ses_sug',1,'user','Nebulous nebula Nebulous',now())`;
+    await seedMessage(raw,'msg_sug','ses_sug',1,'user','Nebulous nebula Nebulous');
     const upstream = vi.spyOn(globalThis,'fetch').mockImplementation(async (_url, init) => {
       const req = JSON.parse(String(init?.body));
       if (req.aggs) {

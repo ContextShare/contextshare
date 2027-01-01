@@ -1,6 +1,6 @@
 import { beforeAll, it, expect } from 'vitest';
 import { expectStatus, expectConcurrentStatuses, expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
-import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedMemberAndAdmin, seedProject, seedSyncPlugin, seedTask, type TestSql } from './isolated-postgres';
 import { createHash, randomUUID } from 'node:crypto';
 
 type Item={id:string;project_id:string|null;revision:string;blocked:string|null;candidates:string[]};
@@ -65,7 +65,7 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
       ['unknown origin', {title,workspace_keys:[disk],project_key:'git:other.test/private/work'}, null],
       ['another device’s disk', {title,workspace_keys:[key('<local-disk>','pin_other')]}, null],
     ]);
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('foreign','Device check','u2')`;
+    await seedTask(raw,'foreign','Device check','u2');
     await raw`INSERT INTO sessions(id,title,owner_user_id,device_id) VALUES ('foreign-device','Work','u1','another-device')`;
     await expect(raw`UPDATE sessions SET project_id=${device.id} WHERE id='foreign-device'`).rejects.toMatchObject({code:'23514'});
     await expect(raw`INSERT INTO project_aliases(alias_key,project_id) VALUES ('name:maintenance',${device.id})`).rejects.toMatchObject({code:'23514'});
@@ -231,8 +231,7 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
   it('rejects stale project IDs on task creation, replacement, sync and restore without changing current links',async()=>{
     const {createTask,ensureTaskByExternalKey,setTaskProjects,revertTaskVersion}=await import('../src/lib/task-store');
     const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
-    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES ('past','name:past','One','u1')`;
+    await seedProject(raw,'past','name:past','One','u1');
     await raw`INSERT INTO tasks(id,title,owner_user_id,external_key) VALUES ('edited','Unchanged','u1','project-test-edit')`;
     await setTaskProjects('edited',['past'],'past','human:u1');
     await setTaskProjects('edited',['p1'],'p1','human:u1');
@@ -254,8 +253,8 @@ postgresSuite('project_assignment', 'assignment review, registration and board p
     const {projectDetailFor}=await import('../src/lib/project-views');
     const {taskDetail}=await import('../src/lib/task-views');
     const actor={kind:'user' as const,userId:'u1',displayName:'One',isAdmin:false};
-    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('retired','name:retired','Two','u1')`;
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES ('retired-task','Old session','u1')`;
+    await seedProject(raw,'retired','name:retired','Two','u1');
+    await seedTask(raw,'retired-task','Old session','u1');
     await raw`INSERT INTO sessions(id,title,owner_user_id,project_id,task_id)
       VALUES ('retired-session','Past','u1','retired','retired-task'),('current-session','Active','u1','p1',NULL)`;
     await raw`UPDATE projects SET archived=true WHERE id='retired'`;

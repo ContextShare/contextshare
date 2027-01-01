@@ -2,7 +2,7 @@ import { beforeAll, expect, it } from 'vitest';
 import { maxBatchBytes } from '../src/lib/chatgpt-contract';
 import { MAX_CONTENT_CHARS } from '../src/lib/agent-protocol';
 import { expectJson, expectStatus, browserFor, request, loginPair, type Browser } from './route-request';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedMessage, type TestSql } from './isolated-postgres';
 
 postgresSuite('session_document', 'session JSON file transfer (disposable database)', fixture => {
   let raw: TestSql;
@@ -38,8 +38,7 @@ postgresSuite('session_document', 'session JSON file transfer (disposable databa
     }
     await raw`UPDATE sessions SET context_title = 'Context', context_summary = 'Summary' WHERE id = 'source'`;
     await raw`INSERT INTO compactions (id, session_id, summary) VALUES ('compact', 'source', 'Compact')`;
-    for (const message of source.messages) await raw`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at)
-      VALUES (${`source-${message.ordinal}`}, 'source', ${message.ordinal}, ${message.role}, ${message.content}, now())`;
+    for (const message of source.messages) await seedMessage(raw, `source-${message.ordinal}`, 'source', message.ordinal, message.role, message.content);
     await raw`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at)
       SELECT 'large-' || n, 'large', n, 'user', 'message ' || n, now() FROM generate_series(1, 601) n`;
     routes = await import('../src/app/api/v1/sessions/[id]/document/route');
@@ -76,8 +75,7 @@ postgresSuite('session_document', 'session JSON file transfer (disposable databa
     );
     // JavaScript measures the ordinary limit in UTF-16 code units.
     const original = '😀'.repeat(MAX_CONTENT_CHARS / 2 + 1);
-    await raw`INSERT INTO messages (id, session_id, ordinal, role, content, observed_at)
-      VALUES ('edited-turn', 'edit', 1, 'assistant', ${original}, now())`;
+    await seedMessage(raw, 'edited-turn', 'edit', 1, 'assistant', original);
     await expectStatus(correct(original, bob), 403);
     await expectStatus(correct(original, alice, false), 403);
     await expectStatus(correct(''), 400);

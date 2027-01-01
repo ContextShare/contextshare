@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { contextGrants, contextRequest as request, expectJson, expectJsonCode, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
-import { fixtureHash as hash, pluginCredential as credential, postgresSuite, seedContextPolicy, seedMessage, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { fixtureHash as hash, pluginCredential as credential, postgresSuite, seedContextPolicy, seedMessage, seedProject, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { approvalInstalled } from '@features/approval/metadata';
 import { standalone } from '../src/lib/component-mode';
@@ -205,11 +205,11 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
     await expectHidden(access, 'only-unrelated','only-arch','only-foreign','only-none','inactive','shared','locked','other-session','legacy');
   });
 
-  const seedProject = () => sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','p','Project','owner')`;
+  const seedHomeProject = () => seedProject(sql, 'p', 'p', 'Project', 'owner');
   const tagHome = () => sql`INSERT INTO task_projects(task_id,project_id) VALUES ('home','p')`;
 
   it('shares one L3 cursor across tasks followed by project sessions', async () => {
-    await seedProject();
+    await seedHomeProject();
     await tagHome();
     const baseline = await read(list(await token(),'L3'));
     await sql`INSERT INTO sessions(id,title,owner_user_id,project_id)
@@ -237,7 +237,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   });
 
   it('continues from an L3 task into project sessions when an earlier task loses its tag', async () => {
-    await seedProject();
+    await seedHomeProject();
     await sql`INSERT INTO tasks(id,title,owner_user_id)
       SELECT 'a-peer-'||n,'Shared','owner' FROM generate_series(1,53) n`;
     await sql`INSERT INTO task_projects(task_id,project_id)
@@ -252,7 +252,7 @@ postgresSuite('root', 'on-demand task history (disposable PostgreSQL)', fixture 
   });
 
   it('limits project-only transcripts to conversation and rechecks membership even for saved cursors', async () => {
-    await seedProject();
+    await seedHomeProject();
     await tagHome();
     await sql`INSERT INTO sessions(id,title,owner_user_id,project_id) VALUES ('solo','Standalone','owner','p')`;
     await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)

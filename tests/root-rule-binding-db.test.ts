@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
-import { fixtureHash as digest, pluginCredential, postgresSuite, seedMemberAndAdmin, seedSyncPlugin, writerIdentity, type TestSql } from './isolated-postgres';
+import { fixtureHash as digest, pluginCredential, postgresSuite, seedAdditionNode, seedMemberAndAdmin, seedProject, seedSyncPlugin, seedTask, writerIdentity, type TestSql } from './isolated-postgres';
 import { contextRequest, expectJson, expectJsonCode, jsonRequest } from './route-request';
 
 const remote = 'git:example.test/team/current';
@@ -15,6 +15,9 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
   let raw:TestSql;
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   const links = (task:string)=>raw`SELECT owner_id,project_id,repository FROM rule_task_projects WHERE task_id=${task}`;
+  const seedWorkspace = (id:string, project:string, directory:string) =>
+    raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES(${id},${project},'device','linux',${directory})`;
   async function start(hints:object={}, credential=token) {
     const body = {action:'start',...writerIdentity(),title:'Check project registration',...hints};
     const data = await expectJson(lifecycle.POST(jsonRequest('/api/v1/plugin/lifecycle','POST',credential,body)));
@@ -32,8 +35,7 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     const id=randomUUID(), text='Check the receiver.';
     await raw`INSERT INTO rule_bodies(owner_id,digest,body)
       VALUES(${owner},${digest(text)},${text}) ON CONFLICT DO NOTHING`;
-    await raw`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-      VALUES(${id},${owner},'selected',${repository},'addition')`;
+    await seedAdditionNode(raw,id,owner,'selected',repository);
     await raw`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability)
       VALUES(${owner},${id},1,'Review the recipient','published',${digest(text)},'Verify scope','When sending work.')`;
     return id;
@@ -292,8 +294,7 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     await publish();
     const hints={project_key:canonical,workspace_keys:[workspace('/code')]};
     await raw`UPDATE projects SET sync_clock_json='{}' WHERE id='selected'`;
-    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
-      VALUES('work','selected','device','linux','/code')`;
+    await seedWorkspace('work','selected','/code');
     await raw`INSERT INTO projects(id,owner_user_id,display_name,canonical_key,git_remotes_json)
       VALUES('duplicate','member','Other project','name:duplicate','["example.test/team/original"]')`;
     await noLink(hints);
@@ -327,13 +328,11 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
     else expect(payload.rules).toMatchObject({text:'',candidates:[{decision:'pending',condition:'When sending work.'}]});
     await noLink(hints);
     expect(await links((await start({workspace_keys:[workspace('/home/user/.codex/tmp')]})).task)).toHaveLength(0);
-    await raw`INSERT INTO projects(id,owner_user_id,display_name,canonical_key)
-      VALUES('overlap','member','Other notes','name:other')`;
-    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
-      VALUES('also','overlap','device','linux','/notes')`;
+    await seedProject(raw,'overlap','name:other','Other notes','member');
+    await seedWorkspace('also','overlap','/notes');
     expect(await links((await start(hints)).task)).toHaveLength(0);
     await raw`DELETE FROM project_workspaces WHERE id='also'`;
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('parent','Owner policy','member')`;
+    await seedTask(raw,'parent','Owner policy','member');
     await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
       VALUES('parent','member',false,'[]','name:notes')`;
     expect(await links((await start(hints)).task)).toHaveLength(0);
@@ -348,8 +347,7 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
   it('rejects ambiguous, stale or conflicting workspaces while accepting a matching checkout',async()=>{
     await publish();
     const keys=[workspace('/code')];
-    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
-      VALUES('work','selected','device','linux','/code')`;
+    await seedWorkspace('work','selected','/code');
     const paired=await begin({workspace_keys:keys});
     expect(await links(paired.task)).toHaveLength(standalone ? 0 : 1);
     await noLink({workspace_keys:[workspace('/unknown')]});
@@ -359,15 +357,14 @@ postgresSuite('root_rules','Private Rules bindings at registration',fixture=>{
         '{"git_remotes":{"device":"web"}}')`;
     await noLink();
     await raw`UPDATE projects SET git_remotes_json='["example.test/team/other"]' WHERE id='overlap'`;
-    await raw`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
-      VALUES('nested','overlap','device','linux','/code/private')`;
+    await seedWorkspace('nested','overlap','/code/private');
     await noLink({workspace_keys:[...keys,workspace('/code/private')]});
   });
 
   it('respects pending spawns and explicit launch boundaries, even when the device is excluded',async()=>{
     await publish();
     await noLink({parent_native_id:randomUUID()});
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('parent','Owner policy','member')`;
+    await seedTask(raw,'parent','Owner policy','member');
     await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
       VALUES('parent','member',true,'["writer"]',${remote})`;
     await raw`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)

@@ -2,7 +2,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {beforeAll, beforeEach, expect, it} from 'vitest';
 import {mergeProjectAliases} from '../scripts/merge-project-aliases.mjs';
-import {postgresSuite, seedContextPolicy, seedMemberAndAdmin, seedSyncPlugin, type TestSql} from './isolated-postgres';
+import {postgresSuite, seedAdditionNode, seedContextPolicy, seedMemberAndAdmin, seedSyncPlugin, seedTask, type TestSql} from './isolated-postgres';
 
 const pair = {source:'folder',target:'repo'};
 const request = {owner:'admin',pairs:[pair]};
@@ -26,7 +26,7 @@ postgresSuite('project_merge','Explicit project alias repair',fixture=>{
     await db`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory) VALUES
       ('a','folder','desktop','windows','D:/Tools'),('b','repo','desktop','windows','D:/Tools'),
       ('c','repo','server','linux','/src/tools')`;
-    await db`INSERT INTO tasks(id,owner_user_id,title) VALUES ('work','admin','Private task')`;
+    await seedTask(db,'work','Private task','admin');
     await db`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES ('work','folder',true)`;
     await db`INSERT INTO sessions(id,title,owner_user_id,project_id,task_id,sync_clock_json) VALUES
       ('old','Private recording','admin','folder','work','{"context_title":{"device":"desktop"}}'),
@@ -38,8 +38,7 @@ postgresSuite('project_merge','Explicit project alias repair',fixture=>{
     const repository = project === pair.source ? 'name:tools' : origin;
     await db`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('admin',${digest},${body})
       ON CONFLICT DO NOTHING`;
-    await db`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-      VALUES(${id},'admin',${project},${repository},'addition')`;
+    await seedAdditionNode(db,id,'admin',project,repository);
     await db`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
       VALUES('admin',${id},1,'Private rule','draft',${digest},'["src/**"]','Check files','When editing.',
         ${db.json({repository,workspaceId:workspace,digest,path:'src/AGENTS.md'})})`;
@@ -233,8 +232,7 @@ postgresSuite('project_merge','Explicit project alias repair',fixture=>{
       ids.push(id);
       const citation=workspace ? db.json({repository,path,workspace:true,digest,lines:1,parentCommit:commit,workspaceId:'a'}) : null;
       const condition=workspace ? 'When changing files under src.' : 'When the task changes files matching the listed paths.';
-      await db`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-        VALUES(${id},'admin',${project},${repository},'addition')`;
+      await seedAdditionNode(db,id,'admin',project,repository);
       await db`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
         VALUES('admin',${id},1,${kind+' · '+path},'draft',${digest},'["src/**"]',
           ${'Review imported '+kind+' file '+path+' against base commit '+commit+'.'},${condition},${citation})`;
@@ -249,13 +247,11 @@ postgresSuite('project_merge','Explicit project alias repair',fixture=>{
     await expect(plan()).rejects.toThrow('draft history');
     await db`UPDATE rule_revisions SET rationale=replace(rationale,${'b'.repeat(40)},${commit}) WHERE node_id=${ids[1]}`;
     const fake=randomUUID();
-    await db`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-      VALUES(${fake},'admin','repo',${origin},'addition')`;
+    await seedAdditionNode(db,fake,'admin','repo',origin);
     await db`UPDATE rule_revisions SET node_id=${fake} WHERE node_id=${ids[1]}`;
     await db`DELETE FROM rule_nodes WHERE id=${ids[1]}`;
     await expect(plan()).rejects.toThrow('draft history');
-    await db`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-      VALUES(${ids[1]},'admin','repo',${origin},'addition')`;
+    await seedAdditionNode(db,ids[1],'admin','repo',origin);
     await db`UPDATE rule_revisions SET node_id=${ids[1]} WHERE node_id=${fake}`;
     await db`DELETE FROM rule_nodes WHERE id=${fake}`;
     await mergeProjectAliases(db,request,preview.fingerprint);

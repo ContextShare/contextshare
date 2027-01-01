@@ -1,7 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
 import { authRequest, expectConcurrentStatuses, expectJson, expectJsonCode, expectStatus, loginFor, loginPair, readNoStoreJson, type Login } from './route-request';
 import { readFileSync } from 'node:fs';
-import { postgresSuite, seedTask, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedProject, seedTask, type TestSql } from './isolated-postgres';
 
 postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
   let raw: TestSql;
@@ -211,7 +211,7 @@ postgresSuite('task_versions', 'task history (PostgreSQL)', fixture => {
       .toEqual([{actor:'human:owner',details_json:{task_id:'a',version_id:version.id}}]);
   });
   it('restores project and resource links without changing identities', async () => {
-    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES ('p','key:p','Project','owner')`;
+    await seedProject(raw,'p','key:p','Project','owner');
     await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES ('a','p',true)`;
     await raw`INSERT INTO task_resources(id,task_id,title,url) VALUES ('r','a','Guide','https://pcp.test')`;
     await raw`DELETE FROM task_projects WHERE task_id='a'`;

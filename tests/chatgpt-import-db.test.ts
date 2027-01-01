@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
 import { expectJsonExcludes, expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
-import { fixtureHash as hash, postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { fixtureHash as hash, postgresSuite, seedAdditionNode, seedMemberAndAdmin, seedProject, seedTask, type TestSql } from './isolated-postgres';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { standalone } from '../src/lib/component-mode';
 import { maxBatchBytes } from '../src/lib/chatgpt-contract';
@@ -519,9 +519,8 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
   it('honors owner locks and assignment changes without resuming an exposed or transferred session',async()=>{
     const {token}=await issue(), batch=conversation();
     const {session_id:id}=await send(token,batch);
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('manual','Manually assigned','owner')`;
-    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('manual-project','git:repo.test/team/app','Application','owner')`;
+    await seedTask(raw,'manual','Manually assigned','owner');
+    await seedProject(raw,'manual-project','git:repo.test/team/app','Application','owner');
     await raw`UPDATE sessions SET title='My name',task_id='manual',project_id='manual-project' WHERE id=${id}`;
     const updated={...batch,title:'Overwrite name',project_label:'Other',messages:[prompt('Third')]};
     expect((await send(token,updated)).accepted).toBe(1);
@@ -544,7 +543,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
   it('serializes competing folder imports, ignores unrelated titles and preserves retired parent tasks',async()=>{
     const first=await issue(), second=await issue(), another=await issue(other);
     const label='Café notes';
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES('unrelated',${label},'owner')`;
+    await seedTask(raw,'unrelated',label,'owner');
     const create=(token:string,project_label:string)=>send(token,{...conversation(),title:label,project_label});
     const [a,b]=await Promise.all([create(first.token,label),create(second.token,' CAFE\u0301   NOTES ')]);
     const parent=await assignment(a.session_id);
@@ -571,8 +570,7 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     await raw`INSERT INTO topics(id,title,owner_user_id) VALUES('study','Study','owner')`;
     await raw`INSERT INTO tasks(id,title,owner_user_id,topic_id) VALUES
       ('study-parent','Mathematics','owner','study'),('fallback','General life','owner',NULL)`;
-    await raw`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
-      VALUES(${rule},'owner',NULL,'pcp:global','addition')`;
+    await seedAdditionNode(raw,rule,'owner',null,'pcp:global');
     await raw`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${hash(text)},${text})`;
     await raw`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability)
       VALUES('owner',${rule},1,'Grouping','published',${hash(text)},'Review','When starting a task.')`;
