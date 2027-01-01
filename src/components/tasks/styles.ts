@@ -1,7 +1,3 @@
-import { button } from '@cdk/styles';
-import { touchTarget } from '@cdk/touch-card';
-
-export const taskPageButton = button + ' ' + touchTarget;
 const field = 'min-w-0 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700';
 export const taskControl = field + ' dark:bg-slate-900';
 export const projectInput = field + ' w-full dark:bg-slate-950';

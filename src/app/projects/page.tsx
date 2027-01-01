@@ -15,7 +15,6 @@ import { jsonMutation, requestContext, submitChange } from '@/lib/client-request
 import { fetchSignedInUser, SignedInUser, uiAuthHeaders } from '@/lib/client-auth';
 import type { BoardView, SortDir, TaskItem, TaskProjectRef, TaskSortKey } from '@/lib/task-types';
 import { BoardToolbar } from '@/components/tasks/board/board-toolbar';
-import { taskPageButton } from '@/components/tasks/styles';
 import { BoardGroups, TaskTree, UNASSIGNED_GROUP_KEY } from '@/components/tasks/board/board-groups';
 import { BoardColumns, boardSorting, BoardTable } from '@/components/tasks/board/board-columns';
 import { splitBranches, isDescendant, siblingKey, type Forest } from '@/components/tasks/board/forest';
@@ -299,7 +298,7 @@ export default function ProjectsPage() {
       {view === 'list' && total > 0 && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500 dark:text-slate-400">
           <span>{total} task{total === 1 ? '' : 's'}</span>
-          <Pager label={forest === activeForest ? 'Active task' : 'Archived task'} buttonClassName={taskPageButton}
+          <Pager label={forest === activeForest ? 'Active task' : 'Archived task'}
             edges total={total} limit={PAGE_SIZE} page={current} change={changePage} />
         </div>
       )}
