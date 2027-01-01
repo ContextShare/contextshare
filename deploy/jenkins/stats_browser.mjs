@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
   role, button, text as exact, primaryNav, fitsScreen, expectResponse, help, pluginPost,
-  expectVisibleAfter, expectHiddenAfter,
+  expectVisibleAfter, expectHiddenAfter, touchTargets,
   waitForTexts, assertAbsent, assertFields, assertTextMatches, accountRequest, inspectStatsMetric,
 } from './browser_fixture.mjs';
 
@@ -606,6 +606,28 @@ async function sessionCard(page, row, report) {
   await assertAbsent(handle,row.locator('[data-metric] details[open]'));
 }
 
+async function checkStatsLayout(page, phone, report, ranges) {
+  // A core push can precede the Stats package that adopts the wider layout.
+  if (['0.6.12','0.6.13'].includes(process.env.PCP_STATS_COMPONENT_VERSION)) return;
+  const viewport=page.viewportSize();
+  try {
+    for (const width of phone ? [320,1024] : [1920,2560]) {
+      await page.setViewportSize({...viewport,width});
+      await fitsScreen(page);
+      const {left,right}=await report.evaluate(el=>{
+        const box=el.getBoundingClientRect();
+        return {left:box.left,right:document.documentElement.clientWidth-box.right};
+      });
+      const gutter=width<640?16:24;
+      assert.ok(Math.abs(left-gutter)<=1 && Math.abs(right-gutter)<=1,'Stats must use the available width at '+width);
+      if (phone) await touchTargets(...['Session analytics','Compare sessions','View all sessions']
+        .map(label=>role(page,'link',label)),button(page,'About Session analytics'),button(page,'Refresh stats'),
+        ...[7,30,90].map(days=>button(ranges,days+' days')));
+    }
+  } finally { await page.setViewportSize(viewport); }
+  console.log('Verified Stats comparison width and '+(phone?'touch controls at 320 and 1024px.':'desktop gutters at 1920 and 2560px.'));
+}
+
 async function personalStats(page, phone, session) {
   await page.bringToFront();
   if (phone) await page.setViewportSize({ width: 320, height: 680 });
@@ -619,6 +641,7 @@ async function personalStats(page, phone, session) {
   const countReads = request => { if (/\/api\/v1\/sessions\/[^/]+\/stats(?:\?|$)/.test(request.url())) reads++; };
   page.on('request', countReads);
   await expectVisibleAfter(page.goto(host + '/stats'), role(page, 'heading', 'Stats'), open);
+  await checkStatsLayout(page, phone, report, ranges);
   assert.equal(await button(ranges, '30 days').getAttribute('aria-pressed'), 'true');
   assert.equal(await role(page, 'link', 'View all sessions').getAttribute('href'), '/dashboard');
   let snapshot;
