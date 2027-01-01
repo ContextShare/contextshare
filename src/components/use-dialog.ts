@@ -11,7 +11,7 @@ export function useDialog(close: () => void, busy = false) {
     element.showModal();
     return () => {
       element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+      if (!document.hidden && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
   }, []);
 
