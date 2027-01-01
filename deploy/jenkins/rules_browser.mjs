@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, expectResponse, role, button, hash, help,
+  host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, fitsHorizontally, expectResponse, role, button, hash, help,
   waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest, failCheck,
   expectVisibleAfter, text as exact, region, touchTargets,
 } from './browser_fixture.mjs';
@@ -859,15 +859,34 @@ async function verify(browser, sql) {
   await checkPagination(page,sql,{host,project,change});
   await page.context().close();
 
-  phase = 'phone prompt and return focus';
+  phase = '320px access history paging and touch targets';
+  // The first 21 sibling tasks fill one history page and leave one older decision.
+  await sql`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
+    SELECT 'reviewer',${key('sibling-')}::text||n,${project},${repository} FROM generate_series(1,21) AS s(n)`;
+  await sql`INSERT INTO rule_task_decisions(owner_id,task_id,node_id,revision,scope_hash,applies,decided_at)
+    SELECT 'reviewer',${key('sibling-')}::text||n,${defaults},1,lpad(n::text,64,'0'),false,now()-n*interval '1 minute'
+    FROM generate_series(1,21) AS s(n)`;
   const phone = await open(browser, true);
   await phone.setViewportSize({width: 320, height: 680});
   await fitsScreen(phone);
   await button(phone, 'Choose project').tap();
   await projectOption(phone).tap();
   await phone.waitForURL(host + '/rules?project_id=' + project);
-  await expectVisibleAfter(button(phone,'History for '+title('default')).tap(), region(phone,'Access history'));
+  const history = region(phone,'Access history');
+  const pager = role(history,'navigation','Access history pages');
+  const newer = button(pager,'Newer'), older = button(pager,'Older');
+  const newest = role(history,'link',title('sibling')+' 1'), oldest = role(history,'link',title('sibling')+' 21');
+  await expectVisibleAfter(button(phone,'History for '+title('default')).tap(), newest, older);
+  await touchTargets(newer,older);
+  await fitsHorizontally(pager);
+  assert.ok(await newer.isDisabled());
+  await expectVisibleAfter(older.tap(), oldest, exact(pager,'Page 2'));
+  assert.ok(await older.isDisabled());
+  await assertAbsent(newest);
+  await expectVisibleAfter(newer.tap(), newest, exact(pager,'Page 1'));
+  await assertAbsent(oldest);
   await fitsScreen(phone);
+  phase = 'phone prompt and return focus';
   await expectVisibleAfter(button(phone,'Properties for '+title('default')).tap(), region(phone,'Rule properties'));
   await fitsScreen(phone);
   await expectVisibleAfter(button(phone,'Drafts & preview').tap(), entry(phone, 'default').locator('summary'));

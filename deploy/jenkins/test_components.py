@@ -148,6 +148,7 @@ class Publication(unittest.TestCase):
             ("contextartifacts", "0.3.13", 84, "0.3.14", 97),
             ("contextrules", "0.4.20", 84, "0.4.21", 98),
             ("contextrules", "0.4.22", 98, "0.4.23", 102),
+            ("contextrules", "0.4.23", 102, "0.4.24", 105),
             ("contextstats", "0.6.12", 84, "0.6.13", 98),
         ):
             with self.subTest(name=name, version=current):
