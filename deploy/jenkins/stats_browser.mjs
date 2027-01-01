@@ -582,6 +582,30 @@ async function pages(page, phone, report, initial) {
   assert.equal(await sort.inputValue(),'waiting');
 }
 
+async function sessionCard(page, row, report) {
+  for (const control of [button(row,'Details'),role(row,'link','View timeline')]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44, String(control));
+  }
+  const input = row.locator('[data-metric="input"] summary');
+  const tokens = row.locator('[data-metric="tokens"] summary');
+  const cached = row.getByText(/Cached input\s*·/);
+  const output = row.getByText(/Reasoning output\s*·/);
+  await expectVisibleAfter(input.press('Enter'),cached);
+  await expectVisibleAfter(tokens.press('Space'),output,cached);
+  await expectHiddenAfter(input.press('Space'),cached);
+  await output.waitFor();
+  await fitsScreen(page);
+
+  const viewport = page.viewportSize();
+  const handle = role(report,'separator','Resize Session column');
+  await expectVisibleAfter(page.setViewportSize({...viewport,width:1024}),handle);
+  await row.locator('[data-metric] details').first().waitFor({state:'detached'});
+  await exact(row.locator('[data-metric="tokens"]'),'76').waitFor();
+  await expectVisibleAfter(page.setViewportSize(viewport),input,tokens);
+  await assertAbsent(handle,row.locator('[data-metric] details[open]'));
+}
+
 async function personalStats(page, phone, session) {
   await page.bringToFront();
   if (phone) await page.setViewportSize({ width: 320, height: 680 });
@@ -627,6 +651,7 @@ async function personalStats(page, phone, session) {
   await inspectStatsMetric(row, phone, 'waiting', 'Waiting', '330 ms',
     [/Recorded waits/, /Share of measured time\s*·\s*26\.2%/]);
   await inspectStatsMetric(row, phone, 'failures', 'Failures', '1', [/Failed tool calls and model requests/]);
+  if (phone && process.env.PCP_STATS_COMPONENT_VERSION !== '0.6.12') await sessionCard(page,row,report);
   assert.equal(await button(row, 'Details').getAttribute('aria-expanded'), 'false');
   await assertAbsent(role(report, 'region', session.title));
   assert.doesNotMatch(await row.innerText(),/Unmeasured|Activity unknown|Recording unverified/);

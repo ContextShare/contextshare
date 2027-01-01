@@ -153,6 +153,13 @@ async function verifySessionPages(page) {
   await handle.press('Home');
 }
 
+async function touchTargets(...controls) {
+  for (const control of controls) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.height >= 44 && box.width >= 44, String(control));
+  }
+}
+
 async function verifySessionCards(scope, phone) {
   phase = 'linked session cards in the ' + (phone ? '320px phone page' : 'desktop task drawer');
   const list = role(scope,'list','Task sessions');
@@ -167,10 +174,7 @@ async function verifySessionCards(scope, phone) {
   const toggle = first.locator('summary');
   assert.equal(await view.getAttribute('href'),'/dashboard?session='+closed+'_51');
   assert.equal(await view.getAttribute('target'),'_blank');
-  for (const control of [view,access,unlink,toggle]) {
-    const box = await control.boundingBox();
-    assert.ok(box && box.height >= 44 && box.width >= 44);
-  }
+  await touchTargets(view,access,unlink,toggle);
   const show = () => phone ? toggle.tap() : toggle.press('Enter');
   const identifier = text(first,closed+'_51');
   await expectVisibleAfter(show(),identifier,text(first,'Hosted machine'),text(first,'Last sync'));
@@ -238,6 +242,45 @@ async function dragRight(page,handle) {
   await page.mouse.down();
   await page.mouse.move(x+32,y);
   await page.mouse.up();
+}
+
+async function verifyBoardCards(page) {
+  phase = '320px board controls and session disclosure keep the task drawer closed';
+  const card = page.locator('[data-board-task="'+closed+'"]');
+  const summary = card.locator('summary');
+  const explanation = text(card,'Only sessions linked directly to this task are counted.');
+  const handle = role(page,'separator','Resize Project column').first();
+  const drawer = role(page,'complementary','Task detail panel');
+  const priority = button(card,'Set priority');
+  await expectVisibleAfter(page.goto(host+'/projects'),summary);
+  await assertAbsent(handle,drawer);
+  await touchTargets(summary,priority,button(card,'Mark complete'),button(card,name+' restricted'),
+    button(card,'Copy task ID'),button(card,'Rename task'),button(card,'Due'),button(card,project));
+  assert.match(await summary.innerText(),/51 sessions/);
+  await expectVisibleAfter(summary.tap(),explanation);
+  await fitsHorizontally(card);
+  await assertAbsent(drawer);
+  await expectHiddenAfter(summary.press('Space'),explanation);
+
+  phase = 'priority picker supports keyboard dismissal and tabbing out';
+  const empty = button(card,'Empty');
+  await expectVisibleAfter(priority.tap(),empty);
+  await touchTargets(empty,button(card,'P3'));
+  assert.equal(await empty.getAttribute('aria-pressed'),'true');
+  await expectVisibleAfter(priority.press('Tab'),empty.and(page.locator(':focus')));
+  await expectHiddenAfter(page.keyboard.press('Escape'),empty);
+  await priority.and(page.locator(':focus')).waitFor();
+  await expectVisibleAfter(priority.press('Enter'),empty);
+  await expectHiddenAfter(priority.press('Shift+Tab'),empty);
+  await button(card,'Due').and(page.locator(':focus')).waitFor();
+  await assertAbsent(drawer);
+
+  phase = 'board cards give way to desktop column controls at 1024px';
+  await expectVisibleAfter(page.setViewportSize({width:1024,height:740}),handle);
+  await summary.waitFor({state:'hidden'});
+  await expectVisibleAfter(page.setViewportSize({width:320,height:740}),summary);
+  await assertAbsent(handle);
+  await fitsHorizontally(card);
 }
 
 async function verifyBoardSorting(page) {
@@ -435,6 +478,7 @@ async function verifyChecklist(browser,sql) {
   });
   await phone.goto(host+'/tasks/'+closed);
   await verifySessionCards(phone,true);
+  await verifyBoardCards(phone);
   await phone.context().close();
   await concurrentEdits(browser,sql);
   phase = 'lazy task description history and paging';
