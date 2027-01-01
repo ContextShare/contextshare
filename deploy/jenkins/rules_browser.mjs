@@ -5,7 +5,11 @@ import {
   waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest, failCheck,
   expectVisibleAfter, text as exact, region,
 } from './browser_fixture.mjs';
-import { checkGrouping, checkLayout, checkPagination, checkDownloads } from './rules_library_browser.mjs';
+import { checkGrouping, checkLayout, checkPagination, checkDownloads, checkGlobalCopy, checkProjectCopy,
+  standardRules, testScope } from './rules_library_browser.mjs';
+
+const summaryField=standardRules ? 'Summary' : 'Rule title';
+const conditionField=standardRules ? 'Condition' : 'Applies when';
 
 // Only run in the same disposable app and isolated network as Approval CI.
 const api = host + '/api/v1/rules/tasks';
@@ -167,14 +171,22 @@ async function addRule(page, task) {
   const name = task ? 'addition' : 'cart';
   await button(instructions(page), label).click();
   const dialog = role(page, 'dialog', label);
-  await role(dialog, 'textbox', 'Rule title').fill(title(name));
+  await role(dialog, 'textbox', summaryField).fill(title(name));
   const save = button(dialog, 'Save draft');
   const text = role(dialog, 'textbox', 'Action (Markdown)');
   await text.fill(task ? taskText : projectText);
   assert.ok(await save.isDisabled());
   await role(dialog, 'textbox', 'Rationale').fill('Review the synthetic rule.');
   assert.ok(await save.isDisabled());
-  await role(dialog, 'textbox', 'Applies when').fill('When the task updates this project.');
+  await role(dialog, 'textbox', conditionField).fill('When the task updates this project.');
+  if (standardRules) {
+    assert.ok(await save.isDisabled());
+    const scope=role(dialog,'textbox','Scope of change');
+    assert.equal(await scope.getAttribute('maxlength'),'300');
+    await scope.fill('  ');
+    assert.ok(await save.isDisabled());
+    await scope.fill(testScope);
+  }
   await text.fill('   ');
   assert.ok(await save.isDisabled());
   await text.fill(task ? taskText : projectText);
@@ -256,7 +268,8 @@ async function distinguishDrafts(page) {
     const dialog = role(page, 'dialog', 'Edit draft');
     await dialog.getByText(rationale, {exact:false}).waitFor();
     await dialog.getByText(/Save before switching tabs/).waitFor();
-    assert.equal(await role(dialog,'textbox','Applies when').inputValue(),condition);
+    assert.equal(await role(dialog,'textbox',conditionField).inputValue(),condition);
+    if (standardRules) assert.ok((await role(dialog,'textbox','Scope of change').inputValue()).length>0);
     assert.equal(await role(dialog,'textbox','Action (Markdown)').inputValue(),text);
     assert.equal(await role(dialog,'textbox','Rationale').inputValue(),'');
     assert.ok(await button(dialog, 'Save draft').isDisabled());
@@ -324,10 +337,11 @@ async function stalePrompt(page, sql) {
   phase = 'reject task rule write after the task brief changed';
   await button(instructions(page), 'New task rule').click();
   const dialog = role(page, 'dialog', 'New task rule');
-  await role(dialog, 'textbox', 'Rule title').fill(title('stale-draft'));
+  await role(dialog, 'textbox', summaryField).fill(title('stale-draft'));
   await role(dialog, 'textbox', 'Action (Markdown)').fill('An obsolete draft.');
   await role(dialog, 'textbox', 'Rationale').fill('This change must be rejected.');
-  await role(dialog, 'textbox', 'Applies when').fill('When editing this task.');
+  await role(dialog, 'textbox', conditionField).fill('When editing this task.');
+  if (standardRules) await role(dialog,'textbox','Scope of change').fill(testScope);
   await sql`UPDATE tasks SET description='Replacement task instructions.' WHERE id=${leaf}`;
   await change(page, button(dialog, 'Save draft'), 409);
   await checkBlocked();
@@ -469,6 +483,10 @@ async function linkedPrompt(page, original, sql) {
   phase = 'Markdown export, triggers and applied task/session pairs';
   await checkDownloads(page,{project,ruleId:taskRule.id,name:title('addition'),leaf,recording,
     taskText,projectText,defaultText,omit:[mirrorText,sharedText,repository,mirrorHash,sharedHash,...alternatives.map(a=>a.text)]});
+  if (standardRules) {
+    phase='copy authorized task and project rules as independent drafts';
+    await checkProjectCopy(page,sql,{host,project,taskTitle:title('addition'),projectTitle:title('cart'),taskText,projectText,change});
+  }
   await read(other,null,404,library+'?activity=export&project_id='+project);
   phase = 'rule activity filters and history';
   const activity=role(page,'region','Rule activity');
@@ -566,7 +584,11 @@ async function revisionChecks(page, active) {
   await button(row, 'Edit draft').click();
   const draft=role(page,'dialog','Edit draft');
   assert.equal(await role(draft,'textbox','Action (Markdown)').inputValue(),projectText);
-  assert.equal(await role(draft,'textbox','Applies when').inputValue(),'When the task updates this project.');
+  assert.equal(await role(draft,'textbox',conditionField).inputValue(),'When the task updates this project.');
+  if (standardRules) {
+    assert.equal(await role(draft,'textbox',summaryField).inputValue(),title('cart'));
+    assert.equal(await role(draft,'textbox','Scope of change').inputValue(),testScope);
+  }
   assert.equal(await role(draft,'textbox','Path conditions').inputValue(),'src/**');
   await button(draft,'Cancel').click();
   const retired = await changePublication(page, row, 'Retire', 'End fixture publication.');
@@ -585,6 +607,7 @@ async function revisionChecks(page, active) {
   const newer = await accountRequest(library, reviewerIdentity(true), 'PUT', {
     action: 'save', projectId: project, taskId: null, revision: 4, id: active.id,
     title: title('cart'), text: 'Concurrent changes retained.', condition: 'When reviewing concurrent work.',
+    ...(standardRules ? {changeScope:testScope} : {}),
     paths: [], rationale: 'Separate browser session.',
   }, 7000);
   assert.equal(newer.status, 200);
@@ -622,8 +645,9 @@ async function checkGlobal(page,sql) {
   const settings=role(page,'region','PCP global settings');
   await button(settings,'New global rule').click();
   const dialog=role(page,'dialog','New global rule');
-  await role(dialog,'textbox','Rule title').fill(title('global'));
-  await role(dialog,'textbox','Applies when').fill('When working with a synthetic fixture.');
+  await role(dialog,'textbox',summaryField).fill(title('global'));
+  await role(dialog,'textbox',conditionField).fill('When working with a synthetic fixture.');
+  if (standardRules) await role(dialog,'textbox','Scope of change').fill(testScope);
   await role(dialog,'textbox','Action (Markdown)').fill('Use an isolated fixture.');
   await role(dialog,'textbox','Rationale').fill('Review across unlinked tasks.');
   const draft=await change(page,button(dialog,'Save draft'));
@@ -634,6 +658,10 @@ async function checkGlobal(page,sql) {
   assert.equal((await read(other,null,200,library)).global.published,0);
   phase='owner task grouping configuration and reset';
   await checkGrouping(page,sql,{root,globalRule,change});
+  if (standardRules) {
+    phase='copy global rules into a project for review';
+    await checkGlobalCopy(page,sql,{host,project,name:title('global'),change});
+  }
   phase='global conditions for an explicitly opened task';
   await page.goto(host+'/rules?task_id='+leaf);
   await role(page,'region','PCP global rules').getByText(title('global'),{exact:false}).first().waitFor();
@@ -794,7 +822,11 @@ async function verify(browser, sql) {
   const create = role(page, 'dialog', 'New project prompt');
   const instruction = 'Review the current project settings.';
   const condition = 'For every new task.';
-  await role(create, 'textbox', 'Applies when').fill(condition);
+  if (standardRules) {
+    await role(create,'textbox',summaryField).fill(title('prompt'));
+    await role(create,'textbox','Scope of change').fill(testScope);
+  }
+  await role(create, 'textbox', conditionField).fill(condition);
   await role(create, 'textbox', 'Action (Markdown)').fill(instruction);
   await role(create, 'textbox', 'Rationale').fill('Project default');
   await change(page, button(create,'Save draft'));
@@ -803,6 +835,10 @@ async function verify(browser, sql) {
   await projectPrompt.getByText(instruction, {exact:true}).waitFor();
   await button(projectPrompt, 'Edit project prompt').click();
   const edit = role(page,'dialog','Edit draft');
+  if (standardRules) {
+    assert.equal(await role(edit,'textbox',summaryField).inputValue(),title('prompt'));
+    assert.equal(await role(edit,'textbox','Scope of change').inputValue(),testScope);
+  }
   await role(edit, 'textbox', 'Action (Markdown)').fill('Unpublished instructions.');
   await role(edit, 'textbox', 'Rationale').fill('Review the alternative.');
   await expectVisibleAfter(change(page, button(edit,'Save draft')), exact(projectPrompt,instruction));
@@ -812,7 +848,7 @@ async function verify(browser, sql) {
   await projectPrompt.getByText('Retired · revision 4', {exact:true}).waitFor();
   assert.ok(!(await resolved(page).innerText()).includes(instruction));
   phase = 'paginated Markdown rule table, page size and complete multi-page export';
-  await checkPagination(page,sql,{host,project});
+  await checkPagination(page,sql,{host,project,change});
   await page.context().close();
 
   phase = 'phone prompt and return focus';

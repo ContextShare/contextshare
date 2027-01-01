@@ -183,7 +183,7 @@ DO \$\$ BEGIN
       OR (SELECT count(*) FROM schema_migrations WHERE version IN ('066_markdown_conditional_rules',
         '067_task_grouping','068_chatgpt_import','069_approval_branch_numbers','070_approval_html_previews',
         '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups',
-        '074_approval_auto_policy')) <> 9
+        '074_approval_auto_policy','075_rule_change_scope')) <> 10
       OR to_regclass('public.chatgpt_web_groups') IS NULL
       OR to_regclass('public.approval_auto_policies') IS NULL
       OR to_regclass('public.rule_task_grouping') IS NULL
@@ -222,6 +222,10 @@ echo 'Isolated OpenSearch is ready.'
 docker exec -d "$APP" npm run start -- -H 0.0.0.0 -p 3000
 export PCP_UI_BASE=http://127.0.0.1:3000
 export PCP_TEST_DATABASE_URL="$DATABASE_URL"
+# build_test.sh verified this published image's manifest against the staged packages.
+PCP_STATS_COMPONENT_VERSION=$(docker exec "$APP" node -p 'require("./components.json").manifest.contextstats.version')
+PCP_RULES_COMPONENT_VERSION=$(docker exec "$APP" node -p 'require("./components.json").manifest.contextrules.version')
+export PCP_STATS_COMPONENT_VERSION PCP_RULES_COMPONENT_VERSION
 run_check() {
   local script=$1
   shift
@@ -262,7 +266,8 @@ docker exec "$WORKER" node scripts/notification-worker.js --healthcheck || {
 docker rm -f "$WORKER" >/dev/null
 echo "Verified the isolated notification worker authenticated to the app before reporting ready."
 run_check deploy/jenkins/stats_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
-  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT -e PCP_TEST_DATABASE_URL
+  -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_PLUGIN -e GIT_COMMIT -e PCP_TEST_DATABASE_URL \
+  -e PCP_STATS_COMPONENT_VERSION
 echo "Stats and Components CI passed for $GIT_COMMIT (synthetic turns and packaged CLI)"
 run_check deploy/jenkins/health_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF \
   -e PCP_OTHER_SESSION -e GIT_COMMIT -e PCP_TEST_DATABASE_URL
@@ -274,7 +279,9 @@ run_check deploy/jenkins/artifacts_browser.mjs -e PCP_UI_SESSION -e PCP_UI_CSRF 
 for component in rules forest search task_checklist bridge context_usage context_levels; do
   extra=()
   if [[ $component == rules ]]; then
-    extra=(-e PCP_TEST_PLUGIN -v "$PWD/deploy/jenkins/rules_library_browser.mjs:/checks/rules_library_browser.mjs:ro")
+    extra=(-e PCP_TEST_PLUGIN -e PCP_RULES_COMPONENT_VERSION -v "$PWD/deploy/jenkins/rules_library_browser.mjs:/checks/rules_library_browser.mjs:ro")
+  elif [[ $component == context_usage ]]; then
+    extra=(-e PCP_STATS_COMPONENT_VERSION)
   fi
   run_check "deploy/jenkins/${component}_browser.mjs" "${extra[@]}" -e PCP_UI_SESSION -e PCP_UI_CSRF \
     -e PCP_PHONE_SESSION -e PCP_PHONE_CSRF -e PCP_OTHER_SESSION -e PCP_TEST_DATABASE_URL \

@@ -12,7 +12,7 @@ import * as componentSettings from '../src/lib/use-component-settings';
 import { projectRulesHref, type ProjectSummary } from '../src/components/projects/types';
 import type { SignedInUser } from '../src/lib/client-auth';
 import { UnassignedWarning } from '../src/components/projects/unassigned-warning';
-import { BoardGroups } from '../src/components/tasks/board/board-groups';
+import { BoardGroups, UNASSIGNED_GROUP_KEY } from '../src/components/tasks/board/board-groups';
 import { commitProjectTags } from '../src/components/tasks/board/project-tag-input';
 import { buildForest } from '../src/components/tasks/board/forest';
 import type { RowContext } from '../src/components/tasks/board/types';
@@ -163,8 +163,8 @@ describe('Project settings', () => {
 
   it('keeps children under their parent by category and shows them under each matching project', () => {
     const tasks=[
-      {...row('First root',[]),topic_id:'work'},
-      row('Tagged child',['p1','p2'],'First root'),
+      {...row('First root',[]),topic_id:'work',session_count:1,current_turns:3,expected_turns:6,progress:0.5},
+      {...row('Tagged child',['p1','p2'],'First root'),session_count:2},
       row('Loose task',[]),
       {...row('Second root',[]),topic_id:'work'},
     ];
@@ -175,20 +175,22 @@ describe('Project settings', () => {
       state:{collapsed:{'First root':collapsed},selectedId:null,rowProps:{projects} as RowContext},
       onSelectCategory:vi.fn(),onRenameCategory:vi.fn(),onDropCategory:vi.fn(),
     });
+    // A task has its own disclosure for sessions and turns inside its group.
+    const group=(html:string,id:string) => html.split('data-board-group="').find(part=>part.startsWith(id+'"')) ?? '';
     const project=render('project');
     expect(project.match(/>Tagged child</g)).toHaveLength(2);
     expect(project).not.toContain('First root');
     expect(project).not.toContain('Loose task');
-    for(const id of ['p1','p2']) expect(project).toContain('href="/projects/'+id+'#definition"');
-    expect(render('category')).not.toContain('Tagged child');
+    for(const id of ['p1','p2']) expectFragments(group(project,id),'href="/projects/'+id+'#definition"','>Tagged child<');
+    const collapsed=render('category');
+    expect(collapsed).not.toContain('Tagged child');
+    expectFragments(group(collapsed,'work'),'3 sessions','1 directly linked and 2 in subtasks.','50% of target');
     const category=render('category',false);
     expect(category).not.toContain('#definition');
     expect(category.match(/>Tagged child</g)).toHaveLength(1);
-    const sections=category.split('</details>');
-    const section=(title:string) => sections.find(html=>html.includes('>'+title+'</span>')) ?? '';
-    expectFragments(section('empty'), '0 tasks', 'No tasks.');
-    expectFragments(section('Unassigned'), '1 task', '>Loose task<');
-    expect(section('work')).toMatch(/2 tasks.*>First root<.*>Tagged child<.*>Second root</);
+    expectFragments(group(category,'empty'), '>empty</span>', '0 tasks', 'No tasks.');
+    expectFragments(group(category,UNASSIGNED_GROUP_KEY), '>Unassigned</span>', '1 task', '>Loose task<');
+    expect(group(category,'work')).toMatch(/>work<.*2 tasks.*>First root<.*1 session.*>Tagged child<.*2 sessions.*>Second root</);
   });
 
   it('limits maintenance choices to the reviewed project even if different accounts share a device name', () => {

@@ -153,6 +153,58 @@ async function verifySessionPages(page) {
   await handle.press('Home');
 }
 
+async function verifySessionCards(scope, phone) {
+  phase = 'linked session cards in the ' + (phone ? '320px phone page' : 'desktop task drawer');
+  const list = role(scope,'list','Task sessions');
+  const cards = list.getByRole('listitem');
+  const first = cards.first();
+  await role(first,'heading','Session 51').waitFor();
+  await assertAbsent(role(scope,'table','Task sessions'), region(scope,'Scrollable task sessions'));
+  assert.equal(await cards.count(),25);
+  const view = role(first,'link','View session');
+  const access = button(first,'Temporary access link');
+  const unlink = button(first,'Unlink session');
+  const toggle = first.locator('summary');
+  assert.equal(await view.getAttribute('href'),'/dashboard?session='+closed+'_51');
+  assert.equal(await view.getAttribute('target'),'_blank');
+  for (const control of [view,access,unlink,toggle]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.height >= 44 && box.width >= 44);
+  }
+  const show = () => phone ? toggle.tap() : toggle.press('Enter');
+  const identifier = text(first,closed+'_51');
+  await expectVisibleAfter(show(),identifier,text(first,'Hosted machine'),text(first,'Last sync'));
+  await fitsHorizontally(list);
+  await fitsHorizontally(first);
+  await expectHiddenAfter(show(),identifier);
+  if (phone) {
+    await waitForTexts(first,'Project mismatch','Sync: failed');
+    await button(first,'About Sync error').waitFor();
+    const chat = cards.nth(1);
+    await text(chat,'ChatGPT Web').waitFor();
+    const resume = role(chat,'link','Resume in ChatGPT');
+    assert.equal(await resume.getAttribute('href'),'https://chatgpt.com/c/'+tag);
+    assert.equal(await resume.getAttribute('rel'),'noopener noreferrer');
+    await assertAbsent(text(chat,'Sync: never'), text(chat,'Last sync'));
+    await fitsHorizontally(chat);
+    const session = closed+'_51';
+    const link = host+'/api/v1/sessions/'+session+'/access-code';
+    const remove = host+'/api/v1/tasks/'+closed+'/sessions/'+session;
+    // Exercise the actual handlers without issuing a credential or removing the fixture.
+    await scope.route(link,route=>route.fulfill({json:{url:host+'/fixture-link'}}));
+    await scope.route(remove,route=>route.fulfill({json:{success:true}}));
+    await expectResponse(scope,'POST',link,200,()=>access.tap());
+    await scope.waitForFunction(url=>window.copiedLink===url,host+'/fixture-link');
+    await expectResponse(scope,'DELETE',remove,200,()=>unlink.tap());
+    await text(scope,'Session unlinked.').waitFor();
+  }
+  const pages = role(scope,'navigation','Task session pages');
+  const last = button(pages,'Last page');
+  await expectVisibleAfter(phone ? last.tap() : last.press('Enter'), role(first,'heading','Session 1'));
+  assert.equal(await cards.count(),1);
+  await fitsHorizontally(list);
+}
+
 async function verifyProjectAssignment(page) {
   phase = 'task detail keeps the project selection until the server confirms it';
   const section = role(page,'heading','Projects').locator('..');
@@ -303,6 +355,9 @@ async function verifyChecklist(browser,sql) {
   assert.equal(await files(drawer).getAttribute('href'),filePath);
   assert.deepEqual(launchRequests,[]);
   await expectHiddenAfter(button(drawer,'Close task detail').click(), drawer);
+  await expectVisibleAfter(button(page,name+' restricted').click(), drawer);
+  await verifySessionCards(drawer,false);
+  await expectHiddenAfter(button(drawer,'Close task detail').click(), drawer);
 
   phase = 'chronological Projects bookmark';
   const chronological = page.waitForResponse(r => r.url() === host+'/api/v1/tasks?sort=started&dir=asc');
@@ -365,6 +420,20 @@ async function verifyChecklist(browser,sql) {
   assert.ok(settings>0);
   await assertAbsent(rules(phone), files(phone));
   assert.equal(heads,0);
+  await phone.addInitScript(() => {
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copiedLink=value;}}});
+  });
+  await phone.route(host+'/api/v1/tasks/'+closed+'?session_page=1',async route=>{
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.sessions[0],{health:'drift',hosted_machine:'device'.repeat(24),
+      sync_state:'failed',sync_last_error:'Writer disconnected'});
+    Object.assign(json.sessions[1],{agent_name:'chatgpt-web',resume_url:'https://chatgpt.com/c/'+tag,
+      context_title:'Session'.repeat(30)});
+    await route.fulfill({response,json});
+  });
+  await phone.goto(host+'/tasks/'+closed);
+  await verifySessionCards(phone,true);
   await phone.context().close();
   await concurrentEdits(browser,sql);
   phase = 'lazy task description history and paging';

@@ -5,7 +5,7 @@ import { chromium } from 'playwright-core';
 import {
   host, fixtureDatabase, signIn, fixturePage, addWebSession, role, button as btn, randomSecret as secret,
   selectedSettings as panel, settingsNav as sidebar, fitsScreen, expectResponse, waitForTexts, assertFields,
-  dismissWithEscape, accountRequest, reviewerIdentity, expectVisibleAfter, text as exact, assertAbsent, region,
+  dismissWithEscape, accountRequest, reviewerIdentity, expectVisibleAfter, expectHiddenAfter, text as exact, assertAbsent, region,
 } from './browser_fixture.mjs';
 
 const api = host + '/api/v1/';
@@ -247,6 +247,34 @@ try {
   }
   await admin.context().close();
 
+  phase = 'read-only project assignment filters';
+  await sql`UPDATE web_sessions SET auth_method='recovery' WHERE user_id=${uid}`;
+  const readOnly = await pageFor(1152,true);
+  await readOnly.route(api+'tasks', route => route.fulfill({json:{
+    projects:[], tasks:[{id:'loose', title:'Loose task', project_ids:[], session_count:0}],
+  }}));
+  const session = {reason:'workspace', blocked:null, revision:'a'.repeat(64), candidates:[]};
+  await readOnly.route(api+'projects/assignments', route => route.fulfill({json:{
+    projects:[{id:'p', name:'Project match', key:'project'}],
+    sessions:[{...session, id:'one', title:'Matched session', project_id:'p'},
+      {...session, id:'two', title:'Unmatched session', project_id:null}],
+  }}));
+  const unassigned = region(panel(readOnly),'Unassigned tasks');
+  await expectVisibleAfter(readOnly.goto(host+'/settings#projects'),role(unassigned,'link','Loose task'));
+  await assertAbsent(unassigned.getByRole('checkbox'),btn(unassigned,'Assign project'),btn(unassigned,'About Unassigned tasks'));
+  const sessions = region(panel(readOnly),'Unassigned sessions');
+  const matched = role(sessions,'link','Matched session');
+  const unmatched = role(sessions,'link','Unmatched session');
+  await expectVisibleAfter(btn(panel(readOnly),'Unassigned sessions').click(),matched,unmatched);
+  await assertAbsent(sessions.getByRole('checkbox'),btn(sessions,'Apply suggestions'),btn(sessions,'Assign to chosen project'),
+    btn(sessions,'About Unassigned sessions'),btn(sessions,'Clear selection'));
+  const filter = role(sessions,'combobox','Filter unassigned sessions');
+  await expectHiddenAfter(filter.selectOption('suggested'),unmatched);
+  await matched.waitFor();
+  await expectVisibleAfter(filter.selectOption('review'),unmatched);
+  await assertAbsent(matched);
+  await readOnly.context().close();
+
   phase = 'phone sidebar';
   const phone = await pageFor(320);
   await phone.goto(host+'/settings#storage');
@@ -262,7 +290,7 @@ try {
   await expectVisibleAfter(phone.reload(),stats);
   await phone.context().close();
 
-  phase = 'recovery account';
+  phase = 'break-glass account';
   const recovery = await pageFor(1152,false,true);
   await expectVisibleAfter(recovery.goto(host+'/settings#notifications'),heading(recovery,'Admin token'));
   for (const item of ['Notifications','Connections','ChatGPT import','Integration credentials']) {

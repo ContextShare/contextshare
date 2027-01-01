@@ -9,7 +9,7 @@ import {
   host, api, verifyRuntime, fixtureTransaction, signIn, fixturePage, reviewerIdentity, privateRead,
   role, button, text as exact, primaryNav, fitsScreen, expectResponse, help, pluginPost,
   expectVisibleAfter, expectHiddenAfter,
-  waitForTexts, assertAbsent, assertFields, assertTextMatches, accountRequest,
+  waitForTexts, assertAbsent, assertFields, assertTextMatches, accountRequest, inspectStatsMetric,
 } from './browser_fixture.mjs';
 
 const stateDir = '/tmp/stats-fixture';
@@ -554,7 +554,11 @@ async function pages(page, phone, report, initial) {
     { page: 1, sort: 'input', order: 'desc' });
   assert.equal(input.sessions[0].id,'stats-extra-12');
   assert.equal(input.sessions[0].usage.input,908);
-  await table.locator('tbody [data-metric="input"]').first().getByText('908',{exact:true}).waitFor();
+  // Only one of the two events reported cached input. Never infer the missing part.
+  await inspectStatsMetric(table.locator('tbody tr').first(), phone, 'input', 'Input tokens', '908',
+    [/Input tokens include cached input/, /Cached input\s*·\s*450\b/]);
+  await inspectStatsMetric(table.locator('tbody tr').first(), phone, 'failures', 'Failures', '0',
+    [/Failed tool calls and model requests/]);
   assert.doesNotMatch(await table.innerText(),/Unassigned|Activity unknown|Recording unverified/);
   const descending = await update(() => phone ? sort.selectOption('tokens') : button(report, 'Sort by total tokens').press('Enter'),
     { page: 1, sort: 'tokens', order: 'desc' });
@@ -564,6 +568,10 @@ async function pages(page, phone, report, initial) {
   assert.equal(ascending.sessions.at(-1).usage.total, null);
   await update(() => limit.selectOption('25'), { limit: 25, has_more: false });
   assert.equal(await button(report, 'Next page').count(), 0);
+  await update(() => sort.selectOption('timed'), { sort: 'timed', order: 'desc' });
+  const timed = table.getByRole('row').filter({ has: page.locator('a[href="/dashboard?session=' + sid + '&stats=1"]') });
+  await inspectStatsMetric(timed, phone, 'timed', 'Measured time', '1.26 s',
+    [/Measured time includes waiting/, /Waiting\s*·\s*330 ms/]);
   await update(() => sort.selectOption('waiting'), { sort: 'waiting', order: 'desc' });
   const reload = page.waitForResponse(r=>r.url().startsWith(api('stats?')) && r.ok());
   await button(page,'Refresh stats').click();
@@ -612,8 +620,15 @@ async function personalStats(page, phone, session) {
   await button(actions, 'Waits only').click();
   await pages(page, phone, report, snapshot);
   await role(row, 'heading', session.title).waitFor();
-  await row.getByText('76', { exact: true }).waitFor();
-  await row.locator('[data-metric="failures"]').getByText('1', { exact: true }).waitFor();
+  await inspectStatsMetric(row, phone, 'input', 'Input tokens', '60',
+    [/Input tokens include cached input/, /Cached input\s*·\s*24\b/]);
+  await inspectStatsMetric(row, phone, 'tokens', 'Total tokens', '76',
+    [/Full-session input plus output/, /Output\s*·\s*16\b/, /Reasoning output\s*·\s*6\b/]);
+  await inspectStatsMetric(row, phone, 'waiting', 'Waiting', '330 ms',
+    [/Recorded waits/, /Share of measured time\s*·\s*26\.2%/]);
+  await inspectStatsMetric(row, phone, 'failures', 'Failures', '1', [/Failed tool calls and model requests/]);
+  assert.equal(await button(row, 'Details').getAttribute('aria-expanded'), 'false');
+  await assertAbsent(role(report, 'region', session.title));
   assert.doesNotMatch(await row.innerText(),/Unmeasured|Activity unknown|Recording unverified/);
   const details = role(report, 'region', session.title);
   await expectVisibleAfter(button(row, 'Details').click(), details);

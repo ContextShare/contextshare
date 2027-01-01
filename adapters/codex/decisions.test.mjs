@@ -195,6 +195,62 @@ decisionTest('a worker identified by its registered parent cannot consume a main
   }
 });
 
+for (const delegated of [false, true]) {
+  const kind = delegated ? 'delegated' : 'fresh';
+  decisionTest(kind+' sessions fetch remote Rules, replace revisions and reload on resume', async f => {
+    const start = { session_id:f.prompt.session_id, hook_event_name:'SessionStart',
+      ...(delegated ? {parent_thread_id:randomUUID()} : {task_title:'Review the project'}) };
+    const binding = {home_session_id:'ses_home',task_id:'tsk_home'};
+    const reads = [], grants = [];
+    const revision = '1'.repeat(64);
+    let rulesRevision = '2'.repeat(64), rules = {status:'ready',text:'Initial project rule'};
+    const request = async (url, options) => {
+      if (url.endsWith('/context-grants')) {
+        grants.push(JSON.parse(options.body));
+        return Response.json({enabled:true,binding,access_token:'pcpc_'+'b'.repeat(64),
+          expires_at:new Date(Date.now()+600_000).toISOString()});
+      }
+      if (!url.endsWith('/context')) return f.request(url,options);
+      const h=options.headers;
+      reads.push([h['x-pcp-context-level'],h['x-pcp-l1-revision'],h['x-pcp-rules-revision'],options.cache]);
+      const unchanged=h['x-pcp-l1-revision']===revision;
+      const same=h['x-pcp-rules-revision']===rulesRevision;
+      return Response.json({...binding,level:'L1',revision,unchanged,rules_revision:rulesRevision,
+        rules_unchanged:same,rules:same ? undefined : rules,siblings:[],sources:[],
+        briefs:unchanged ? [] : [{task_id:binding.task_id,title:'Synthetic brief'}]});
+    };
+    const run = (payload=f.prompt) => promptContext(f.cfg,f.settings,payload,request);
+    const first = await run(start);
+    assert.match(text(first), /Initial project rule/);
+    assert.equal(first.systemMessage,undefined);
+    const registration = JSON.parse(f.calls.find(call=>call.path.endsWith('/lifecycle')).options.body);
+    assert.equal(registration.parent_native_id,start.parent_thread_id);
+    assert.deepEqual(grants,[{native_id:start.session_id,run_id:registration.run_id}]);
+    assert.doesNotMatch(text(await run()), /Initial project rule|Synthetic brief/);
+    rulesRevision='3'.repeat(64);
+    rules={status:'ready',text:'Revised project rule'};
+    const edit=await run();
+    assert.match(text(edit), /Discard earlier PCP Rules[\s\S]*Revised project rule/);
+    assert.doesNotMatch(text(edit), /Initial project rule|Synthetic brief/);
+    assert.equal(edit.systemMessage,undefined);
+    const resumed=await run({...start,source:'resume'});
+    assert.match(text(resumed), /Revised project rule/);
+    assert.match(text(resumed), /Synthetic brief/);
+    rulesRevision='4'.repeat(64);
+    rules=null;
+    const withdrawn=await run();
+    assert.match(text(withdrawn), /No active project Rules/);
+    assert.equal(withdrawn.systemMessage,undefined);
+    assert.deepEqual(reads,[
+      ['L1',undefined,undefined,'no-store'],
+      ['L1',revision,'2'.repeat(64),'no-store'],
+      ['L1',revision,'2'.repeat(64),'no-store'],
+      ['L1',undefined,undefined,'no-store'],
+      ['L1',revision,'3'.repeat(64),'no-store'],
+    ]);
+  });
+}
+
 decisionTest('update notices require a newer compatible release and explicit consent, once across competing chats', async f => {
   const notify = async (payload = f.prompt) => decisionContext(f.cfg, f.settings, payload,
     await capabilities(f.cfg, f.settings, f.request), {systemMessage:'Keep this warning'});

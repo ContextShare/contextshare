@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, addWebSession, signedPage, privateRead, role, button, region, text as exact, randomSecret, hash,
   waitForTexts, expectVisibleAfter, expectHiddenAfter, assertAbsent, assertFields, assertTextMatches, fitsHorizontally,
+  inspectStatsMetric,
 } from './browser_fixture.mjs';
 
 const endpoint = host+'/api/v1/stats/context-usage';
@@ -262,7 +263,19 @@ async function verifyDevice(browser,touch,sql) {
   assert.equal(await table.getByRole('link',{name:'View timeline'}).count(),1);
   await sortBy('context');
   await role(first,'heading','Context reader').waitFor();
-  assert.equal(await role(first,'link','390.6 KiB').getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_view=context');
+  phase = device+' context metric and retrieval link';
+  await inspectStatsMetric(first, touch, 'context', 'Remote context', '390.6 KiB',
+    [/Remote context counts bytes/, /View context history for/], async scope => {
+      const link = role(scope, 'link', '390.6 KiB');
+      await link.waitFor();
+      assert.equal(await link.getAttribute('href'),'/dashboard?session='+home+'&stats=1&stats_view=context');
+      assert.equal(await link.getAttribute('aria-describedby'),await role(first,'heading','Context reader').getAttribute('id'));
+    });
+  const missing = first.locator('[data-metric="input"]');
+  assert.equal(await missing.isVisible(), !touch);
+  assert.match(await missing.textContent(), /No measurement reported/);
+  await assertAbsent(missing.locator('details'), region(compare,'Session context usage'));
+  assert.equal(await button(first,'Details').getAttribute('aria-expanded'), 'false');
   assert.equal(await first.locator('[data-metric]').first().getAttribute('data-metric'),'context');
   assert.equal(await table.locator('[data-metric="failures"]').count(),0);
   assert.ok(await measured.isChecked());

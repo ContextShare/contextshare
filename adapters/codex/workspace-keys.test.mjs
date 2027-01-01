@@ -96,6 +96,36 @@ test('an existing native title gets a numbered label before registration without
   assert.equal(calls[2].title,'Changed native title');
 });
 
+test('an untitled first prompt gets its remote Rules after a scope change during registration',async t=>{
+  const f=await fixture(t);
+  const {cfg,id}=f;
+  const binding={home_session_id:'ses_workspace',task_id:'tsk_workspace'};
+  const requests=[];
+  cfg.baseUrl=await loopback(t,async (route,body,res)=>{
+    requests.push(route.split('/').at(-1));
+    if (route.endsWith('/lifecycle')) return (await f.request(route,{body})).text();
+    if (route.endsWith('/context-grants')) return JSON.stringify({
+      enabled:true,binding,access_token:'pcpc_'+'c'.repeat(64),expires_at:new Date(Date.now()+600_000).toISOString(),
+    });
+    if (requests.length===3) {
+      res.statusCode=403;
+      return JSON.stringify({code:'CONTEXT_SCOPE_CHANGED',error:'private details'});
+    }
+    return JSON.stringify({...binding,level:'L1',revision:'1'.repeat(64),rules_revision:'2'.repeat(64),
+      unchanged:false,rules_unchanged:false,rules:{status:'ready',text:'Verify the project layout.'},
+      briefs:[],sources:[],siblings:[]});
+  });
+  const configFile=await f.saveConfig();
+  const pending=await runLifecycle(cfg,f.prompt,f.request);
+  assert.equal(pending.needsTitle,true);
+  const {stdout,stderr}=await runCli('pcp-title',[id,'Review the project'],{
+    env:{...process.env,PCP_INSTANCE_CONFIG:configFile,CODEX_THREAD_ID:id},timeout:15_000,
+  });
+  assert.deepEqual(requests,['lifecycle','context-grants','context','context-grants','context']);
+  assert.match(stdout,/Verify the project layout/);
+  assert.doesNotMatch(stdout+stderr,/private details|pcpc_|pcpi_/);
+});
+
 test('native label selection expires, respects updated settings and never stalls a stop or unlabelled choice',async t=>{
   for (const reason of ['declined','expired','stop','reordered','removed','renamed','credential','receipt']) {
     const f=await titled(t);

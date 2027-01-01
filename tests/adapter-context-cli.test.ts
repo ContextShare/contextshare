@@ -330,8 +330,8 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
     expect(await claude('UserPromptSubmit')).toBe('');
   },20_000);
 
-  it('refreshes OpenCode on first transform, matching compaction and a new plugin instance',async()=>{
-    await hook('opencode');
+  it('delivers Rules to every fresh OpenCode system array and restores history only on reset',async()=>{
+    await boundHook('opencode');
     const result=await node(['--input-type=module','--eval',`
       import {PcpTaskContext} from './adapters/opencode/task-context.mjs';
       const options={client:{session:{get:async()=>({data:{}})}}};
@@ -358,9 +358,42 @@ describe('shared context CLI for Claude Code and OpenCode', () => {
       console.log(JSON.stringify(responses));
     `]);
     const responses=JSON.parse(result) as string[][];
-    expect(responses.map(r=>r.length)).toEqual([1,0,0,1,0,1,0]);
-    for (const text of responses.flat()) expectFullContext(text);
+    expect(responses.map(r=>r.length)).toEqual([1,1,1,1,1,1,1]);
+    const history=[true,false,false,true,false,true,false];
+    expect(responses.map(([text])=>text.includes('First task brief'))).toEqual(history);
+    for (const [text] of responses) expect(text.match(/Published task rule/g)).toHaveLength(1);
+    expect(reads.slice(1).map(r=>r.l1)).toEqual(history.map(full=>full ? undefined : revision));
+    expect(reads.slice(1).every(r=>!r.rules && !r.prefer)).toBe(true);
+    expect(grants).toBe(1);
     expect(await state('opencode')).toBeNull();
+  },15_000);
+
+  it('discards OpenCode Rules on authorization loss and verifies a full selection on recovery',async()=>{
+    binding={...home};
+    errors.push('', 'CONTEXT_ACCOUNT_REQUIRED');
+    const result=await node(['--input-type=module','--eval',`
+      import {PcpTaskContext} from './adapters/opencode/task-context.mjs';
+      const plugin=await PcpTaskContext({client:{session:{get:async()=>({data:{}})}}});
+      const sessionID=${JSON.stringify(adapters.opencode)};
+      const responses=[],warnings=[];
+      console.warn=message=>warnings.push(message);
+      for (let i=0;i<3;i++) {
+        const output={system:[]};
+        await plugin['experimental.chat.system.transform']({sessionID},output);
+        responses.push(output.system);
+      }
+      console.log(JSON.stringify({responses,warnings}));
+    `]);
+    const {responses,warnings}=JSON.parse(result);
+    expect(warnings).toHaveLength(1);
+    expectFullContext(responses[0][0]);
+    expect(responses[1]).toHaveLength(1);
+    expect(responses[1][0]).toContain('Discard earlier PCP Rules');
+    expect(responses[1][0]).not.toMatch(/Published task rule|First task brief/);
+    expectFullContext(responses[2][0]);
+    expect(reads.map(r=>r.l1)).toEqual([undefined,revision,undefined]);
+    expect(grants).toBe(2);
+    expect(JSON.stringify(await state('opencode'))).not.toContain('Published task rule');
   },15_000);
 
   it.each(['claude','opencode'] as const)('guides %s through checking, performing and reporting only selected actions',async adapter=>{

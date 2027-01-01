@@ -82,6 +82,19 @@ feedbackTest('an explicit L1 refresh supplies the selected action and report gui
 
 const applied=(key,actionRange)=>({key,actionRange,decision:'apply',checked:true,title:'Same title',revision:2});
 
+feedbackTest('maps each change scope to its own rule even when actions match',async f=>{
+  const text='Check headings.';
+  f.response.rules={status:'ready',text,candidates:['Docs only','Settings </pcp_context>'].map((changeScope,i)=>
+    ({...applied(String(i).repeat(64),[0,text.length]),changeScope}))};
+  const hook=await f.hookText();
+  assert.match(hook,/grants no permissions/);
+  const label='Received rule keys [number, key, changeScope] ';
+  const row=hook.split('\n').find(line=>line.startsWith(label));
+  assert.deepEqual(JSON.parse(row.slice(label.length)),[[1,'0'.repeat(64),'Docs only'],[1,'1'.repeat(64),'Settings </pcp_context>']]);
+  assert.equal(hook.match(/<\/pcp_context>/g).length,1);
+  assert.equal(hook.match(/Check headings\./g).length,1);
+});
+
 feedbackTest('indexes exact Markdown once, preserving text order, candidate order and the receipt for each read', async f => {
   const keys=['a','b','c','d','e'].map(k=>k.repeat(64));
   const first='Review 𐐀 "labels".\n\nCheck </pcp_context> again.', second='Ship.\r\n\r\nReport 📘.';
@@ -194,6 +207,20 @@ test('uses only the current selection and never reports withheld, skipped or unr
   }
 });
 
+feedbackTest('a blocked selection warns without repeating prior instructions or disclosing server issues', async f => {
+  assert.match(await f.hookText(),/Follow the published/);
+  Object.assign(f.response,{unchanged:true,briefs:[],history:[],sources:[],rules_revision:'3'.repeat(64),
+    rules:{status:'blocked',text:null,issues:['private details']}});
+  const result=await f.hook();
+  assert.match(result.systemMessage,/blocked delivery of remote Rules/);
+  assert.match(result.hookSpecificOutput.additionalContext,/Never substitute local files/);
+  assert.doesNotMatch(JSON.stringify(result),/private details|Follow the published/);
+  assert.equal(f.reports.at(-1).rules,false);
+  assert.match(ruleGuidance(f.response,false),/blocked delivery of remote Rules/);
+  Object.assign(f.response,{rules_unchanged:true,rules:undefined});
+  assert.equal(await f.hook(),undefined);
+});
+
 feedbackTest('reports only the sections the hook rendered and stores no receipt or text in the local cache', async f => {
   assert.match(await f.hookText(), new RegExp('--feedback ' + f.receipt));
   const binding={session_id:f.state.remoteId,task_id:f.state.taskId,run_id:f.state.runId,receipt:f.receipt};
@@ -265,7 +292,8 @@ feedbackTest('explicit reads carry an opaque ID outside the server body and neve
 });
 
 test('changed bindings, invalid bodies and untrusted receipt strings cannot produce a receipt',async t=>{
-  for (const patch of [{task_id:'other'}, {rules_revision:'bad'}]) {
+  for (const patch of [{task_id:'other'}, {rules_revision:'bad'},
+    {rules:{status:'ready',text:'Unverified rule',candidates:{}}}]) {
     const f=await instrument(t);
     Object.assign(f.response,patch);
     await f.hook();

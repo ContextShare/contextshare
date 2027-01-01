@@ -158,6 +158,7 @@ contextTest('CLI provides separate discovery, direct detail and history without 
 
 function withheld(output) {
   assert.match(output.hookSpecificOutput.additionalContext, /Do not use inherited goals or read history/);
+  assert.match(output.hookSpecificOutput.additionalContext, /Discard earlier PCP Rules.*Never substitute local files.*Continue unrelated work/);
   assert.doesNotMatch(JSON.stringify(output), /Current brief|pcpc_|pcp-context\.mjs/);
 }
 
@@ -442,6 +443,14 @@ test('a changed session, disabled device or missing selected source cannot be re
   }
 });
 
+contextTest('a delayed title refresh cannot read Rules for a replacement prompt writer', async f => {
+  const replacement={...f.state,writerRevision:randomUUID()};
+  await write(f.file,replacement);
+  withheld(await f.hook({notify:false,session:f.state}));
+  assert.deepEqual(f.calls,[]);
+  assert.deepEqual(await f.local(),replacement);
+});
+
 contextTest('a parent binding never claims the transcript was delivered or unsynced', async f => {
   const data=levelResponse(f);
   data.continuation={...data.continuation,binding_only:true,state:null,revision:'binding'};
@@ -718,6 +727,7 @@ test('service failures and denials clear stale access and report their different
     const first = await f.hook();
     assert.equal(cleared, true);
     withheld(first);
+    assert.match(first.systemMessage, /remote Rules/);
     assert.match(first.systemMessage, [401, 403].includes(status) ? /authorize/ : /retry/);
     assert.equal((await f.hook()).systemMessage, undefined);
     assert.equal((await f.local()).context, null);
@@ -832,7 +842,7 @@ function rejectContextCli(f, native, args, reason, privateData) {
 warmContextTest('the context CLI refuses a foreign thread or disabled sync even with a fresh cache', async f => {
   for (const native of [randomUUID(), f.id]) {
     if (native === f.id) await f.disableSync();
-    await rejectContextCli(f, native, [], /could not verify access/, /Current brief|pcpc_|pcpi_/);
+    await rejectContextCli(f, native, [], /remote Rules.*could not verify access/, /Current brief|pcpc_|pcpi_/);
   }
 });
 

@@ -315,16 +315,17 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
       observe(){records=this.fn;}
       disconnect(){records=undefined;}
     },
-    GM_getValue:key=>{
+    GM_getValue:(key,fallback)=>{
       if (state.storageUnavailable) throw Error('storage unavailable');
-      return key==='contextshare-chatgpt-1'?state.config:structuredClone(values.get(key));
+      if (key!=='contextshare-chatgpt-1') return structuredClone(values.get(key));
+      return state.config===undefined?fallback:state.config;
     },
     GM_setValue:(key,value)=>{
-      if (key==='contextshare-chatgpt-1') state.config=value;
+      if (key==='contextshare-chatgpt-1') state.config=state.writeConfig?state.writeConfig(structuredClone(value)):value;
       else values.set(key,structuredClone(value));
     },
     GM_deleteValue:key=>{
-      if (key==='contextshare-chatgpt-1') state.config=undefined;
+      if (key==='contextshare-chatgpt-1') state.config=state.writeConfig?.(undefined);
       else values.delete(key);
     },
     GM_addValueChangeListener:(_key,fn)=>{listener=fn;},

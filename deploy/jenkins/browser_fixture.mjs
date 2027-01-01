@@ -210,6 +210,39 @@ export async function assertAbsent(...locators) {
   }
 }
 
+// The host ships before Stats 0.6.13. Only the previous publication may
+// use inline mobile values. A missing disclosure must fail on newer builds.
+export async function inspectStatsMetric(row, phone, metric, label, value, evidence, inspect) {
+  const version = process.env.PCP_STATS_COMPONENT_VERSION;
+  assert.match(version ?? '', /^\d+\.\d+\.\d+$/, 'Missing or invalid Stats version in the runtime manifest');
+  const cell = row.locator('[data-metric="' + metric + '"]');
+  if (!phone || version === '0.6.12') {
+    await text(cell, value).waitFor();
+    await assertAbsent(cell.locator('details'));
+    await inspect?.(cell);
+    return;
+  }
+
+  const summary = cell.locator('details > summary');
+  const opened = cell.locator('details[open]');
+  const hint = cell.getByText(evidence[0]);
+  const visibleLinks = cell.locator('a:visible');
+  await text(summary, value).waitFor();
+  assert.ok((await summary.innerText()).includes(label), 'Missing metric label ' + label);
+  assert.ok(await summary.evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    return bounds.height >= 44 && bounds.width >= 44;
+  }), label + ' tap target');
+  await assertAbsent(opened, visibleLinks);
+  assert.equal(await hint.isVisible(), false);
+  await expectVisibleAfter(summary.tap(), opened, hint);
+  await assertTextMatches(opened, ...evidence.slice(1));
+  await fitsHorizontally(opened);
+  await inspect?.(opened);
+  await expectHiddenAfter(summary.tap(), hint);
+  await assertAbsent(opened, visibleLinks);
+}
+
 export async function help(page, trigger, expected, interaction = 'focus', within) {
   await trigger.scrollIntoViewIfNeeded();
   await trigger[interaction]();

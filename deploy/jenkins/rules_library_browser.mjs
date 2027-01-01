@@ -3,6 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { role, button, region, text as exact, fitsScreen, hash, help, expectVisibleAfter } from './browser_fixture.mjs';
 
 const table = page => role(page,'table','Published rules');
+// Host changes land before the component. Require the new behavior as soon
+// as the verified runtime manifest selects the new Rules package.
+const version=process.env.PCP_RULES_COMPONENT_VERSION;
+assert.match(version ?? '',/^\d+\.\d+\.\d+$/);
+const [major,minor,patch]=version.split('.').map(Number);
+export const standardRules=major>0 || minor>4 || (minor===4 && patch>=21);
+export const testScope='Checkout screens and tests only.';
 
 export async function checkLayout(page) {
   const original=page.viewportSize();
@@ -67,7 +74,9 @@ async function markdown(page,label,filename) {
 export async function checkDownloads(page,{project,ruleId,name,leaf,recording,taskText,projectText,defaultText,omit}) {
   const grid=table(page);
   await button(grid,'Export Markdown for '+name).waitFor();
-  for (const heading of ['Action','Condition','Triggered','Applied','Reads','Last activity']) {
+  const headings=['Action','Condition','Triggered','Applied','Reads','Last activity'];
+  if (standardRules) headings.push('Summary','Scope of change');
+  for (const heading of headings) {
     assert.equal(await role(grid,'columnheader',heading).count(),1);
   }
   const row=grid.getByRole('row').filter({has:button(page,'Properties for '+name)});
@@ -78,6 +87,10 @@ export async function checkDownloads(page,{project,ruleId,name,leaf,recording,ta
   const full=await markdown(page,'Export Markdown','conditional-rules-'+project+'.md');
   for (const text of [one,full]) {
     assert.ok(text.includes('## '+name+'\n'));
+    if (standardRules) {
+      assert.ok(text.includes('### Summary\n\n'+name+'\n'));
+      assert.ok(text.includes('### Scope of change\n\n'+testScope+'\n'));
+    }
     assert.ok(text.includes('### Condition\n\nWhen the task updates this project.\n'));
     assert.ok(text.includes('### Action\n\n'+taskText+'\n'));
     assert.ok(text.includes('| Triggered | Applied task and session pairs |'));
@@ -92,8 +105,154 @@ export async function checkDownloads(page,{project,ruleId,name,leaf,recording,ta
   assert.ok(full.includes(projectText) && full.includes(defaultText) && full.includes('src/**'));
 }
 
-export async function checkPagination(page,sql,{host,project}) {
+const selectRule=(page,name)=>role(table(page),'checkbox','Select '+name);
+const destination=dialog=>role(dialog,'combobox','Destination project');
+const copyDialog=page=>role(page,'dialog','Copy to project');
+
+async function reviewCopy(page,source,target) {
+  const dialog=copyDialog(page);
+  await expectVisibleAfter(button(page,'Copy to project').click(),dialog);
+  const options=await destination(dialog).locator('option').evaluateAll(nodes=>nodes.map(node=>node.value));
+  assert.ok(!options.includes(source) && !options.includes('pcp:global'));
+  assert.equal(options.filter(id=>id===target).length,1);
+  assert.equal(new Set(options).size,options.length);
+  assert.ok(await button(dialog,'Copy drafts').isDisabled());
+  await destination(dialog).selectOption(target);
+  return dialog;
+}
+
+async function copyDrafts(page,change,copied,skipped) {
+  const result=await change(page,button(copyDialog(page),'Copy drafts'));
+  assert.deepEqual([result.copied,result.skipped],[copied,skipped]);
+  await page.getByRole('status').filter({hasText:
+    copied+(copied===1?' draft':' drafts')+' copied · '+skipped+(skipped===1?' duplicate':' duplicates')+' skipped.'}).waitFor();
+  assert.equal(await table(page).getByRole('checkbox',{checked:true}).count(),0);
+}
+
+export async function checkGlobalCopy(page,sql,{host,project,name,change}) {
+  const target=project+'-from-global';
+  await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+    VALUES(${target},${'git:example.test/owner/'+target},'Global copy destination','reviewer')`;
+  try {
+    await page.goto(host+'/rules?view=global');
+    await button(region(page,'PCP global settings'),'Activity').click();
+    await selectRule(page,name).check();
+    const dialog=await reviewCopy(page,'pcp:global',target);
+    assert.equal(await destination(dialog).locator('option:checked').innerText(),'Global copy destination');
+    await exact(dialog,'Account · All eligible tasks').waitFor();
+    assert.equal(await dialog.getByRole('checkbox').count(),0);
+    await copyDrafts(page,change,1,0);
+    const rows=await sql`SELECT v.title,v.state,v.revision,n.task_id FROM rule_nodes n
+      JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+      WHERE n.project_id=${target} AND n.owner_id='reviewer'`;
+    assert.deepEqual([...rows],[{title:name,state:'draft',revision:1,task_id:null}]);
+  } finally {
+    await sql`DELETE FROM projects WHERE id=${target} AND owner_user_id='reviewer'`;
+  }
+}
+
+export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectTitle,taskText,projectText,change}) {
+  const target=project+'-drafts', twin=project+'-twin';
+  const label='Copy destination';
+  const original=page.viewportSize();
+  const source=host+'/rules?project_id='+project;
+  await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+    VALUES(${target},${'git:example.test/owner/'+target},${label},'reviewer'),
+      (${twin},${'git:example.test/owner/'+twin},${label},'reviewer')`;
+  try {
+    await page.goto(source);
+    const task=selectRule(page,taskTitle);
+    await task.check();
+    await selectRule(page,projectTitle).check();
+    const dialog=await reviewCopy(page,project,target);
+    const names=await destination(dialog).locator('option').allTextContents();
+    for (const id of [target,twin]) assert.ok(names.includes(label+' · '+id));
+    await dialog.getByText(/Copy 2 published rules/).waitFor();
+    await exact(dialog,'src/**').waitFor();
+    assert.equal(await dialog.getByText('Scope of change · '+testScope,{exact:true}).count(),2);
+    const confirm=button(dialog,'Copy drafts');
+    assert.ok(await confirm.isDisabled());
+    const acknowledge=dialog.getByRole('checkbox',{name:/broaden their scope/});
+    await acknowledge.check();
+    await destination(dialog).selectOption(twin);
+    assert.ok(!(await acknowledge.isChecked()) && await confirm.isDisabled());
+    await destination(dialog).selectOption(target);
+    await page.setViewportSize({width:320,height:680});
+    await fitsScreen(page);
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await acknowledge.check();
+    await copyDrafts(page,change,2,0);
+    await page.setViewportSize(original);
+    const link=role(page,'link','Review drafts in '+label+' · '+target);
+    assert.equal(await link.getAttribute('href'),'/rules?project_id='+target);
+    const copies=await sql`SELECT n.project_id,n.task_id,v.revision,v.state,v.title,v.applicability,v.change_scope,v.paths,b.body
+      FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+      JOIN rule_bodies b ON b.digest=v.digest AND b.owner_id=n.owner_id
+      WHERE n.owner_id='reviewer' AND n.project_id IN (${target},${twin})`;
+    assert.equal(copies.length,2);
+    for (const [name,body,paths] of [[taskTitle,taskText,[]],[projectTitle,projectText,['src/**']]]) {
+      const row=copies.find(item=>item.title===name);
+      assert.ok(row && row.project_id===target && row.task_id===null && row.state==='draft' && row.revision===1);
+      assert.deepEqual([row.body,row.paths,row.applicability,row.change_scope],
+        [body,paths,'When the task updates this project.',testScope]);
+    }
+    await link.click();
+    await exact(region(page,'Project settings'),'0 published').waitFor();
+    await button(page,'2 drafts').click();
+    for (const title of [taskTitle,projectTitle]) await region(page,'Rules in scope').locator('summary').filter({hasText:title}).waitFor();
+  } finally {
+    await page.setViewportSize(original);
+    await sql`DELETE FROM projects WHERE id IN (${target},${twin}) AND owner_user_id='reviewer'`;
+  }
+  await page.goto(source);
+  await selectRule(page,taskTitle).waitFor();
+}
+
+async function pagedCopy(page,sql,{id,target,change}) {
+  const first=table(page).getByRole('rowheader').first().locator('h3');
+  const firstTitle=await first.innerText();
+  await selectRule(page,firstTitle).check();
+  const pageSelection=role(page,'checkbox','Select rules on this page');
+  assert.equal(await pageSelection.getAttribute('aria-checked'),'mixed');
+  await expectVisibleAfter(button(page,'Next rules').click(),exact(page,'11–13 of 13 rules'));
+  assert.ok(!(await pageSelection.isChecked()));
+  await pageSelection.check();
+  await exact(page,'4 selected · Limit 50').waitFor();
+  await expectVisibleAfter(button(page,'Previous rules').click(),exact(page,'1–10 of 13 rules'));
+  assert.ok(await selectRule(page,firstTitle).isChecked());
+  const dialog=await reviewCopy(page,id,target);
+  await dialog.getByText(/Copy 4 published rules/).waitFor();
+  assert.equal(await dialog.getByRole('checkbox').count(),0);
+  await dialog.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.ok(await selectRule(page,firstTitle).isChecked());
+  await reviewCopy(page,id,target);
+  await copyDrafts(page,change,4,0);
+  await selectRule(page,firstTitle).check();
+  await table(page).getByRole('checkbox').nth(1).check();
+  await reviewCopy(page,id,target);
+  await copyDrafts(page,change,1,1);
+  await selectRule(page,firstTitle).check();
+  await reviewCopy(page,id,target);
+  await copyDrafts(page,change,0,1);
+  await selectRule(page,firstTitle).check();
+  await reviewCopy(page,id,target);
+  await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,change_scope)
+    SELECT v.owner_id,v.node_id,2,v.title,'published',v.digest,v.paths,'Newer revision',v.applicability,v.change_scope
+    FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+    WHERE n.project_id=${id} AND n.owner_id='reviewer' AND v.title=${firstTitle} AND v.revision=1`;
+  await change(page,button(dialog,'Copy drafts'),409);
+  await page.getByText(/rule or its scope changed/).waitFor();
+  assert.equal(await dialog.count(),0);
+  const drafts=await sql`SELECT v.state FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+    WHERE n.project_id=${target} AND n.owner_id='reviewer'`;
+  assert.equal(drafts.length,5);
+  assert.ok(drafts.every(row=>row.state==='draft'));
+}
+
+export async function checkPagination(page,sql,{host,project,change}) {
   const id=project+'-pages', repository='git:example.test/owner/'+id;
+  const target=id+'-drafts';
   const rules=Array.from({length:13},(_,i)=>{
     const text='Perform step '+(i+1)+' for '+id+'.\n\n- **Check** the result.\n- Keep the complete action.';
     return { id: randomUUID(), text, digest: hash(text) };
@@ -101,6 +260,8 @@ export async function checkPagination(page,sql,{host,project}) {
   await sql.begin(async tx=>{
     await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
       VALUES(${id},${repository},'Paged project','reviewer')`;
+    if (standardRules) await tx`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES(${target},${repository+'-drafts'},'Copied pages','reviewer')`;
     for (const [i,rule] of rules.entries()) {
       await tx`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
         VALUES(${rule.id},'reviewer',${id},${repository},'addition')`;
@@ -131,8 +292,9 @@ export async function checkPagination(page,sql,{host,project}) {
     assert.equal(await next.count(),0);
     await rowsAfter(limit.selectOption('10'),'1–10 of 13 rules',10);
     await checkLayout(page);
+    if (standardRules) await pagedCopy(page,sql,{id,target,change});
   } finally {
-    await sql`DELETE FROM projects WHERE id=${id} AND owner_user_id='reviewer'`;
+    await sql`DELETE FROM projects WHERE id IN (${id},${target}) AND owner_user_id='reviewer'`;
     await sql`DELETE FROM rule_bodies WHERE owner_id='reviewer' AND digest IN ${sql(rules.map(r=>r.digest))}`;
   }
 }

@@ -205,7 +205,7 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
       ON CONFLICT (id) DO UPDATE SET version=excluded.version`;
     const browser = await web.createWebSession('admin');
     for (const script of ['057_remembered_devices','058_recovery_login','059_oidc_provider','060_service_diagnostics',
-      '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups','074_approval_auto_policy']) {
+      '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups','074_approval_auto_policy','075_rule_change_scope']) {
       await client.unsafe(await readFile('drizzle/'+script+'.sql','utf8'));
     }
     expect((await web.lookupWebSession(browser.sessionValue)).found).toBe(true);
@@ -223,6 +223,12 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
       await probe('legacy_unowned nullability',
         () => tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned DROP NOT NULL`,
         () => tx`ALTER TABLE approval_preview_projects ALTER COLUMN legacy_unowned SET NOT NULL`);
+      await probe('change scope nullability',
+        () => tx`ALTER TABLE rule_revisions ALTER COLUMN change_scope DROP NOT NULL`,
+        () => tx`ALTER TABLE rule_revisions ALTER COLUMN change_scope SET NOT NULL`);
+      await probe('legacy change scope default',
+        () => tx`ALTER TABLE rule_revisions DISABLE TRIGGER pcp_rule_scope_default`,
+        () => tx`ALTER TABLE rule_revisions ENABLE TRIGGER pcp_rule_scope_default`);
       // Original rules and Git mirrors must be able to omit the source-derived draft citation.
       await probe('citation nullability',
         () => tx`ALTER TABLE rule_revisions ALTER COLUMN citation SET NOT NULL`,

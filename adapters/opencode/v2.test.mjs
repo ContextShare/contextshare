@@ -121,6 +121,42 @@ test('2.6.4 Promise plugin setup injects system text, captures a structured resu
   assert.deepEqual(sessions.at(-1),{adapter:'opencode',id:sessionID,end:true});
 });
 
+test('every v2 system array requests current Rules and never falls back on a lost grant',async () => {
+  const requests = [];
+  const f = await setupPlugin({
+    session:{get:async () => ({id:sessionID})},
+    task:async input => {
+      if (input.end) return;
+      requests.push(input);
+      if (requests.length === 3) return;
+      if (requests.length === 4) throw Error('CONTEXT_NOT_ACCESSIBLE');
+      return requests.length < 3 ? 'Current rule' : 'Replacement rule';
+    },
+    async *events() {},
+  });
+  f.start();
+  try {
+    const prompts = [];
+    for (let i=0; i<5; i++) {
+      const input = {sessionID,system:[]};
+      await f.context(input);
+      assert.equal(input.system.length,1);
+      assert.equal(input.system[0].type,'text');
+      prompts.push(input.system[0].text);
+    }
+    assert.ok(requests.every(r => r.freshSystem));
+    assert.deepEqual(prompts.slice(0,2),['Current rule','Current rule']);
+    for (const text of prompts.slice(2,4)) {
+      assert.match(text,/Discard earlier PCP Rules/);
+      assert.doesNotMatch(text,/Current rule|Replacement rule/);
+    }
+    assert.equal(requests[4].reset,true);
+    assert.equal(prompts[4],'Replacement rule');
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('standalone CLI cleanup drains the last scheduled snapshot while its writer is active',async () => {
   const order = [];
   const started = Promise.withResolvers();
