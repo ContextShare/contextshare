@@ -22,10 +22,12 @@ const globalNode = randomUUID();
 const globalRule = 'Verify that the active session is `'+reader+'`.';
 const rule = 'Verify that only `'+home+'` appears in the task briefs.';
 const deviceId = 'ci-levels-'+tag.slice(0,8), instanceId = 'levels-'+tag, externalKey = deviceId+':codex:'+native;
+const delegated = randomUUID(), delegatedKey = deviceId+':codex:'+delegated;
 const token = 'pcpi_'+randomSecret();
 const stateDir = '/tmp/context-levels-'+tag;
 const configFile = stateDir+'/instance.json';
 const cfg = {baseUrl:host,token,stateDir,configFile,deviceId,instanceId};
+const settings = {instance_id:instanceId,device_id:deviceId,config:{sync_enabled:true}};
 let phase = 'isolated runtime and packaged plugin';
 
 async function seed(sql) {
@@ -77,7 +79,7 @@ async function writeState() {
   await mkdir(stateDir+'/lifecycle',{recursive:true,mode:0o700});
   const write = (name,data) => writeFile(stateDir+'/'+name,JSON.stringify(data),{mode:0o600});
   await write('instance.json',{baseUrl:host,token,stateDir});
-  await write('settings.json',{instance_id:instanceId,device_id:deviceId,config:{sync_enabled:true}});
+  await write('settings.json',settings);
   await write('lifecycle/'+native+'.json',{baseUrl:host,instanceId,remoteId:reader,taskId:home,runId,externalKey,status:'active'});
 }
 
@@ -96,10 +98,10 @@ async function usage() {
   return JSON.parse(text);
 }
 
-function cli(args,denied=false) {
-  const child = spawnSync(process.execPath,['adapters/codex/bin/pcp-context.mjs',native,...args],{
+function packagedCommand(id,command,args,denied=false) {
+  const child = spawnSync(process.execPath,['adapters/codex/bin/pcp-'+command+'.mjs',id,...args],{
     timeout:20000,encoding:'utf8',stdio:['ignore','pipe','pipe'],
-    env:{HOME:'/tmp',PATH:process.env.PATH,PCP_INSTANCE_CONFIG:configFile,CODEX_THREAD_ID:native},
+    env:{HOME:'/tmp',PATH:process.env.PATH,PCP_INSTANCE_CONFIG:configFile,CODEX_THREAD_ID:id},
   });
   assert.equal(child.status,denied ? 1 : 0);
   if (denied) {
@@ -108,7 +110,63 @@ function cli(args,denied=false) {
     return;
   }
   assert.doesNotMatch(child.stdout,/Private tool metadata|pcpc_|pcpi_/);
-  return JSON.parse(child.stdout);
+  return command==='title' ? child.stdout : JSON.parse(child.stdout);
+}
+
+const cli=(args,denied)=>packagedCommand(native,'context',args,denied);
+
+// Exercise the packaged hook and title CLI without a pre-existing child
+// lifecycle file. The watcher belongs to the host and is not started here.
+async function verifyDelegatedStart(sql) {
+  const {promptContext}=await import(pathToFileURL(resolve('adapters/codex/hooks/instance-hook.mjs')));
+  const start={session_id:delegated,source:'subagent',hook_event_name:'SessionStart'};
+  const prompt={...start,hook_event_name:'UserPromptSubmit',parent_thread_id:native};
+  const hook=async (payload,config=settings)=>(await promptContext(cfg,config,payload)).hookSpecificOutput.additionalContext;
+  const context=(...args)=>packagedCommand(delegated,'context',args);
+  const lookup=()=>sql`SELECT s.id,s.task_id,t.parent_id FROM sessions s JOIN tasks t ON s.task_id=t.id
+    WHERE s.external_key=${delegatedKey} AND s.owner_user_id='reviewer'`;
+  phase='withhold stale rules until the native child has a parent and title';
+  const waiting=await hook(start);
+  assert.match(waiting,/verified parent/);
+  assert.match(waiting,/Discard earlier PCP Rules/);
+  assert.match(await hook(prompt),/pcp-title\.mjs/);
+  assert.equal((await lookup()).length,0);
+  phase='register the packaged child and load its own remote conditions';
+  const title=packagedCommand(delegated,'title',['Review a delegated task']);
+  const rows=await lookup();
+  assert.equal(rows.length,1);
+  const registered=rows[0];
+  assert.equal(registered.parent_id,home);
+  assert.notEqual(registered.task_id,home);
+  assert.notEqual(registered.id,reader);
+  assert.ok(title.includes(registered.task_id) && title.includes(registered.id));
+  const first=context('--level','L1');
+  assertFields(first,{level:'L1',home_session_id:registered.id,task_id:registered.task_id});
+  assert.deepEqual(first.rules.candidates.map(c=>c.scope),['global','project']);
+  assert.equal(first.rules.text,'');
+  for (const c of first.rules.candidates) {
+    assert.ok(title.includes(c.condition));
+    assertFields(c,{decision:'pending',checked:false});
+  }
+  phase='retrieve selected child actions and withdraw them when delivery stops';
+  const [account,projectRule]=first.rules.candidates;
+  const {key}=account;
+  assertFields(context('--rule',key,'apply','This child is reading its own session.'),{key,checked:true,applies:true});
+  assertFields(context('--rule',projectRule.key,'skip','The child is checking identity, not reviewing task briefs.'),
+    {key:projectRule.key,checked:true,applies:false});
+  const selected=await hook(prompt);
+  assert.ok(selected.includes(globalRule) && !selected.includes(rule));
+  const result=context('--level','L1');
+  assert.equal(result.rules.text,globalRule);
+  const receipt=result.retrieval_id;
+  assertFields(context('--report-rule',receipt,key,'not_applied','The active child differs from the parent session in this action.'),
+    {receipt,key,applied:false,task_id:registered.task_id});
+  const disabled=await hook(prompt,{...settings,config:{sync_enabled:false}});
+  assert.match(disabled,/Discard earlier PCP Rules/);
+  assert.ok(!disabled.includes(globalRule));
+  assert.ok((await hook(prompt)).includes(globalRule));
+  assert.deepEqual([...(await lookup())],[registered]);
+  console.log('Verified packaged child registration, scoped conditions, selected action, receipt, withdrawal and recovery.');
 }
 
 async function verify(sql) {
@@ -338,7 +396,10 @@ async function cleanup(sql) {
     await tx`DELETE FROM events WHERE session_id IN (${reader},${source},${standalone}) OR
       (action LIKE 'context.bridge_%' AND details_json->>'bridge_id'=${requestId})`;
     await tx`DELETE FROM task_bridges WHERE owner_id='reviewer' AND id=${requestId}`;
-    await tx`DELETE FROM task_context_grants WHERE session_id=${reader} AND instance_id=${instanceId}`;
+    await tx`DELETE FROM task_context_grants WHERE instance_id=${instanceId}`;
+    await tx`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE external_key=${delegatedKey} AND owner_user_id='reviewer')`;
+    await tx`DELETE FROM sessions WHERE external_key=${delegatedKey} AND owner_user_id='reviewer'`;
+    await tx`DELETE FROM tasks WHERE external_key=${delegatedKey} AND owner_user_id='reviewer'`;
     await tx`DELETE FROM plugin_instances WHERE id=${instanceId} AND owner_user_id='reviewer'`;
     await tx`DELETE FROM messages WHERE session_id IN (${source},${standalone})`;
     await tx`DELETE FROM sessions WHERE id IN (${reader},${source},${standalone}) AND owner_user_id='reviewer'`;
@@ -359,6 +420,7 @@ async function main() {
     seeded=true;
     await writeState();
     await verify(sql);
+    await verifyDelegatedStart(sql);
     console.log('Verified packaged Codex L1 receipts, suppression, L2 and L3 discovery, direct paged reads and drift evidence.');
   } finally {
     try { if (seeded) await cleanup(sql); }
