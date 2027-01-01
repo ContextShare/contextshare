@@ -32,6 +32,7 @@ and prepare checks in the workspace. Never execute a local suite or build.
 - [ ] Verify that project names, selection controls and action labels stay distinct through filtering and pagination.
 - [ ] Check title, first prompt and explicit L1 against their own task and session. Verify delegated registration and recovery.
 - [ ] Check table gutters at desktop widths and 44-pixel controls on narrow screens and touch devices.
+- [ ] Page through rule access history in both directions at 320 pixels. Check the first and last buttons and screen width.
 - [ ] If token flows changed: verified token hashing + validation
 - [ ] No `.env` files staged: `git status --short`
 - [ ] No files over 1000 lines: check new/modified files

@@ -254,3 +254,14 @@ Chromium checked comparison controls at 320 and 1024 pixels and table
 width at 1920 and 2560 pixels. The worker verified the backup and
 deployment. The app and broker reported `8a07a06` and the installed
 Stats and Rules packages matched their publications.
+
+## 0.4.104 · January 1, 2027
+
+Push `e0fd108` started Jenkins 295. All 89 standalone, 964 application
+and 626 database checks passed. All 126 application and database files
+ran without skips. The worker checked registration in both orders,
+concurrent project claims, distinct project labels and the parent and
+project of a delegated session. It exercised userscript 1.1.23 with
+fictional conversations. Restore, production backup and deployment
+passed. The healthy app and broker reported the pushed revision. The
+manifest included Rules `1fa1228` and Stats `fb275bf`.

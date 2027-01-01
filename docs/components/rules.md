@@ -120,6 +120,10 @@ default. **Show all tasks** and **Show all sessions** reveal eligible
 entries without a decision. **Drafts & preview** includes linked tasks
 so you can write the first rule for one.
 
+Open **History** on a rule to see decisions, reads and reports.
+Use **Older** and **Newer** to move between pages. The first page
+shows the most recent events.
+
 Use **Export Markdown** for all pages in the current selection, or the
 download button on one row for just that rule. Each entry includes the
 summary, condition, scope of change, any file patterns, full Markdown

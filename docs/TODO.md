@@ -755,6 +755,7 @@ transcript is now the canonical, human-readable wire format in both directions.
 ## Integration release follow-ups
 
 - [x] Verify the push webhook and downstream component deployment in Jenkins.
+- [ ] Verify both directions of rule history on a phone and confirm that the new Rules package uses the shared pager.
 - [ ] Verify the Codex candidate on a native Windows Jenkins worker before advertising the release.
 - [ ] Confirm a live opt-in Tampermonkey history run with matching import receipts.
 - [ ] Provision isolated group executors before adding groups in `/adapters`; initial allowlist stays empty.

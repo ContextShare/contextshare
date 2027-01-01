@@ -72,6 +72,18 @@ fixture used by the packaged database suites. The host accepts Rules
 browser check follows the copy receipt directly into project drafts,
 reloads the page and exercises browser navigation.
 
+Deploy core 0.4.105 with CDK 0.4.13 before Rules 0.4.24. The host still
+accepts Rules 0.4.23 with its original minimum. The shared pager gives
+history, projects and task sessions 44-pixel controls on narrow screens.
+Check both ends of the history list at 320 pixels.
+
+The standalone, database and browser suites source
+`deploy/jenkins/test_fixture.sh`. Each suite owns its cleanup trap.
+The database suite allows 30 readiness attempts and the browser suites
+allow 45. Each private network is checked before the database starts.
+Keep the backup fixture's project and service labels on the temporary
+database so the restore check can locate it.
+
 Run the browser checks with the packaged Codex adapter. Exercise the
 first hook and title command for a child without an existing registration.
 Check that a child waiting for its parent creates no root task.
