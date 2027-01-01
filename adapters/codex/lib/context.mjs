@@ -18,6 +18,19 @@ function validFile(value) {
     value.split('/').every(part => part && part !== '.' && part !== '..');
 }
 
+const validFiles = paths => paths.length<=256 && new Set(paths).size===paths.length && paths.every(validFile);
+
+// Only an explicit first-page home read can re-establish context. Keep
+// history, discovery, legacy manifests and ambiguous selections fenced.
+function firstLevelOne(path) {
+  if (!isManifestPath(path) || path.includes('#')) return false;
+  const query=new URLSearchParams(path.slice(root.length));
+  const paths=query.getAll('path');
+  return query.get('level')==='L1' && (query.get('offset') ?? '0')==='0' &&
+    (!query.has('no_files') || (query.get('no_files')==='1' && !paths.length)) &&
+    query.size===1+Number(query.has('offset'))+Number(query.has('no_files'))+paths.length && validFiles(paths);
+}
+
 export function contextQuery(args) {
   // parseArgs diagnostics can contain the actual file name. Never forward
   // an argument or query in errors or store it in the lifecycle record.
@@ -34,8 +47,7 @@ export function contextQuery(args) {
   const paths = values.path ?? [];
   const noFiles = values['no-files'];
   if (noFiles && (values.level!=='L1' || positionals.length!==1 || paths.length)) throw Error('INVALID_CONTEXT_ARGS');
-  if (paths.length && (positionals.length !== 1 || values.search !== undefined ||
-      paths.length > 256 || new Set(paths).size !== paths.length || !paths.every(validFile))) {
+  if (paths.length && (positionals.length !== 1 || values.search !== undefined || !validFiles(paths))) {
     throw Error('INVALID_CONTEXT_ARGS');
   }
   const {level,task,offset,cursor,versions,revision,ordinal} = values;
@@ -220,13 +232,14 @@ function active(cfg, state, id) {
 
 // The lifecycle lock serializes local writers. Settings, enrollment and sync
 // can still change independently while the grant or manifest is in flight.
-async function sameRun(file, expected, writer) {
+async function sameRun(file, expected, writer, snapshot) {
   const state = await json(file, null);
-  return state?.status === 'active' && state.writerRevision === writer && binding(state) === expected;
+  return state?.status === 'active' && state.writerRevision === writer && binding(state) === expected &&
+    (snapshot===undefined || JSON.stringify(state)===snapshot);
 }
 
-async function current(cfg, file, expected, writer) {
-  if (!await sameRun(file, expected, writer)) return false;
+async function current(cfg, file, expected, writer, snapshot) {
+  if (!await sameRun(file, expected, writer, snapshot)) return false;
   if (!cfg.configFile) return true;
   const latest = await load(cfg.configFile);
   const settings = await json(join(cfg.stateDir, 'settings.json'), null);
@@ -336,7 +349,8 @@ function queryError(path, error) {
 }
 
 // Each read rechecks access on the server. A verified grant can keep a
-// history snapshot alive across prompts. CLI probes cannot dismiss alerts.
+// history snapshot alive across prompts. Only a full, newly authorized
+// home L1 can restore a CLI read after a transient context interruption.
 async function contextAccess(cfg, id, request, { path, notify, disabled, session, reset, render }) {
   if (!uuid.test(id)) throw Error('INVALID_SESSION_ID');
   const result = await withLifecycleLock(cfg, id, !path, async () => {
@@ -348,23 +362,41 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     const owner = contextWriter(cfg,[expected,state.owner?.fd,state.owner?.path]);
     if (session && (binding(session) !== expected || session.writerRevision !== writer))
       return { enabled: false, reason: 'binding' };
-    const stillCurrent = () => current(cfg, file, expected, writer);
+    const recoveryKey = contextWriter(cfg,[owner,writer,state.compaction]);
+    let recoveryState;
+    const stillCurrent = () => current(cfg, file, expected, writer, recoveryState);
     const previous = state.context;
     async function save() {
-      if (!await sameRun(file, expected, writer)) return false;
-      await atomic(file, JSON.stringify(state));
+      if (!await sameRun(file, expected, writer, recoveryState)) return false;
+      const next=JSON.stringify(state);
+      await atomic(file,next);
+      if (recoveryState!==undefined) recoveryState=next;
       return true;
     }
     async function unavailable(reason) {
+      // Lifecycle failures, previous denials and older unclassified losses
+      // require a prompt hook, even after a successful background sync.
+      const mayRecover=!state.lastError && transientContext(reason) &&
+        (!state.contextLoss || state.contextLoss.recoveryKey===recoveryKey);
       const failure = loseContext(state, reason, notify, previous);
+      if (mayRecover) state.contextLoss.recoveryKey=recoveryKey;
       if (!await save()) return { enabled: false, reason: 'binding' };
       return failure;
     }
 
     if (disabled) return unavailable('disabled');
-    if (path && state.contextLoss) return { enabled: false, reason: state.contextLoss.reason };
     const revision = await busyRevision(cfg, id, state.runId);
-    if (path && revision !== previous?.busyRevision) return { enabled: false, reason: 'busy' };
+    if (path && (state.contextLoss || revision!==previous?.busyRevision)) {
+      const reason=state.contextLoss?.reason ?? 'busy';
+      const eligible=state.contextLoss ? state.contextLoss.recoveryKey===recoveryKey :
+        revision && previous?.recoveryKey===recoveryKey && previous.binding===expected &&
+        deliveredL1(previous,previous.seen,owner);
+      if (!eligible || state.lastError || !transientContext(reason) || !firstLevelOne(path))
+        return {enabled:false,reason};
+      // Recheck the entire lifecycle record before replacing a lost grant.
+      // A manual read must never consume a missed prompt or compaction.
+      recoveryState=JSON.stringify(state);
+    }
     const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
     const manifestRequest = !path || isManifestPath(path);
     const continuous = !state.contextLoss && previous?.binding===expected && previous.busyRevision===revision &&
@@ -396,6 +428,11 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
             writer:owner, home:contextHome(issued?.binding), seen, compaction:previous?.compaction };
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
           bound = Object.hasOwn(issued, 'binding');
+          if (recoveryState) {
+            const home=previous?.home ?? contextHome({home_session_id:state.remoteId,task_id:state.taskId,
+              continuation:state.resume && {source_id:state.resume.source,parent_id:state.resume.parent}});
+            if (!bound || !home || home!==grant.home) return unavailable('invalid');
+          }
           if (bound && (!grant.home || !boundToHome(issued.binding, state))) return unavailable('invalid');
           if (!await stillCurrent()) return unavailable('binding');
         }
@@ -428,19 +465,27 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           if (!matches(data,state) || (grant.home && grant.home!==contextHome(data))) return unavailable('invalid');
           try {
             const receipt = bootstrapReceipt(data, path ? undefined : seen);
+            if (recoveryState && (!receipt || data.sessions_only || !Object.hasOwn(data,'rules')))
+              return unavailable('invalid');
             // Only a prompt delivery acknowledges Rules and history.
             if (!path && (notify || render)) {
               grant.seen = receipt;
               grant.delivered = Boolean(grant.home && receipt);
               grant.compaction = state.compaction;
+              grant.recoveryKey = recoveryKey;
             }
           } catch { return unavailable('invalid'); }
         }
         break;
       }
       if ((grant && !validGrant(grant)) || !await stillCurrent()) return unavailable('binding');
+      if (recoveryState && await busyRevision(cfg,id,state.runId)!==revision) return unavailable('busy');
     } catch (error) {
       return unavailable(failureReason(error));
+    }
+    if (recoveryState && invalidQuery) {
+      await unavailable(state.contextLoss?.reason ?? 'busy');
+      throw invalidQuery;
     }
     if (invalidQuery?.message === 'CONTEXT_SNAPSHOT_CHANGED') {
       // An indexed transcript was edited or deleted. Discard this token so
