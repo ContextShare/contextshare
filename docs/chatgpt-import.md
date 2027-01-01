@@ -60,11 +60,18 @@ when only the layout changes. If they appear later, resizing the window
 or choosing **Sync this chat now** prompts another check. The script
 stays idle on hidden tabs.
 
-In version 1.1.14, **Status** shows how many distinct messages ContextShare
-confirmed during this visit to the open chat. An existing message counts
-once, even after a retry. A pending or rejected update needs a new receipt
-before it counts. The last chat also shows how many chats finished syncing.
-These counts stay in the tab and clear when you switch chats or disconnect.
+Open **ContextShare · Status** to see the running script version and the
+number of distinct messages confirmed during this visit to the open chat.
+An existing message counts once, even after a retry. A pending or rejected
+update still needs a new receipt.
+
+Starting with version 1.1.21, a history run shows completed and remaining
+chats. The current chat stays in the remaining count until it finishes.
+The tab carries forward message totals for completed chats, separating
+new messages from previously recorded ones. A rejected upload attempt
+stays in the attempt count even if the retry succeeds. Network interruptions
+do not prove rejection. A queue started on an older version may show chat
+progress only. These counts stay in the tab.
 
 The supplied script is restricted to `https://chatgpt.com/` and sends
 imports only to `https://pcp.trance-0.com/`. A different installation
