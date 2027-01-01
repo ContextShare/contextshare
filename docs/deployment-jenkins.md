@@ -16,9 +16,11 @@ not deploy the application or require production credentials.
 
 Successful package publication triggers the application job. Jenkins reads
 the current five GitHub heads, verifies each publication and records the
-selected revisions and SHA-256 digests. On a previously verified core revision
-the downstream job runs contract tests, rebuilds the CLI fixture and runs
-restore and browser integration. Before rollout both the core and all five
+selected revisions and SHA-256 digests. The downstream job runs all application
+and database tests, verifies suite coverage, rebuilds the CLI fixture and
+checks restore and browser integration. On a previously verified core it
+can reuse the standalone, documentation, adapter and deployment guard results.
+Before rollout both the core and all five
 package heads must still match. A test-only tip prevents deployment. See
 [the build modes](deployment-vercel-neon.md#jenkins-delivery-on-the-linux-worker).
 Messaging stays in core.

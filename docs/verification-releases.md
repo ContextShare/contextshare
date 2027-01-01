@@ -189,3 +189,13 @@ The copy checks covered independent drafts, selection across pages,
 duplicate detection and confirmation before broadening task scope.
 The synthetic L1 response body measured 1,430 bytes on first read and
 zero on the unchanged refresh.
+
+## 0.4.100 · January 1, 2027
+
+Push `f6e9a30` started Jenkins 287. All 86 standalone, 931 application
+and 622 database checks passed. Jenkins verified 126 application and
+database test files with no skipped checks. It archived the static site
+and checked the adapters, browser workflows, backup and deployed revision.
+The running app matched the push. The expanded L1 fixture returned 1,671
+body bytes initially and zero on an unchanged refresh. This measures
+response bodies only.

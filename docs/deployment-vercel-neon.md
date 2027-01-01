@@ -248,9 +248,9 @@ Jenkins checks the compiled routes and the runtime image, then builds a
 separate published image with all five components. It records each package
 revision and digest in `/app/components.json`.
 
-For an already verified core SHA, component triggers run type checks, contract
-integration, isolated restore and browser workflows. The full application,
-database, standalone, adapter, documentation and release guard suites run
-when core changes. Every deployment rechecks all six upstream heads before
+For every component trigger, Jenkins runs type checks, all application and
+database tests, suite inventory verification, isolated restore and browser
+workflows. A new core revision also runs standalone, adapter, documentation
+and release guard checks. Every deployment rechecks all six upstream heads before
 backup and again before rollout. A tip with the PCP-Test-Only trailer always
 suppresses production changes, including downstream builds.
