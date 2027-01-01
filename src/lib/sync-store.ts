@@ -30,6 +30,10 @@ export type SyncOutcome =
   | { ok: true; applied: string[]; kept: string[]; unchanged: string[]; conflicts: string[]; clock_skew: boolean }
   | { ok: false; status: number; code: string; error: string };
 
+const archivedProject = {
+  ok: false, status: 409, code: 'PROJECT_CHANGED', error: 'This project is archived. Refresh the project list and choose an active project.',
+} as const;
+
 async function recordConflict(tx: Tx, entityType: EntityType, entityId: string, conflict: ConflictRecord, now: Date) {
   const id = createId('cfl');
   await tx.insert(syncConflicts).values({
@@ -110,8 +114,10 @@ export async function applySessionContext(
       .for('update');
     if (!row) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to sync session context: session sync / session lookup - session not found' };
     if (fields.project_id) {
-      const [project] = await tx.select({ id: projects.id, device:projects.maintenanceDeviceId, owner:projects.ownerUserId }).from(projects).where(eq(projects.id, fields.project_id)).limit(1);
+      const [project] = await tx.select({ archived:projects.archived, device:projects.maintenanceDeviceId, owner:projects.ownerUserId })
+        .from(projects).where(eq(projects.id, fields.project_id)).limit(1).for('share');
       if (!project || (project.device && (row.deviceId!==project.device || row.ownerUserId!==project.owner))) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to sync session context: session sync / project lookup - project_id does not exist' };
+      if (project.archived) return archivedProject;
     }
     const current = { project_id: row.projectId, context_title: row.contextTitle, context_summary: row.contextSummary };
     const result = await applyFields(tx, 'session', row.id, current, row.clock, fields, write, (f) => f !== 'project_id', now);
@@ -142,6 +148,7 @@ export async function applyProjectFields(
   return db.transaction(async (tx) => {
     const [row] = await tx.select().from(projects).where(eq(projects.id, projectId)).limit(1).for('update');
     if (!row) return { ok: false as const, status: 404, code: 'NOT_FOUND', error: 'Unable to update project: project sync / project lookup - project not found' };
+    if (row.archived) return archivedProject;
     const current = { display_name: row.displayName, description: row.description };
     const result = await applyFields(tx, 'project', row.id, current, row.syncClockJson, fields, write, () => true, now);
     const set: Partial<typeof projects.$inferInsert> = { syncClockJson: result.clock };

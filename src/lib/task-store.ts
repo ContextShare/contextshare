@@ -103,7 +103,6 @@ export async function createTask(input: CreateTaskInput, actor: string, now = ne
 }
 
 async function createTaskRecord(input: CreateTaskInput, actor: string, now: Date, sessionId?: string) {
-  if (input.projectIds?.length) await assertProjectIds([...new Set(input.projectIds)]);
   return db.transaction(async (tx) => {
     await setTaskActor(tx, actor);
     let topicId = input.topicId ?? null;
@@ -281,6 +280,14 @@ async function checkLocalProjects(tx:Tx, taskId:string, ids:string[]) {
 
 async function setTaskProjectsInternal(tx: Tx, taskId: string, projectIds: string[], primaryProjectId: string | null, now: Date) {
   const unique = [...new Set(projectIds)];
+  if (unique.length) {
+    // A project may have been retired between opening the picker and saving.
+    // Hold these rows until the entire replacement commits.
+    const current = await tx.select({ archived: projects.archived }).from(projects)
+      .where(inArray(projects.id, unique)).orderBy(projects.id).for('share');
+    if (current.length !== unique.length) throw new TaskError('one or more projects not found');
+    if (current.some(row => row.archived)) throw new TaskError('project unavailable. Refresh the task list.', 409);
+  }
   await checkLocalProjects(tx, taskId, unique);
   await tx.delete(taskProjects).where(eq(taskProjects.taskId, taskId));
   for (const projectId of unique) {
@@ -295,9 +302,9 @@ async function setTaskProjectsInternal(tx: Tx, taskId: string, projectIds: strin
 export function inferredProjectSource() {
   return and(eq(sessions.archived, false), ne(sessions.sessionClass, 'group'),
     isNotNull(sessions.taskId), isNotNull(sessions.projectId),
-    sql`NOT EXISTS(SELECT FROM projects JOIN tasks ON tasks.id=${sessions.taskId}
-      WHERE projects.id=${sessions.projectId} AND projects.maintenance_device_id IS NOT NULL
-        AND ${maintenanceTaskConflict()})`,
+    sql`EXISTS(SELECT FROM projects JOIN tasks ON tasks.id=${sessions.taskId}
+      WHERE projects.id=${sessions.projectId} AND NOT projects.archived
+        AND (projects.maintenance_device_id IS NULL OR NOT ${maintenanceTaskConflict()}))`,
     sql`NOT EXISTS(SELECT FROM task_versions v WHERE v.task_id=${sessions.taskId}
       AND v.action IN ('task.project_linked','task.project_unlinked','task.project_updated'))`);
 }
@@ -306,34 +313,27 @@ export async function setTaskProjects(taskId: string, projectIds: string[], prim
   now = new Date(), onlyIfUnassigned = false) {
   const ids = [...new Set(projectIds)];
   if (primaryProjectId && !ids.includes(primaryProjectId)) throw new TaskError('primary project must be one of the linked projects');
-  await assertProjectIds(ids);
-  return db.transaction(async (tx) => {
-    await setTaskActor(tx, actor);
-    const [task] = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('update');
-    if (!task) throw new TaskError('task not found', 404);
-    const previous = await tx.select().from(taskProjects).where(eq(taskProjects.taskId, taskId));
-    if (onlyIfUnassigned) {
-      const [inferred] = await tx.select({ id: sessions.id }).from(sessions)
-        .where(and(eq(sessions.taskId, taskId), inferredProjectSource())).limit(1);
-      if (previous.length || inferred) throw new TaskError('project assignment changed since review. Refresh the task list.', 409);
-      const current = await tx.select({ id: projects.id }).from(projects)
-        .where(and(inArray(projects.id, ids), eq(projects.archived,false))).for('share');
-      if (current.length !== ids.length) throw new TaskError('project unavailable. Refresh the task list.', 409);
-    }
-    const changes = previous.length !== ids.length || previous.some(row =>
-      !ids.includes(row.projectId) || row.isPrimary !== (row.projectId === primaryProjectId),
-    );
-    await setTaskProjectsInternal(tx, taskId, ids, primaryProjectId, now);
-    if (changes) await tx.execute(sql`SELECT pcp_queue_notification('task.updated', ${taskId}, ARRAY['projects'])`);
-    await audit(tx, 'task.projects_set', actor, { task_id: taskId, project_ids: ids, primary_project_id: primaryProjectId }, now);
-    return ids;
-  });
+  return db.transaction(tx => replaceTaskProjects(tx, taskId, ids, primaryProjectId, actor, now, onlyIfUnassigned));
 }
 
-async function assertProjectIds(ids: string[]) {
-  if (!ids.length) return;
-  const rows = await db.select({ id: projects.id }).from(projects).where(inArray(projects.id, ids));
-  if (rows.length !== ids.length) throw new TaskError('one or more projects not found');
+async function replaceTaskProjects(tx: Tx, taskId: string, ids: string[], primaryProjectId: string | null,
+  actor: string, now: Date, onlyIfUnassigned = false) {
+  await setTaskActor(tx, actor);
+  const [task] = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('update');
+  if (!task) throw new TaskError('task not found', 404);
+  const previous = await tx.select().from(taskProjects).where(eq(taskProjects.taskId, taskId));
+  if (onlyIfUnassigned) {
+    const [inferred] = await tx.select({ id: sessions.id }).from(sessions)
+      .where(and(eq(sessions.taskId, taskId), inferredProjectSource())).limit(1);
+    if (previous.length || inferred) throw new TaskError('project assignment changed since review. Refresh the task list.', 409);
+  }
+  const changes = previous.length !== ids.length || previous.some(row =>
+    !ids.includes(row.projectId) || row.isPrimary !== (row.projectId === primaryProjectId),
+  );
+  await setTaskProjectsInternal(tx, taskId, ids, primaryProjectId, now);
+  if (changes) await tx.execute(sql`SELECT pcp_queue_notification('task.updated', ${taskId}, ARRAY['projects'])`);
+  await audit(tx, 'task.projects_set', actor, { task_id: taskId, project_ids: ids, primary_project_id: primaryProjectId }, now);
+  return ids;
 }
 
 export async function addTaskResource(taskId: string, input: { title: string; url: string; kind?: 'doc' | 'remote' | 'local'; source?: 'agent' | 'human' }, actor: string, now = new Date()) {
@@ -443,10 +443,12 @@ export async function revertTaskVersion(taskId: string, versionId: string, user:
       const currentRelation = relation?.after as Record<string, unknown> | null | undefined;
       const projectId = String(target?.project_id ?? currentRelation?.project_id ?? '');
       if (!projectId) throw new TaskError('the selected version has no project identity to revert', 409);
-      const [project] = await tx.select({id: projects.id}).from(projects).where(and(eq(projects.id,projectId),visibleProjectsFilter(user)));
-      if (target) await checkLocalProjects(tx,taskId,[projectId]);
+      const [project] = await tx.select({id: projects.id}).from(projects)
+        .where(and(eq(projects.id,projectId),visibleProjectsFilter(user),target ? eq(projects.archived,false) : undefined))
+        .for('share');
       if (!project) throw new TaskError('the selected project is no longer available', 409);
       if (target) {
+        await checkLocalProjects(tx,taskId,[projectId]);
         const isPrimary = target.is_primary === true;
         if (isPrimary) await tx.update(taskProjects).set({isPrimary:false}).where(and(eq(taskProjects.taskId,taskId),eq(taskProjects.isPrimary,true)));
         await tx.insert(taskProjects).values({ taskId, projectId, isPrimary, createdAt: now })
@@ -554,13 +556,17 @@ export async function ensureTaskByExternalKey(input: EnsureTaskByKeyInput, actor
       if (input.priority !== undefined) set.priority = clampPriority(input.priority);
       if (input.expectedTurns !== undefined) set.expectedTurns = input.expectedTurns;
       if (input.dueAt !== undefined) set.dueAt = input.dueAt ? new Date(input.dueAt) : null;
-      if (Object.keys(set).length) {
-        set.updatedAt = now;
-        const [updated] = await db.update(tasks).set(set).where(eq(tasks.id, existing.id)).returning();
-        existing.title = updated.title;
-      }
-      if (input.projectId) await setTaskProjects(existing.id, [input.projectId], input.projectId, actor, now);
-      return { task: existing, created: false };
+      const update = async (store: Tx | typeof db) => {
+        if (!Object.keys(set).length) return existing;
+        const [updated] = await store.update(tasks).set({ ...set, updatedAt: now }).where(eq(tasks.id, existing.id)).returning();
+        return updated;
+      };
+      const project = input.projectId;
+      const task = project ? await db.transaction(async tx => {
+        await replaceTaskProjects(tx, existing.id, [project], project, actor, now);
+        return update(tx);
+      }) : await update(db);
+      return { task, created: false };
     }
     // An imported session can be consolidated under another task. Its stable
     // session key remains an alias, not permission to recreate or rename a task.

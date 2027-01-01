@@ -49,6 +49,7 @@ export async function replaceDefinition(actor: UiActor, id: string, body: Defini
     if (!row) throw new DefinitionError(404, 'NOT_FOUND', 'The project is missing.');
     if (!actor.isAdmin && actor.userId !== row.ownerUserId)
       throw new DefinitionError(403, 'FORBIDDEN', 'Only the project owner or an administrator can edit this definition.');
+    if (row.archived) throw new DefinitionError(409, 'PROJECT_CHANGED', 'This project is archived. Refresh the project list.');
     const aliases = (await tx.select().from(projectAliases).where(eq(projectAliases.projectId,id))).map(r => r.aliasKey);
     const before = await tx.select().from(projectWorkspaces).where(eq(projectWorkspaces.projectId,id)).for('update');
     if (row.maintenanceDeviceId && (body.git_remotes.length || body.workspaces.length))
