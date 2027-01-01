@@ -794,6 +794,7 @@ export const ruleRevisions = pgTable('rule_revisions', {
   ownerId: text('owner_id').notNull(), nodeId: uuid('node_id').notNull(), revision: integer('revision').notNull(),
   title: text('title').notNull(), state: text('state').notNull(), digest: text('digest').notNull(),
   applicability: text('applicability').notNull(),
+  changeScope: text('change_scope').notNull(),
   citation: jsonb('citation'),
   paths: jsonb('paths').notNull().default([]), source: jsonb('source'), rationale: text('rationale').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),

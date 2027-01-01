@@ -8,7 +8,7 @@ export type DeliveredRules = {
   conditional: boolean;
   text: string | null;
   candidates?: Array<{
-    key: string; title: string; condition: string; revision: number;
+    key: string; title: string; condition: string; changeScope?: string; revision: number;
     scope?: 'global' | 'project' | 'task'; checked?: boolean; needsPaths?: boolean;
     paths: string[]; decision: 'apply' | 'skip' | 'pending'; overrideUntil?: string;
     /** Selected Markdown in rules.text, in UTF-16 units with an exclusive end. */

@@ -22,18 +22,18 @@ export function ruleDeliveryEnabled(owner: string): boolean {
 
 const key = (value: string) => value.trim().normalize('NFC').toLowerCase();
 
-// Only an unrestricted account rule can coordinate a task before any
-// project or changed path is known. A pending draft leaves the active
-// publication in force. A new publication requires explicit confirmation.
-function publications(owner: string) {
+// Grouping uses account rules only. A new root may use a specific project's
+// publications. Neither can rely on a path match before files are known.
+// Drafts leave the last published or retired revision in effect.
+function publications(owner: string, scope = sql`n.project_id IS NULL AND n.repository='pcp:global'`) {
   return sql`SELECT n.id,v.revision,v.title FROM rule_nodes n
     JOIN LATERAL (
       SELECT revision,title,state,paths,applicability,digest FROM rule_revisions
       WHERE owner_id=n.owner_id AND node_id=n.id AND state<>'draft' ORDER BY revision DESC LIMIT 1
     ) v ON v.state='published' AND v.paths='[]'::jsonb
     JOIN rule_bodies b ON b.owner_id=n.owner_id AND b.digest=v.digest
-    WHERE n.owner_id=${owner} AND n.kind='addition' AND n.project_id IS NULL
-      AND n.task_id IS NULL AND n.repository='pcp:global' AND v.applicability ~ '[^[:space:]]'
+    WHERE n.owner_id=${owner} AND n.kind='addition' AND n.task_id IS NULL
+      AND ${scope} AND v.applicability ~ '[^[:space:]]'
       AND b.body ~ '[^[:space:]]' AND encode(sha256(convert_to(b.body,'UTF8')),'hex')=b.digest`;
 }
 
@@ -94,10 +94,69 @@ export async function saveTaskGrouping(tx: LifecycleTx, owner: string, input: Ma
   return true;
 }
 
-async function groupingEnabled(tx: LifecycleTx, owner: string) {
+async function rulesEnabled(tx: LifecycleTx, owner: string) {
   if (!ruleDeliveryEnabled(owner)) return false;
   const { componentEnabled } = await import('./component-settings');
   return componentEnabled('contextrules',owner,tx);
+}
+
+// Assignment already rejects stale or unrelated root keys. For a private
+// link the longest local checkout must also identify this project on its
+// own, even if a different project's curated remotes excluded it earlier.
+async function workspaceAgrees(tx: LifecycleTx, instance: Connection, project: string, keys: string[]) {
+  if (!keys.length) return true;
+  const {eligibleWorkspace,LOCAL_DISK,workspaceRootKey} = await import('./workspace-keys');
+  const selected = new Set(keys);
+  selected.delete(workspaceRootKey(instance.id,LOCAL_DISK));
+  if (!selected.size) return true;
+  const rows = await tx.execute<{id:string; directory:string; deviceKind:string; curated:boolean}>(sql`
+    SELECT p.id,w.directory,w.device_kind AS "deviceKind",p.sync_clock_json#>>'{workspaces,device}'='web' AS curated
+    FROM project_workspaces w JOIN projects p ON p.id=w.project_id JOIN users u ON u.id=${instance.ownerUserId}
+    WHERE w.device_id=${instance.deviceId} AND NOT p.archived
+      AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))`);
+  const matches = new Set<string>();
+  let longest = 0;
+  for (const row of rows) {
+    const path = eligibleWorkspace({...row,deviceId:instance.deviceId},row.curated);
+    if (!path || path.length<longest || !selected.has(workspaceRootKey(instance.id,path))) continue;
+    if (path.length>longest) matches.clear();
+    longest = path.length;
+    matches.add(row.id);
+  }
+  return matches.size===1 && matches.has(project);
+}
+
+// Called only in the fresh lifecycle transaction after the normal assignment
+// has resolved and locked the definitions. A private link contributes Rules
+// without creating a board tag, context grant or launch policy.
+export async function bindNewRootRules(tx: LifecycleTx, instance: Connection, session: string,
+  project: string, remote: string, workspaceKeys: string[] = []) {
+  const owner=instance.ownerUserId;
+  if (!await rulesEnabled(tx,owner) || !await workspaceAgrees(tx,instance,project,workspaceKeys)) return;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(51,hashtext(${owner}))`);
+  const published = publications(owner,sql`n.project_id=p.id AND n.repository=p.canonical_key`);
+  await tx.execute(sql`
+    INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
+    SELECT u.id,t.id,p.id,p.canonical_key FROM sessions s
+      JOIN tasks t ON t.id=s.task_id AND t.owner_user_id=s.owner_user_id AND t.external_key=s.external_key
+      JOIN users u ON u.id=t.owner_user_id
+      JOIN projects p ON p.id=s.project_id
+    WHERE s.id=${session} AND u.id=${owner} AND p.id=${project} AND ${oidcMember({strict:true})}
+      AND t.parent_id IS NULL AND NOT t.completed AND NOT s.archived AND NOT s.public
+      AND s.class='trusted' AND s.mode<>'locked'
+      AND NOT p.archived AND p.maintenance_device_id IS NULL
+      AND (p.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_+.-]+)+$' OR p.canonical_key ~ '^name:[^[:cntrl:]]+$')
+      AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))
+      AND p.sync_clock_json#>>'{git_remotes,device}'='web'
+      AND EXISTS (SELECT FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.git_remotes_json)='array'
+          THEN p.git_remotes_json ELSE '[]'::jsonb END) AS git(value)
+        WHERE 'git:'||lower(git.value)=${remote})
+      AND NOT EXISTS (SELECT FROM task_context_policies c WHERE c.task_id=t.id
+        OR (c.owner_user_id=u.id AND c.launch_key=${remote}))
+      AND NOT EXISTS (SELECT FROM task_projects WHERE task_id=t.id)
+      AND NOT EXISTS (SELECT FROM rule_task_projects WHERE task_id=t.id)
+      AND EXISTS (${published})
+    ON CONFLICT DO NOTHING`);
 }
 
 function activeMappings(owner: string) {
@@ -113,7 +172,7 @@ function activeMappings(owner: string) {
 // Recheck every mapping again on creation, even after a recent check-in.
 export async function taskGroupingLabels(tx: LifecycleTx, instance: Connection) {
   const owner=instance.ownerUserId;
-  if (!await groupingEnabled(tx,owner)) return;
+  if (!await rulesEnabled(tx,owner)) return;
   const rows = await tx.execute<{label:string}>(sql`
     SELECT g.label ${activeMappings(owner)}
       AND EXISTS (SELECT FROM plugin_instances i WHERE i.id=${instance.id} AND i.owner_user_id=u.id
@@ -138,7 +197,7 @@ type GroupHint = {label?: string; title?: string; topicId?: string | null};
 // Call only while creating a new, unassigned task. Conversation text is
 // never classified. An explicit unknown label cannot trigger the fallback.
 export async function resolveTaskGroup(tx: LifecycleTx, owner: string, hints: GroupHint): Promise<Parent | null> {
-  if (!await groupingEnabled(tx,owner)) return null;
+  if (!await rulesEnabled(tx,owner)) return null;
   let label = hints.label;
   if (hints.topicId) {
     const [topic] = await tx.execute<{title:string}>(sql`SELECT title FROM topics WHERE id=${hints.topicId}

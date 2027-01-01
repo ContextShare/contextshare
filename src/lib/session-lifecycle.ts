@@ -10,7 +10,7 @@ import { launchParent, type LaunchHints } from './launch-parent';
 import { resolveBinding } from './session-binding';
 import { resumeParent, recordContinuation } from './session-continuation';
 import { assignNewSession } from './project-assignment';
-import { resolveTaskGroup } from './task-grouping';
+import { bindNewRootRules, resolveTaskGroup } from './task-grouping';
 import { LOCAL_DISK, workspaceRootKey } from './workspace-keys';
 import { recordSpawn } from './session-spawns';
 export type SessionIdentity = LaunchHints & {native_id?: string; session_id?: string; title?: string; summary?: string; resume_from?:string; expected_parent?:string};
@@ -73,7 +73,14 @@ export async function resolveLifecycleSession(tx: LifecycleTx, instance: Connect
   }
   if (isNew && accountDevice(instance)) {
     const assigned = await assignNewSession(tx,instance.ownerUserId,instance.id,session.id,body);
-    if (assigned) session = await lockSession(tx,session.id);
+    if (assigned) {
+      session = await lockSession(tx,session.id);
+      // An import, retry, continuation or pending spawn must never establish
+      // a Rules link. A launched child inherits the existing task hierarchy.
+      if ('action' in body && body.action==='start' && body.project_key && !body.resume_from && !body.parent_native_id) {
+        await bindNewRootRules(tx,instance,session.id,assigned,body.project_key,body.workspace_keys);
+      }
+    }
     // Only the fresh, automatically paired task can be grouped. Never
     // reinterpret an unresolved workspace, pending spawn or continuation.
     else if (!body.resume_from && !body.parent_native_id && !body.project_key && !session.projectId &&

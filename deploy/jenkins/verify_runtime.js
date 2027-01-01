@@ -32,7 +32,14 @@ async function runtimeDatabaseReady(sql, version) {
         ('071_approval_preview_projects','approval_preview_projects_v1'),
         ('072_chatgpt_web_history','chatgpt_web_history_v1'),
         ('073_chatgpt_web_groups','chatgpt_web_groups_v1'),
-        ('074_approval_auto_policy','approval_auto_policy_v1'))) = 24
+        ('074_approval_auto_policy','approval_auto_policy_v1'),
+        ('075_rule_change_scope','rule_change_scope_v1'))) = 25
+      AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.rule_revisions')
+        AND attname='change_scope' AND NOT attisdropped AND attnotnull AND atttypid='text'::regtype)
+      AND EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.rule_revisions')
+        AND conname='rule_revisions_change_scope' AND contype='c' AND convalidated)
+      AND EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('public.rule_revisions')
+        AND tgname='pcp_rule_scope_default' AND tgenabled IN ('O','A'))
       AND to_regclass('public.chatgpt_web_groups') IS NOT NULL
       AND to_regclass('public.approval_auto_policies') IS NOT NULL
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.chatgpt_conversations')
@@ -150,11 +157,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 074.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 075.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 074.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 075.');
   process.exitCode = 1;
 });
