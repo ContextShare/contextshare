@@ -930,7 +930,7 @@ the opt-in Codex and OpenCode event upload and capability negotiation.
 See the [component API reference](protocol-components.md) for the
 private project and task rule library, path previews, publication,
 task files, Settings-only storage maps and session outcome checks.
-Published rules contain a condition and a Markdown action. A registered writer can confirm and rate an
+Published rules contain a summary, condition, Markdown action and scope of change. A registered writer can confirm and rate an
 `X-PCP-Retrieval` receipt through
 [`POST /api/v1/plugin/context-feedback`](protocol-components.md#context-receipts).
 
@@ -939,6 +939,10 @@ Published rules contain a condition and a Markdown action. A registered writer c
 With Conditional Rules installed and enabled, `POST /api/v1/plugin/rules`
 accepts an authenticated device writer's `session_id`, `run_id`, `task_id`,
 opaque L1 candidate `key` and boolean `applies`. Supply `evidence` for a session check.
+At conversation start, evaluate eligible global and project conditions.
+An inherited Apply choice returns `pending` with no action until the new
+session checks it. An active owner exception takes precedence. A candidate’s
+`changeScope` describes the intended edits and cannot extend permissions.
 Refresh L1 and use only `rules.text`. For an applied candidate in a ready
 selection, `actionRange` gives the start and exclusive end in UTF-16 code
 units. In JavaScript, read `rules.text.slice(...candidate.actionRange)`.

@@ -1,0 +1,13 @@
+# ContextShare for Codex 0.4.32
+
+On startup, resume or a change of writer, the adapter refreshes the
+current task's remote rules. Check each eligible condition and include
+an observation. Refresh L1 to retrieve the selected Markdown actions.
+Read the scope of change with each action and report the verified result.
+
+If the service cannot verify the current selection, discard earlier
+rules. Check the project and task links before continuing affected work.
+See [project rule delivery](../agent-instructions.md#project-rule-delivery).
+
+Use the published archive and checksum. After an approved upgrade,
+restart Codex and review the hooks. Existing enrollment stays in place.

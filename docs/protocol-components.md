@@ -338,14 +338,25 @@ administrator cannot read another owner's rule bodies.
 - PUT supports `bind` and `unbind` for private task links, `save` for
   drafts, and `publish` or `retire` for reviewed decisions. Send the
   last revision and a rationale. New drafts start with a null ID and base
-  revision zero. A save needs a nonblank `condition` (1 to 1,000 characters).
+  revision zero. A save needs a summary in `title` (1 to 100 characters),
+  a nonblank `condition` (1 to 1,000 characters), a Markdown action in
+  `text` and a single-line `changeScope` (1 to 300 characters). Older
+  clients that omit the scope keep the previous value or receive a
+  description derived from the binding and file filters.
   The owner can use `approveOverride` with the current key, rule ID, revision,
   project, task, session ID, opposite choice, rationale and duration in
   minutes (1 to 1,440). Use `revokeOverride` with the matching override ID
   to end it early. A stale change returns 409. A draft can contain 64 KiB of
   UTF-8 text and up to 16 exact or recursive directory conditions.
   Use `projectId: "pcp:global"` and `taskId: null` for account additions.
-  Every draft needs a nonblank Markdown action in `text`.
+- PUT with `action: "copy"` accepts `projectId`, nullable `taskId`,
+  `destinationProjectId`, `rules` (1 to 50 distinct `{id,revision}` pairs)
+  and a boolean `acknowledgeTaskScope`. Task-specific sources require
+  explicit acknowledgement. The server resolves both libraries under the
+  signed-in owner, checks published revisions and creates project drafts
+  in one transaction. The response includes `copied` and `skipped`.
+  A renamed equivalent rule counts as a duplicate. Task associations,
+  exceptions, usage and source history stay with the originals.
 
 Agent delivery defaults to off. For one account set `PCP_RULES_DELIVERY`
 to `owner-sha256:` followed by the lowercase SHA-256 digest of the account’s
@@ -363,8 +374,8 @@ The digest and ordered references are recorded without prompt bodies.
 The writer supplies `session_id`, `task_id`, `run_id` and the L1 candidate
 `key`. Send boolean `applies` with a short `evidence` observation to record
 a session check for an offered, path-eligible rule. An older decision without
-evidence remains a decision only. A matching inherited choice can receive its
-own check. Conflicts require review. After refreshing L1 and acknowledging
+evidence remains a decision only. Before receiving inherited actions, a
+new session checks the conditions itself. Conflicts require owner review. After refreshing L1 and acknowledging
 the included rule, send the same binding and key with `receipt`, boolean
 `applied` and `evidence` describing the outcome. Each note is limited to
 500 characters. A new rule revision or changed task invalidates a stale key.

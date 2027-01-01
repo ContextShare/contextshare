@@ -11,12 +11,14 @@
    components/version-history
    components/approval
    components/stats
+   components/context-benchmark
 
 .. toctree::
    :maxdepth: 2
    :caption: User Guide
 
    readme
+   community
    notifications
    deployment-vercel-neon
    deployment-jenkins
@@ -38,6 +40,7 @@
    projects
    task-context
    session-lifecycle
+   releases/codex-0.4.32
    releases/codex-0.4.31
    releases/codex-0.4.30
    releases/codex-0.4.29
@@ -76,7 +79,6 @@
    :maxdepth: 2
    :caption: Agent Guidelines
 
-   AGENTS
    LLM_CHECK
    verification-codex
    TODO

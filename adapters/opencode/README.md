@@ -21,7 +21,10 @@ export { PcpTaskContext } from '/path/to/personal-context-protocol/adapters/open
 export { ContextShareStats } from '/path/to/personal-context-protocol/adapters/opencode/contextshare-stats.mjs';
 ```
 
-Restart OpenCode. The context hook loads shared goals at model request time.
+Restart OpenCode. The context hook requests the current Conditional Rules
+for each model call. It refreshes unchanged task history only after a reset,
+such as a restart or compaction. If access fails, the hook marks earlier
+rules as stale and retries on the next request.
 On a new session it asks the agent to register a descriptive task title.
 Registration uses the account upload connection described in the
 [device setup instructions](../codex/README.md). Imported sessions and v2 forks
@@ -75,7 +78,7 @@ These eight scenarios passed on 2.6.6 on December 20, 2026.
 
 ## OpenCode Session Manager
 
-`session-manager/` contains the canonical plugin source migrated from `Trance-0/AGENTS.md:ai-infra-v0` at `0b0f48c`. The host supplies its shared OpenCode tooling libraries; the PCP build emits the distribution loaded by the existing plugin ID. See [release and rollback](../../docs/plans/agent-plugin-migration.md).
+`session-manager/` contains the plugin source. The host supplies the shared OpenCode libraries. The build emits the distribution loaded by the existing plugin ID. See [release and rollback](../../docs/plans/agent-plugin-migration.md).
 
 ## OpenCode 1.x presence
 

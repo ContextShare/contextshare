@@ -59,7 +59,12 @@ shared chart sizing helper. When a package changes its host minimum
 or file list, review both the host contract and the allowed paths before
 publishing. Keep the previous verified bundle for rollback.
 
-Run the browser checks with the packaged Codex 0.4.31 adapter. Verify
+Deploy core 0.4.98 first. It adds migration 075 and pins CDK 0.4.12.
+Rules 0.4.21 and Stats 0.6.13 require this host. The previous packages
+remain usable during the rollout. Confirm the component versions and
+source commits from the downstream build.
+
+Run the browser checks with the packaged Codex adapter. Verify
 the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner
 installs the userscript and configures a scoped token.

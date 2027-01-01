@@ -45,6 +45,10 @@ external reads can point to a decision worth linking from the brief. PCP
 shows measured savings from revision checks separately. These byte counts
 cannot establish how many tokens a model used or saved.
 
+To compare handoffs, the [proposed context benchmark](context-benchmark.md)
+counts model calls and checks the result of each attempt. Its synthetic
+cases are part of the [community proposal](../community.md).
+
 **Context breakdown** contains savings, the shares from other tasks and
 other sessions, and warning evidence. The two shares can overlap.
 

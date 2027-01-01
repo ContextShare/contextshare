@@ -35,8 +35,8 @@ See [Approvals](approval.md) for the revision and preview controls.
 
 ## Save a development document in both locations
 
-1. Keep the reviewed source in the service repository. For a project using
-   Trance-0/AGENTS.md, apply the [root migration rule](../rules/root.md#keep-development-documents-in-the-repository-and-artifacts)
+1. Keep the reviewed source in the service repository. Check the
+   [current project rules](../agent-instructions.md#project-rule-delivery)
    when generating or migrating development documentation. Remove secrets,
    private logs, credentials and unrelated conversation material.
 2. Choose **View task files** on the task or its board drawer. The folder

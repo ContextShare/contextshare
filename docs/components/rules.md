@@ -11,14 +11,15 @@ For example, create a rule for changes to a shopping cart.
 
 | Field | Example |
 | --- | --- |
-| Rule title | Check the shopping cart |
-| Applies when | When a task changes how the cart totals an order. |
+| Summary | Check how the cart rounds totals |
+| Condition | When a task changes how the cart totals an order. |
 | Action (Markdown) | Run the cart tests and include any failing examples in the report. |
+| Scope of change | Cart totals and tests. Leave payment processing unchanged. |
 | Path conditions | `src/cart/**` |
 | Rationale | Changes to rounding can affect the order total. |
 
-Every rule needs at least one condition and a Markdown action. File
-patterns are optional. Save a draft, review it and publish it. Agents
+The first four fields are required. Scope describes the intended work.
+Optional file patterns restrict delivery. Save a draft, review it and publish it. Agents
 assess the condition for the current task, follow the action if it applies
 and report what happened. The service never executes a Markdown action.
 
@@ -26,6 +27,18 @@ The editor, previews, search and delivery use authored rules. Migration
 066 preserves historical instruction snapshots privately and creates
 inactive drafts for eligible reviewed instructions. Check the condition
 and action under **Drafts & preview** before publishing.
+
+## Copy rules between projects
+
+In **All project rules**, select up to 50 published rules across pages.
+Choose **Copy to project**, select the destination and choose **Copy drafts**.
+For a task rule, confirm that publishing the copy would make it available
+throughout the destination project. Review the change scope before publishing.
+
+Copies keep the summary, condition, action, scope and file filters.
+They start with a new history and no usage counts. Existing equivalent
+instructions are skipped. If a selected publication changes, refresh the
+selection and review it again. The whole request succeeds or fails together.
 
 ## Set a PCP global rule
 

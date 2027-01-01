@@ -937,6 +937,12 @@ specifies the action. Optional paths narrow the scope. Eligible instruction
 snapshots in active projects become unpublished drafts for review. Condition
 checks, applied outcomes and delivery receipts remain separate records.
 
+Migration 075 adds `rule_revisions.change_scope` to the summary in `title`,
+the trigger in `applicability` and the Markdown action in `rule_bodies`.
+It backfills a description from the existing binding and paths. A legacy
+insert inherits the most recent scope for the same rule. The new field
+changes neither access checks nor past revisions' body digests.
+
 `rule_task_grouping` maps an owner's normalized labels to eligible root
 task IDs. A mapping pins a global rule and its exact published revision.
 One version UUID protects a mapping update from concurrent edits. A
