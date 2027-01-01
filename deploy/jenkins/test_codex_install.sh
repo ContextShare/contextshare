@@ -19,18 +19,21 @@ RUN=(docker run --rm --init --pull=never -i --read-only --memory=1g --cpus=2
   --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges
   --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m)
 
-echo 'Preparing the pinned Codex CLI and published 0.4.12 archive in isolation'
+echo 'Preparing the pinned Codex CLI and published 0.4.12 and 0.4.31 archives in isolation'
 timeout -k 10s 3m "${RUN[@]}" --mount "type=bind,source=$SCRATCH/tools,target=/tools" \
   -w /tools -e HOME=/tmp node:22-bookworm bash -seu <<'PREPARE'
 [[ $(node -p process.arch) == arm64 ]]
 npm install --ignore-scripts --include=optional --no-audit --no-fund --no-package-lock \
   --fetch-retries=1 --fetch-timeout=60000 @openai/codex@0.178.0-alpha.5
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --connect-timeout 10 --max-time 45 --retry 1 -o prior.tar.gz \
-  https://github.com/ContextShare/contextshare/releases/download/pcp-codex-v0.4.12/pcp-codex-v0.4.12.tar.gz
+for version in 0.4.12 0.4.31; do
+  release=pcp-codex-v$version
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 10 --max-time 45 --retry 1 -o "$release.tar.gz" \
+    "https://github.com/ContextShare/contextshare/releases/download/$release/$release.tar.gz"
+done
 PREPARE
 
-echo 'Checking fresh install and marketplace upgrade with networking disabled'
+echo 'Checking fresh install, reinstall and marketplace upgrades with networking disabled'
 timeout -k 10s 100s "${RUN[@]}" --network none -e GIT_COMMIT \
   --tmpfs /profiles:rw,nosuid,nodev,mode=1777,size=128m \
   --mount "type=bind,source=$SCRATCH/tools,target=/tools,readonly" \
@@ -38,20 +41,20 @@ timeout -k 10s 100s "${RUN[@]}" --network none -e GIT_COMMIT \
   -w /tmp node:22-bookworm bash -seu <<'OFFLINE'
 set -o pipefail
 umask 077
-export HOME=/profiles/home CODEX_HOME=/profiles/upgrade PATH="/tools/node_modules/.bin:$PATH"
+export HOME=/profiles/home CODEX_HOME=/profiles/fresh PATH="/tools/node_modules/.bin:$PATH"
 export PCP_AUTO_BIND=0 PCP_URL=http://127.0.0.1:1 PCP_INSTANCE_CONFIG=/tmp/missing-instance.json
 mkdir "$HOME" "$CODEX_HOME"
 codex --version </dev/null | grep -E '(^|[[:space:]])0\.178\.0-alpha\.5([[:space:]]|$)'
-echo 'b856720b79ffbb9c021a83b2b40dc257f2d059fd676038b00943853a7872e84f  /tools/prior.tar.gz' | sha256sum --check -
+sha256sum --check - <<'CHECKSUMS'
+b856720b79ffbb9c021a83b2b40dc257f2d059fd676038b00943853a7872e84f  /tools/pcp-codex-v0.4.12.tar.gz
+212e88381a5094de2085807b16e7d5b0ed9addbaebda9b18e4e61ad0164b5218  /tools/pcp-codex-v0.4.31.tar.gz
+CHECKSUMS
 archives=(/verified/pcp-codex-v*.tar.gz)
 [[ ${#archives[@]} == 1 && -f ${archives[0]} && ! -L ${archives[0]} ]]
 archive=${archives[0]##*/}
 [[ $archive =~ ^pcp-codex-v[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]
 (cd /verified && sha256sum "$archive" | cmp -s - SHA256SUMS)
-prior=/tmp/pcp-codex-v0.4.12
 candidate=/tmp/${archive%.tar.gz}
-[[ $candidate != "$prior" ]]
-tar --no-same-owner -xzf /tools/prior.tar.gz
 tar --no-same-owner -xzf "/verified/$archive"
 node -e 'if (require(process.argv[1]).source_sha !== process.env.GIT_COMMIT) process.exit(1)' "$candidate/release.json"
 test -s "$candidate/adapters/codex/skills/contextshare-approval/SKILL.md"
@@ -87,11 +90,18 @@ assert.equal(plugin.source.path, root + '/adapters/codex');
 CHECK
   [[ ! -e $PCP_INSTANCE_CONFIG ]]
 }
-install_and_check "$prior"
+check_upgrade() {
+  local prior=/tmp/pcp-codex-v$1
+  local -x HOME="$2" CODEX_HOME="$2/.codex"
+  [[ $candidate != "$prior" ]]
+  mkdir "$HOME" "$CODEX_HOME"
+  tar --no-same-owner -xzf "/tools/${prior##*/}.tar.gz"
+  install_and_check "$prior"
+  install_and_check "$candidate"
+}
+check_upgrade 0.4.12 /profiles/upgrade
+check_upgrade 0.4.31 "/profiles/owner's upgrade"
 install_and_check "$candidate"
-export CODEX_HOME=/profiles/fresh
-mkdir "$CODEX_HOME"
 install_and_check "$candidate"
-install_and_check "$candidate"
-echo 'Codex CLI verified ContextShare after upgrade, fresh install and reinstall.'
+echo 'Codex CLI verified ContextShare after upgrades from 0.4.12 and 0.4.31, fresh install and reinstall.'
 OFFLINE
