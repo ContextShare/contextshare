@@ -265,3 +265,35 @@ project of a delegated session. It exercised userscript 1.1.23 with
 fictional conversations. Restore, production backup and deployment
 passed. The healthy app and broker reported the pushed revision. The
 manifest included Rules `1fa1228` and Stats `fb275bf`.
+
+## 0.4.105 · January 1, 2027
+
+Push `1d2eb6b` started Jenkins 296 with CDK `f3e7996`. The 65 CDK,
+89 standalone, 964 application and 626 database checks passed. All
+126 application and database files ran without skips. Chromium checked
+the mobile history controls, project paging and the Stats comparison
+on phones and wide screens. The worker exercised the shared database
+fixtures, restored the backup and verified deployment. The app and
+broker reported the pushed revision. PostgreSQL was healthy.
+
+Rules 29 published 0.4.24 at `3ad716e`. Jenkins 297 checked all
+964 application and 627 database cases in 126 files with no skips.
+Chromium verified that copying a duplicate refreshed both destination
+totals after a publication in another tab. The worker checked mobile
+history, access controls, restore, backup and deployment. The running
+Rules package matched the publication on host `1d2eb6b`.
+
+Stats 26 published 0.6.15 at `c6fbce2`. Jenkins 298 passed all 1,591
+application and database checks in 126 files with no skips. It verified
+message identity, daily chart controls and comparison views at 320,
+1024, 1920 and 2560 pixels. Restore, backup and deployment passed.
+The healthy app and broker reported `1d2eb6b`. The installed package
+matched the Stats push.
+
+Rules 30 published 0.4.25 at `57d9054`. Jenkins 299 passed all 964
+application and 628 database cases across 126 files without skips.
+The copy checks exercised both review orders, uppercase identifiers and
+reversed path filters. Each selection produced one draft with the first
+reviewed summary and one skipped duplicate. Browser workflows, restore,
+backup and deployment passed. All services were healthy on `1d2eb6b`
+with Rules `57d9054` and Stats `c6fbce2`.
