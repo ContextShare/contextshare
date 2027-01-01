@@ -36,6 +36,7 @@ LABEL org.opencontainers.image.title="personal-context-protocol" \
 COPY package.json package-lock.json VERSION ./
 COPY adapters/chatgpt/userscript/ ./adapters/chatgpt/userscript/
 COPY scripts/project-version.js scripts/runtime-check.js scripts/deploy-init.js scripts/database-schema.js scripts/notification-worker.js ./scripts/
+COPY scripts/merge-project-aliases.mjs ./scripts/
 COPY drizzle/*.sql ./drizzle/
 # Fail the image build if a startup migration is absent from the runtime stage.
 RUN node -e "const { migrations } = require('./scripts/database-schema.js'); if (!migrations.length) throw Error('Empty migration list'); for (const name of migrations) require('node:fs').accessSync('drizzle/' + name + '.sql')"
