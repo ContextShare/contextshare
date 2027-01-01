@@ -46,40 +46,23 @@ cleanup() {
 }
 trap cleanup EXIT
 echo "Approval CI: $GIT_COMMIT, isolated PostgreSQL restore and browser workflow"
-# Install the browser driver separately. The actual test has no external network.
-docker buildx build --builder pcp-jenkins --load --progress=plain -t "$ID:browser" - <<'DOCKERFILE'
-FROM mcr.microsoft.com/playwright:v1.58.2-noble
-WORKDIR /checks
-RUN npm install --ignore-scripts --no-audit --no-fund playwright-core@1.58.2 postgres@3.4.9
-DOCKERFILE
-docker network create --internal "$ID" >/dev/null
+source deploy/jenkins/test_fixture.sh
+prepare_browser_fixture
+start_fixture_database 45 --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=db
 # A fresh, unexposed engine. No mapped ports, live index or persistent volume.
 export PCP_TEST_SEARCH_URL="http://$SEARCH:9200"
 docker run -d --name "$SEARCH" --network "$ID" --memory=2g --cpus=2 \
   --tmpfs /usr/share/opensearch/data:rw,size=512m,mode=1777 \
   -e discovery.type=single-node -e DISABLE_INSTALL_DEMO_CONFIG=true -e DISABLE_SECURITY_PLUGIN=true \
   -e "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m" opensearchproject/opensearch:3.6.0 >/dev/null
-random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 sha() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
-export POSTGRES_PASSWORD=$(random)
-export PCP_ADMIN_TOKEN=$(random)
-export PCP_INSTANCE_SECRET=$(random)
-export PCP_UI_SESSION=$(random)
-export PCP_UI_CSRF=$(random)
-export PCP_PHONE_SESSION=$(random)
-export PCP_PHONE_CSRF=$(random)
-export PCP_OTHER_SESSION=$(random)
-export PCP_TEST_PLUGIN="pcpi_$(random)"
-docker run -d --name "$DB" --network "$ID" --memory=512m --tmpfs /var/lib/postgresql/data \
-  --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=db \
-  -e POSTGRES_PASSWORD -e POSTGRES_USER=postgres -e POSTGRES_DB=pcp_test postgres:16-alpine >/dev/null
-for _ in {1..45}; do
-  if docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test >/dev/null; then break; fi
-  sleep 1
-done
-docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test
+export PCP_UI_SESSION=$(fixture_secret)
+export PCP_UI_CSRF=$(fixture_secret)
+export PCP_PHONE_SESSION=$(fixture_secret)
+export PCP_PHONE_CSRF=$(fixture_secret)
+export PCP_OTHER_SESSION=$(fixture_secret)
+export PCP_TEST_PLUGIN="pcpi_$(fixture_secret)"
 docker exec "$DB" createdb -U postgres before_approval
-export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/pcp_test"
 docker run -d --name "$APP" --network "$ID" --network-alias app --memory=1536m --cpus=2 \
   --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
   --mount "type=bind,src=$ROOT/blobs,dst=/app/blobs" \
@@ -199,7 +182,7 @@ INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES ('other','https:/
 INSERT INTO web_sessions(id_hash,user_id,csrf_hash,expires_at) VALUES
   ('$(sha "$PCP_UI_SESSION")','reviewer','$(sha "$PCP_UI_CSRF")',now()+interval '1 hour'),
   ('$(sha "$PCP_PHONE_SESSION")','reviewer','$(sha "$PCP_PHONE_CSRF")',now()+interval '1 hour'),
-  ('$(sha "$PCP_OTHER_SESSION")','other','$(sha "$(random)")',now()+interval '1 hour');
+  ('$(sha "$PCP_OTHER_SESSION")','other','$(sha "$(fixture_secret)")',now()+interval '1 hour');
 INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
   VALUES ('fixture','reviewer','ci-desktop','Fixture','$(sha "$PCP_TEST_PLUGIN")',
     '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour');
@@ -301,7 +284,7 @@ run_check deploy/docker/test-session-sync.mjs -e PCP_BASE_URL="$PCP_UI_BASE" -e 
 run_check deploy/docker/test-connections-browser.mjs -e PCP_TEST_DATABASE_URL
 
 psql_test() { docker exec -i "$DB" psql -v ON_ERROR_STOP=1 -q -U postgres -d pcp_test "$@"; }
-ADMIN_SESSION=$(random); ADMIN_CSRF=$(random); MEMBER_SESSION=$(random); MEMBER_CSRF=$(random)
+ADMIN_SESSION=$(fixture_secret); ADMIN_CSRF=$(fixture_secret); MEMBER_SESSION=$(fixture_secret); MEMBER_CSRF=$(fixture_secret)
 source deploy/docker/seed-ui.sh
 # Test screenshots may contain fixture credentials. Keep them only in memory.
 run_check deploy/docker/test-ui-browser.mjs --tmpfs /out:rw,size=128m \

@@ -21,27 +21,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-# Use the same cached driver layer as the full integration suite.
-docker buildx build --builder pcp-jenkins --load --progress=plain -t "$ID:browser" - <<'DOCKERFILE'
-FROM mcr.microsoft.com/playwright:v1.58.2-noble
-WORKDIR /checks
-RUN npm install --ignore-scripts --no-audit --no-fund playwright-core@1.58.2 postgres@3.4.9
-DOCKERFILE
-
-docker network create --internal "$ID" >/dev/null
-[[ "$(docker network inspect "$ID" --format '{{.Internal}}')" == true ]]
-random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
-export POSTGRES_PASSWORD=$(random)
-export PCP_INSTANCE_SECRET=$(random)
-export PCP_ADMIN_TOKEN=$(random)
-export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$DB:5432/pcp_test"
-docker run -d --name "$DB" --network "$ID" --memory=512m --tmpfs /var/lib/postgresql/data \
-  -e POSTGRES_PASSWORD -e POSTGRES_DB=pcp_test postgres:16-alpine >/dev/null
-for _ in {1..45}; do
-  if docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test >/dev/null; then break; fi
-  sleep 1
-done
-docker exec "$DB" pg_isready -h 127.0.0.1 -U postgres -d pcp_test
+source deploy/jenkins/test_fixture.sh
+prepare_browser_fixture
+start_fixture_database 45
 # Run the core-only branches of the permission and restored-data tests on
 # loopback. Their safety checks accept only a local or disposable test server.
 export PCP_TEST_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/pcp_test"

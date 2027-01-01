@@ -195,10 +195,8 @@ RUNNING=$(docker run --rm -d --network none --label "com.docker.compose.project=
 # migration table. It never shares a network, port or host mount.
 LEGACY_DB=$(docker run --rm -d --network none --tmpfs /var/lib/postgresql/data \
   -e POSTGRES_USER=postgres -e POSTGRES_DB=pcp_test -e POSTGRES_PASSWORD=fixture-private "$IMAGE")
-for _ in {1..45}; do
-  if docker exec "$LEGACY_DB" pg_isready -q -h 127.0.0.1 -U postgres -d pcp_test; then break; fi
-  sleep 1
-done
+source deploy/jenkins/test_fixture.sh
+wait_for_fixture_database "$LEGACY_DB" 45
 schema() { docker exec "$LEGACY_DB" psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d pcp_test -c "$1"; }
 schema 'CREATE TABLE schema_migrations(version text PRIMARY KEY)'
 transition() (
