@@ -8,6 +8,7 @@ import { lifecycleFile } from './lib/lifecycle.mjs';
 import { visibleText } from './lib/transcript.mjs';
 import { capabilities } from './lib/capabilities.mjs';
 import { approvalStatus } from './lib/approval-status.mjs';
+import { readBoundContext } from './lib/context.mjs';
 import { promptContext } from './hooks/instance-hook.mjs';
 import { decisionContext } from './hooks/decisions.mjs';
 import { beforeInput } from './hooks/before-input.mjs';
@@ -185,6 +186,35 @@ decisionTest('explicit prepare revalidates only the same expired writer without 
   const refreshed = await json(file);
   assert.ok(Date.parse(refreshed.expiresAt) > Date.now());
   assert.deepEqual({...refreshed,expiresAt:state.expiresAt},state);
+});
+
+decisionTest('a ready approval writer still needs a new grant and full L1 after a temporary context failure',async f=>{
+  const prepare=()=>approvalStatus(['prepare','Check remote approvals'],f.args);
+  const native=f.args.native,file=lifecycleFile(f.cfg,native);
+  const read=request=>readBoundContext(f.cfg,native,'/api/v1/agent/context?level=L1',request);
+  assert.equal((await prepare()).writer,'ready');
+  await assert.rejects(read(async()=>Response.json({},{status:503})),/CONTEXT_TEMPORARY/);
+  const lost=await json(file);
+  assert.equal(lost.contextLoss.reason,'temporary');
+  await atomic(file,JSON.stringify({...lost,expiresAt:new Date(0).toISOString()}));
+  assert.equal((await prepare()).writer,'ready');
+  assert.deepEqual((await json(file)).contextLoss,lost.contextLoss);
+  const binding={home_session_id:lost.remoteId,task_id:lost.taskId};
+  const response={...binding,level:'L1',revision:'1'.repeat(64),rules_revision:'2'.repeat(64),
+    unchanged:false,rules_unchanged:false,rules:null,briefs:[],sources:[],siblings:[]};
+  const calls=[];
+  const restored=await read(async(url,options)=>{
+    calls.push(new URL(url).pathname);
+    if (url.endsWith('/context-grants')) {
+      assert.deepEqual(JSON.parse(options.body),{native_id:native,run_id:lost.runId});
+      return Response.json({enabled:true,binding,access_token:'pcpc_'+'e'.repeat(64),
+        expires_at:new Date(Date.now()+60000).toISOString()});
+    }
+    return Response.json(response);
+  });
+  assert.deepEqual(calls,['/api/v1/plugin/context-grants','/api/v1/agent/context']);
+  assert.deepEqual(restored,response);
+  assert.equal((await json(file)).contextLoss,undefined);
 });
 
 decisionTest('a worker identified by its registered parent cannot consume a main session update notice', async f => {

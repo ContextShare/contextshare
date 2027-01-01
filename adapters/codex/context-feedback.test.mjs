@@ -375,6 +375,24 @@ feedbackTest('explicit reads carry an opaque ID outside the server body and neve
   assert.match(await f.hookText(),/Only the current task/);
 });
 
+feedbackTest('a recovered L1 acknowledges only the full manual read, leaving the next hook eligible',async f=>{
+  const intercept=f.intercept;
+  f.intercept=path=>path===root ? Response.json({},{status:503}) : undefined;
+  await assert.rejects(f.read(root+'?level=L1'),/CONTEXT_TEMPORARY/);
+  assert.equal(f.reports.length,0);
+  f.intercept=intercept;
+  const read=withRetrieval(await f.read(root+'?level=L1&no_files=1'));
+  assert.equal(read.retrieval_id,f.receipt);
+  assert.equal(f.reports.length,1);
+  assertFields(f.reports[0],{method:'read',receipt:f.receipt});
+  const local=await f.local();
+  assert.equal(local.context.seen,undefined);
+  assert.ok(!JSON.stringify(local).includes(f.receipt));
+  f.receipt=randomUUID();
+  assert.match(await f.hookText(),/Only the current task/);
+  assertFields(f.reports[1],{method:'hook',receipt:f.receipt,rules:true});
+});
+
 test('changed bindings, invalid bodies and untrusted receipt strings cannot produce a receipt',async t=>{
   for (const patch of [{task_id:'other'}, {rules_revision:'bad'},
     {rules:{status:'ready',text:'Unverified rule',candidates:{}}}]) {

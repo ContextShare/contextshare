@@ -187,6 +187,124 @@ async function boundLevel(t, warm) {
   return { f, initial };
 }
 
+async function interruptedL1(t,reason='temporary') {
+  const {f,initial}=await boundLevel(t,true);
+  f.busy=()=>write(join(f.cfg.stateDir,'context-busy',f.id+'-'+f.state.runId+'.json'),randomUUID());
+  if (reason==='busy') await f.busy();
+  else {
+    f.intercept=onManifest(()=>reason==='scope_changed' ? scopeChanged() :
+      Response.json({code:'private server text'},{status:reason==='denied'?403:503}));
+    withheld(await f.hook());
+    assert.equal((await f.local()).contextLoss.reason,reason);
+  }
+  f.calls.length=0;
+  f.grant.access_token='pcpc_'+'d'.repeat(64);
+  f.intercept=onManifest(()=>Response.json(initial));
+  return {f,initial};
+}
+
+test('only a fresh, full home L1 recovers interrupted context and leaves the next prompt unacknowledged',async t=>{
+  for (const [reason,query] of [['temporary','level=L1'],['busy','level=L1&offset=0&no_files=1'],
+    ['scope_changed','level=L1&path=docs%2Fguide.md']]) {
+    const {f,initial}=await interruptedL1(t,reason);
+    for (const path of [root,history,history+'&snapshot=pinned',root+'/tasks?level=L2',root+'/search?q=some',
+      ...['level=L1&offset=2','level=L1&offset=0&offset=0','level=L1&snapshot=rev','level=L1&level=L1',
+        'level=L1&no_files=0','level=L1&path=src&no_files=1','level=L1&path=..','path=docs'].map(q=>root+'?'+q)]) {
+      await assert.rejects(f.read(path),/CONTEXT_TEMPORARY/);
+    }
+    assert.deepEqual(f.calls,[]);
+    const refreshed={...initial,rules_revision:'3'.repeat(64),rules:{status:'ready',text:'Only the fresh rule.'}};
+    const requests=[];
+    f.intercept=(route,{headers},params)=>{
+      if (route!==root) return;
+      requests.push({headers,query:params.toString()});
+      return Response.json(refreshed);
+    };
+    assert.deepEqual(await f.read(root+'?'+query),refreshed);
+    assert.deepEqual(f.calls,[mint,root]);
+    assert.equal(requests[0].query,query);
+    assertFields(requests[0].headers,{authorization:'Bearer '+f.grant.access_token,
+      'x-pcp-l1-revision':undefined,'x-pcp-rules-revision':undefined,prefer:undefined});
+    const restored=await f.local();
+    assert.equal(restored.contextLoss,undefined);
+    assertFields(restored.context,{token:f.grant.access_token,seen:undefined,delivered:undefined});
+    assert.doesNotMatch(JSON.stringify(restored),/Only the fresh rule|docs\/guide|no_files|private server text/);
+    assert.equal((await f.read()).messages.length,1);
+    assert.match(await f.hookText(),/Only the fresh rule/);
+    assert.deepEqual(f.calls,[mint,root,historyRoute,mint,root]);
+    assertFields(requests[1].headers,{'x-pcp-context-level':'L1','x-pcp-l1-revision':undefined,
+      'x-pcp-rules-revision':undefined,prefer:undefined});
+  }
+});
+
+test('recovery refuses denials, legacy losses, sync failures and changes to the interrupted writer',async t=>{
+  for (const change of ['denied','disabled','invalid','binding','old','sync','owner','run','writer','compaction','credential']) {
+    const {f}=await interruptedL1(t,change==='denied'?'denied':'temporary');
+    const state=await f.local();
+    if (['disabled','invalid','binding'].includes(change)) state.contextLoss.reason=change;
+    if (change==='old') state.contextLoss={reason:'temporary'};
+    if (change==='sync') state.lastError='SYNC_FAILED';
+    if (change==='owner') state.owner={fd:7,path:'new-owner'};
+    if (change==='run') state.runId=randomUUID();
+    if (change==='writer') state.writerRevision=randomUUID();
+    if (change==='compaction') state.compaction='row:77';
+    if (change==='credential') {
+      f.cfg.token='pcpi_'+'f'.repeat(64);
+      await write(f.cfg.configFile,{...await json(f.cfg.configFile),token:f.cfg.token});
+    }
+    await write(f.file,state);
+    await assert.rejects(f.read(root+'?level=L1'),/CONTEXT_(TEMPORARY|NOT_ENABLED)/);
+    assert.deepEqual(f.calls,[],change);
+    assert.deepEqual(await f.local(),state);
+  }
+});
+
+test('an unbound grant, a partial reply or a busy writer cannot restore a lost selection',async t=>{
+  for (const change of ['unbound','missing level','missing rules','sessions only','unchanged','204',
+    'task','session','source','device','compaction','writer','busy','denied','disabled']) {
+    const {f,initial}=await interruptedL1(t);
+    if (change==='unbound') delete f.grant.binding;
+    if (change==='disabled') f.grant.enabled=false;
+    if (change==='missing level') delete initial.level;
+    if (change==='missing rules') delete initial.rules;
+    if (change==='sessions only') initial.sessions_only=true;
+    if (change==='unchanged') initial.rules_unchanged=true;
+    if (change==='task') initial.task_id='another';
+    if (change==='session') initial.home_session_id='another';
+    if (change==='source') initial.continuation.source_id='another';
+    let replacement;
+    f.intercept=onManifest(async()=>{
+      if (change==='204') return new Response(null,{status:204});
+      if (change==='denied') return Response.json({code:'CONTEXT_ACCOUNT_REJECTED'},{status:403});
+      if (change==='device') await f.disableSync();
+      if (change==='busy') await f.busy();
+      if (change==='writer' || change==='compaction') {
+        replacement={...await f.local(),[change==='writer'?'writerRevision':'compaction']:randomUUID()};
+        await write(f.file,replacement);
+      }
+      return Response.json(initial);
+    });
+    await assert.rejects(f.read(root+'?level=L1'),change==='busy'?/CONTEXT_TEMPORARY/:/CONTEXT_NOT_ENABLED/);
+    assert.deepEqual(f.calls,['unbound','disabled'].includes(change)?[mint]:[mint,root],change);
+    assert.equal((await f.local()).context,null);
+    if (replacement) assert.deepEqual(await f.local(),replacement);
+    const count=f.calls.length;
+    await assert.rejects(f.read(),/CONTEXT_(TEMPORARY|NOT_ENABLED)/);
+    assert.equal(f.calls.length,count);
+  }
+});
+
+test('an invalid recovery query keeps the interruption until the server verifies a corrected L1',async t=>{
+  const {f,initial}=await interruptedL1(t);
+  f.intercept=onManifest(()=>Response.json({code:'INVALID_RULE_PATHS'},{status:400}));
+  await assert.rejects(f.read(root+'?level=L1&no_files=1'),{status:400});
+  assert.equal((await f.local()).context,null);
+  await assert.rejects(f.read(),/CONTEXT_TEMPORARY/);
+  f.intercept=onManifest(()=>Response.json(initial));
+  assert.deepEqual(await f.read(root+'?level=L1'),initial);
+  assert.deepEqual(f.calls,[mint,root,mint,root]);
+});
+
 test('one bound L1 grant survives prompt writer markers, Rule changes and a live history cursor',async t=>{
   const { f, initial } = await boundLevel(t, false);
   let current = initial;
@@ -765,6 +883,8 @@ warmContextTest('a busy prompt blocks later CLI reuse until a successful refresh
   await assertContextReason(f, 'busy');
   await assert.rejects(f.read(), /CONTEXT_TEMPORARY/);
   await assert.rejects(f.read(root), /CONTEXT_TEMPORARY/);
+  // This legacy fixture has never delivered a verified bound L1.
+  await assert.rejects(f.read(root+'?level=L1'), /CONTEXT_TEMPORARY/);
   assert.deepEqual(f.calls, []);
   f.grant.access_token = 'pcpc_' + 'd'.repeat(64);
   assert.match(await f.hookText(), /Current brief/);

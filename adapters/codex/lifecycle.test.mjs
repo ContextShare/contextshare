@@ -148,6 +148,7 @@ test('a failed prompt sync drops the grant under the lifecycle lock until a veri
   assert.equal(state.contextLoss.reason,'temporary');
   await run();
   await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context',request),/CONTEXT_TEMPORARY/);
+  await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context?level=L1',request),/CONTEXT_TEMPORARY/);
   assert.equal((await refreshContext(cfg,id,request)).revision,'rev');
   assert.equal((await local()).contextLoss,undefined);
 });
@@ -253,6 +254,7 @@ test('repeated appends and an expired budget withhold context until a later succ
     delete cfg.hookDeadline;
     await f.poll();
     await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context',request),/CONTEXT_TEMPORARY/);
+    await assert.rejects(readBoundContext(cfg,id,'/api/v1/agent/context?level=L1&no_files=1',request),/CONTEXT_TEMPORARY/);
     await refreshContext(cfg,id,request);
     assert.equal((await f.local()).contextLoss,undefined);
   }
