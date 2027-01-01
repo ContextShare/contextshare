@@ -89,6 +89,10 @@ first hook and title command for a child without an existing registration.
 Check that a child waiting for its parent creates no root task.
 Verify the child’s task, conditions, selected action, outcome and recovery
 after disabling delivery. This check runs in a disposable Linux environment.
+The installer check runs offline after verifying both prior archive
+checksums. Separate profiles exercise upgrades from 0.4.12 and 0.4.31,
+a fresh install and a reinstall. The second upgrade uses a profile
+path with spaces and an apostrophe. It leaves live enrollment alone.
 Verify the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner
 installs the userscript and configures a scoped token.
@@ -118,7 +122,9 @@ successful full build archives `reports/docs/site.tar.gz` and
 release in `VERSION` and the source revision in `SOURCE_COMMIT`. For a
 Pages update, use the contents of that verified archive at the root of
 `gh-pages`. The manual Pages workflow only transfers those files to the
-host. Pushing documentation to `main` runs no second Sphinx build.
+host. The build leaves superseded account planning notes out of the
+public roadmap and its source download. The tracked file stays intact.
+Pushing documentation to `main` runs no second Sphinx build.
 
 Run PostgreSQL suites on the disposable server with at most two Vitest
 workers, matching the container CPU limit. Setup and teardown hooks have

@@ -13,26 +13,27 @@ and prepare checks in the workspace. Never execute a local suite or build.
 - **Scoping bugs**: Session tokens that can access multiple sessions
 - **Migration failures**: Not testing migrations end-to-end before claiming success
 - **Env var gaps**: Missing required env vars (`DATABASE_URL`, `PCP_INSTANCE_SECRET`, `PCP_APP_URL`)
-- **Build failures**: Not running `npm run build` before claiming deploy readiness
-- **Fixed overlays inside filtered ancestors**: a `position: fixed` modal rendered inside an element with `backdrop-filter`, `filter` or `transform` (the sticky `backdrop-blur` nav) is positioned relative to that element, not the viewport. Use `src/components/modal.tsx` (portal on `document.body`, focus trap, Esc) for every dialog, and run `deploy/docker/test-ui-browser.sh`
+- Claiming release readiness before Jenkins verifies the pushed revision
+- Rendering fixed overlays inside a transformed or filtered ancestor. Use the shared dialog portal and verify keyboard focus and Escape in the Jenkins browser workflow.
 
 ## Round-end checklist
 
 ### Verification
 
-- [ ] All tests pass: `npm run test`
-- [ ] Type check passes: `npm run typecheck`
-- [ ] Build succeeds: `npm run build`
+- [ ] Check the push or upstream cause and tested revision in Jenkins.
+- [ ] Verify the remote test reports, type check and build.
+- [ ] Match the running app, broker and component revisions to the successful jobs.
 - [ ] Patch version bumped for this change round across release metadata
 - [ ] Database changes have passed fresh installation and migration replay on Jenkins
 - [ ] Changed endpoints have passed the relevant Jenkins API checks
 - [ ] Component changes passed the full application and database suite inventory in the downstream Jenkins build
-- [ ] Verify copy counts, retained fields and published revision. Check links for matching drafts and published duplicates.
+- [ ] Check copied fields, revisions, totals and destination links after another tab publishes a draft.
 - [ ] Register one checkout in either order and concurrently. Check rollback of duplicate claims and preserve independent projects.
 - [ ] Verify that project names, selection controls and action labels stay distinct through filtering and pagination.
 - [ ] Check title, first prompt and explicit L1 against their own task and session. Verify delegated registration and recovery.
+- [ ] Verify offline installer upgrades from the older and currently published packages in separate profiles.
 - [ ] Check table gutters at desktop widths and 44-pixel controls on narrow screens and touch devices.
-- [ ] Page through rule access history in both directions at 320 pixels. Check the first and last buttons and screen width.
+- [ ] Check both ends of rule access history and page in each direction at 320 pixels.
 - [ ] If token flows changed: verified token hashing + validation
 - [ ] No `.env` files staged: `git status --short`
 - [ ] No files over 1000 lines: check new/modified files
