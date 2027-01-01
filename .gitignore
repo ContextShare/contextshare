@@ -17,7 +17,7 @@ build/
 *.env
 *.bark.env
 
-# Logs (per AGENTS.md guidelines)
+# Logs
 *.log
 npm-debug.log*
 yarn-debug.log*

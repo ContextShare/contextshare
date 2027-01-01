@@ -1,14 +1,16 @@
 # Agent tooling and PCP ownership
 
-PCP owns the provider adapters, including the OpenCode Session Manager source, external keys, sync policy, authenticated transcript handoff and plugin tests. `Trance-0/AGENTS.md:main` remains a prompt and rules package. Its `ai-infra-v0` branch distributes a generated Session Manager module alongside its OpenCode registry, local tooling and dashboard. The provider's native thread and workspace remain on the machine that runs it.
+PCP owns the provider adapters, including the OpenCode Session Manager,
+sync policy, authenticated handoff and plugin tests. The OpenCode host
+distributes the generated module alongside its registry and dashboard.
+The native thread and workspace stay on the device. Connected development
+sessions use [remote project rules](../agent-instructions.md#project-rule-delivery).
 
 ## OpenCode release
 
-Edit `adapters/opencode/session-manager/` in PCP. From the PCP checkout with dependencies installed, rebuild the distribution for an adjacent tooling checkout:
-
-```sh
-node adapters/opencode/session-manager/build.mjs ../AGENTS.md/opencode/lib/pcp-session-manager.mjs
-```
+Edit `adapters/opencode/session-manager/` in PCP. In the release job,
+use its `build.mjs` with the distribution’s `opencode/lib/pcp-session-manager.mjs`
+as the destination.
 
 The existing `plugin/session-manager.ts` entry point re-exports that module. The harness's installer and release ZIP already include `lib/`; neither needs credentials or a second checkout at runtime. The bundle imports the existing harness libraries, so the registry, local index, archives, project identity, settings, cursors and dashboards retain their original paths. Deploy only one Session Manager per OpenCode instance. To roll back, restore the previous tooling release; keep session data and PCP keys in place.
 

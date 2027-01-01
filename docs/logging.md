@@ -1,7 +1,5 @@
 # Logging Guidelines (PCP)
 
-Follows AGENTS.md §1.4.1 - File logging convention.
-
 ## Overview
 
 All long-running operations must emit structured logs to:

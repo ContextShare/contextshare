@@ -37,7 +37,7 @@ and prepare checks in the workspace. Never execute a local suite or build.
 - [ ] `docs/protocol.md` updated if API changed
 - [ ] `docs/data-model.md` updated if schema changed
 - [ ] `docs/deployment-vercel-neon.md` updated if deploy steps changed
-- [ ] Error messages include consequence + module + cause (per AGENTS.md)
+- [ ] Error messages identify the consequence, module and cause
 - [ ] Bark notification text includes app name and version if notifications are sent
 
 ### Security audit

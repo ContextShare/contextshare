@@ -5,7 +5,7 @@ from pathlib import Path
 
 def setup_logger(name: str, log_dir: str = None) -> logging.Logger:
     """
-    Set up a structured logger following AGENTS.md guidelines.
+    Set up a structured logger using the project log format.
     
     - One file per run: logs/run-YYYYMMDD-HHMMSS.log
     - INFO for milestones (kept forever)

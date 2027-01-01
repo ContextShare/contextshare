@@ -124,7 +124,8 @@ in a snapshot do not establish that a client is unused.
 
 ## Migrating repository instructions
 
-**Component: Conditional Rules.** Git remains authoritative until each cutover.
+ContextShare uses [remote Conditional Rules](../agent-instructions.md#project-rule-delivery).
+Other projects opt in separately and retain their existing source until cutover.
 Treat this roadmap, the [catalog](../components/index.md) and component specs
 as future project context. Import their decisions, rationale, scope, status and
 source revision into the development log. For example, store the delivery
@@ -176,19 +177,16 @@ show unresolved conditions and require a preview before affected work proceeds.
 
 | Step | Source of truth | Action and exit criterion |
 | --- | --- | --- |
-| 1. Inventory | Git | Pin the PCP commit and `AGENTS.md` submodule commit. Map `AGENTS.md/AGENTS.md`, [project overrides](../AGENTS.md), nested files and the `CLAUDE.md` and `CODEX.md` pointers. Record scope, precedence and exact source for each section. |
+| 1. Inventory | Existing project policy | Identify all current instruction sources, their scope, precedence and reviewed revisions. |
 | 2. Import drafts | Git | Import reviewed sections into shared and project nodes. Track source path, commit and digest so a repeated import creates no duplicates. Flag conflicts, private material and unmapped sections. Do not import executable hooks or secrets. |
 | 3. Compare silently | Git | Resolve without injection for docs, database, mixed-path and unrelated projects. Diff against the native instructions each adapter actually reads. Require owner review of every missing, extra or conflicting rule. Test revoked access and wrong-project isolation. |
 | 4. Opt in | One owner per rule | Pilot Codex on PCP. Enable one approved rule group at a time. Suppress duplicates already loaded from files. Verify startup, turn refresh, path changes, compaction and resume. Exclude injected context from transcript uploads. |
-| 5. Publish and expand | PCP for migrated groups | After approval, replace migrated hand-edited text with a small bootstrap or generated fallback. Keep unmigrated sections in Git. Test Claude Code and OpenCode separately before enrolling another repository. |
+| 5. Publish and expand | PCP for migrated groups | Replace migrated policies with a small connection pointer. Check fresh, resumed and delegated sessions on each adapter before expanding. |
 
-**Offline and rollback:** export only repository-safe, approved instructions
-with a revision manifest. Never commit private task context or credentials.
-Use the checked-in fallback when PCP is unreachable; do not reuse revoked
-private rules. If required instructions cannot be established, pause the
-affected work, not transcript recording. To reverse the pilot, disable delivery,
-restore the pinned Git files and submodule pointer, then verify the native
-instructions on a fresh session. Preserve PCP revisions and audit history.
+If delivery fails, pause affected work, recover the connection and refresh
+the current scope. Keep private context and credentials out of the checkout.
+To roll back a rule, publish a reviewed copy of the earlier revision and
+verify its delivery in a fresh session. Preserve the full history.
 
 **Decision after the pilot:** keep the module only if a shared change can be
 reviewed once, applied to two opted-in projects without hand-editing both,

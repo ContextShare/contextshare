@@ -1,6 +1,6 @@
 /**
  * Cross-machine project identity, matching the OpenCode session-manager
- * plugin (`opencode/lib/project-identity.ts` in Trance-0/AGENTS.md) so a PCP
+ * plugin and the shared session import adapter so a PCP
  * project has a stable key even as its directory and remote lists change:
  *
  *   1. A git remote, normalized to `host/owner/repo` exactly like the plugin's
