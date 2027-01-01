@@ -8,7 +8,7 @@ import { validationError } from '@/lib/route-error';
 import { projectDefinitionSchema, updateProjectSchema } from '@/lib/project-validations';
 import { DefinitionError, replaceDefinition } from '@/lib/project-definition';
 import { boundedJson } from '@/lib/bounded-body';
-import { ensureProject, projectJson } from '@/lib/project-store';
+import { ensureProject, ProjectMatchConflict, ProjectOwnerConflict, projectJson } from '@/lib/project-store';
 import { projectDetailFor } from '@/lib/project-views';
 import { applyProjectFields } from '@/lib/sync-store';
 import { readClock } from '@/lib/sync-policy';
@@ -57,6 +57,9 @@ export const GET = resourceEndpoint({
 export const PATCH = resourceEndpoint({
   consequence: updateConsequence, authorize: authorizeProjectWrite,
   moduleProcess: 'project administration / update project', cause: 'internal error occurred', logCause: 'project write failed',
+  onError: error => error instanceof ProjectMatchConflict || error instanceof ProjectOwnerConflict
+    ? NextResponse.json({ error: 'The project changed. Reload before editing.', code: 'PROJECT_CHANGED' }, { status: 409 })
+    : undefined,
 }, async (params, request, auth) => {
   const parsed = updateProjectSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return validationError(updateConsequence, 'project administration / request validation', parsed.error.errors);
@@ -80,7 +83,7 @@ export const PATCH = resourceEndpoint({
   }
   let extended = null;
   if (body.add_git_remotes?.length || body.add_aliases?.length) {
-    const result = await ensureProject({ restrictToOwner: auth.actor.isAdmin ? undefined : auth.actor.userId, canonicalKey: row.canonicalKey, remotes: body.add_git_remotes, aliases: body.add_aliases }, actor, now);
+    const result = await ensureProject({ expectedProjectId: row.id, restrictToOwner: auth.actor.isAdmin ? undefined : auth.actor.userId, canonicalKey: row.canonicalKey, remotes: body.add_git_remotes, aliases: body.add_aliases }, actor, now);
     extended = { remotes_added: result.remotesAdded, aliases_added: result.aliasesAdded, alias_conflicts: auth.actor.isAdmin ? result.aliasConflicts : [] };
   }
   const [fresh] = await db.select().from(projects).where(eq(projects.id, row.id)).limit(1);

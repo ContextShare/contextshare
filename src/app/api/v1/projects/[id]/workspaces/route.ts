@@ -6,7 +6,7 @@ import { resourceEndpoint } from '@/lib/ui-route';
 import { authorizeProjectWrite } from '@/lib/project-access';
 import { validationError } from '@/lib/route-error';
 import { workspaceInput, workspaceSchema } from '@/lib/project-validations';
-import { upsertWorkspace, workspaceJson } from '@/lib/project-store';
+import { ProjectMatchConflict, ProjectOwnerConflict, upsertWorkspace, workspaceJson } from '@/lib/project-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +16,9 @@ const consequence = 'Unable to add workspace';
 export const POST = resourceEndpoint({
   consequence, authorize: authorizeProjectWrite,
   moduleProcess: 'project administration / add workspace', cause: 'internal error occurred', logCause: 'workspace write failed',
+  onError: error => error instanceof ProjectMatchConflict || error instanceof ProjectOwnerConflict
+    ? NextResponse.json({ error: 'The project changed. Reload before adding a workspace.', code: 'PROJECT_CHANGED' }, { status: 409 })
+    : undefined,
 }, async (params, request, auth) => {
   const parsed = workspaceSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return validationError(consequence, 'project administration / workspace validation', parsed.error.errors);

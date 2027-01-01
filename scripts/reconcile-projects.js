@@ -8,26 +8,38 @@
  */
 
 const postgres = require('postgres');
-const sql = postgres(process.env.DATABASE_URL, { connect_timeout: 10, max: 1 });
 
-async function main() {
-  // 1. Re-point every leaf task to its session's canonical project.
-  const sessions = await sql`SELECT task_id, project_id FROM sessions WHERE task_id IS NOT NULL AND project_id IS NOT NULL`;
-  for (const s of sessions) {
-    await sql`DELETE FROM task_projects WHERE task_id = ${s.task_id}`;
-    await sql`INSERT INTO task_projects (task_id, project_id, is_primary, created_at) VALUES (${s.task_id}, ${s.project_id}, true, now()) ON CONFLICT (task_id, project_id) DO NOTHING`;
-  }
-  console.log(`reconcile-projects: re-pointed ${sessions.length} leaf tasks`);
+async function repointTask(sql, sessionId) {
+  return sql.begin(async tx => {
+    // Re-read under lock before removing any links. An archived or reassigned
+    // session project must not be restored from a stale snapshot.
+    const [s] = await tx`SELECT s.task_id, s.project_id FROM sessions s JOIN projects p ON p.id=s.project_id
+      WHERE s.id=${sessionId} AND s.task_id IS NOT NULL AND NOT p.archived FOR SHARE OF s, p`;
+    if (!s) return false;
+    await tx`DELETE FROM task_projects WHERE task_id = ${s.task_id}`;
+    await tx`INSERT INTO task_projects (task_id, project_id, is_primary, created_at) VALUES (${s.task_id}, ${s.project_id}, true, now()) ON CONFLICT (task_id, project_id) DO NOTHING`;
+    return true;
+  });
+}
 
-  // 2. Remove name:<folder> projects that are no longer referenced by any
-  // session or task (the duplicates my earlier folder-name pass created).
-  const deleted = await sql`
-    DELETE FROM projects
-    WHERE canonical_key LIKE 'name:%'
+function removeUnusedNames(sql) {
+  return sql`
+    DELETE FROM projects p
+    WHERE canonical_key LIKE 'name:%' AND NOT archived
+      AND NOT EXISTS (SELECT FROM project_aliases a WHERE a.project_id=p.id OR lower(a.alias_key)=lower(p.canonical_key))
       AND id NOT IN (SELECT project_id FROM sessions WHERE project_id IS NOT NULL)
       AND id NOT IN (SELECT project_id FROM task_projects)
     RETURNING id, canonical_key
   `;
+}
+
+async function main(sql) {
+  const sessions = await sql`SELECT id FROM sessions WHERE task_id IS NOT NULL AND project_id IS NOT NULL`;
+  let repointed = 0;
+  for (const s of sessions) if (await repointTask(sql, s.id)) repointed++;
+  console.log(`reconcile-projects: re-pointed ${repointed} leaf tasks`);
+
+  const deleted = await removeUnusedNames(sql);
   console.log(`reconcile-projects: removed ${deleted.length} unreferenced name projects`);
 
   const [stats] = await sql`SELECT
@@ -37,4 +49,8 @@ async function main() {
   console.log(`reconcile-projects: now ${stats.total} projects (${stats.git} git, ${stats.name} name)`);
 }
 
-main().then(() => sql.end({ timeout: 5 })).catch((e) => { console.error(e.message); process.exit(1); });
+module.exports = { repointTask, removeUnusedNames };
+if (require.main === module) {
+  const sql = postgres(process.env.DATABASE_URL, { connect_timeout: 10, max: 1 });
+  main(sql).then(() => sql.end({ timeout: 5 })).catch((e) => { console.error(e.message); process.exit(1); });
+}

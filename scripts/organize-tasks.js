@@ -10,8 +10,6 @@
 const crypto = require('crypto');
 const postgres = require('postgres');
 
-const sql = postgres(process.env.DATABASE_URL, { connect_timeout: 10, max: 1 });
-
 function id(prefix) {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 }
@@ -68,13 +66,43 @@ function extractProject(title) {
   return raw || null;
 }
 
-async function main() {
+// Resolve on every write. A cached ID can become an archived duplicate
+// between sessions, and the name may already be an alias of a Git project.
+async function linkProject(sql, taskId, project) {
+  const name = project.trim().toLowerCase();
+  if (!name || name.length > 300 || /[\u0000-\u001f\u007f]/.test(name)) return false;
+  const key = `name:${name}`;
+  return sql.begin(async tx => {
+    // Shared with ensureProject's cross-table canonical key and alias lock.
+    await tx`SELECT pg_advisory_xact_lock(53, hashtext(${key}))`;
+    const [task] = await tx`SELECT t.owner_user_id, u.is_admin FROM tasks t
+      LEFT JOIN users u ON u.id=t.owner_user_id WHERE t.id=${taskId} FOR UPDATE OF t`;
+    if (!task) return false;
+    const matches = await tx`SELECT p.id, p.archived, p.owner_user_id FROM projects p
+      WHERE lower(p.canonical_key)=${key} OR p.id IN (
+        SELECT project_id FROM project_aliases WHERE lower(alias_key)=${key}
+      ) ORDER BY p.id LIMIT 2 FOR SHARE OF p`;
+    if (matches.length > 1 || matches[0]?.archived) return false;
+    let target = matches[0];
+    if (target && target.owner_user_id !== task.owner_user_id && !(task.is_admin && target.owner_user_id === null)) return false;
+    if (!target) {
+      [target] = await tx`INSERT INTO projects (id, canonical_key, display_name, owner_user_id)
+        VALUES (${id('prj')}, ${key}, ${project.slice(0, 200)}, ${task.owner_user_id})
+        ON CONFLICT (canonical_key) DO NOTHING RETURNING id`;
+      if (!target) return false;
+    }
+    const links = await tx`INSERT INTO task_projects (task_id, project_id, is_primary, created_at)
+      VALUES (${taskId}, ${target.id}, true, now()) ON CONFLICT (task_id, project_id) DO NOTHING`;
+    return links.count > 0;
+  });
+}
+
+async function main(sql) {
   await sql`SELECT set_config('pcp.actor', 'organization:organize-tasks', false)`;
   const sessions = await sql`SELECT id, title, external_key, task_id, topic_id, principal FROM sessions`;
   const topics = await sql`SELECT id, title FROM topics WHERE archived = false`;
   const topicId = new Map(topics.map((t) => [t.title, t.id]));
 
-  const projectCache = new Map(); // canonical_key -> id
   let categorized = 0;
   let projectsLinked = 0;
 
@@ -95,30 +123,16 @@ async function main() {
       categorized += 1;
     }
 
-    if (project && s.task_id) {
-      const key = `name:${project}`.slice(0, 320);
-      if (!projectCache.has(key)) {
-        const existing = await sql`SELECT id FROM projects WHERE canonical_key = ${key} LIMIT 1`;
-        if (existing[0]) {
-          projectCache.set(key, existing[0].id);
-        } else {
-          const pid = id('prj');
-          await sql`INSERT INTO projects (id, canonical_key, display_name, git_remotes_json, sync_clock_json, archived, created_at, updated_at)
-                    VALUES (${pid}, ${key}, ${project.slice(0, 200)}, '[]', '{}', false, now(), now()) ON CONFLICT (canonical_key) DO NOTHING`;
-          const again = await sql`SELECT id FROM projects WHERE canonical_key = ${key} LIMIT 1`;
-          projectCache.set(key, again[0] ? again[0].id : pid);
-        }
-      }
-      const projectId = projectCache.get(key);
-      await sql`INSERT INTO task_projects (task_id, project_id, is_primary, created_at)
-                VALUES (${s.task_id}, ${projectId}, true, now()) ON CONFLICT (task_id, project_id) DO NOTHING`;
-      projectsLinked += 1;
-    }
+    if (project && s.task_id && await linkProject(sql, s.task_id, project)) projectsLinked += 1;
   }
 
   console.log(`organize-tasks: done — ${categorized} sessions/tasks re-categorized, ${projectsLinked} project links`);
 }
 
-main()
-  .then(() => sql.end({ timeout: 5 }))
-  .catch((e) => { console.error('organize-tasks failed:', e.message); sql.end({ timeout: 5 }).finally(() => process.exit(1)); });
+module.exports = { linkProject };
+if (require.main === module) {
+  const sql = postgres(process.env.DATABASE_URL, { connect_timeout: 10, max: 1 });
+  main(sql)
+    .then(() => sql.end({ timeout: 5 }))
+    .catch((e) => { console.error('organize-tasks failed:', e.message); sql.end({ timeout: 5 }).finally(() => process.exit(1)); });
+}

@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { groupRows } from './activity-groups';
 import { db, type Tx } from './db';
 import { projectAliases, projects, projectWorkspaces } from './schema';
@@ -21,6 +21,7 @@ import {
   workspacePath,
 } from './project-identity';
 import { decideFieldWrite, readClock, type ClockMap } from './sync-policy';
+import { eligibleWorkspace } from './workspace-keys';
 
 /**
  * Projects, aliases and per-machine workspaces (migration 013).
@@ -38,6 +39,8 @@ export class ProjectMatchConflict extends Error {}
 
 export interface EnsureProjectInput {
   restrictToOwner?: string;
+  /** An edit by ID must never follow a newly reassigned alias. */
+  expectedProjectId?: string;
   canonicalKey?: string | null;
   displayName?: string | null;
   description?: string | null;
@@ -60,13 +63,39 @@ export interface EnsureProjectResult {
 const remoteMatch = (remote: string) =>
   sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${projects.gitRemotesJson}) AS r(v) WHERE lower(r.v) = ${remote.toLowerCase()})`;
 
+function normalizeKey(key: string) {
+  const trimmed = key.trim();
+  return trimmed.startsWith('name:') ? nameCanonicalKey(trimmed.slice(5)) : trimmed;
+}
+
+// Older organizers preserved folder case. A canonical key and an alias may
+// also exist in different tables, so resolve distinct projects before writing.
+async function keyedProjects(tx: Tx | typeof db, keys: string[]) {
+  const names = keys.filter(key => key.startsWith('name:'));
+  const matches = (column: typeof projects.canonicalKey | typeof projectAliases.aliasKey) =>
+    or(inArray(column, keys), names.length ? inArray(sql<string>`lower(${column})`, names) : undefined);
+  return tx.select().from(projects).where(or(matches(projects.canonicalKey),
+    inArray(projects.id, tx.select({id:projectAliases.projectId}).from(projectAliases)
+      .where(matches(projectAliases.aliasKey))))).limit(2);
+}
+
+async function projectForWrite(tx: Tx, key: string) {
+  const rows = await keyedProjects(tx, [key]);
+  if (rows.length > 1) throw new ProjectMatchConflict();
+  return rows[0] ?? null;
+}
+
+function conflictingAliasOrigin(project: ProjectRow, key: string, saved: string[], reported: string[]) {
+  return normalizeKey(project.canonicalKey) !== key && saved.length > 0 && reported.length > 0
+    && !reported.some(remote => saved.some(current => current.toLowerCase() === remote.toLowerCase()));
+}
+
 /** Explicit canonical identifiers remain stable, including after a rename.
  * Discovery by remote is separate so a removed URL cannot re-bind a checkout. */
 export async function findProject(input: { keys?: string[]; remotes?: string[] }, tx: Tx | typeof db = db): Promise<ProjectRow | null> {
-  const keys = [...new Set((input.keys || []).filter(Boolean))];
+  const keys = [...new Set((input.keys || []).map(normalizeKey).filter(Boolean))];
   if (keys.length) {
-    const rows = await tx.select().from(projects).where(or(inArray(projects.canonicalKey, keys),
-      inArray(projects.id,tx.select({id:projectAliases.projectId}).from(projectAliases).where(inArray(projectAliases.aliasKey,keys))))).limit(2);
+    const rows = await keyedProjects(tx, keys);
     if (rows.length) return rows.length===1 ? rows[0] : null;
   }
   if (!input.remotes?.length) return null;
@@ -107,24 +136,35 @@ function remotesOf(row: ProjectRow): string[] {
  */
 export async function ensureProject(input: EnsureProjectInput, actor: string, now = new Date()): Promise<EnsureProjectResult> {
   const remotes = mergeRemotes(input.remotes || []);
-  const canonicalKey = (input.canonicalKey || canonicalKeyFor({ remotes, name: input.displayName })).trim();
+  const canonicalKey = normalizeKey(input.canonicalKey || canonicalKeyFor({ remotes, name: input.displayName }));
   if (!canonicalKey) throw new Error('a project needs a git remote or a name');
   const aliases = [...new Set((input.aliases || []).map((a) => a.trim().toLowerCase()).filter((a) => a && a !== canonicalKey))];
 
   return db.transaction(async (tx) => {
+    // Canonical keys and aliases share one namespace but separate unique
+    // indexes. Lock all claims in one order, also used by organize-tasks.js.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(53, key_hash) FROM (
+      SELECT DISTINCT hashtext(value) AS key_hash
+      FROM jsonb_array_elements_text(${JSON.stringify([canonicalKey, ...aliases])}::jsonb)
+      ORDER BY key_hash
+    ) AS identities`);
     // Input aliases are claims to add, not lookup keys: matching on them could
     // silently fold two projects together.
     // Plugin reports commonly send the remote *as* the canonical key. This
     // is discovery evidence, not permission to pick one shared repository.
     const derivedKey = actor.startsWith('scoped:') && remotes.some(remote => remoteCanonicalKey(remote) === canonicalKey);
     const explicit = Boolean(input.canonicalKey && !derivedKey) || !remotes.length;
-    let project = explicit ? await findProject({keys:[canonicalKey]},tx) : null;
+    const identity = await projectForWrite(tx, canonicalKey);
+    let project = explicit ? identity : null;
+    if (input.expectedProjectId && project?.id !== input.expectedProjectId) throw new ProjectMatchConflict();
     if (!project && remotes.length) {
       const found = await lookupDefinition(tx,{remotes, deviceId:input.workspace?.deviceId, directory:input.workspace?.directory});
       if (found.candidates.length > 1) throw new ProjectMatchConflict();
       // Directory-only evidence cannot add an unrelated repository during discovery.
       if (found.matchedBy === 'remote' || found.matchedBy === 'both') project = found.project;
     }
+    // A removed or archived identity still reserves its key.
+    if (!project && identity) throw new ProjectMatchConflict();
     let created = false;
     if (!project) {
       const displayName = (input.displayName || '').trim() || (remotes[0] ? directoryBasename(remotes[0]) : canonicalKey.replace(/^(git|name):/, ''));
@@ -149,15 +189,20 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
         await audit(tx, 'project.created', actor, { project_id: row.id, canonical_key: canonicalKey, remotes }, now);
       } else {
         // Lost a race with another writer for the same key.
-        project = (await findProject({ keys: [canonicalKey] }, tx))!;
+        project = await projectForWrite(tx, canonicalKey);
+        if (!project) throw new ProjectMatchConflict();
       }
     }
 
     // All writers acquire the project before editing its remotes, aliases or directories.
     [project] = await tx.select().from(projects).where(eq(projects.id,project.id)).for('update');
     if (!project || (input.restrictToOwner && project.ownerUserId !== input.restrictToOwner)) throw new ProjectOwnerConflict();
+    if (project.archived) throw new ProjectMatchConflict();
     if (project.maintenanceDeviceId && (remotes.length || aliases.length || input.workspace)) throw new ProjectMatchConflict();
     const existing = activeProjectRemotes(project);
+    if (explicit && identity && conflictingAliasOrigin(project, canonicalKey, existing, remotes)) {
+      throw new ProjectMatchConflict();
+    }
     if (actor.startsWith('scoped:') && curatedProjectField(project.syncClockJson,'git_remotes')
         && remotes.some(remote=>!existing.some(current=>current.toLowerCase()===remote.toLowerCase()))) throw new ProjectMatchConflict();
     const merged = uniqueRemotes(existing, remotes);
@@ -171,9 +216,11 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
     const aliasesAdded: string[] = [];
     const aliasConflicts: Array<{ alias: string; project_id: string }> = [];
     for (const alias of aliases) {
-      if (alias === project.canonicalKey) continue;
-      const [owner] = await tx.select({ id: projects.id }).from(projects).where(eq(projects.canonicalKey, alias)).limit(1);
-      if (owner && owner.id !== project.id) { aliasConflicts.push({ alias, project_id: owner.id }); continue; }
+      const owner = await projectForWrite(tx, alias);
+      if (owner) {
+        if (owner.id !== project.id) aliasConflicts.push({ alias, project_id: owner.id });
+        continue;
+      }
       const [inserted] = await tx.insert(projectAliases).values({ aliasKey: alias, projectId: project.id, source: actor.slice(0, 100), createdAt: now }).onConflictDoNothing().returning();
       if (inserted) { aliasesAdded.push(alias); continue; }
       const [current] = await tx.select({ projectId: projectAliases.projectId }).from(projectAliases).where(eq(projectAliases.aliasKey, alias)).limit(1);
@@ -182,7 +229,8 @@ export async function ensureProject(input: EnsureProjectInput, actor: string, no
     if (!created && (remotesAdded.length || aliasesAdded.length)) {
       await audit(tx, 'project.extended', actor, { project_id: project.id, remotes_added: remotesAdded, aliases_added: aliasesAdded }, now);
     }
-    const workspace = input.workspace ? await registerWorkspace(tx,project,input.workspace,actor,now) : undefined;
+    const nameOnly = canonicalKey.startsWith('name:') && !remotes.length;
+    const workspace = input.workspace ? await registerWorkspace(tx,project,input.workspace,actor,now,nameOnly) : undefined;
     return { project, created, remotesAdded, aliasesAdded, aliasConflicts, workspace };
   });
 }
@@ -206,6 +254,7 @@ export async function resolveProject(input: ResolveInput): Promise<{ project: Pr
   const nameKey = nameCanonicalKey(input.name || (input.directory ? directoryBasename(input.directory) : ''));
   if (nameKey) {
     const project = await findProject({ keys: [nameKey] });
+    if (project && input.remote && conflictingAliasOrigin(project,nameKey,activeProjectRemotes(project),[normalizeRemote(input.remote)])) return null;
     if (project && !project.archived && !(input.directory && curatedProjectField(project.syncClockJson,'workspaces'))
         && !(input.remote && curatedProjectField(project.syncClockJson,'git_remotes'))) return { project, matchedBy: 'name' };
   }
@@ -230,12 +279,13 @@ export async function upsertWorkspace(projectId: string, input: WorkspaceInput, 
   return db.transaction(async (tx) => {
     const [project] = await tx.select().from(projects).where(eq(projects.id,projectId)).for('update');
     if (!project || (owner && project.ownerUserId!==owner)) throw new ProjectOwnerConflict();
-    return registerWorkspace(tx,project,input,actor,now);
+    const nameOnly = actor.startsWith('scoped:') && project.canonicalKey.startsWith('name:') && !activeProjectRemotes(project).length;
+    return registerWorkspace(tx,project,input,actor,now,nameOnly);
   });
 }
 
-async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceInput, actor:string, now:Date) {
-    if (project.maintenanceDeviceId) throw new ProjectMatchConflict();
+async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceInput, actor:string, now:Date, nameOnly:boolean) {
+    if (project.archived || project.maintenanceDeviceId) throw new ProjectMatchConflict();
     const projectId = project.id;
     const seenAt = new Date(Math.min(input.seenAt.getTime(), now.getTime()));
     const key = workspacePath(input.directory,input.deviceKind);
@@ -250,6 +300,18 @@ async function registerWorkspace(tx: Tx, project: ProjectRow, input: WorkspaceIn
       const [workspace] = await tx.update(projectWorkspaces).set({lastSeenAt:seenAt,updatedAt:now})
         .where(eq(projectWorkspaces.id,known.id)).returning();
       return {workspace,created:false,changed:[] as string[]};
+    }
+    // Serialize new claims for an exact persistent checkout. A name alone
+    // cannot establish a second project or authorize attaching to its owner.
+    // Existing overlaps, reviewed edits by ID and distinct origins remain valid.
+    if (!known && eligibleWorkspace(input)) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(54, hashtext(${input.deviceId + '\n' + key}))`);
+      if (nameOnly) {
+        const occupied = await tx.select({directory:projectWorkspaces.directory, deviceKind:projectWorkspaces.deviceKind})
+          .from(projectWorkspaces).innerJoin(projects,eq(projects.id,projectWorkspaces.projectId))
+          .where(and(eq(projectWorkspaces.deviceId,input.deviceId),ne(projects.id,projectId),eq(projects.archived,false)));
+        if (occupied.some(ws => workspacePath(ws.directory,ws.deviceKind) === key)) throw new ProjectMatchConflict();
+      }
     }
     const [inserted] = await tx
       .insert(projectWorkspaces)
