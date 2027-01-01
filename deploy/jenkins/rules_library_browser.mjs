@@ -12,7 +12,7 @@ const [major,minor,patch]=version.split('.').map(Number);
 const rulesAtLeast=minimum=>major>0 || minor>4 || (minor===4 && patch>=minimum);
 export const standardRules=rulesAtLeast(21);
 const fullReview=rulesAtLeast(22);
-const openDrafts=rulesAtLeast(23);
+export const openDrafts=rulesAtLeast(23);
 export const testScope='Checkout screens and tests only.';
 
 export async function checkLayout(page, paged = false) {
@@ -36,6 +36,7 @@ export async function checkLayout(page, paged = false) {
         const row=table(page).getByRole('row').filter({has:page.getByRole('rowheader')}).first();
         await touchTargets(choose,button(page,'Next rules'),button(page,'Previous rules'),
           role(page,'combobox','Rules per page'),button(page,'Copy to project'),
+          button(right,'0 drafts'),
           role(page,'checkbox','Select rules on this page').locator('..'),
           row.getByRole('checkbox').locator('..'),...await row.getByRole('button').all());
       }
@@ -161,13 +162,15 @@ async function readAction(page,{project,id,title,revision,text,task,latest=revis
   await trigger.and(page.locator(':focus')).waitFor();
 }
 
-async function copyDrafts(page,change,copied,skipped) {
+async function copyDrafts(page,change,copied,skipped,publishedOnly=false) {
   const result=await change(page,button(copyDialog(page),'Copy drafts'));
   assert.deepEqual([result.copied,result.skipped],[copied,skipped]);
+  assert.equal(result.publishedOnly,publishedOnly || undefined);
   await page.getByRole('status').filter({hasText:
     copied+(copied===1?' draft':' drafts')+' copied · '+skipped+(skipped===1?' duplicate':' duplicates')+' skipped.'}).waitFor();
   assert.equal(await table(page).getByRole('checkbox',{checked:true}).count(),0);
-  if (fullReview) await page.getByRole('link',{name:/^Review drafts in /}).and(page.locator(':focus')).waitFor();
+  if (fullReview) await page.getByRole('link',{name:publishedOnly ? /^Open project / : /^Review drafts in /})
+    .and(page.locator(':focus')).waitFor();
 }
 
 export async function checkGlobalCopy(page,sql,{host,project,name,change}) {
@@ -237,6 +240,11 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
     await acknowledge.check();
     await copyDrafts(page,change,2,0);
     await page.setViewportSize(original);
+    if (openDrafts) {
+      const sidebar=region(page,'Your projects');
+      await button(sidebar,label+' · '+target+' 0 published · 2 drafts').waitFor();
+      await button(sidebar,label+' · '+twin+' 0 published · 0 drafts').waitFor();
+    }
     const link=role(page,'link','Review drafts in '+label+' · '+target);
     const projectPath='/rules?project_id='+target;
     assert.equal(await link.getAttribute('href'),projectPath+(openDrafts?'&drafts=1':''));
@@ -331,6 +339,22 @@ async function pagedCopy(page,sql,{id,target,change,rules,draft}) {
   await selectRule(page,firstTitle).check();
   await reviewCopy(page,id,target);
   await copyDrafts(page,change,0,1);
+  if (openDrafts) {
+    const sidebar=region(page,'Your projects');
+    await button(sidebar,'Copied pages 0 published · 5 drafts').waitFor();
+    // Publish one synthetic destination draft. A repeated copy must link
+    // to the matching publication even while unrelated drafts still exist.
+    const published=await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,change_scope)
+      SELECT v.owner_id,v.node_id,2,v.title,'published',v.digest,v.paths,'Reviewed',v.applicability,v.change_scope
+      FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+      WHERE n.project_id=${target} AND n.owner_id='reviewer' AND v.title=${firstTitle} AND v.revision=1 RETURNING node_id`;
+    assert.equal(published.length,1);
+    await selectRule(page,firstTitle).check();
+    await reviewCopy(page,id,target);
+    await copyDrafts(page,change,0,1,true);
+    assert.equal(await role(page,'link','Open project Copied pages').getAttribute('href'),'/rules?project_id='+target);
+    console.log('Verified live draft counts and the published-only destination for duplicate copies.');
+  }
   await selectRule(page,firstTitle).check();
   await reviewCopy(page,id,target);
   await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,change_scope)
@@ -340,10 +364,11 @@ async function pagedCopy(page,sql,{id,target,change,rules,draft}) {
   await change(page,button(dialog,'Copy drafts'),409);
   await page.getByText(/rule or its scope changed/).waitFor();
   assert.equal(await dialog.count(),0);
-  const drafts=await sql`SELECT v.state FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+  const copies=await sql`SELECT v.state,v.revision FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
     WHERE n.project_id=${target} AND n.owner_id='reviewer'`;
-  assert.equal(drafts.length,5);
-  assert.ok(drafts.every(row=>row.state==='draft'));
+  assert.equal(copies.length,openDrafts?6:5);
+  assert.equal(copies.filter(row=>row.revision===1 && row.state==='draft').length,5);
+  if (openDrafts) assert.equal(copies.filter(row=>row.revision===2 && row.state==='published').length,1);
 }
 
 export async function checkPagination(page,sql,{host,project,change}) {

@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, reviewerIdentity, signedPage, privateRead, fitsScreen, expectResponse, role, button, hash, help,
   waitForTexts, assertAbsent, assertFields, pluginPost, dismissWithEscape, accountRequest, failCheck,
-  expectVisibleAfter, text as exact, region,
+  expectVisibleAfter, text as exact, region, touchTargets,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads, checkGlobalCopy, checkProjectCopy,
-  standardRules, testScope } from './rules_library_browser.mjs';
+  standardRules, testScope, openDrafts } from './rules_library_browser.mjs';
 
 const summaryField=standardRules ? 'Summary' : 'Rule title';
 const conditionField=standardRules ? 'Condition' : 'Applies when';
@@ -886,6 +886,8 @@ async function verify(browser, sql) {
   assert.ok(await mobileEditor.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await button(mobileEditor, 'Cancel').tap();
   await button(phone, 'Task prompts').tap();
+  if (openDrafts) await touchTargets(button(phone,'Refresh tasks and prompt'),
+    role(phone,'checkbox','Show all tasks').locator('..'));
   await role(phone,'checkbox','Show all tasks').check();
   await expectVisibleAfter(promptFor(phone, 'leaf').tap(), prompt(phone));
   await checkPreview(prompt(phone), restricted.text);
