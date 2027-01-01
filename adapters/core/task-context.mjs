@@ -118,7 +118,9 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
       delete state.seen;
       await atomic(file,JSON.stringify(state));
     };
-    const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
+    const query = path && new URLSearchParams(path.split('?')[1]);
+    const snapshot = query && query.has('snapshot');
+    const explicitL1 = path?.startsWith('?') && query.get('level')==='L1';
     const reusable = validContextToken(state.grant?.access_token,state.grant?.expires_at,snapshot ? 0 : 10000) &&
       state.grant.enabled!==false && (path || (automatic && deliveredL1(state.grant,state.seen,writer)));
     if (snapshot && !reusable) throw Error('CONTEXT_SNAPSHOT_EXPIRED');
@@ -178,7 +180,10 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
       await checkRun();
       if (!validContextToken(state.grant.access_token,state.grant.expires_at)) throw Error('CONTEXT_GRANT_EXPIRED');
       const manifest=path===undefined || path.startsWith('?');
-      const wrongSystem=(freshSystem || title!==undefined || (automatic && adapter==='claude')) && (result?.level!=='L1' || result.enabled===false ||
+      // Legacy grants may omit their binding. The L1 response must still
+      // identify this writer's own session and task before acknowledgement.
+      const wrongSystem=(explicitL1 || freshSystem || title!==undefined || (automatic && adapter==='claude')) &&
+        (result?.level!=='L1' || result.enabled===false ||
         result.home_session_id!==session.session_id || result.task_id!==session.task_id);
       const wrongBinding=manifest && state.grant.home && (contextHome(result)!==state.grant.home ||
         result.enabled===false || (automatic && state.grant.delivered && result.level!=='L1'));

@@ -7,7 +7,9 @@ export const PcpTaskContext = async ({client,directory}) => {
       if (!id) return;
       try {
         const {data} = await client.session.get({path:{id}});
-        if (!data || data.metadata?.imported) return;
+        // Never borrow another session's parent or working directory.
+        if (data?.id !== id) throw Error('OPENCODE_SESSION_MISMATCH');
+        if (data.metadata?.imported || data.time?.archived) return;
         const text = await runs.read(id, data.parentID, data.directory || directory);
         output.system.push(text);
       } catch {
