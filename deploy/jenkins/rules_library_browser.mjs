@@ -13,6 +13,7 @@ const rulesAtLeast=minimum=>major>0 || minor>4 || (minor===4 && patch>=minimum);
 export const standardRules=rulesAtLeast(21);
 const fullReview=rulesAtLeast(22);
 export const openDrafts=rulesAtLeast(23);
+export const refreshedCounts=rulesAtLeast(24);
 export const testScope='Checkout screens and tests only.';
 
 export async function checkLayout(page, paged = false) {
@@ -353,6 +354,11 @@ async function pagedCopy(page,sql,{id,target,change,rules,draft}) {
     await reviewCopy(page,id,target);
     await copyDrafts(page,change,0,1,true);
     assert.equal(await role(page,'link','Open project Copied pages').getAttribute('href'),'/rules?project_id='+target);
+    if (refreshedCounts) {
+      await button(sidebar,'Copied pages 1 published · 4 drafts').waitFor();
+      await role(page,'link','Open project Copied pages').and(page.locator(':focus')).waitFor();
+      console.log('Verified updated destination totals after a publication in another tab and a duplicate copy.');
+    }
     console.log('Verified live draft counts and the published-only destination for duplicate copies.');
   }
   await selectRule(page,firstTitle).check();

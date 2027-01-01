@@ -6,7 +6,7 @@ import {
   expectVisibleAfter, text as exact, region, touchTargets,
 } from './browser_fixture.mjs';
 import { checkGrouping, checkLayout, checkPagination, checkDownloads, checkGlobalCopy, checkProjectCopy,
-  standardRules, testScope, openDrafts } from './rules_library_browser.mjs';
+  standardRules, testScope, openDrafts, refreshedCounts } from './rules_library_browser.mjs';
 
 const summaryField=standardRules ? 'Summary' : 'Rule title';
 const conditionField=standardRules ? 'Condition' : 'Applies when';
@@ -684,6 +684,9 @@ async function checkSessionHistory(page) {
   phase='session checks, timeline filters, task links and responsive layout';
   await button(page,'Session activity').click();
   await role(page,'searchbox','Find task or session').fill(title('leaf'));
+  if (refreshedCounts && page.viewportSize().width<500) {
+    await touchTargets(role(page,'checkbox','Show all sessions').locator('..'));
+  }
   await page.getByRole('button',{name:/Test exception/}).click();
   const panel=role(page,'region','Session rule activity');
   await waitForTexts(panel, observation, evidenceText);
