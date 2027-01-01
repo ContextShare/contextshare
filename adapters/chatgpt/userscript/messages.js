@@ -281,8 +281,8 @@
     const title = conversationTitle(route,mounted);
     if (title) result.title = title;
     if (route.group?.startsWith('g-p-')) {
-      const project = projectId.exec(route.group)?.[0];
-      if (project) result.project_id = project.toLowerCase();
+      const project = projectOf(route.group);
+      if (project) result.project_id = project;
       // Never guess a project from a slug or inspect unrelated sidebar links.
       const anchor = document.querySelector('header a[href="/g/'+route.group+'/project"]');
       const button = document.querySelector(breadcrumb);

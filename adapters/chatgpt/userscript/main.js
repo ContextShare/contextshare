@@ -81,6 +81,10 @@
     return {id:path[2].toLowerCase(), group:path[1]};
   }
 
+  function projectOf(group) {
+    if (group?.startsWith('g-p-')) return projectId.exec(group)?.[0].toLowerCase();
+  }
+
   const temporary = ()=>new URLSearchParams(location.search).has('temporary-chat');
   const draft = ()=>/^\/(?:g\/[a-zA-Z0-9_-]+(?:\/project)?\/?)?$/.test(location.pathname);
   function chat() {
@@ -631,9 +635,7 @@
     // take hours to traverse even when every individual chat responds quickly.
     job.until = Date.now()+30*60*1000;
     batch = job;
-    const first = routeOf(job.paths[0]);
-    const active = chat();
-    if (active?.id===first.id && (!first.group || first.group===active.group)) return syncCurrent();
+    if (matchesHistoryRoute(routeOf(job.paths[0]),chat())) return syncCurrent();
     abort();
     moving = true;
     status = 'Saving the history queue in this tab.';
@@ -690,6 +692,8 @@
     supplements.clear();
     current = route?.id;
     retryAt = failures = 0;
+    // Hiding the tab makes chat() unavailable without leaving the failed chat.
+    if (stopped && stopped===routeOf(location.pathname)?.id) return;
     stopped = undefined;
     status = current ? 'Checking the open conversation.' : 'Waiting for a normal conversation tab.';
     if (current) queue();

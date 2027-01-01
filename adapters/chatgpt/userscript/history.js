@@ -283,6 +283,17 @@
     }
   }
 
+  // Bare links can open inside a project. A project link may change its
+  // display slug but must still open under the approved project ID.
+  function matchesHistoryRoute(destination,active) {
+    if (active?.id!==destination.id) return false;
+    if (!destination.group || destination.group===active.group) return true;
+    const project = projectOf(destination.group);
+    return Boolean(project && project===projectOf(active.group));
+  }
+
+  const changedProject = 'History sync stopped because the chat no longer matches the approved project link. Check the project before restarting history sync.';
+
   function restoreBatch() {
     const op = beginHandoff();
     op.hidden = document.hidden;
@@ -294,16 +305,25 @@
       const job = tab.contextShareHistory;
       op.arrival = job;
       consumeQueue(op,job,()=>{
-        if (op.cancelled || op.from!==location.pathname || !sameConfiguration() || !config?.enabled ||
+        // A redirect during tab I/O also cancels the handoff. Check its
+        // project before releasing ordinary sync, without reviving the job.
+        const moved = op.from!==location.pathname;
+        if ((op.cancelled && !moved) || !sameConfiguration() || !config?.enabled ||
             !validQueue(job) || config.revision!==job.revision) return;
-        const destination = routeOf(job.paths[0]).id;
-        if (op.hidden || document.hidden) {
-          if (!suspended && !temporary() && routeOf(location.pathname)?.id===destination) {
-            notifyInterruption('History sync stopped because the tab was hidden while opening a chat. Keep the tab visible and start history sync again.');
-          }
-          return;
+        const destination = routeOf(job.paths[0]);
+        const active = routeOf(location.pathname);
+        if (suspended || temporary() || active?.id!==destination.id) return;
+        if (!matchesHistoryRoute(destination,active)) {
+          // Queue removal also wakes ordinary sync. Do not let it import the
+          // same conversation under an unverified project on the first POST.
+          stopped = destination.id;
+          return notifyInterruption(changedProject);
         }
-        if (destination===chat()?.id) batch = job;
+        if (moved) return;
+        if (op.hidden || document.hidden) {
+          return notifyInterruption('History sync stopped because the tab was hidden while opening a chat. Keep the tab visible and start history sync again.');
+        }
+        batch = job;
       });
     });
   }
@@ -397,13 +417,15 @@
 
   function checkHistoryPage() {
     const expired = batch.until<Date.now();
-    if (!expired && chat()?.id===routeOf(batch.paths[0]).id &&
+    const destination = routeOf(batch.paths[0]), active = chat();
+    const mismatch = active?.id===destination.id && !matchesHistoryRoute(destination,active);
+    if (!expired && !mismatch && active?.id===destination.id &&
         (!pausedPath || (location.pathname===pausedPath && signedIn()))) return true;
-    const notify = expired || location.pathname===pausedPath;
-    stopped = current;
+    const notify = expired || mismatch || location.pathname===pausedPath;
+    stopped = mismatch ? destination.id : current;
     abort();
     endBatch(expired ? 'History sync stopped at the 30-minute deadline for this chat. Start a new history sync to retry.' :
-      'History sync stopped because the chat or account changed. Start a new history sync to retry.');
+      mismatch ? changedProject : 'History sync stopped because the chat or account changed. Start a new history sync to retry.');
     if (notify) showStatus();
     return false;
   }
