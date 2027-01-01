@@ -1,3 +1,4 @@
+import { projectNameKey } from '@/lib/project-identity';
 import type { TaskItem, TaskProjectRef } from '@/lib/task-types';
 
 type DeviceProject = { maintenance_device_id?: string | null };
@@ -50,17 +51,26 @@ export function projectLabels(projects: readonly NamedProject[], mode: 'compact'
     const name='display_name' in project ? project.display_name : project.name;
     const device=mode==='choice' ? projectScope(project) : project.maintenance_device_id;
     const detail=device || ('canonical_key' in project ? project.canonical_key : project.key) || project.id;
-    const group=name.trim().toLowerCase();
-    const choice=group+'\0'+detail.toLowerCase();
+    const group=projectNameKey(name);
+    const choice=group+'\0'+projectNameKey(detail);
     for (const key of [group,choice]) counts.set(key,(counts.get(key) ?? 0)+1);
     return {project,name,group,choice,detail};
   });
-  const names=new Map<string,string>();
+  // Reserve even names that look like generated labels. Allocate suffixes
+  // in ID order so changing the catalog sort never swaps two labels.
+  const names=new Map(options.map(({project,name})=>[project.id,name]));
+  const reserved=new Set(options.map(({group})=>group));
+  options.sort((a,b)=>a.project.id.localeCompare(b.project.id,'en'));
   for (const {project,name,group,choice,detail} of options) {
     const suffix=mode==='compact' && counts.get(group)===1 ? '' : ' · '+detail;
     const identity=counts.get(choice)===1 ? '' : ' · '+project.id;
     const status='archived' in project && project.archived ? ' · Archived' : '';
-    names.set(project.id,name+suffix+identity+status);
+    if (!suffix && !identity && !status) continue;
+    const base=name+suffix+identity+status;
+    let label=base;
+    for (let i=2;reserved.has(projectNameKey(label));i++) label=base+' ('+i+')';
+    reserved.add(projectNameKey(label));
+    names.set(project.id,label);
   }
   cache.set(projects,names);
   return names;
