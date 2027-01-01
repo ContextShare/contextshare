@@ -159,18 +159,22 @@
     return {key:free};
   }
 
-  function cancelHistory() {
+  function rememberCancellation() {
     const job = departure ? batch : handoff?.outgoing ?? handoff?.cleanup ?? handoff?.arrival;
-    let verified = true;
     if (job?.transfer && validQueue(job)) {
       const {transfer,until} = job;
       try {
         const {key,matched} = cancellationSlot(transfer);
         if (key && !matched) GM_setValue(key,{transfer,until});
         const saved = key && GM_getValue(key);
-        verified = saved?.transfer===transfer && saved.until===until;
-      } catch { verified = false; }
+        return saved?.transfer===transfer && saved.until===until;
+      } catch { return false; }
     }
+    return true;
+  }
+
+  function cancelHistory() {
+    const verified = rememberCancellation();
     endBatch('History sync cancelled. Normal sync remains enabled.');
     if (!verified && (handoff || tabError)) {
       notifyInterruption('Tampermonkey could not save the cancellation. If another chat opens, cancel history sync there.');
@@ -332,7 +336,7 @@
 
   function showStatus() {
     const progress = batch ? 'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ' : '';
-    const waiting = handoff && !batch ? 'Checking this tab’s history queue.' : status;
+    const waiting = handoff && !batch && !storageBlocked ? 'Checking this tab’s history queue.' : status;
     const detail = config?.enabled && tabError || waiting;
     const summary = receiptSummary();
     const message = summary && detail===idleStatus ? summary : [detail,summary].filter(Boolean).join(' ');
@@ -471,7 +475,7 @@
       return;
     }
     if (job) stopScan('Starting history sync.');
-    if (!config.revision) save(config);
+    if (!config.revision && !save(config)) return;
     openNext({paths:rows.map(row=>row.path),total:rows.length,revision:config.revision,
       scroll:true,showSource:true,showCodeSource:true});
   }

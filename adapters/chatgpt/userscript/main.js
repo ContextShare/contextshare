@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.19
+// @version      1.1.20
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -72,7 +72,7 @@
   const titleOwners = new WeakMap(), projectOwners = new WeakMap();
   let config, timer, watch, observer, request, timeout, renderDeadline;
   let current, pending, stopped, suspended = false, retryAt = 0, failures = 0;
-  let status = 'Not configured.';
+  let status = 'Not configured.', storageBlocked = false;
   let tab, batch, moving = false, settledAt, walk, waitingSince, replyPeak, projectWait;
 
   function routeOf(pathname) {
@@ -778,7 +778,7 @@
         queue();
       } else if (response?.status === 401) {
         const history = Boolean(batch);
-        save({...config,enabled:false});
+        if (!save({...config,enabled:false})) return;
         status = 'Sync paused because the import token was rejected. Configure a new token.';
         if (history) showStatus();
       } else if (response?.status >= 400 && response.status < 500 && ![408,429].includes(response.status)) {
@@ -813,26 +813,54 @@
     const token = value.trim();
     if (!token) { GM_openInTab(settings,{active:true}); return; }
     if (!tokenFormat.test(token)) return window.alert('ContextShare could not enable ChatGPT sync because this is not an import-only token.');
-    if (!window.confirm('Sync visible user and assistant messages, including earlier turns in signed-in ChatGPT conversations you open, to pcp.trance-0.com? This includes the title, project, chat link, visible branch and available model, time, usage and tool activity. Administrators can read imports. Redaction can miss secrets. Tampermonkey stores the token. Pause or disconnect here at any time.')) return;
+    if (!window.confirm('Sync visible user and assistant messages from signed-in ChatGPT conversations to pcp.trance-0.com? '+
+      'This includes earlier turns, the title, project, chat link, visible branch and available model, time, usage and tool activity. '+
+      'Chats already open in this or other tabs may sync. Full sidebar history requires the separate “Sync all sidebar history (oldest first)” command. '+
+      'Administrators can read imports. Redaction can miss secrets. Tampermonkey stores the token. Pause or disconnect here at any time.')) return;
     save({token,enabled:true});
   }
 
+  function matchesConfiguration(saved,expected) {
+    return expected ? saved?.token===expected.token && saved.enabled===expected.enabled &&
+      saved.revision===expected.revision : saved===null;
+  }
+
+  // A failed write may leave the old enabled value in storage. A listener,
+  // stale menu command or restored page must not re-enable this document.
+  function blockConfiguration() {
+    storageBlocked = true;
+    rememberCancellation();
+    reset();
+    notifyInterruption(status);
+    return false;
+  }
+
   function save(value) {
-    if (value) value = {...value,revision:crypto.randomUUID()};
-    if (value) GM_setValue(storage,value);
-    else GM_deleteValue(storage);
+    let saved;
+    try {
+      if (value) {
+        value = {...value,revision:crypto.randomUUID()};
+        GM_setValue(storage,value);
+      } else GM_deleteValue(storage);
+      // Require the explicit missing-key default, not a failed empty read.
+      saved = GM_getValue(storage,null);
+    } catch { return blockConfiguration(); }
+    if (!matchesConfiguration(saved,value)) return blockConfiguration();
+    storageBlocked = false;
     reset(value);
+    return true;
   }
 
   // A restored page can miss a cross-tab event. Never send on an old
   // credential or let a late 401 restore a disconnected or replaced token.
-  function savedConfiguration() {
-    try { return GM_getValue(storage); } catch { return undefined; }
-  }
-
-  function sameConfiguration() {
-    const value = savedConfiguration();
-    if (value?.token === config?.token && value?.enabled === config?.enabled && value?.revision===config?.revision) return true;
+  function sameConfiguration({initial=false,stopping=false}={}) {
+    if (storageBlocked) return false;
+    let value;
+    try { value = GM_getValue(storage,null); } catch { return blockConfiguration(); }
+    if (value===undefined) return blockConfiguration();
+    if (!initial && matchesConfiguration(value,config)) return true;
+    // Do not replace a newer credential or silently start using it on Pause.
+    if (stopping && value) return blockConfiguration();
     reset(value);
     return false;
   }
@@ -873,17 +901,23 @@
     menu('Open import settings',()=>GM_openInTab(settings,{active:true}));
     menu('Configure',configure);
     if (config) {
-      menu(config.enabled?'Pause sync':'Resume sync',()=>{
-        if (sameConfiguration()) save({...config,enabled:!config.enabled});
+      const pause = config.enabled;
+      menu(pause?'Pause sync':'Resume sync',()=>{
+        if (sameConfiguration({stopping:pause}) && config?.enabled===pause) save({...config,enabled:!pause});
       });
       menu('Disconnect',()=>{
-        if (window.confirm('Stop syncing and remove this token from Tampermonkey? Disconnecting preserves imported messages. Revoke the token in ContextShare settings.') && sameConfiguration()) save();
+        if (window.confirm('Stop syncing and remove this token from Tampermonkey? Disconnecting preserves imported messages. Revoke the token in ContextShare settings.') && sameConfiguration({stopping:true})) save();
       });
     }
     menu('Status',()=>{
+      if (storageBlocked) return showStatus();
       sameConfiguration();
-      showStatus();
+      if (!storageBlocked) showStatus();
     });
+    if (storageBlocked) {
+      status = 'Sync stopped in this tab because Tampermonkey could not verify your settings. Other tabs or a reload may still sync. Revoke affected tokens in ContextShare Settings, then use Configure again.';
+      return;
+    }
     if (!config?.enabled) { status = config?'Sync is paused.':'Not configured.'; return; }
     menu('Sync this chat now',syncCurrent);
     menu('Sync visible history (oldest first)',()=>startBatch(false));
@@ -914,6 +948,7 @@
 
   GM_addValueChangeListener(storage,(_key,_old,_value,remote)=>{if (remote) sameConfiguration();});
   function resume() {
+    if (storageBlocked && pendingNotice) return notifyInterruption(pendingNotice);
     if (!sameConfiguration() || !config?.enabled) return;
     navigate(true);
     if (departure) checkDeparture(batch);
@@ -930,7 +965,7 @@
     suspended = true;
     clearReport();
     clearDeparture();
-    pendingNotice = undefined;
+    if (!storageBlocked) pendingNotice = undefined;
     if (handoff?.cleanup) finishHandoff(handoff);
     else if (handoff) handoff.cancelled = true;
     if (scan) stopScan('Sidebar scan stopped because the page closed.');
@@ -941,6 +976,6 @@
     moving = false;
   });
   window.addEventListener('pageshow',()=>{suspended=false;resume();});
-  reset(savedConfiguration());
+  sameConfiguration({initial:true});
   if (tabStorage) restoreBatch();
 })();
