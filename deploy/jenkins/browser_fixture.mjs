@@ -210,6 +210,13 @@ export async function assertAbsent(...locators) {
   }
 }
 
+export async function touchTargets(...controls) {
+  for (const control of controls) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.height >= 44 && box.width >= 44, String(control));
+  }
+}
+
 // The host ships before Stats 0.6.13. Only the previous publication may
 // use inline mobile values. A missing disclosure must fail on newer builds.
 export async function inspectStatsMetric(row, phone, metric, label, value, evidence, inspect) {
@@ -229,10 +236,7 @@ export async function inspectStatsMetric(row, phone, metric, label, value, evide
   const visibleLinks = cell.locator('a:visible');
   await text(summary, value).waitFor();
   assert.ok((await summary.innerText()).includes(label), 'Missing metric label ' + label);
-  assert.ok(await summary.evaluate(el => {
-    const bounds = el.getBoundingClientRect();
-    return bounds.height >= 44 && bounds.width >= 44;
-  }), label + ' tap target');
+  await touchTargets(summary);
   await assertAbsent(opened, visibleLinks);
   assert.equal(await hint.isVisible(), false);
   await expectVisibleAfter(summary.tap(), opened, hint);

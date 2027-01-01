@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { api, role, button, region, text as exact, fitsScreen, fitsHorizontally, hash, help,
-  expectResponse, expectVisibleAfter, expectHiddenAfter } from './browser_fixture.mjs';
+  expectResponse, expectVisibleAfter, expectHiddenAfter, touchTargets } from './browser_fixture.mjs';
 
 const table = page => role(page,'table','Published rules');
 // Host changes land before the component. Require the new behavior as soon
@@ -15,7 +15,7 @@ const fullReview=rulesAtLeast(22);
 const openDrafts=rulesAtLeast(23);
 export const testScope='Checkout screens and tests only.';
 
-export async function checkLayout(page) {
+export async function checkLayout(page, paged = false) {
   const original=page.viewportSize();
   const left=region(page,'Your projects');
   const right=region(page,'Project settings');
@@ -32,6 +32,13 @@ export async function checkLayout(page) {
       assert.equal(await choose.count(),0);
     } else {
       await choose.waitFor();
+      if (paged && openDrafts) {
+        const row=table(page).getByRole('row').filter({has:page.getByRole('rowheader')}).first();
+        await touchTargets(choose,button(page,'Next rules'),button(page,'Previous rules'),
+          role(page,'combobox','Rules per page'),button(page,'Copy to project'),
+          role(page,'checkbox','Select rules on this page').locator('..'),
+          row.getByRole('checkbox').locator('..'),...await row.getByRole('button').all());
+      }
     }
   }
   await page.setViewportSize(original);
@@ -221,6 +228,8 @@ export async function checkProjectCopy(page,sql,{host,project,taskTitle,projectT
     assert.ok(!(await acknowledge.isChecked()) && await confirm.isDisabled());
     await destination(dialog).selectOption(target);
     await page.setViewportSize({width:320,height:680});
+    if (openDrafts) await touchTargets(confirm,button(dialog,'Cancel'),destination(dialog),
+      button(dialog,'Full action for '+taskTitle),acknowledge.locator('..'));
     if (fullReview) await readAction(page,{project,id:taskRule.id,revision:taskRule.revision,
       title:taskTitle,text:taskText,task:leaf});
     await fitsScreen(page);
@@ -379,7 +388,7 @@ export async function checkPagination(page,sql,{host,project,change}) {
     await rowsAfter(limit.selectOption('25'),'1–13 of 13 rules',13);
     assert.equal(await next.count(),0);
     await rowsAfter(limit.selectOption('10'),'1–10 of 13 rules',10);
-    await checkLayout(page);
+    await checkLayout(page,true);
     if (standardRules) await pagedCopy(page,sql,{id,target,change,rules,draft});
   } finally {
     await sql`DELETE FROM projects WHERE id IN (${id},${target}) AND owner_user_id='reviewer'`;

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   host, browserScenario, signedPage, fixturePage, waitForResponse, expectResponse, failCheck,
   role, button, region, text, help, waitForTexts, assertAbsent, assertFields, fitsHorizontally,
-  expectVisibleAfter, expectHiddenAfter,
+  expectVisibleAfter, expectHiddenAfter, touchTargets,
 } from './browser_fixture.mjs';
 
 const {PCP_UI_SESSION: session, PCP_UI_CSRF: csrf} = process.env;
@@ -152,13 +152,6 @@ async function verifySessionPages(page) {
     assert.equal(await handle.getAttribute('aria-valuenow'),String(wider));
   }
   await handle.press('Home');
-}
-
-async function touchTargets(...controls) {
-  for (const control of controls) {
-    const box = await control.boundingBox();
-    assert.ok(box && box.height >= 44 && box.width >= 44, String(control));
-  }
 }
 
 async function pagingTargets(pages, phone, ...adjacent) {
