@@ -220,3 +220,21 @@ and 623 database checks in the same 126 files without skips. Account
 isolation, folder navigation, previews, download checksums and the other
 browser workflows passed. The worker verified restore, backup and the
 running revision. The deployed manifest included the new Artifacts package.
+
+## 0.4.102 · January 1, 2027
+
+Push `8a3b07e` started Jenkins 291. It passed 86 standalone, 953
+application and 623 database checks. All 126 application and database
+files ran without skips. The worker verified the packaged adapter on
+Linux, session receipts, narrow controls, the 1.1.22 userscript with
+fictional conversations, restore and the production backup. The app
+and broker both reported the tested revision. A native Windows run and
+live browser import still need independent confirmation.
+
+Rules 28 published 0.4.23 at `1fa1228`. Jenkins 292 passed all 958
+application and 623 database checks across 126 files. Browser checks
+covered selecting across pages, reviewing the published action, confirming
+a task scope change and opening the destination drafts. The draft view
+survived reload and history navigation. The worker verified restore,
+the production backup and deployment. The running app and broker matched
+`8a3b07e` and the deployed Rules package matched the component push.
