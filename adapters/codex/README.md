@@ -214,6 +214,17 @@ refresh instructs the agent to disregard earlier briefs and continue with
 the current user request. A verified refresh restores access. Repeated
 outage or restriction notices are suppressed until that recovery.
 
+Approval `prepare` confirms the current writer lease. Context access
+requires a separate check. After a temporary context outage or a missed
+refresh on a previously verified writer, run
+`node bin/pcp-context.mjs THREAD_ID --level L1` from the first page with
+the intended file scope. The adapter requests a new grant and verifies
+the full response against this writer, session, task and continuation.
+Use only the new selection. The next prompt still gets a fresh check.
+History reads and later pages cannot restore access. After a sync
+failure, a denial, a change of writer or an interruption recorded by an
+older adapter, wait for a successful startup or prompt hook.
+
 Run `node bin/pcp-instance.mjs doctor NATIVE_ID` to inspect a thread without
 contacting the server. The optional `context_reason` field records a category
 such as `scope_changed`, `temporary`, `disabled` or `denied`. It contains no
