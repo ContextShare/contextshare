@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { assertFields, temporaryDirectory, testWith } from './adapter-fixture.mjs';
 import { atomic, json, load, VERSION } from './lib/instance.mjs';
 import { lifecycleFile, runLifecycle } from './lib/lifecycle.mjs';
 import { visibleText } from './lib/transcript.mjs';
 import { capabilities } from './lib/capabilities.mjs';
 import { approvalStatus } from './lib/approval-status.mjs';
-import { readBoundContext } from './lib/context.mjs';
+import { readBoundContext, writerCommand } from './lib/context.mjs';
 import { promptContext } from './hooks/instance-hook.mjs';
 import { decisionContext } from './hooks/decisions.mjs';
 import { beforeInput } from './hooks/before-input.mjs';
@@ -227,8 +229,19 @@ decisionTest('a worker identified by its registered parent cannot consume a main
   }
 });
 
+test('title and L1 commands quote plugin paths for PowerShell and POSIX shells', () => {
+  const id = randomUUID();
+  for (const cli of ['pcp-title.mjs', 'pcp-context.mjs']) {
+    assert.equal(writerCommand("C:\\Owner's Plugins\\bin\\" + cli, id, 'win32'),
+      `node 'C:\\Owner''s Plugins\\bin\\${cli}' '${id}'`);
+    assert.equal(writerCommand("/Owner's Plugins/bin/" + cli, id, 'linux'),
+      `node '/Owner'\\''s Plugins/bin/${cli}' '${id}'`);
+  }
+});
+
 decisionTest('a late parent binds only the waiting child and loads fresh Rules under its own writer', async f => {
   const id = f.prompt.session_id, parent = randomUUID();
+  const command = name => writerCommand(fileURLToPath(new URL(`./bin/pcp-${name}.mjs`, import.meta.url)), id);
   const hook = payload => promptContext(f.cfg, f.settings, { session_id:id, ...payload }, request);
   const requests = [], grants = [];
   const binding = {home_session_id:'ses_home',task_id:'tsk_home'};
@@ -257,9 +270,10 @@ decisionTest('a late parent binds only the waiting child and loads fresh Rules u
   assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
   assert.equal(grants.length,0);
   const named = await hook({...f.prompt,parent_thread_id:parent});
-  assert.match(text(named), /pcp-title\.mjs/);
+  assert.ok(text(named).includes(command('title')));
   assert.ok(f.calls.every(c=>c.path.endsWith('/capabilities')));
   const active = await hook({...f.prompt,task_title:'Review the child assignment'});
+  assert.ok(text(active).includes(command('context')));
   assert.match(text(active), /Verified child action/);
   const starts = f.calls.filter(c=>c.path.endsWith('/lifecycle')).map(c=>JSON.parse(c.options.body));
   assert.equal(starts.length,1);
