@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.20
+// @version      1.1.21
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -600,13 +600,14 @@
     timer = pending = settledAt = projectWait = renderDeadline = undefined;
   }
 
-  // Tab storage carries only the remaining same-origin routes and an opaque
-  // configuration revision across full navigations. Never persist the transcript.
+  // Carry numeric totals alongside the approved queue. Message IDs, text
+  // and the current chat's receipts never move to another document.
   function clearHistory() {
     historyIds.clear();
     historyUpdates.clear();
     unresolved.clear();
     rejected.clear();
+    chatAdded = chatRejected = 0;
     pausedPath = undefined;
   }
 
@@ -656,11 +657,12 @@
       }
       return waitForHistory(historyUpdates.size ? waitingForUpdate : 'Waiting for previously visible messages to return and sync.');
     }
-    const paths = batch.paths.slice(1);
-    if (paths.length) openNext({...batch,paths});
+    const next = afterCurrentChat();
+    if (next.paths.length) openNext(next);
     else {
       reportChat = current;
-      completedHistory = batch.total;
+      completedHistory = 'History sync finished for '+batch.total+(batch.total===1?' chat.':' chats.')+
+        ' 0 remaining.'+historyTotals(next);
       endBatch(idleStatus);
     }
   }
@@ -744,7 +746,7 @@
       received.set(key,receipt.ordered ? rechecking.ordered : rechecking.plain);
       if (batch && body.active_leaf_id===id) historyUpdates.set(id,{leaf:true,role});
     }
-    const job = {};
+    const job = {history:batch};
     request = job;
     status = 'Syncing visible messages.';
     function finish(response) {
@@ -757,6 +759,7 @@
         result?.ok === true && typeof result.session_id === 'string' && result.session_id &&
         Number.isInteger(result.accepted) && result.accepted >= 0 && result.accepted <= body.messages.length) {
         const order = /^X-ContextShare-ChatGPT-Order:[ \t]*following_message_ids[ \t]*$/im.test(response.responseHeaders);
+        if (batch && job.history===batch) chatAdded += result.accepted;
         reportChat = route.id;
         for (const message of body.messages) {
           const {id} = message;
@@ -782,6 +785,7 @@
         status = 'Sync paused because the import token was rejected. Configure a new token.';
         if (history) showStatus();
       } else if (response?.status >= 400 && response.status < 500 && ![408,429].includes(response.status)) {
+        if (batch && job.history===batch) chatRejected++;
         if (batch) for (const {id} of body.messages) {
           if (!historyUpdates.has(id)) rejected.add(route.id+'/'+id);
         }

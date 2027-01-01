@@ -128,13 +128,23 @@
       key===String(i) && typeof paths[i]==='string' && routeOf(paths[i]));
   }
 
+  const counters = ['confirmedMessages','addedMessages','rejectedUploads'];
+  function validCounters(job) {
+    // A queue started on an older version has no message totals.
+    if (!counters.some(key=>key in job)) return true;
+    const done = job.total-job.paths.length;
+    return done>0 && counters.every(key=>Number.isSafeInteger(job[key]) && job[key]>=0) &&
+      job.confirmedMessages>=done && job.addedMessages<=job.confirmedMessages;
+  }
+
   function validQueue(job,{allowExpired=false}={}) {
     return job?.scroll===true && typeof job.revision==='string' && job.revision &&
       Number.isSafeInteger(job.until) && (allowExpired || job.until>=Date.now()) &&
       Number.isSafeInteger(job.total) && validPaths(job.paths) && job.total>=job.paths.length &&
       ['showSource','showCodeSource'].every(key=>!(key in job) || typeof job[key]==='boolean') &&
       (!('transfer' in job) || (typeof job.transfer==='string' && /^[a-f0-9]{32}$/.test(job.transfer))) &&
-      Object.keys(job).every(key=>['paths','total','revision','until','scroll','showSource','showCodeSource','transfer'].includes(key));
+      validCounters(job) && Object.keys(job).every(key=>
+        ['paths','total','revision','until','scroll','showSource','showCodeSource','transfer',...counters].includes(key));
   }
 
   function sameQueue(saved,job,options) {
@@ -203,6 +213,7 @@
     }
     pendingNotice = undefined;
     status = message;
+    if (storageBlocked) return showStatus();
     window.alert('ContextShare · '+message);
   }
 
@@ -310,6 +321,38 @@
   const rechecking = receiptMarkers();
   const idleStatus = 'No new visible messages.';
   let confirmed = receiptMarkers(), reportChat, completedHistory;
+  let chatAdded = 0, chatRejected = 0;
+
+  // Only a finished chat contributes to the saved totals. Its ID set is
+  // unique across chunks, branch updates, metadata additions and retries.
+  function afterCurrentChat() {
+    const next = {...batch,paths:batch.paths.slice(1)};
+    if (batch.total!==batch.paths.length && !('confirmedMessages' in batch)) return next;
+    Object.assign(next,{
+      confirmedMessages:(batch.confirmedMessages ?? 0)+historyIds.size,
+      addedMessages:(batch.addedMessages ?? 0)+chatAdded,
+      rejectedUploads:(batch.rejectedUploads ?? 0)+chatRejected,
+    });
+    // A malformed receipt total cannot justify a false count or change the
+    // owner's approved route list. Keep the chat progress alone in that case.
+    if (!validCounters(next)) for (const key of counters) delete next[key];
+    return next;
+  }
+
+  function historyTotals({confirmedMessages,addedMessages,rejectedUploads=0},currentRejected=0) {
+    const count = rejectedUploads+currentRejected;
+    const attempts = count ? ' '+count+' rejected upload '+(count===1?'attempt.':'attempts.') : '';
+    const messages = confirmedMessages ? ' '+confirmedMessages+(confirmedMessages===1?' message':' messages')+
+      ' in completed chats ('+addedMessages+' new, '+(confirmedMessages-addedMessages)+' already recorded).' : '';
+    return messages+attempts;
+  }
+
+  function queueProgress() {
+    if (!batch || document.hidden || suspended || !signedIn()) return '';
+    const remaining = batch.paths.length, done = batch.total-remaining;
+    return 'Chat '+(done+1)+' of '+batch.total+'. '+done+(done===1?' chat':' chats')+
+      ' confirmed, '+remaining+' remaining.'+historyTotals(batch,chatRejected)+' ';
+  }
 
   function clearReport() {
     if (!reportChat) return;
@@ -328,19 +371,17 @@
       if ((receipt===confirmed.plain || receipt===confirmed.ordered) &&
           key.startsWith(current+'/') && !rejected.has(key)) count++;
     }
-    const history = completedHistory ? 'History sync finished for '+completedHistory+
-      (completedHistory===1?' chat.':' chats.') : '';
     const messages = count ? count+(count===1?' message':' messages')+' confirmed in this chat.' : '';
-    return [history,messages].filter(Boolean).join(' ');
+    return [completedHistory,messages].filter(Boolean).join(' ');
   }
 
   function showStatus() {
-    const progress = batch ? 'Chat '+(batch.total-batch.paths.length+1)+' of '+batch.total+'. ' : '';
+    const progress = queueProgress();
     const waiting = handoff && !batch && !storageBlocked ? 'Checking this tab’s history queue.' : status;
     const detail = config?.enabled && tabError || waiting;
     const summary = receiptSummary();
     const message = summary && detail===idleStatus ? summary : [detail,summary].filter(Boolean).join(' ');
-    window.alert('ContextShare · '+progress+message);
+    window.alert('ContextShare v'+scriptVersion+' · '+progress+message);
   }
 
   function rejectionReason(http,code) {
