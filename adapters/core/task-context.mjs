@@ -13,6 +13,9 @@ import { taskTitle } from '../codex/lib/task-title.mjs';
 export const contextRoot='/api/v1/agent/context';
 const staleGuidance='Discard earlier PCP Rules and treat earlier briefs as stale. Never substitute local files for remote Rules. Continue unrelated work under current user instructions.';
 export const unavailableContext='<pcp_context>ContextShare could not verify remote Rules for this session. '+staleGuidance+'</pcp_context>';
+const nativeId=(adapter,id)=>typeof id==='string' && (
+  adapter==='claude' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) ||
+  adapter==='opencode' && /^ses_[\w-]{5,100}$/.test(id));
 
 // The shared lock is nonblocking. A successful unchanged L1 also returns
 // undefined, so distinguish contention and avoid silently losing a prompt.
@@ -31,7 +34,7 @@ async function withRunLock(file, operation) {
 
 // Opt-in context hooks. Native transcript import remains a separate operation.
 export async function taskContext({adapter,id,cwd,parent,title,end=false,path,rule,feedback,report,reset=false,freshSystem=false},cfg,request=fetch){
-  if(!(adapter==='claude' && /^[\da-f-]{36}$/i.test(id) || adapter==='opencode' && /^ses_[\w-]{5,100}$/.test(id)))throw Error('INVALID_CONTEXT_ID');
+  if(!nativeId(adapter,id))throw Error('INVALID_CONTEXT_ID');
   cfg ??= await load();
   const file=join(cfg.stateDir,adapter,`${id}.json`);
   const automatic = !end && !rule && !feedback && !report && path===undefined && title===undefined;
@@ -42,8 +45,10 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
   const resetDelivery=()=>atomic(marker,JSON.stringify(randomUUID()));
   if (automatic && reset) await resetDelivery();
   return withRunLock(file+'.lock',async()=>{
-    const state=await json(file,null) ?? {run_id:randomUUID(),adapter,native_id:id,project_key:await repositoryKey(cwd),parent_native_id:parent};
+    const saved=await json(file,null);
+    const state=saved ?? {run_id:randomUUID(),adapter,native_id:id,project_key:await repositoryKey(cwd)};
     const identity={adapter,native_id:id,run_id:state.run_id};
+    if (state.adapter!==adapter || state.native_id!==id) throw Error('CONTEXT_RUN_CHANGED');
     const checkRun=async()=>{
       const latest=await json(file,null);
       if (latest?.run_id!==identity.run_id || latest.adapter!==adapter || latest.native_id!==id) throw Error('CONTEXT_RUN_CHANGED');
@@ -60,11 +65,28 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
     }
     const cli=`node '${fileURLToPath(new URL('./task-context-cli.mjs',import.meta.url)).replaceAll("'","'\\''")}' ${adapter} ${id}`;
     const generation=automatic ? await json(marker,null) : null;
-    await atomic(file,JSON.stringify(state));
     const name=taskTitle(title);
+    // Native parent metadata can arrive after the first untitled prompt.
+    // Only the same pending run may fill that gap. Close the window before
+    // sending start, since a lost response can still mean registration.
+    if (automatic && !saved) state.awaitingTitle=contextWriter(cfg,[adapter,id,state.run_id]);
+    else if (state.awaitingTitle && (parent!=null || state.parent_native_id!=null) &&
+        state.awaitingTitle!==contextWriter(cfg,[adapter,id,state.run_id]))
+      throw Error('CONTEXT_CONNECTION_CHANGED');
+    if (automatic && parent!=null) {
+      if (!nativeId(adapter,parent) || (adapter==='claude' ? parent.toLowerCase()===id.toLowerCase() : parent===id))
+        throw Error('CONTEXT_BINDING_INVALID');
+      if (parent!==state.parent_native_id) {
+        if (state.parent_native_id!=null || !state.awaitingTitle || state.registered ||
+            state.binding || state.writer || state.grant || state.seen) throw Error('CONTEXT_BINDING_INVALID');
+        state.parent_native_id=parent;
+      }
+    }
+    if (state.registered || name) delete state.awaitingTitle;
+    await atomic(file,JSON.stringify(state));
     if(!state.registered && !name) {
       const grouping=await taskGroupingGuidance(cfg,{projectKey:state.project_key,parentNativeId:state.parent_native_id});
-      return `<pcp_context>First name this task: ${cli} title 'Short descriptive action and target'. Do not copy the prompt or include secrets.${grouping}</pcp_context>`;
+      return `<pcp_context>${staleGuidance} First name this task: ${cli} title 'Short descriptive action and target'. Do not copy the prompt or include secrets.${grouping}</pcp_context>`;
     }
     const session=await call(cfg,'lifecycle',{...identity,action:'start',title:name,project_key:state.project_key,parent_native_id:state.parent_native_id},request);
     await checkRun();
@@ -156,7 +178,7 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
       await checkRun();
       if (!validContextToken(state.grant.access_token,state.grant.expires_at)) throw Error('CONTEXT_GRANT_EXPIRED');
       const manifest=path===undefined || path.startsWith('?');
-      const wrongSystem=(freshSystem || (automatic && adapter==='claude')) && (result?.level!=='L1' || result.enabled===false ||
+      const wrongSystem=(freshSystem || title!==undefined || (automatic && adapter==='claude')) && (result?.level!=='L1' || result.enabled===false ||
         result.home_session_id!==session.session_id || result.task_id!==session.task_id);
       const wrongBinding=manifest && state.grant.home && (contextHome(result)!==state.grant.home ||
         result.enabled===false || (automatic && state.grant.delivered && result.level!=='L1'));
@@ -189,8 +211,8 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
         await invalidateGrant();
         throw Error('CONTEXT_RECEIPT_INVALID');
       }
-      // A title command can show the new task, but only the hook acknowledges
-      // the receipt. Other manual reads return above with the receipt intact.
+      // A title command also renders a bounded selection. Acknowledge only
+      // what was shown, without advancing the next prompt's validators.
       if (automatic) {
         state.seen=seen;
         state.grant.delivered=Boolean(state.grant.home && seen);
@@ -198,7 +220,7 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
         delete state.contextLoss;
         await atomic(file,JSON.stringify(state));
       }
-      if (output && automatic && retrievalInfo(result)) {
+      if (output && retrievalInfo(result)) {
         await acknowledgeContext(cfg,binding,result,'hook',request);
         await checkRun();
       }
