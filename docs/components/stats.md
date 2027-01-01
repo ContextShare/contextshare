@@ -22,6 +22,15 @@ by a secondary measurement brings it into the comparison. Failures also
 appear when a session on the page has one. Focus or tap an activity or
 outcome to see what it means.
 
+Drag a column divider to resize it or focus the divider and use the
+arrow keys. Press Home to reset its width. On a phone, tap a measurement
+to read its breakdown. Use **Previous day** and **Next day** beside the
+daily chart date to move one day at a time.
+
+Stats checks the message and session behind each measurement. When a
+message has no direct key, its imported key can establish the match.
+An imported key for another message or session cannot supply that evidence.
+
 | Evidence | Meaning |
 | --- | --- |
 | Response size | Bytes returned by the server, including metadata and text |

@@ -41,7 +41,8 @@ For a task rule, confirm that publishing the copy would make it available
 throughout the destination project. Review the change scope before publishing.
 
 The confirmation shows how many drafts were created and how many
-duplicates were skipped. The sidebar count increases only for new drafts.
+duplicates were skipped. The sidebar refreshes the destination's published
+and draft totals, including changes made in another tab.
 **Review drafts** opens the destination’s project drafts. Publish a draft
 there to activate it. If all matches are already published and there are
 no matching drafts, **Open project** takes you to the published table.
@@ -49,8 +50,10 @@ no matching drafts, **Open project** takes you to the published table.
 
 Copies keep the summary, condition, action, scope and file filters.
 They start with a new history and no usage counts. Existing equivalent
-instructions are skipped. If a selected publication changes, refresh the
-selection and review it again. The whole request succeeds or fails together.
+instructions are skipped. If selected rules differ only in their summaries,
+the copy keeps the first summary in the review list. If a selected
+publication changes, refresh the selection and review it again.
+The whole request succeeds or fails together.
 
 ## Set a PCP global rule
 
@@ -120,7 +123,8 @@ default. **Show all tasks** and **Show all sessions** reveal eligible
 entries without a decision. **Drafts & preview** includes linked tasks
 so you can write the first rule for one.
 
-Open **History** on a rule to see decisions, reads and reports.
+Open the date or **No history** on a rule to see its **Access history**.
+This lists decisions, reads and reports.
 Use **Older** and **Newer** to move between pages. The first page
 shows the most recent events.
 
@@ -241,10 +245,10 @@ Saved revisions remain available.
 
 ## Version history
 
-Open **History** to browse revisions, loaded ten at a time. The active
+Open **Revision history** to browse revisions, loaded ten at a time. The active
 publication has its own label. Edit the latest revision or choose **Older
 version → Apply → Confirm apply**. Restoring saves the earlier condition,
-action, title and path restrictions in a new draft. Review and publish it
+action, summary, change scope and path restrictions in a new draft. Review and publish it
 to replace the active version. Inherited rules can be edited in their
 original scope.
 
@@ -264,10 +268,11 @@ metadata and connection permissions unchanged.
 A direct task project assignment or private Rules link establishes the
 project scope. A session label or a launch policy alone cannot do this.
 Choose **Link project** to add a private link. Multiple linked projects
-can contribute rules. A device maintenance project always requires a
-direct assignment to this task on the registered device. Private links and
-ancestor assignments cannot extend that scope. Delivery also requires an
-enabled account, a current writer and an authorized context grant.
+can contribute rules. Search and the task library apply the same access
+checks. A device maintenance project requires a direct assignment on the
+registered device. Its private or inherited links cannot grant access or
+hide another eligible project. Delivery also requires an enabled account,
+a current writer and an authorized context grant.
 
 ## Read a task prompt
 
@@ -376,6 +381,23 @@ Open **Path and budget example** to run `POST /api/v1/rules/preview` with
 the sample project paths and byte budget. It explains matching, omissions
 and required instructions without mixing the sample with your account’s
 task text. See the [component catalog](index.md).
+
+## Copy API
+
+Send `PUT /api/v1/rules/library` from the signed-in account with
+`action` set to `copy`. Supply the source `projectId` and `taskId`
+(`null` for the whole project), `destinationProjectId` and a `rules`
+array of 1–50 distinct published `id` and `revision` pairs. Set
+`acknowledgeTaskScope` to false for project rules. Use true only after
+reviewing the change from task to project scope. Choose a different,
+writable project as the destination.
+
+The receipt includes `copied`, `skipped` and `destinationCounts`.
+The latter contains `published` including accessible task publications
+and `drafts` for project-wide drafts. Use those totals even if every
+selection was a duplicate. A `publishedOnly` value of true means the
+matching rules are already published and no matching draft is available.
+A revision conflict returns 409 and leaves the destination unchanged.
 
 ## Read statistics and export Markdown
 
