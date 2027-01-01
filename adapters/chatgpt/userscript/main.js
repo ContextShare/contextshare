@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.22
+// @version      1.1.23
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -816,6 +816,10 @@
   }
 
   function configure() {
+    // Another tab can change the connection while either dialog is open.
+    // Read storage even on an explicit retry after this tab stopped.
+    const before = readConfiguration();
+    if (before===undefined) return blockConfiguration();
     const value = window.prompt('In ContextShare Settings → ChatGPT import, choose Create token. Paste that import token here or leave blank to open Settings. Never paste ChatGPT credentials.');
     if (value === null) return;
     const token = value.trim();
@@ -825,20 +829,27 @@
       'This includes earlier turns, the title, project, chat link, visible branch and available model, time, usage and tool activity. '+
       'Chats already open in this or other tabs may sync. Full sidebar history requires the separate “Sync all sidebar history (oldest first)” command. '+
       'Administrators can read imports. Redaction can miss secrets. Tampermonkey stores the token. Pause or disconnect here at any time.')) return;
+    const after = readConfiguration();
+    if (!matchesConfiguration(after,before)) return blockConfiguration(after!==undefined);
     save({token,enabled:true});
   }
 
+  function readConfiguration() {
+    try { return GM_getValue(storage,null); } catch { return undefined; }
+  }
+
   function matchesConfiguration(saved,expected) {
-    return expected ? saved?.token===expected.token && saved.enabled===expected.enabled &&
+    return expected ? !!saved && saved.token===expected.token && saved.enabled===expected.enabled &&
       saved.revision===expected.revision : saved===null;
   }
 
   // A failed write may leave the old enabled value in storage. A listener,
   // stale menu command or restored page must not re-enable this document.
-  function blockConfiguration() {
+  function blockConfiguration(changed=false) {
     storageBlocked = true;
     rememberCancellation();
     reset();
+    if (changed) status = 'Configure canceled because another tab changed the connection. Sync stopped in this tab. Check your settings before using Configure again.';
     notifyInterruption(status);
     return false;
   }
@@ -863,8 +874,7 @@
   // credential or let a late 401 restore a disconnected or replaced token.
   function sameConfiguration({initial=false,stopping=false}={}) {
     if (storageBlocked) return false;
-    let value;
-    try { value = GM_getValue(storage,null); } catch { return blockConfiguration(); }
+    const value = readConfiguration();
     if (value===undefined) return blockConfiguration();
     if (!initial && matchesConfiguration(value,config)) return true;
     // Do not replace a newer credential or silently start using it on Pause.
