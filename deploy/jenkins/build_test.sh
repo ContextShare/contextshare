@@ -22,12 +22,8 @@ timeout 30m docker buildx build --builder pcp-jenkins --load --progress=plain \
 timeout 5m docker run --rm --memory=2g --cpus=2 \
   -e NODE_OPTIONS=--max-old-space-size=1280 "$CI_IMAGE" npm run typecheck
 mkdir -p reports
-suites=()
-if [[ ${INTEGRATION_ONLY:-false} == true ]]; then
-  suites=(tests/component-sources.test.ts tests/approval-contract.test.ts tests/media.test.ts
-    tests/rules-preview.test.ts tests/session-search.test.ts tests/session-stats.test.ts
-    tests/stats-forest-ui.test.ts tests/stats-window.test.ts)
-fi
+# A component update can change any of its allowlisted host files and tests.
+# verify_reports.py checks the complete set after the database stage.
 test -f adapters/session-import/projects-lib.mjs
 timeout 10m docker run --rm --memory=2g --cpus=2 \
   -v "$PWD/adapters/core:/app/adapters/core:ro" \
@@ -35,7 +31,7 @@ timeout 10m docker run --rm --memory=2g --cpus=2 \
   -v "$PWD/adapters/claude-code/hooks/task-context.mjs:/app/adapters/claude-code/hooks/task-context.mjs:ro" \
   -v "$PWD/adapters/opencode/task-context.mjs:/app/adapters/opencode/task-context.mjs:ro" \
   -v "$PWD/adapters/session-import/projects-lib.mjs:/app/adapters/session-import/projects-lib.mjs:ro" \
-  -v "$PWD/reports:/reports" "$CI_IMAGE" npm run test:run -- "${suites[@]}" \
+  -v "$PWD/reports:/reports" "$CI_IMAGE" npm run test:run -- \
   --exclude 'tests/*-db.test.ts' --maxWorkers=2 --minWorkers=1 \
   --reporter=default --reporter=junit --outputFile=/reports/pcp-junit.xml
 # A test-only build never copies the private deployment file into the workspace.

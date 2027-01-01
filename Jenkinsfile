@@ -63,7 +63,6 @@ pipeline {
       }
     }
     stage('Database tests') {
-      when { expression { env.INTEGRATION_ONLY != 'true' } }
       steps {
         sh 'timeout 15m bash deploy/jenkins/db_test.sh'
         sh 'python3 deploy/jenkins/verify_reports.py'
