@@ -143,6 +143,7 @@ async function verifySessionPages(page) {
   await role(page,'heading','Sessions (51)').waitFor();
   await role(table,'rowheader','Session 51').waitFor();
   assert.equal(await table.getByRole('rowheader').count(),25);
+  await pagingTargets(pages,false,button(page,'Copy task ID'));
   const wider = Number(await handle.getAttribute('aria-valuenow')) + 8;
   await expectVisibleAfter(handle.press('ArrowRight'), handle.and(page.locator('[aria-valuenow="'+wider+'"]')));
   for (const [action,first] of [['Next',26],['Last',1],['Previous',26],['First',51]]) {
@@ -157,6 +158,16 @@ async function touchTargets(...controls) {
   for (const control of controls) {
     const box = await control.boundingBox();
     assert.ok(box && box.height >= 44 && box.width >= 44, String(control));
+  }
+}
+
+async function pagingTargets(pages, phone, ...adjacent) {
+  const controls = ['First','Previous','Next','Last'].map(name => button(pages,name+' page'));
+  await fitsHorizontally(pages);
+  if (phone) return touchTargets(...controls,...adjacent);
+  for (const control of [...controls,...adjacent]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.height > 0 && box.height < 44, 'Expected compact desktop control '+control);
   }
 }
 
@@ -175,6 +186,13 @@ async function verifySessionCards(scope, phone) {
   assert.equal(await view.getAttribute('href'),'/dashboard?session='+closed+'_51');
   assert.equal(await view.getAttribute('target'),'_blank');
   await touchTargets(view,access,unlink,toggle);
+  const pages = role(scope,'navigation','Task session pages');
+  const copy = button(scope,'Copy task ID');
+  await pagingTargets(pages,phone,copy);
+  if (phone) {
+    await copy.tap();
+    await scope.waitForFunction(expected => window.copiedLink === expected,closed);
+  }
   const show = () => phone ? toggle.tap() : toggle.press('Enter');
   const identifier = text(first,closed+'_51');
   await expectVisibleAfter(show(),identifier,text(first,'Hosted machine'),text(first,'Last sync'));
@@ -202,7 +220,6 @@ async function verifySessionCards(scope, phone) {
     await expectResponse(scope,'DELETE',remove,200,()=>unlink.tap());
     await text(scope,'Session unlinked.').waitFor();
   }
-  const pages = role(scope,'navigation','Task session pages');
   const last = button(pages,'Last page');
   await expectVisibleAfter(phone ? last.tap() : last.press('Enter'), role(first,'heading','Session 1'));
   assert.equal(await cards.count(),1);
@@ -323,6 +340,32 @@ async function verifyBoardSorting(page) {
   await expectVisibleAfter(handle.press('Home'), width(initial));
 }
 
+async function verifyBoardPages(page, sorted, phone) {
+  phase = 'independent active and archived task pages on '+(phone ? 'phone' : 'desktop');
+  const source = sorted.tasks.find(t => t.id === id);
+  const tasks = Array.from({length:62}, (_,i) => ({
+    ...source, id: 'tsk_paging_'+i, title: 'Paging fixture '+(i+1), parent_id: null, completed: i>=31,
+  }));
+  const list = host+'/api/v1/tasks?sort=started&dir=asc';
+  await page.route(list, route => route.fulfill({json:{...sorted,tasks}}));
+  const activePages = role(page,'navigation','Active task pages');
+  const archived = page.locator('details').filter({hasText:'Archived (31)'});
+  const archivedPages = role(archived,'navigation','Archived task pages');
+  const summary = archived.locator(':scope > summary');
+  const fixture = n => button(n > 31 ? archived : page,'Paging fixture '+n);
+  const activate = control => phone ? control.tap() : control.click();
+  await expectVisibleAfter(phone ? page.goto(host+'/projects?sort=started&dir=asc') : page.reload(), fixture(1));
+  await pagingTargets(activePages,phone,summary);
+  await expectVisibleAfter(activate(button(activePages,'Next page')), fixture(31));
+  await expectVisibleAfter(activate(summary), fixture(32));
+  await pagingTargets(archivedPages,phone);
+  await expectVisibleAfter(activate(button(archivedPages,'Next page')), fixture(62));
+  assert.equal(await fixture(31).count(),1);
+  await expectVisibleAfter(activate(button(activePages,'Previous page')), fixture(1));
+  assert.equal(await fixture(62).count(),1);
+  await page.unroute(list);
+}
+
 async function verifyChecklist(browser,sql) {
   const page = await open(browser,false);
   let writes = 0;
@@ -409,26 +452,7 @@ async function verifyChecklist(browser,sql) {
   assert.ok(sorted.tasks.find(t => t.id === id)?.first_activity_at);
   await verifyBoardSorting(page);
 
-  phase = 'independent active and archived task pages';
-  const source = sorted.tasks.find(t => t.id === id);
-  const tasks = Array.from({length:62}, (_,i) => ({
-    ...source, id: 'tsk_paging_'+i, title: 'Paging fixture '+(i+1), parent_id: null, completed: i>=31,
-  }));
-  const list = host+'/api/v1/tasks?sort=started&dir=asc';
-  await page.route(list, route => route.fulfill({json:{...sorted,tasks}}));
-  const activePages = role(page,'navigation','Active task pages');
-  const archived = page.locator('details').filter({hasText:'Archived (31)'});
-  const archivedPages = role(archived,'navigation','Archived task pages');
-  const fixture = n => button(n > 31 ? archived : page,'Paging fixture '+n);
-  await expectVisibleAfter(page.reload(), fixture(1));
-  await expectVisibleAfter(button(activePages,'Next page').click(), fixture(31));
-  // Each task card also has a disclosure. Open only the archive itself.
-  await expectVisibleAfter(archived.locator(':scope > summary').click(), fixture(32));
-  await expectVisibleAfter(button(archivedPages,'Next page').click(), fixture(62));
-  assert.equal(await fixture(31).count(),1);
-  await expectVisibleAfter(button(activePages,'Previous page').click(), fixture(1));
-  assert.equal(await fixture(62).count(),1);
-  await page.unroute(list);
+  await verifyBoardPages(page,sorted,false);
 
   phase = 'restricted task with no rule access';
   const denied = page.waitForResponse(r => r.request().method()==='HEAD' &&
@@ -479,6 +503,7 @@ async function verifyChecklist(browser,sql) {
   await phone.goto(host+'/tasks/'+closed);
   await verifySessionCards(phone,true);
   await verifyBoardCards(phone);
+  await verifyBoardPages(phone,sorted,true);
   await phone.context().close();
   await concurrentEdits(browser,sql);
   phase = 'lazy task description history and paging';
