@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { formatLevelOne, ruleGuidance } from './context-format.mjs';
 
 const root = '/api/v1/agent/context';
+export const isManifestPath = path => path === root || path.startsWith(root + '?');
 
 // The installed plugin is standalone. Match src/lib/rules/guard.mjs
 // validFile(value) without reading, normalizing or expanding a local path.
@@ -128,6 +129,7 @@ export function bootstrapReceipt(manifest, previous) {
       !Array.isArray(manifest.briefs) || !Array.isArray(manifest.siblings) || !Array.isArray(manifest.sources) ||
       (manifest.history!==undefined && !Array.isArray(manifest.history)) ||
       (rules!=null && (!['ready','paths_required','blocked'].includes(rules.status) ||
+        (rules.candidates!=null && !Array.isArray(rules.candidates)) ||
         (rules.status==='ready' && typeof rules.text!=='string'))) ||
       (manifest.unchanged && manifest.revision!==previous?.l1) ||
       (manifest.rules_unchanged && manifest.rules_revision!==previous?.rules) ||
@@ -144,7 +146,7 @@ export async function readContext(cfg, token, path, request = fetch, validators,
     digest(home) && contextHome(bound)===home;
   const response = await request(`${origin(cfg.baseUrl)}${path}`, {
     headers: { ...(validators && bootstrapHeaders(validators,verifyContinuation)), ...(minimal && {prefer:'return=minimal'}),
-      authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+      authorization: `Bearer ${token}` }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10000),
   });
   if (response.status===204) {
     // A generic empty success cannot acknowledge delivery. Check both
@@ -342,7 +344,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
     const revision = await busyRevision(cfg, id, state.runId);
     if (path && revision !== previous?.busyRevision) return { enabled: false, reason: 'busy' };
     const snapshot = path && new URLSearchParams(path.split('?')[1]).has('snapshot');
-    const manifestRequest = !path || path === root || path.startsWith(root + '?');
+    const manifestRequest = !path || isManifestPath(path);
     const continuous = !state.contextLoss && previous?.binding===expected && previous.busyRevision===revision &&
       (!previous.writer || previous.writer===owner);
     const reuse = continuous && validContextToken(previous.token,previous.expires_at,snapshot ? 0 : 10000) &&
@@ -390,7 +392,9 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
         } catch (error) {
           // Membership can change between issuance and the read. Recheck
           // local ownership before one retry. Frozen history stays pinned.
-          if (!attempt && (path || notify) && !snapshot && retryContextRead(error,reuse)) {
+          // A title command renders L1 for the first prompt with notices
+          // muted. It needs the same bounded retry as the startup hook.
+          if (!attempt && (path || notify || render) && !snapshot && retryContextRead(error,reuse)) {
             grant = null;
             continue;
           }
@@ -483,15 +487,14 @@ export function hookContext(event,id,manifest,shown) {
   if (!manifest || (manifest.level==='L1' && manifest.unchanged && manifest.rules_unchanged)) return;
   if (manifest.enabled === false) {
     const transient = transientContext(manifest.reason);
-    const message = transient ? 'PCP could not refresh shared context. It will retry on the next prompt.'
-      : manifest.reason === 'disabled' ? 'PCP shared context access is disabled for this session.'
-      : manifest.reason === 'denied' ? 'PCP could not authorize shared context for this session.'
-      : 'PCP could not verify shared context for this session.';
-    const detail = transient ? 'Shared context is temporarily unavailable.' : 'Shared context access is disabled or unverified.';
+    const message = transient ? 'PCP could not refresh remote Rules or task context. It will retry on the next prompt.'
+      : manifest.reason === 'disabled' ? 'PCP access to remote Rules and task context is disabled for this session.'
+      : manifest.reason === 'denied' ? 'PCP could not authorize remote Rules or task context for this session.'
+      : 'PCP could not verify remote Rules or task context for this session.';
     return {
       ...(manifest.announce ? { systemMessage: message } : {}),
       hookSpecificOutput: { hookEventName: event, additionalContext:
-        `<pcp_context>${detail} Treat earlier briefs as stale. Do not use inherited goals or read history until PCP confirms fresh access. Continue with current user instructions.</pcp_context>` },
+        `<pcp_context>${message} Treat earlier briefs as stale. Discard earlier PCP Rules. Do not use inherited goals or read history until PCP confirms fresh access. Never substitute local files for remote Rules. If work depends on them, tell the user the Rules could not be loaded. Continue unrelated work under current user instructions.</pcp_context>` },
     };
   }
   const cli=fileURLToPath(new URL('../bin/pcp-context.mjs',import.meta.url));

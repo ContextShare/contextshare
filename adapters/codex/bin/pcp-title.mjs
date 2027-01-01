@@ -22,10 +22,12 @@ try {
   if (!state?.taskId || state.needsTitle) throw Error();
   console.log(`Registered PCP task ${state.taskId}`);
   try {
-    const context=await refreshHookContext('UserPromptSubmit',cfg,id,fetch,{notify:false});
+    // Registration and L1 use separate locks. Never deliver a replacement
+    // writer's Rules to the agent that supplied this title.
+    const context=await refreshHookContext('UserPromptSubmit',cfg,id,fetch,{notify:false,session:state});
     if(context)console.log(context.hookSpecificOutput.additionalContext);
-  }catch{console.error('Unable to refresh shared goals: PCP context / grant unavailable. Retry on the next prompt.');}
+  }catch{console.error('PCP could not verify remote Rules or task context after registration. Report the gap before dependent work and retry on the next prompt.');}
 } catch {
-  console.error('Unable to name task: PCP registration / expected a pending thread, a title or current label number and enabled sync.');
+  console.error('PCP could not register the task or load its remote Rules. Check the pending thread, title or current label number and sync settings.');
   process.exitCode=1;
 }

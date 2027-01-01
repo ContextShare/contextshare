@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 // close the surrounding block, or let a large history displace a Rules edit.
 const escaped = value => JSON.stringify(value).replaceAll('<','\\u003c');
 const byteLength = text => Buffer.byteLength(text,'utf8');
+const blockedRules = 'PCP blocked delivery of remote Rules for this task. Check the Rules preview before work that depends on them.';
+const blockedGuidance = blockedRules+' Discard earlier PCP Rules. Never substitute local files for remote Rules. Continue unrelated work.';
 
 // Index the original UTF-16 string before escaping. Older servers omit all
 // ranges. A partial or inconsistent index must never label a different action.
@@ -71,7 +73,9 @@ function rulePlan(rules, shared, receipt, command='') {
 }
 
 export function ruleGuidance(manifest, shared, receipt) {
-  if (manifest?.level!=='L1' || manifest.rules_unchanged || !manifest.rules?.candidates?.length) return;
+  if (manifest?.level!=='L1' || manifest.rules_unchanged) return;
+  if (manifest.rules?.status==='blocked') return blockedGuidance;
+  if (!manifest.rules?.candidates?.length) return;
   const {checks,paths,action,report,index}=rulePlan(manifest.rules,shared,receipt);
   if (index) checks.push('For each selected candidate, read rules.text.slice(...candidate.actionRange) in UTF-16 units with an exclusive end.');
   return [...checks,paths,action,report].filter(Boolean).join(' ');
@@ -93,7 +97,7 @@ export function formatLevelOne(event, manifest, command, commands, info, previou
     const rules = manifest.rules;
     // An empty or withdrawn selection must supersede earlier instructions
     // even when the task description changed in this same refresh.
-    lines.push('Discard earlier PCP Rules for this task. Use only the current selection.');
+    if (rules?.status!=='blocked') lines.push('Discard earlier PCP Rules for this task. Use only the current selection.');
     const {pending,selected,supportsEvidence,checks,paths,action,report,index}=rulePlan(rules,!!commands,info?.receipt,command);
     lines.push(...checks);
     if (pending.length) {
@@ -109,10 +113,14 @@ export function formatLevelOne(event, manifest, command, commands, info, previou
       const fits=(block,limit)=>byteLength([...lines,...block].join('\n'))<=limit;
       const actions=[action,text];
       let section=report ? [...actions,report] : [...actions];
-      if (index) section.push('Received rule keys [number, key] '+escaped(index.keys));
+      const scoped=selected.some(c=>c.changeScope);
+      if (scoped) section.push('Change scope describes the intended edits and grants no permissions.');
+      if (index) section.push(scoped
+        ? 'Received rule keys [number, key, changeScope] '+escaped(index.keys.map((pair,i)=>[...pair,selected[i].changeScope]))
+        : 'Received rule keys [number, key] '+escaped(index.keys));
       else if (info && supportsEvidence && selected.length) {
-        section.push('Received rule keys '+escaped(selected.map(c=>[c.key,c.title,c.revision])));
-        if (!fits(section,6500)) section=[...actions,'Read L1 for keys and use that response’s retrieval_id.'];
+        section.push('Received rule keys '+escaped(selected.map(c=>[c.key,c.title,c.revision,...(scoped?[c.changeScope]:[])])));
+        if (!scoped && !fits(section,6500)) section=[...actions,'Read L1 for keys and use that response’s retrieval_id.'];
       }
       // Present the complete mapping and its original receipt together.
       if (fits(actions,5200) && fits(section,6500)) {
@@ -121,7 +129,8 @@ export function formatLevelOne(event, manifest, command, commands, info, previou
       }
       else lines.push('Read the complete published Rules with the L1 command before work that depends on them. Use that response’s retrieval_id for reports.');
     } else if (rules?.status==='blocked') {
-      lines.push('Check the Rules preview before work that depends on them.');
+      warnings.push(blockedRules);
+      lines.push(blockedGuidance);
     } else if (index!==null && !pending.length && !paths) {
       lines.push('No active project Rules were returned.');
     }

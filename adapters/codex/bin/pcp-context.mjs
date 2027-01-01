@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { load, json } from '../lib/instance.mjs';
 import { join } from 'node:path';
-import { contextQuery, readBoundContext, decideRule, reportBoundRule, submitFeedback, withRetrieval } from '../lib/context.mjs';
+import { contextQuery, isManifestPath, readBoundContext, decideRule, reportBoundRule, submitFeedback, withRetrieval } from '../lib/context.mjs';
 const args=process.argv.slice(2);
+let subject='task context';
 if (args.length<=2 && ['-h','--help'].includes(args.at(-1))) {
   console.log(`Usage  node pcp-context.mjs THREAD_ID [options]
 
@@ -37,6 +38,7 @@ Only Rules from your current task path supply inherited instructions.`);
   const report=args[1]==='--report-rule';
   if ((report && args.length!==6) || (decision && ![4,5].includes(args.length)) || (feedback && ![4,5].includes(args.length))) throw Error('INVALID_CONTEXT_ARGS');
   const {id,path} = contextQuery(decision || feedback || report ? [args[0]] : args);
+  if (isManifestPath(path)) subject='task context or remote Rules';
   if(!id || (process.env.CODEX_THREAD_ID && process.env.CODEX_THREAD_ID.toLowerCase() !== id.toLowerCase()))throw Error('INVALID_SESSION_ID');
   const cfg=await load();
   const settings=await json(join(cfg.stateDir,'settings.json'),null);
@@ -66,7 +68,7 @@ Only Rules from your current task path supply inherited instructions.`);
     : error.status===404
     ? 'Unable to read this source. Check the task, session or revision ID and current permissions.'
     : error.message === 'CONTEXT_TEMPORARY'
-    ? 'Unable to read task context: PCP context CLI / refresh - the writer is busy or the service is temporarily unavailable. Retry on the next prompt.'
-    : 'Unable to read task context: PCP context CLI / authorization - the current session could not verify access. Refresh on the next prompt.');
+    ? `PCP could not refresh ${subject} because the writer is busy or the service is temporarily unavailable. Retry on the next prompt.`
+    : `PCP could not read ${subject} because the current session could not verify access. Refresh on the next prompt.`);
   process.exitCode=1;
 }

@@ -9,9 +9,10 @@ export const PcpTaskContext = async ({client,directory}) => {
         const {data} = await client.session.get({path:{id}});
         if (!data || data.metadata?.imported) return;
         const text = await runs.read(id, data.parentID, data.directory || directory);
-        if (text) output.system.push(text);
+        output.system.push(text);
       } catch {
         runs.reset(id);
+        output.system.push(runs.unavailable);
         console.warn('Unable to load shared goals: OpenCode / PCP connection or lease unavailable.');
       }
     },

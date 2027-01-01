@@ -29,9 +29,10 @@ export async function setupV2(ctx, {task, record, scope = recordingScope} = {}) 
       const info = await ctx.session.get({sessionID:id});
       if (info?.id !== id || info.metadata?.imported || info.time?.archived || info.fork) return;
       const text = await runs.read(id, info.parentID, info.location?.directory || ctx.location.directory);
-      if (text) input.system.push({type:'text',text});
+      input.system.push({type:'text',text});
     } catch {
       runs.reset(id);
+      input.system.push({type:'text',text:runs.unavailable});
       console.warn('ContextShare could not refresh shared goals for this OpenCode session.');
     }
   });

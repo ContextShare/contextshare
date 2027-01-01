@@ -29,7 +29,7 @@ async function withRunLock(file, automatic, operation) {
 }
 
 // Opt-in context hooks. Native transcript import remains a separate operation.
-export async function taskContext({adapter,id,cwd,parent,title,end=false,path,rule,feedback,report,reset=false},cfg,request=fetch){
+export async function taskContext({adapter,id,cwd,parent,title,end=false,path,rule,feedback,report,reset=false,freshSystem=false},cfg,request=fetch){
   if(!(adapter==='claude' && /^[\da-f-]{36}$/i.test(id) || adapter==='opencode' && /^ses_[\w-]{5,100}$/.test(id)))throw Error('INVALID_CONTEXT_ID');
   cfg ??= await load();
   const file=join(cfg.stateDir,adapter,`${id}.json`);
@@ -82,7 +82,11 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
     if (adapter==='opencode') state.binding={
       session_id:session.session_id,task_id:session.task_id,external_key:session.external_key,
     };
-    const previous=automatic && (state.generation ?? null)===generation ? state.seen : undefined;
+    const delivered=automatic && (state.generation ?? null)===generation ? state.seen : undefined;
+    // OpenCode builds a new system array for each model request. Keep the
+    // history validator, but ask the server for the current Rules every time.
+    // Retain both receipts on disk for grant reuse, never the action text.
+    const previous=freshSystem && delivered ? {l1:delivered.l1,shown:delivered.shown} : delivered;
     state.registered=true;
     await atomic(file,JSON.stringify(state));
     const invalidateGrant=async()=>{
@@ -150,8 +154,11 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
       await checkRun();
       if (!validContextToken(state.grant.access_token,state.grant.expires_at)) throw Error('CONTEXT_GRANT_EXPIRED');
       const manifest=path===undefined || path.startsWith('?');
-      if (manifest && state.grant.home && (contextHome(result)!==state.grant.home ||
-          result.enabled===false || (automatic && state.grant.delivered && result.level!=='L1'))) {
+      const wrongSystem=freshSystem && (result?.level!=='L1' || result.enabled===false ||
+        result.home_session_id!==session.session_id || result.task_id!==session.task_id);
+      const wrongBinding=manifest && state.grant.home && (contextHome(result)!==state.grant.home ||
+        result.enabled===false || (automatic && state.grant.delivered && result.level!=='L1'));
+      if (wrongSystem || wrongBinding) {
         await invalidateGrant();
         throw Error('CONTEXT_BINDING_INVALID');
       }
@@ -205,15 +212,18 @@ export async function taskContext({adapter,id,cwd,parent,title,end=false,path,ru
 // transform and after a compaction or failed read, independently per session.
 export function createOpenCodeRuns(task = taskContext) {
   const live = new Map();
+  const unavailable = '<pcp_context>ContextShare could not verify remote Rules for this session. Discard earlier PCP Rules and treat earlier briefs as stale. Never substitute local files for remote Rules. Continue unrelated work under current user instructions.</pcp_context>';
   async function close(id) {
     if (live.delete(id)) await task({adapter:'opencode',id,end:true});
   }
   return {
     has: id => live.has(id),
-    read(id, parent, cwd) {
+    unavailable,
+    async read(id, parent, cwd) {
       const reset = live.get(id) ?? true;
       live.set(id, false);
-      return task({adapter:'opencode',id,parent,cwd,reset});
+      const text = await task({adapter:'opencode',id,parent,cwd,reset,freshSystem:true});
+      return text ?? unavailable;
     },
     reset(id) {
       if (live.has(id)) live.set(id, true);
