@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { atomic, call, json, locked, diagnostic, load } from './instance.mjs';
 import { failureReason, loseContext } from './context-state.mjs';
 import { hookSignal, RolloutGrew } from './rollout-reader.mjs';
-import { readRollout, receiptMatches, syncTranscript, track, visibleText } from './transcript.mjs';
+import { readRollout, receiptMatches, spawnParent, syncTranscript, track, visibleText } from './transcript.mjs';
 import { trackActivity } from './bound-presence.mjs';
 import { findThreadWriter, writerIsLive } from './local-activity.mjs';
 import { windowsWriterEvent } from './windows-presence.mjs';
@@ -98,12 +98,31 @@ export function resumeMarker(prompt) {
   const match=/^PCP-RESUME (ses_[\w-]{1,128})(?: (tsk_[\w-]{1,128}|-) ([a-f0-9]{64}))?$/.exec(prompt?.trim());
   if(match)return {source:match[1],parent:match[2]==='-'?undefined:match[2],revision:match[3]};
 }
+
+// Native parent hints can arrive after SessionStart. Only accept one consistent
+// identity before registration. The server verifies the link and grants the
+// child its own scope. Never reinterpret an already bound thread as a spawn.
+const parentConflict = () => Object.assign(Error('SESSION_PARENT_CONFLICT'),{code:'SESSION_PARENT_CONFLICT',status:409});
+function nativeParent(hook, state, snapshot) {
+  const ids=[state.parentNativeId,hook.parent_thread_id,hook.parent_session_id,snapshot?.parent].filter(id=>id!=null);
+  if (hook.source?.subagent?.thread_spawn)
+    ids.push(spawnParent({id:hook.session_id,source:hook.source}));
+  const parent=ids[0];
+  if (snapshot?.parentConflict || ids.some(id=>typeof id!=='string' || !validId(id) ||
+      id.toLowerCase()===hook.session_id.toLowerCase() || id!==parent) ||
+      (parent && !state.parentNativeId && (state.remoteId || state.reopenId || state.resume))) throw parentConflict();
+  return parent;
+}
+
 export async function metadata(cfg,hook,snapshot,pendingNativeTitle=false) {
   const rollout = hook.transcript_path ? snapshot ?? await readRollout(cfg,hook) : {messages:[]};
   const parent = rollout.parent || hook.parentNativeId;
-  const nickname = typeof rollout.nickname === 'string' && taskTitle(`Subagent: ${rollout.nickname}`);
+  const name = rollout.nickname ?? hook.source?.subagent?.thread_spawn?.agent_nickname;
+  const nickname = typeof name === 'string' && taskTitle(`Subagent: ${name}`);
+  // Preserve old parent-only registrations. An explicitly delegated launch
+  // waits for the native name or a title based on the actual assignment.
   const title = taskTitle(hook.task_title) || await threadTitle(cfg, hook.session_id) ||
-    (parent ? nickname || `Subagent ${hook.session_id.slice(-8)}` : undefined);
+    (parent ? nickname || (hook.delegated ? undefined : `Subagent ${hook.session_id.slice(-8)}`) : undefined);
   const prompts=rollout.messages.filter(r=>r.role==='user').map(r=>r.content);
   // UserPromptSubmit can arrive before or after this exact input reaches the
   // rollout. Compare the redacted projection, keeping genuine repeated rows.
@@ -132,6 +151,7 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
     throw Error('REMOTE_LAUNCH_DISABLED');
   const {poll=false,confirmWriter=writerIsLive,git,recover}=options;
   const id=hook.session_id;if(!validId(id))throw Error('INVALID_SESSION_ID');
+  const delegated=Boolean(options.delegated || hook.source==='subagent' || hook.source?.subagent);
   const starting=['SessionStart','UserPromptSubmit'].includes(hook.hook_event_name);
   const ending=hook.hook_event_name==='SessionEnd';
   const requested=ending && await requestEnd(cfg,hook);
@@ -168,11 +188,12 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       // A closed, successfully bound run already resolved its original
       // handoff. Retain that decision across retries. A copy of the first
       // prompt in the rollout must not restore a retired source after a move.
-      const reopenId=state?.status==='closed' && state.externalKey===cfg.deviceId+':codex:'+id
-        ? state.remoteId : undefined;
+      const sameThread=state?.externalKey===cfg.deviceId+':codex:'+id;
+      const reopenId=state?.status==='closed' && sameThread ? state.remoteId : undefined;
       state={runId:randomUUID(),baseUrl:cfg.baseUrl,instanceId:cfg.instanceId,status:'starting',owner,
         ...(state?.status==='blocked' ? {reconnecting:true} : {}),
-        transcript_path:hook.transcript_path,reopenId,resume:state?.resume,seenRevision:state?.seenRevision,seenPreview:state?.seenPreview};
+        transcript_path:hook.transcript_path,reopenId,resume:state?.resume,seenRevision:state?.seenRevision,seenPreview:state?.seenPreview,
+        parentNativeId:sameThread ? state.parentNativeId : undefined,delegated:state?.delegated};
     }
     if(owner && state.owner && owner.fd!==state.owner.fd && await confirmWriter(state.owner))throw Error('LOCAL_SESSION_ALREADY_ACTIVE');
     if(owner)state.owner=owner;
@@ -186,15 +207,14 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       if (['resume','reconnect','compact'].includes(hook.source)) state.reconnecting=true;
       if (!state.resume && !state.reopenId && !state.reconnecting && hook.cwd!==undefined)
         state.workspaceEvidence=await workspaceEvidence(cfg,hook.cwd);
-      const parent=hook.parent_session_id || hook.parent_thread_id;
-      if(validId(parent) && parent!==id)state.parentNativeId=parent;
+      if(delegated)state.delegated=true;
     }
     if(close && intent.transcript_path)state.transcript_path=intent.transcript_path;
     else if(hook.transcript_path)state.transcript_path=hook.transcript_path;
     if(hook.task_title && state.status==='starting')state.taskTitle=taskTitle(hook.task_title);
     // Windows has no /proc writer handle. Unknown liveness is not an end event.
     if(state.status!=='releasing' && (close || (poll && state.owner && !await confirmWriter(state.owner))))state.status='closing';
-    const current={...hook,parentNativeId:state.parentNativeId,task_title:state.taskTitle,transcript_path:state.transcript_path};
+    const current={...hook,parentNativeId:state.parentNativeId,delegated:state.delegated,task_title:state.taskTitle,transcript_path:state.transcript_path};
     const checkChanges=poll && state.status==='active' && (!state.owner || options.live);
     if(checkChanges && !current.transcript_path)return;
     if(recover){
@@ -266,8 +286,22 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       // Poll and Stop may be first to see a compaction. Only a successful
       // prompt delivery acknowledges it in the context receipt.
       if(snapshot?.compaction)state.compaction=snapshot.compaction;
+      const native=nativeParent(hook,state,snapshot);
+      if(!native && (state.delegated || delegated || snapshot?.needsParent)) {
+        if(state.remoteId || state.reopenId || state.resume)throw parentConflict();
+        // Keep a watcher, title command or subsequent prompt from registering
+        // this child as a root while its native metadata is still pending.
+        if(!state.delegated) {
+          state.delegated=true;
+          await save();
+        }
+        return {...state,needsParent:true};
+      }
+      if(native && !state.parentNativeId) {
+        current.parentNativeId=state.parentNativeId=native;
+        await save();
+      }
       const {marker,parent,...meta}=await metadata(cfg,current,snapshot,!!state.labelOffer);
-      if(parent)state.parentNativeId=parent;
       const submitted=resumeMarker(hook.prompt);
       if(submitted && (submitted.source!==marker?.source ||
           ((state.remoteId || state.reopenId) && state.resume?.source!==submitted.source)))throw Error('FRESH_SESSION_REQUIRED');
@@ -314,7 +348,9 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
         delete state.workspaceEvidence;
         result=await call(cfg,'lifecycle',start,request);
       }
-      if((state.remoteId && result.session_id!==state.remoteId) ||
+      if((state.delegated && (result.external_key!==cfg.deviceId+':codex:'+id ||
+          result.lease?.run_id!==state.runId || !(Date.parse(result.lease.expires_at)>Date.now()))) ||
+          (state.remoteId && result.session_id!==state.remoteId) ||
           (state.reopenId && result.session_id!==state.reopenId)) {
         // A lifecycle rebind is terminal for this attempt. Report the precise
         // failure without entering transcript prefix repair.
@@ -357,6 +393,8 @@ export async function runLifecycle(cfg,hook,request=fetch,options={}) {
       if(superseded)throw error;
       if(retried)await checkBinding();
       if(error.code==='TASK_TITLE_REQUIRED')return {...state,needsTitle:true};
+      if (!state.remoteId && ['SESSION_PARENT_CONFLICT','SESSION_PARENT_CYCLE'].includes(error.code))
+        state.delegated=true;
       // A prompt that failed before manifest loading still invalidates the
       // prior snapshot. Background polling alone cannot dismiss this guard.
       if(starting && !poll && !recover && state.status==='active') {

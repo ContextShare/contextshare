@@ -99,6 +99,7 @@ const validGrant = grant => validContextToken(grant?.token,grant?.expires_at);
 const binding = state => createHash('sha256').update(JSON.stringify([
   state.baseUrl, state.instanceId, state.externalKey, state.runId, state.remoteId, state.taskId,
   state.resume?.source, state.resume?.parent,
+  ...(state.parentNativeId ? [state.parentNativeId] : []),
 ])).digest('hex');
 
 const digest = value => typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
@@ -428,6 +429,7 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
             writer:owner, home:contextHome(issued?.binding), seen, compaction:previous?.compaction };
           if (issued?.enabled !== true || !validGrant(grant)) return unavailable('invalid');
           bound = Object.hasOwn(issued, 'binding');
+          if (state.parentNativeId && !bound) return unavailable('binding');
           if (recoveryState) {
             const home=previous?.home ?? contextHome({home_session_id:state.remoteId,task_id:state.taskId,
               continuation:state.resume && {source_id:state.resume.source,parent_id:state.resume.parent}});
@@ -465,7 +467,8 @@ async function contextAccess(cfg, id, request, { path, notify, disabled, session
           if (!matches(data,state) || (grant.home && grant.home!==contextHome(data))) return unavailable('invalid');
           try {
             const receipt = bootstrapReceipt(data, path ? undefined : seen);
-            if (recoveryState && (!receipt || data.sessions_only || !Object.hasOwn(data,'rules')))
+            if ((recoveryState || (state.parentNativeId && !path)) &&
+                (!receipt || data.sessions_only || (!data.rules_unchanged && !Object.hasOwn(data,'rules'))))
               return unavailable('invalid');
             // Only a prompt delivery acknowledges Rules and history.
             if (!path && (notify || render)) {
@@ -550,6 +553,11 @@ export async function readBoundContext(cfg, id, path, request = fetch) {
   return result;
 }
 
+export function withheldContext(event, guidance, message = 'PCP has not loaded remote Rules or task context for this session.') {
+  const additionalContext = `<pcp_context>${message} Treat earlier briefs as stale. Discard earlier PCP Rules. Do not use inherited goals or read history until PCP confirms fresh access. Never substitute local files for remote Rules. ${guidance}</pcp_context>`;
+  return { hookSpecificOutput: { hookEventName: event, additionalContext } };
+}
+
 export function hookContext(event,id,manifest,shown) {
   if (!manifest || (manifest.level==='L1' && manifest.unchanged && manifest.rules_unchanged)) return;
   if (manifest.enabled === false) {
@@ -560,8 +568,7 @@ export function hookContext(event,id,manifest,shown) {
       : 'PCP could not verify remote Rules or task context for this session.';
     return {
       ...(manifest.announce ? { systemMessage: message } : {}),
-      hookSpecificOutput: { hookEventName: event, additionalContext:
-        `<pcp_context>${message} Treat earlier briefs as stale. Discard earlier PCP Rules. Do not use inherited goals or read history until PCP confirms fresh access. Never substitute local files for remote Rules. If work depends on them, tell the user the Rules could not be loaded. Continue unrelated work under current user instructions.</pcp_context>` },
+      ...withheldContext(event, 'If work depends on them, tell the user the Rules could not be loaded. Continue unrelated work under current user instructions.', message),
     };
   }
   const cli=fileURLToPath(new URL('../bin/pcp-context.mjs',import.meta.url));

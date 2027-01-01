@@ -13,13 +13,13 @@ const route = 'For every decision, clarification or other user input you need, u
 
 // Keep the route ahead of potentially large L1 data. It has its own lifetime,
 // including prompts with unchanged history and a new chat awaiting a title.
-export async function decisionContext(cfg, settings, payload, remote, output) {
+export async function decisionContext(cfg, settings, payload, remote, output, delegated = false) {
   const event = payload.hook_event_name;
   const lines = [remote.approvals === 'enabled' ? route :
     'ContextShare Approvals is disabled or unverified for this turn. Disregard earlier routing instructions. ' +
     'Keep new questions local and reconcile any pending request before asking again.'];
   let systemMessage = output?.systemMessage;
-  if (event === 'UserPromptSubmit' && !payload.parent_session_id && !payload.parent_thread_id && !payload.agent_id &&
+  if (event === 'UserPromptSubmit' && !delegated && !payload.parent_session_id && !payload.parent_thread_id && !payload.agent_id &&
       await claimUpdateNotice(cfg, settings, remote.update)) {
     const notice = `ContextShare ${remote.update} is ready to install on this device (installed ${VERSION}).`;
     lines.push(notice, 'Inform the user now and request explicit approval for this version before downloading or installing. ' +

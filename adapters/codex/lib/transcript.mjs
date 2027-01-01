@@ -62,8 +62,8 @@ export function visibleText(content) {
 export function spawnParent(meta) {
   const spawn = meta?.source?.subagent?.thread_spawn;
   const parent = spawn?.parent_thread_id;
-  if (typeof parent !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(parent) ||
-      parent === meta.id || (meta.parent_thread_id && meta.parent_thread_id !== parent)) return;
+  if (typeof meta?.id !== 'string' || typeof parent !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(parent) ||
+      parent.toLowerCase() === meta.id.toLowerCase() || (meta.parent_thread_id && meta.parent_thread_id !== parent)) return;
   return parent;
 }
 function parser(id, stats, header) {
@@ -77,6 +77,8 @@ function parser(id, stats, header) {
     pendingStart = !!p.source?.subagent || fork;
     const nickname = p.agent_nickname || p.source?.subagent?.thread_spawn?.agent_nickname;
     meta = { parent: spawnParent(p), nickname: typeof nickname === 'string' ? nickname.slice(0, 256) : undefined };
+    if (!meta.parent && (p.source === 'subagent' || p.source?.subagent)) meta.needsParent = true;
+    if (!meta.parent && p.source?.subagent?.thread_spawn?.parent_thread_id != null) meta.parentConflict = true;
     if (stats) events = sessionEventCollector(id, timing, true);
   }
   if (header) initialize(header);
