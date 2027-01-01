@@ -81,6 +81,13 @@ and reported usage. Revision savings measure bytes. A receipt cannot show
 which text influenced an answer. Session totals span the recording while
 retrieval counts use a date window.
 
+Start by comparing the number of L1 responses and total bytes per
+successful handoff. Look for repeated full reads of the same revision
+before the next user turn. Check the writer, requested paths and decisions
+before calling a second read redundant. A recovery or a scope change
+can require a new response. Count acknowledgments separately and verify
+that removing a read preserves the answer and required action.
+
 To reproduce a run, share the synthetic fixture, case, seed, arm, adapter
 and model versions, settings, per-call counts and independent check results.
 Report coverage for each metric. Missing input or output leaves token
