@@ -560,6 +560,15 @@ saved definition. Proposed aliases are additions. The response contains
 and `workspace` with HTTP 201 on creation. Ambiguous or disallowed
 registrations return `409 PROJECT_DEFINITION_CONFLICT`.
 
+A folder-only claim conflicts with an occupied persistent checkout on
+the same device. A new remote registration also conflicts when the exact
+checkout already belongs to an active folder-only project with the same
+owner and normalized display name, and that project has no saved remote
+or remote alias. Comparison uses NFKC, collapsed whitespace and lowercase.
+The transaction rolls back the rejected project, aliases and workspace.
+Review the [existing definition](projects.md#when-a-project-appears-twice)
+before retrying. Display names alone never authorize a merge.
+
 ### GET `/manager/projects/resolve?remote=&directory=&device_id=&name=`
 
 Give at least one of `remote`, `directory` or `name`. Include `device_id`

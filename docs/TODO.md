@@ -1,4 +1,4 @@
-﻿# TODO
+# TODO
 
 Owner-visible future work for Personal Context Protocol. Keep this list focused on versioned product work, not per-round scratch notes.
 
@@ -26,6 +26,12 @@ See [lifecycle setup](session-lifecycle.md) and [design](task-context.md).
 - [x] Claude Code and OpenCode context hooks, scoped semantic search and immutable grant snapshots.
 - [ ] Verify the packaged Codex upgrade and delegated startup on a native Windows Jenkins worker before advertising it.
 - [ ] Confirm the first live userscript run with aggregate receipt counts after browser setup.
+
+## Project identity
+
+- [x] Preserve prior project IDs as aliases when consolidating verified duplicates.
+- [x] Distinguish identical display names in project lists and rule destinations.
+- [ ] Monitor conflicts after the first folder-only registration and confirm reviewed definitions resolve later reports.
 
 ## Sprint board (shipped)
 

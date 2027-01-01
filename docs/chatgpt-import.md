@@ -57,6 +57,11 @@ enabled for `chatgpt.com`. In Chrome, check Tampermonkey’s **Allow User
 Scripts** setting. See [Tampermonkey’s permission guide](https://www.tampermonkey.net/faq.php?locale=en&q=Q209)
 for your browser version. Reload ChatGPT after saving any drafts.
 
+In version 1.1.23, **Configure** checks the saved connection again after
+you confirm. If another tab paused, disconnected or replaced it while
+the dialog was open, the script cancels the change and stops sync in
+this tab. Check the other tab before choosing **Configure** again.
+
 Starting in version 1.1.16, automatic sync gives the account control,
 conversation panel and messages up to 15 seconds to become visible even
 when only the layout changes. If they appear later, resizing the window

@@ -28,6 +28,8 @@ and prepare checks in the workspace. Never execute a local suite or build.
 - [ ] Changed endpoints have passed the relevant Jenkins API checks
 - [ ] Component changes passed the full application and database suite inventory in the downstream Jenkins build
 - [ ] Verify copy counts, retained fields and published revision. Check links for matching drafts and published duplicates.
+- [ ] Register one checkout in either order and concurrently. Check rollback of duplicate claims and preserve independent projects.
+- [ ] Verify that project names, selection controls and action labels stay distinct through filtering and pagination.
 - [ ] Check title, first prompt and explicit L1 against their own task and session. Verify delegated registration and recovery.
 - [ ] Check table gutters at desktop widths and 44-pixel controls on narrow screens and touch devices.
 - [ ] If token flows changed: verified token hashing + validation

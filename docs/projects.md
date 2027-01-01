@@ -113,12 +113,23 @@ keeps the canonical identifier assigned when it was created.
 3. **Aliases.** Anything else that should resolve to a project is an explicit
    row in `project_aliases`. PCP never folds two projects together by guessing.
 
-Folder names and their aliases ignore case. A new name alone cannot claim
-an existing checkout on the same device. If registration returns a conflict,
-open **Projects**, check the owner, origin and directory, and select the
-existing project or supply the verified origin. Two independent projects
-can share a display name. Pickers add identifying details when needed.
-Archived projects retain their history and cannot receive new assignments.
+### When a project appears twice
+
+A device may discover a folder before it learns the remote. A second
+registration with the same owner, name and exact checkout then returns a
+conflict if the folder has no saved remote or remote alias. This also
+works in reverse when the remote arrives first. The service serializes
+simultaneous claims for the same persistent checkout.
+
+Open **Settings → Projects → Project definitions**. Check the owner,
+device and directory. If the folder belongs to the same project, edit
+that definition and add the verified remote. Retry registration using
+the existing project. This keeps the task links and Rules on one ID.
+
+Independent projects can share a name. The table and assignment controls
+add identifying details before filtering and pagination. The editor keeps
+the original name. An archived project keeps its history and cannot receive
+new assignments.
 
 ### Consolidate a verified duplicate
 
