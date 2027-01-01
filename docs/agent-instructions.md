@@ -36,6 +36,11 @@ the coordinator and pause the work that depends on it. Retry with the
 child’s own writer once the parent is registered. If the child is already
 bound elsewhere, start a new child from the intended parent.
 
+An L1 response must identify the registered session and task. If either
+identifier differs, discard the response and any earlier instructions.
+Check the current connection and retry from the same conversation.
+Never reuse another worker’s registration to recover a missing link.
+
 ## Name a new task
 
 When an enrolled agent asks you to name a new task, use a short action

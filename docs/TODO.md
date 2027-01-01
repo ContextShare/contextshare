@@ -24,6 +24,8 @@ See [lifecycle setup](session-lifecycle.md) and [design](task-context.md).
 - [x] Native parent and repository assignment at launch.
 - [x] Structured owner-approved briefs with message references.
 - [x] Claude Code and OpenCode context hooks, scoped semantic search and immutable grant snapshots.
+- [ ] Verify the packaged Codex upgrade and delegated startup on a native Windows Jenkins worker before advertising it.
+- [ ] Confirm the first live userscript run with aggregate receipt counts after browser setup.
 
 ## Sprint board (shipped)
 

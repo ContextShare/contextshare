@@ -344,4 +344,10 @@ SessionStart, UserPromptSubmit and SessionEnd, or load `adapters/opencode/task-c
 as an OpenCode plugin from a checkout. Use these instead of manager registration
 for new native sessions. They refresh on prompts, use lease expiry between calls,
 and provide the scoped CLI. They do not automatically upload native transcripts.
+For an explicit L1 read, both adapters verify the task and session before
+returning the result or acknowledging delivery, including on older grants
+that omit the binding. OpenCode 1.x also checks the native session ID
+before using the parent or working directory. It skips archived and
+imported sessions. A failed lookup withdraws earlier instructions and
+forces a fresh read after recovery.
 OpenClaw broker and legacy manager credentials cannot use context grants.

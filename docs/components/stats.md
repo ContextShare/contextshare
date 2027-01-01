@@ -252,8 +252,10 @@ unarchived personal session active within the last 7, 30 or 90 days.
 Each session contributes its complete measurements. Group and linked
 sessions are excluded even for administrators.
 
-**Compare sessions** pages through 10, 25 or 50 rows at a time. Sort
-across the whole selection. The totals and charts cover all pages.
+**Compare sessions** uses the available window width. Drag the column
+dividers on a wide screen or focus a divider and use the arrow keys.
+On a phone, tap a metric in a session card for its breakdown. Choose
+10, 25 or 50 rows per page. Sorting, totals and charts cover all pages.
 Choose a slice or legend entry in **Time by action** or **Token use**
 to see the measured share and coverage. Two different action types can
 overlap. Their shares use the sum of lane times, while the report total
@@ -273,8 +275,8 @@ on `GET /api/v1/stats`. The latter sorts by `context_bytes`. Time, waits,
 total tokens, retries, tools and failures are also sortable.
 
 Project names appear when known. Point to, focus or tap a reported
-activity or outcome to read what it means. **How to read metrics** explains
-coverage. A dash indicates missing data. Empty columns disappear, and
+activity or outcome to read what it means. Select the information icon
+beside a metric to check coverage. A dash indicates missing data. Empty columns disappear, and
 the phone layout hides missing counters. Recorded zeroes remain visible.
 **Details** shows available token subsets, retrieval history and a link
 to check sync if a receipt cannot confirm the recording.

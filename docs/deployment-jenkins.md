@@ -72,8 +72,12 @@ fixture used by the packaged database suites. The host accepts Rules
 browser check follows the copy receipt directly into project drafts,
 reloads the page and exercises browser navigation.
 
-Run the browser checks with the packaged Codex adapter. Verify
-the plugin tag, Windows job and archive checksum before advertising the
+Run the browser checks with the packaged Codex adapter. Exercise the
+first hook and title command for a child without an existing registration.
+Check that a child waiting for its parent creates no root task.
+Verify the child’s task, conditions, selected action, outcome and recovery
+after disabling delivery. This check runs in a disposable Linux environment.
+Verify the plugin tag, Windows job and archive checksum before advertising the
 update to enrolled devices. Browser import remains off until its owner
 installs the userscript and configures a scoped token.
 
