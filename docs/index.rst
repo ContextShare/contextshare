@@ -1,7 +1,27 @@
-﻿ContextShare Documentation
-=======================================
+﻿ContextShare guides
+===================
+
+.. container:: guide-links
+
+   * :doc:`Hand off a task <readme>`
+   * :doc:`Connect an AI tool <adapter-install>`
+   * :doc:`Resume a session <session-lifecycle>`
+   * :doc:`Write and copy rules <components/rules>`
+   * :doc:`Review an approval <components/approval>`
+   * :doc:`Manage task files <components/artifacts>`
+   * :doc:`Find a conversation <scoped-search>`
+   * :doc:`Compare time and tokens <components/stats>`
+   * :doc:`Check who has access <security>`
+
+**For contributors**
+
+:doc:`Community proposal <community>` ·
+:doc:`Handoff benchmark <components/context-benchmark>` ·
+:doc:`Protocol <protocol>` ·
+:doc:`Deployment <deployment-jenkins>`
 
 .. toctree::
+   :hidden:
    :maxdepth: 2
    :caption: Components and roadmap
 
@@ -14,6 +34,7 @@
    components/context-benchmark
 
 .. toctree::
+   :hidden:
    :maxdepth: 2
    :caption: User Guide
 
@@ -31,6 +52,7 @@
    agent-instructions
 
 .. toctree::
+   :hidden:
    :maxdepth: 2
    :caption: API Reference
 
@@ -66,6 +88,7 @@
    instruction-import
 
 .. toctree::
+   :hidden:
    :maxdepth: 2
    :caption: Security
 
@@ -76,6 +99,7 @@
    limitations
 
 .. toctree::
+   :hidden:
    :maxdepth: 2
    :caption: Agent Guidelines
 
@@ -83,10 +107,5 @@
    verification-codex
    TODO
 
-Indices and tables
-==================
-
-* :ref:`genindex`
-* :ref:`modindex`
-* :ref:`search`
+:ref:`Search the documentation <search>`
 
