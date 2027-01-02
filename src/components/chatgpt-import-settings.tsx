@@ -1,22 +1,17 @@
 'use client';
 
-import { Check, Copy, Upload, Download, KeyRound, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, Upload, KeyRound, RefreshCw, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
-import { group, muted, sub, SettingHelp } from './setting-row';
+import { group, muted, SettingHelp } from './setting-row';
+import { WebPluginSetup, webClients } from './connections/web-plugins';
+import type { WebPluginToken as Token } from '@/lib/web-plugins-contract';
+import { button, control } from '@cdk/styles';
 
-type Token = {
-  id:string;
-  name:string;
-  status:'active' | 'expired' | 'revoked';
-  created_at:string;
-  expires_at:string;
-  last_used_at:string | null;
-};
 type Issued = Token & {token:string};
-const api = '/api/v1/chatgpt-import';
-const action = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800';
-const field = 'mt-1 min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base dark:border-slate-700 dark:bg-slate-950 sm:text-sm';
+const api = webClients.chatgpt.manage;
+const action = button + ' min-h-11';
+const field = control + ' mt-1 min-h-11 w-full text-base sm:text-sm';
 
 async function request<T>(method:'GET'|'POST'|'PATCH',signal:AbortSignal,body?:object,
   path = '', csrf = csrfCookie()):Promise<T> {
@@ -139,22 +134,14 @@ export function ChatGPTImportSettings() {
     <h1 id="chatgpt-heading" className="text-xl font-semibold">ChatGPT import</h1>
     <p className={muted+' mt-1 max-w-prose'}>Private to your account and site administrators. Pause sync before opening sensitive chats.</p>
     <HistoryImport />
-    <h2 className={sub}>Connect this browser</h2>
-    <div className={group}>
-      <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-        <div className="max-w-prose text-sm">
-          <p className="font-medium">1. Install the script in Tampermonkey</p>
-          <p className={muted}>Review permissions before enabling sync.</p>
-        </div>
-        <a href="/contextshare-chatgpt.user.js" target="_blank" rel="noopener noreferrer" className={action}>
-          <Download size={16} aria-hidden/>Install userscript
-        </a>
-      </div>
+    <div className="mt-4"><WebPluginSetup provider="chatgpt" compact /></div>
+    <details className={group + ' mt-4 text-sm'} onToggle={event=>{ if (!event.currentTarget.open) forget(); }}>
+      <summary className="cursor-pointer py-3 font-semibold">Advanced · Manual import credentials</summary>
       <div className="space-y-3 py-4 text-sm">
-        <p className="font-medium">2. Create an import-only token</p>
+        <p className={muted}>For clients that require an import token. Use Bind in the current userscript.</p>
         {issued ? <div className="space-y-2 rounded-lg bg-sky-50 p-3 dark:bg-sky-950">
           <p role="status">Copy this token now. You can only view it once.</p>
-          <input className={field+' font-mono'} ref={secret} readOnly value={issued.value} autoComplete="off"
+          <input type="password" className={field+' font-mono'} ref={secret} readOnly value={issued.value} autoComplete="off"
             aria-label="New import token" onFocus={e=>e.target.select()}/>
           <div className="flex flex-wrap gap-2">
             <button className={action} type="button" onClick={()=>void copy()}>
@@ -175,12 +162,7 @@ export function ChatGPTImportSettings() {
           <button className={action} type="submit" disabled={busy}><KeyRound size={16} aria-hidden/>Create token</button>
         </form>}
       </div>
-      <div className="py-4 text-sm">
-        <p className="font-medium">3. Enable sync on ChatGPT</p>
-        <p className={muted+' max-w-prose'}>Open <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" className="underline">ChatGPT</a>.
-          In Tampermonkey, choose <strong>ContextShare · Configure</strong>. Paste only the import token and confirm.</p>
-      </div>
-    </div>
+    </details>
     {error && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{error}</p>}
     <div className="mb-2 mt-5 flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-sm font-semibold">Import tokens</h2>

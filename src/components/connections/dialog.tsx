@@ -3,7 +3,7 @@ import { useDialog } from '../use-dialog';
 import { X } from 'lucide-react';
 import { button, control, divider, focus, link, panel, primary, quiet } from '@cdk/styles';
 import { SettingHelp, SettingRow } from '../setting-row';
-import { canConfigure, connectionStatus, when, type Change, type Instance, type Session } from './connection';
+import { canConfigure, connectionStatus, when, type Change, type Connection, type Instance, type Session } from './connection';
 
 function Heading({ label, help }: { label: string; help: string }) {
   return <h3 className="relative flex items-center font-semibold">{label}<SettingHelp label={label} help={help} /></h3>;
@@ -30,7 +30,7 @@ function Details({ row, sessions }: { row: Instance; sessions: Session[] }) {
 }
 
 type Props = {
-  row: Instance;
+  row: Connection;
   disconnect: boolean;
   busy: boolean;
   error: string;
@@ -45,8 +45,9 @@ export function ConnectionDialog({ row, disconnect, sessions, busy, error, close
   const alert = useRef<HTMLParagraphElement>(null);
   const title = useId();
   const [reporting, setReporting] = useState(false);
-  const [enabled, setEnabled] = useState(row.desired_config.sync_enabled);
-  const [interval, setIntervalText] = useState(String(row.desired_config.poll_seconds));
+  const browser = 'provider' in row;
+  const [enabled, setEnabled] = useState(!browser && row.desired_config.sync_enabled);
+  const [interval, setIntervalText] = useState(browser ? '' : String(row.desired_config.poll_seconds));
   const editable = canConfigure(row);
   const heading = disconnect ? 'Disconnect' : reporting ? 'Activity reports' : editable ? 'Edit connection' : 'Connection details';
 
@@ -61,14 +62,29 @@ export function ConnectionDialog({ row, disconnect, sessions, busy, error, close
     </header>
     {error && <p ref={alert} role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
     {disconnect ? <>
-      <p>Disconnect this device? It will lose access to its sessions. Existing transcripts will stay in ContextShare.</p>
-      <p className={quiet}>Device ID <code>{row.device_id}</code></p>
+      {browser ? <>
+        <p>Stop imports from this {row.name} connection? Imported conversations will stay in ContextShare.</p>
+        <p className={quiet}>Created {when(row.created)} · Last used {when(row.last_seen_at)}</p>
+      </> : <>
+        <p>Disconnect this device? It will lose access to its sessions. Existing transcripts will stay in ContextShare.</p>
+        <p className={quiet}>Device ID <code>{row.device_id}</code></p>
+      </>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={button} disabled={busy} onClick={close}>Cancel</button>
         <button type="button" disabled={busy} className={'min-h-10 rounded-lg bg-red-700 px-3 font-medium text-white hover:bg-red-800 disabled:opacity-50' + focus}
           onClick={() => save({ revoke: true })}>Confirm disconnect</button>
       </div>
-    </> : reporting ? <form className="space-y-4" onSubmit={event => {
+    </> : browser ? <section>
+      <Heading label={row.name + ' · Web plugin'} help="Last used records an accepted import request. Open Sync in the chat to check individual conversation receipts." />
+      <dl className="mt-2 grid gap-3 sm:grid-cols-2">
+        <div><dt className={quiet}>Access</dt><dd>Import only</dd></div>
+        <div><dt className={quiet}>Status</dt><dd>{connectionStatus(row)}</dd></div>
+        <div><dt className={quiet}>Created</dt><dd>{when(row.created)}</dd></div>
+        <div><dt className={quiet}>Expires</dt><dd>{when(row.expires_at)}</dd></div>
+        <div><dt className={quiet}>Last used</dt><dd>{when(row.last_seen_at)}</dd></div>
+        <div><dt className={quiet}>Connection ID</dt><dd className="font-mono text-xs">{row.id}</dd></div>
+      </dl>
+    </section> : reporting ? <form className="space-y-4" onSubmit={event => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       authorize(String(fields.get('session')), String(fields.get('uuid')).trim());

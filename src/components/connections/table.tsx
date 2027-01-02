@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, Check, Pencil, X } from 'lucide-react';
 import { Table, type Column } from '@cdk/table';
 import { button, control, focus, hover, link, panel, quiet, selected } from '@cdk/styles';
-import { canConfigure, connectionStatus, when, type Editor, type Instance, type Release } from './connection';
+import { canConfigure, connectionStatus, when, type Connection, type Editor, type Instance, type Release } from './connection';
 
 const cell = 'px-3 py-3 sm:px-4';
 const columns = (): Column[] => [
@@ -22,22 +22,22 @@ function LastSync({ value }: { value: string | null }) {
   </time>;
 }
 
-function Status({ row }: { row: Instance }) {
+function Status({ row }: { row: Connection }) {
   const status = connectionStatus(row);
-  const dot = status === 'Connected' || status === 'Valid' ? 'bg-emerald-500' :
+  const dot = status === 'Connected' || status === 'Valid' || status === 'Active' ? 'bg-emerald-500' :
     status === 'Expired' || status === 'Offline' ? 'bg-amber-500' : 'bg-slate-400';
   return <div className="space-y-1 text-xs">
     <span className="inline-flex items-center gap-1.5 font-medium">
       <span className={dot + ' size-2 shrink-0 rounded-full'} />{status}
     </span>
-    {!!row.report.sync_pending && <p className="text-amber-800 dark:text-amber-300">
+    {'report' in row && !!row.report.sync_pending && <p className="text-amber-800 dark:text-amber-300">
       {row.report.sync_pending} pending {row.report.sync_pending === 1 ? 'failure' : 'failures'}
     </p>}
   </div>;
 }
 
 type Props = {
-  instances: Instance[];
+  instances: Connection[];
   release: Release | null;
   highlight: string | null;
   busy: boolean;
@@ -75,7 +75,7 @@ export function ConnectionsTable({ instances, release, highlight, busy, editor, 
   }, [editor, busy]);
   return <div className={panel + ' overflow-hidden'}>
     <Table label="Connections" storageKey="pcp_connections_columns" columns={columns()} busy={busy}
-      caption="Most recent confirmed sync first. Select a name to rename a connection."
+      caption="Most recent confirmed sync first. Web plugins show the last use of their import access."
       className="w-full table-fixed text-left text-sm"
       headClassName={quiet + ' bg-slate-50 text-xs dark:bg-slate-800'}
       bodyClassName="divide-y divide-slate-200 border-t border-slate-200 dark:divide-slate-700 dark:border-slate-700">
@@ -85,23 +85,32 @@ export function ConnectionsTable({ instances, release, highlight, busy, editor, 
         return <tr key={row.id} id={`plugin-${row.id}`} className={'scroll-mt-20 ' + (active ? selected : hover)}>
           <th scope="row" className={cell + ' space-y-1 font-normal [overflow-wrap:anywhere]'}>
             {active && <p className="text-xs font-semibold">Just added</p>}
-            {renaming ? <Rename row={editor.row} busy={busy} error={error} edit={edit} rename={rename} />
+            {'provider' in row ? <span className="font-semibold">{row.label}</span>
+              : renaming ? <Rename row={editor.row} busy={busy} error={error} edit={edit} rename={rename} />
               : row.revoked ? <span className="font-semibold">{row.label}</span>
               : <button type="button" className={'inline-flex max-w-full items-center gap-1.5 text-left font-semibold hover:underline' + focus}
                 disabled={disabled} aria-label={`Rename ${row.label}`} title="Rename connection" onClick={() => edit({ mode: 'rename', row })}>
                 <span className="min-w-0">{row.label}</span><Pencil size={13} className={quiet + ' shrink-0'} aria-hidden />
               </button>}
+            {'provider' in row ? <div className={quiet + ' text-xs'}>
+              {row.name} · Web plugin
+              <p>Created <LastSync value={row.created} /></p>
+            </div> : <>
             <div className={quiet + ' text-xs'}>
               <span className="capitalize">{row.client_type}</span>
               {row.client_type !== 'manual' && <> · {row.report.plugin_version || 'Version unknown'}</>}
               {row.outdated && release && <> · <a className={link} href={release.url}>Update to {release.version}</a></>}
             </div>
             <p className={quiet + ' truncate font-mono text-xs'} title={row.device_id}>{row.device_id}</p>
+            </>}
             <div className="lg:hidden"><Status row={row} /></div>
-            <p className={quiet + ' text-xs sm:hidden'}>Last sync <LastSync value={row.last_confirmed_sync_at} /></p>
+            <p className={quiet + ' text-xs sm:hidden'}>{'provider' in row
+              ? <>Last used <LastSync value={row.last_seen_at} /></> : <>Last sync <LastSync value={row.last_confirmed_sync_at} /></>}</p>
           </th>
           <td className={cell + ' hidden lg:table-cell'}><Status row={row} /></td>
-          <td className={cell + ' hidden text-xs sm:table-cell'}><LastSync value={row.last_confirmed_sync_at} /></td>
+          <td className={cell + ' hidden text-xs sm:table-cell'}>{'provider' in row
+            ? <><span className={quiet + ' block'}>Last used</span><LastSync value={row.last_seen_at} /></>
+            : <LastSync value={row.last_confirmed_sync_at} />}</td>
           <td className={cell}>
             <div className="flex flex-wrap items-center justify-end gap-1 lg:gap-2">
               <button type="button" className={button} disabled={disabled} aria-haspopup="dialog"

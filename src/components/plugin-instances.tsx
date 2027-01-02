@@ -1,14 +1,17 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { control, link, panel } from '@cdk/styles';
 import { useSitePreferences } from '@/components/site-preferences';
 import { ContextHelp } from '@/components/context-help';
 import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
+import { getPrivateJson, sendPrivateJson } from '@/lib/client-request';
+import type { WebPlugins } from '@/lib/web-plugins-contract';
 import { ScopedTokenManager } from './dashboard/scoped-token-manager';
 import type { PluginConfig } from '@/lib/plugin-contract';
-import { type Change, type Editor, type Instance, type Release, type Session, when } from './connections/connection';
+import { connectionRows, refreshDirectory, type Change, type DeviceList, type Directory, type Editor, type Session, when } from './connections/connection';
+import { WebPluginSetup, webClients } from './connections/web-plugins';
 import { ConnectionDialog } from './connections/dialog';
 import { ConnectionsTable } from './connections/table';
 
@@ -33,9 +36,11 @@ async function send(path: string, body: unknown, method = 'POST') {
 
 export function PluginInstances({ userId, admin }: { userId: string; admin: boolean }) {
   const { connectionsSeconds } = useSitePreferences();
-  const [instances, setInstances] = useState<Instance[] | null>(null);
+  const [directory, setDirectory] = useState<Directory | null>(null);
+  const providers = directory?.providers ?? [];
+  const release = directory?.devices?.release ?? null;
+  const instances = useMemo(() => directory && connectionRows(directory.devices?.instances ?? [], directory.providers), [directory]);
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [release, setRelease] = useState<Release | null>(null);
   // Keep the original revision while an editor is open, even when polling reorders the list.
   const [editor, setEditor] = useState<Editor | null>(null);
   const [purpose, setPurpose] = useState<'upload'|'resume'>('upload');
@@ -47,24 +52,34 @@ export function PluginInstances({ userId, admin }: { userId: string; admin: bool
   const [origin, setOrigin] = useState(''); const [highlight, setHighlight] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const generation = useRef(0);
+  const editorHeaders = useRef<Record<string, string>>({});
   const refresh = useCallback(async () => {
     const request = ++generation.current;
     try {
-      const response = await fetch(instancesUrl, { headers: uiAuthHeaders(), cache: 'no-store' });
-      const data = await response.json();
-      if (!response.ok) throw Error(data.error);
-      if (request !== generation.current) return;
-      setInstances(data.instances);
-      setRelease(data.release);
-      setLoadError('');
+      const headers = uiAuthHeaders(), signal = AbortSignal.timeout(15000);
+      const [local, web] = await Promise.allSettled([
+        getPrivateJson<DeviceList>(instancesUrl, headers, signal),
+        getPrivateJson<WebPlugins>('/api/v1/web-plugins', headers, signal),
+      ]);
+      if (request !== generation.current || !sameUiAccount(headers)) return;
+      const registry = web.status === 'fulfilled' ? web.value.providers.filter(p => Object.hasOwn(webClients, p.id)) : undefined;
+      const devices = local.status === 'fulfilled' ? local.value : undefined;
+      setDirectory(previous => refreshDirectory(previous, devices, registry));
+      if (devices) setEditor(old => old?.mode === 'rename' && !devices.instances.some(row => row.id === old.row.id) ? null : old);
+      const failed = [local.status === 'rejected' && 'device connections', web.status === 'rejected' && 'web plugins'].filter(Boolean);
+      setLoadError(failed.length ? 'Could not refresh ' + failed.join(' or ') + '. Shown details may be outdated.' : '');
     } catch {
       if (request === generation.current) setLoadError('Could not refresh connections. Check your network and sign-in, then retry.');
     }
   }, []);
   useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), connectionsSeconds * 1000);
-    return () => { clearInterval(timer); ++generation.current; };
+    let active = true, timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      await refresh();
+      if (active) timer = setTimeout(poll, connectionsSeconds * 1000);
+    }
+    void poll();
+    return () => { active = false; clearTimeout(timer); ++generation.current; };
   }, [refresh, connectionsSeconds]);
   useEffect(() => {
     setOrigin(location.origin);
@@ -97,6 +112,7 @@ export function PluginInstances({ userId, admin }: { userId: string; admin: bool
   }, [highlight, loaded]);
 
   function edit(next: Editor | null) {
+    if (next) editorHeaders.current = uiAuthHeaders();
     setError('');
     setStatus('');
     setEditor(next);
@@ -120,6 +136,18 @@ export function PluginInstances({ userId, admin }: { userId: string; admin: bool
   }
   function save(change: Change) {
     if (!editor) return;
+    if ('provider' in editor.row) {
+      if (!('revoke' in change) || editor.mode !== 'disconnect') return;
+      const row = editor.row, headers = editorHeaders.current;
+      void action(async () => {
+        if (!sameUiAccount(headers)) throw Error('Account changed. Reopen Connections before disconnecting.');
+        const result = await sendPrivateJson(webClients[row.provider].manage, 'PATCH',
+          {token_id: row.id, revoke: true}, headers, AbortSignal.timeout(15000));
+        if (!result.ok || !sameUiAccount(headers)) throw Error('Could not confirm disconnection. Check Connections and retry.');
+        setStatus(row.name + ' disconnected. Imported conversations were kept.');
+      });
+      return;
+    }
     const { id, revision } = editor.row;
     void action(async () => {
       await send(instancesUrl, { id, revision, ...change }, 'PATCH');
@@ -128,7 +156,7 @@ export function PluginInstances({ userId, admin }: { userId: string; admin: bool
     });
   }
   function authorize(sessionId: string, nativeId: string) {
-    if (!editor) return;
+    if (!editor || 'provider' in editor.row) return;
     void action(async () => {
       const data = await send('/api/v1/connections/authorize', {
         instance_id: editor.row.id, session_id: sessionId, purpose: 'upload', native_id: nativeId,
@@ -151,14 +179,15 @@ export function PluginInstances({ userId, admin }: { userId: string; admin: bool
   return <section id="installed-plugins" aria-labelledby="connections-heading" className="min-w-0 scroll-mt-20 space-y-4">
     <header className="flex items-center gap-1">
       <h1 id="connections-heading" className="text-xl font-semibold">Connections</h1>
-      <ContextHelp label="Connections" help="Connections appear in order of their latest confirmed sync, most recent first. Select a name to rename a connection." />
+      <ContextHelp label="Connections" help="Confirmed syncs appear first. Web plugins show when import access was last used. Check Sync in each chat for receipts." />
     </header>
     {loadError && <p role="alert" className="text-red-700 dark:text-red-300">{loadError}{' '}
       <button type="button" className={link} onClick={() => void refresh()}>Retry</button></p>}
     {!editor && error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
     {status && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{status}</p>}
+    {providers.map(provider => <WebPluginSetup key={provider.id} provider={provider.id} />)}
     {!instances ? !loadError && <p role="status">Loading connections…</p> :
-      !instances.length ? <p>No connections yet.</p> :
+      !instances.length ? !loadError && <p>No connections yet.</p> :
         <ConnectionsTable instances={instances} release={release} highlight={highlight} busy={busy} error={error}
           editor={editor} edit={edit} rename={label => save({ label })} />}
     {editor && editor.mode !== 'rename' &&
