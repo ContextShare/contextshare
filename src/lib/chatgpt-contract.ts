@@ -28,6 +28,13 @@ const usage = z.object({
 });
 const toolId = z.string().regex(/^[a-zA-Z0-9_.:-]{1,128}$/);
 const toolName = z.string().trim().regex(/^[a-zA-Z0-9_.:+ /-]{1,100}$/);
+// The rendered activity and its exported call can use different labels.
+// A shared Stats category alone does not identify the same operation.
+const toolAliases = new Map([
+  ['web_search','web.search'], ['image_generation','image_gen'], ['python','code_interpreter'],
+]);
+export const sameToolName = (a:string,b:string) => (toolAliases.get(a) ?? a)===(toolAliases.get(b) ?? b);
+
 const toolCall = z.object({
   id:toolId.optional(),
   name:toolName,
@@ -58,7 +65,9 @@ export const importMessage = z.object({
   return new Set(ids).size===ids.length;
 });
 
-export const importSchema = z.object({
+// The local planner reads a conversation in chunks before assigning its
+// selected tip to the one outgoing batch containing that message.
+export const historyChunkSchema = z.object({
   conversation_id:uuid,
   title:label(200).optional(),
   project_id:z.string().regex(/^g-p-(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i)
@@ -79,4 +88,6 @@ export const importSchema = z.object({
   (batch.source_url===undefined || batch.source_url==='https://chatgpt.com/c/'+batch.conversation_id) &&
   (!batch.created_at || !batch.updated_at || Date.parse(batch.created_at)<=Date.parse(batch.updated_at)));
 
-export type Batch = z.infer<typeof importSchema>;
+export type Batch = z.infer<typeof historyChunkSchema>;
+export const includesLeaf = (batch: Batch) => !batch.active_leaf_id || batch.messages.some(m=>m.id===batch.active_leaf_id);
+export const importSchema = historyChunkSchema.refine(includesLeaf);

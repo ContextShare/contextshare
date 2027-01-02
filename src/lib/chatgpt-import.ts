@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { channelToolKind } from '../../adapters/openclaw/lib/tool-kinds.mjs';
 import { knownActionName } from './action-detail-contract.mjs';
 import { createId } from './auth';
-import { importMessage, importSchema, type Batch } from './chatgpt-contract';
+import { importMessage, importSchema, sameToolName, type Batch } from './chatgpt-contract';
 import type { HistoryCheck } from './chatgpt-history';
 import { resolveChatGPTGroup } from './chatgpt-import-groups';
 import { ImportFailure } from './chatgpt-import-http';
@@ -78,12 +78,13 @@ function mergeCalls(saved: Call[], incoming: Call[]) {
     let index = call.id ? calls.findIndex(item=>item.id===call.id) : -1;
     // A rendered activity may acquire its provider ID only after it finishes.
     const prior = calls[offset];
-    if (index<0 && prior?.name===call.name && (!prior.id || !call.id)) index=offset;
+    if (index<0 && prior && (!prior.id || !call.id) && sameToolName(prior.name,call.name)) index=offset;
     if (index<0) {
       calls.push(call);
       continue;
     }
     const old = calls[index];
+    if (!sameToolName(old.name,call.name)) conflict();
     const advance = !old.state || old.state==='unknown' ||
       (old.state==='running' && call.state && call.state!=='unknown');
     calls[index] = {...call,...old,...(advance && call.state ? {state:call.state} : {})};
@@ -95,6 +96,8 @@ function mergeCalls(saved: Call[], incoming: Call[]) {
 // move the original timestamp, replace a known model, or edit any text.
 function enrich(saved: Message, incoming: Message) {
   if (saved.content!==incoming.content || saved.role!==incoming.role) conflict();
+  if (saved.tool_call_id && incoming.tool_call_id && saved.tool_call_id!==incoming.tool_call_id) conflict();
+  if (saved.tool_name && incoming.tool_name && !sameToolName(saved.tool_name,incoming.tool_name)) conflict();
   const merged = {...incoming,...saved};
   if (incoming.usage) merged.usage={...incoming.usage,...saved.usage};
   if (incoming.tool_calls) merged.tool_calls=mergeCalls(saved.tool_calls ?? [],incoming.tool_calls);
@@ -213,7 +216,8 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
   const fresh: (Recorded & {before?:number})[] = [], changed: Recorded[] = [];
   // Every run of new rows precedes the next verified overlap, if there
   // is one. Store only the local ordinal, never a provider ID or position.
-  let pending = 0;
+  let pending = 0, replayTip: string | null = null;
+  let intact = true;
   function placeBefore(ordinal: number) {
     while (pending<fresh.length) fresh[pending++].before = ordinal;
   }
@@ -226,7 +230,11 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     if (receipt.digest!==digest(message)) conflict();
     const row = original(message.id);
     // Never revive a removed or compacted message, or modify an owner's edit.
-    if (!row || row.role!==message.role || row.content!==message.content) continue;
+    if (!row || row.role!==message.role || row.content!==message.content) {
+      intact = false;
+      continue;
+    }
+    if (message.id===batch.active_leaf_id) replayTip=message.id;
     placeBefore(row.ordinal);
     const saved = importMessage.safeParse({
       ...(row.metadataJson as object),id:message.id,role:row.role,content:row.content,
@@ -261,11 +269,13 @@ async function append(tx: LifecycleTx, session: Destination, actor: string, batc
     changed.push(...fresh);
   }
   if (stats && changed.length) await writeStats(tx,sessionId,changed);
-  return {accepted:fresh.length,changed:changed.length>0,newTip:fresh.some(m=>m.message.id===batch.active_leaf_id)};
+  // A retained receipt alone cannot select a removed or edited branch tip.
+  const freshTip = fresh.find(m=>m.message.id===batch.active_leaf_id);
+  return {accepted:fresh.length,changed:changed.length>0,newTip:!!freshTip,tip:freshTip?.message.id ?? replayTip,intact};
 }
 
 async function updateSource(tx: LifecycleTx, sessionId: string, batch: Batch,
-  {changed,newTip}: Awaited<ReturnType<typeof append>>) {
+  {changed,newTip,tip}: Awaited<ReturnType<typeof append>>) {
   // The same snapshot can arrive in multiple chunks. Older chunks must not
   // move the branch tip backwards or bump the session on every poll.
   const links = await tx.execute(sql`WITH incoming AS (
@@ -275,7 +285,7 @@ async function updateSource(tx: LifecycleTx, sessionId: string, batch: Batch,
         CASE WHEN source_updated_at>${batch.updated_at ?? null}::timestamptz
           OR (source_updated_at IS NOT NULL AND active_leaf_id IS NOT NULL
             AND ${!batch.updated_at && !newTip}) THEN active_leaf_id
-          ELSE coalesce(${batch.active_leaf_id ?? null}::uuid,active_leaf_id) END AS leaf
+          ELSE coalesce(${tip}::uuid,active_leaf_id) END AS leaf
       FROM chatgpt_conversations WHERE session_id=${sessionId}
     ) UPDATE chatgpt_conversations c SET source_project_id=i.project,source_created_at=i.started,
       source_updated_at=i.updated,active_leaf_id=i.leaf FROM incoming i
@@ -299,18 +309,27 @@ async function updateSource(tx: LifecycleTx, sessionId: string, batch: Batch,
 
 // Both entry points authenticate and lock their own principal before calling.
 // The owner and audit actor are always supplied by that transaction, never JSON.
-export async function importChatGPTForOwner(tx: LifecycleTx, owner: string, actor: string, batch: Batch) {
+export async function importChatGPTForOwner(tx: LifecycleTx, owner: string, actor: string, batch: Batch, withReceipt = false) {
   const session = await destination(tx,owner,actor,batch);
   const stats = await componentEnabled('contextstats',owner,tx);
   const result = await append(tx,session,actor,batch,stats);
   await updateSource(tx,session.id,batch,result);
-  return {ok:true,session_id:session.id,accepted:result.accepted};
+  const response = {ok:true,session_id:session.id,accepted:result.accepted};
+  if (!withReceipt) return response;
+  // A duplicate count alone cannot attest to a branch or an owner's edits.
+  // Never disclose IDs outside this request, even when another tip is newer.
+  const leaf = batch.active_leaf_id ?? null;
+  const matches = result.intact && (!leaf || (result.tip===leaf && (await tx.execute(sql`
+    SELECT 1 FROM chatgpt_conversations WHERE session_id=${session.id} AND active_leaf_id=${leaf}::uuid`)).length>0));
+  return {...response,receipt:matches ? {
+    conversation_id:batch.conversation_id,active_leaf_id:leaf,message_ids:batch.messages.map(message=>message.id),
+  } : null};
 }
 
-export async function importChatGPT(hash: string, batch: Batch) {
+export async function importChatGPT(hash: string, batch: Batch, withReceipt = false) {
   return db.transaction(async tx => {
     const token = await lockImportToken(tx,hash);
-    const result = await importChatGPTForOwner(tx,token.owner,'chatgpt:'+token.id,batch);
+    const result = await importChatGPTForOwner(tx,token.owner,'chatgpt:'+token.id,batch,withReceipt);
     await markImportUsed(tx,token.id);
     return result;
   });

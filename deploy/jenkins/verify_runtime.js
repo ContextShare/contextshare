@@ -33,7 +33,16 @@ async function runtimeDatabaseReady(sql, version) {
         ('072_chatgpt_web_history','chatgpt_web_history_v1'),
         ('073_chatgpt_web_groups','chatgpt_web_groups_v1'),
         ('074_approval_auto_policy','approval_auto_policy_v1'),
-        ('075_rule_change_scope','rule_change_scope_v1'))) = 25
+        ('075_rule_change_scope','rule_change_scope_v1'),
+        ('076_web_plugin_pairings','web_plugin_pairings_v1'))) = 26
+      AND (SELECT count(*) FROM pg_catalog.pg_attribute
+        WHERE attrelid=to_regclass('public.web_plugin_pairings') AND NOT attisdropped AND attnotnull
+          AND (attname,atttypid) IN (
+            ('pair_id','uuid'::regtype),('provider','text'::regtype),('credential_hash','text'::regtype),
+            ('device_hash','text'::regtype),('code_hash','text'::regtype),('failed_attempts','integer'::regtype),
+            ('poll_interval','integer'::regtype),('expires_at','timestamptz'::regtype))) = 8
+      AND EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.web_plugin_pairings')
+        AND contype='f' AND confrelid=to_regclass('public.web_sessions') AND confdeltype='c' AND convalidated)
       AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.rule_revisions')
         AND attname='change_scope' AND NOT attisdropped AND attnotnull AND atttypid='text'::regtype)
       AND EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.rule_revisions')
@@ -157,11 +166,11 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 075.');
+  console.log('Runtime verification passed for health, build identity, database, stored credential, notification startup version and required migrations through 076.');
 }
 
 module.exports = { runtimeDatabaseReady, releaseMatches };
 if (require.main === module) main().catch(() => {
-  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 075.');
+  console.error('Runtime verification failed. Check health, build identity, database, stored credential, notification startup version and required migrations through 076.');
   process.exitCode = 1;
 });

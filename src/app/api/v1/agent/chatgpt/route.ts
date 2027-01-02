@@ -10,7 +10,8 @@ export async function POST(request: NextRequest) {
   try {
     const hash = readImportToken(request);
     const batch = await readImportBody(request,importSchema,maxBatchBytes);
-    const response = importResponse(await importChatGPT(hash,batch));
+    const receipt = request.headers.get('X-ContextShare-ChatGPT-Receipt') === '1';
+    const response = importResponse(await importChatGPT(hash,batch,receipt));
     response.headers.set('X-ContextShare-ChatGPT-Order','following_message_ids');
     return response;
   } catch (error) {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { importSchema, maxBatchBytes, maxBatchMessages, uuid, type Batch } from './chatgpt-contract';
+import { historyChunkSchema, importSchema, includesLeaf, maxBatchBytes, maxBatchMessages, sameToolName, uuid, type Batch } from './chatgpt-contract';
 import { redactSecrets } from './ingest-export';
 
 type Turn = Batch['messages'][number];
@@ -61,10 +61,11 @@ function fromArchive(row: Fields): Batch | undefined {
       const rawId = text(meta.tool_call_id ?? meta.call_id);
       const cid = /^[a-zA-Z0-9_.:-]{1,128}$/.test(rawId) && clean(rawId) === rawId ? rawId : undefined;
       let tool = cid ? calls.find(c => c.id === cid) : undefined;
+      if (tool && name && !sameToolName(tool.name,name)) throw Error('Conflicting tool identity');
       // Some archives first report the call ID on the result. Pair it with
       // one outstanding invocation, never a completed call or a different ID.
       if (!tool && role === 'tool') {
-        tool = calls.find(c => c.name === name && c.state === 'running' && (!cid || !c.id));
+        tool = calls.find(c => sameToolName(c.name,name) && c.state === 'running' && (!cid || !c.id));
       }
       if (!tool && /^[a-zA-Z0-9_.:+ /-]{1,100}$/.test(name) && clean(name) === name) {
         tool = {name};
@@ -109,8 +110,7 @@ const orderCheck = z.object({
   check_message_ids:z.array(uuid).min(1).max(checkLimit).refine(ids=>new Set(ids).size===ids.length),
 }).strict();
 export type HistoryCheck = z.infer<typeof orderCheck>;
-const includesLeaf = (batch: Batch) => !batch.active_leaf_id || batch.messages.some(m=>m.id===batch.active_leaf_id);
-export const signedInHistoryRequest = z.union([importSchema.refine(includesLeaf),orderCheck]);
+export const signedInHistoryRequest = z.union([importSchema,orderCheck]);
 const checkedPositions = z.object({
   ok:z.literal(true),
   matched:z.array(z.number().int().min(0).max(checkLimit-1)).max(checkLimit),
@@ -144,7 +144,7 @@ export function historyPlan(source: string) {
     if (label && redact(label) !== label) delete header.project_label;
     const chunks: Batch[] = [];
     for (let i=0; i<messages.length; i+=maxBatchMessages) {
-      const batch = importSchema.parse({...header,messages:messages.slice(i,i+maxBatchMessages)});
+      const batch = historyChunkSchema.parse({...header,messages:messages.slice(i,i+maxBatchMessages)});
       for (const message of batch.messages) {
         message.content = redact(message.content);
         if (message.model && redact(message.model) !== message.model) delete message.model;

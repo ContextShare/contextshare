@@ -41,7 +41,7 @@ function isLoopbackHost(hostname: string) {
 }
 
 /** https everywhere, plain http only for loopback development. */
-function parseSecureUrl(value: string): URL | null {
+export function parseSecureUrl(value: string): URL | null {
   try {
     const url = new URL(value);
     if (url.protocol === 'https:') return url;

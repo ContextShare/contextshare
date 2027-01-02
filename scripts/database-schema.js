@@ -276,7 +276,8 @@ const migrations = [
   '062_task_rule_decisions', '063_context_retrievals', '064_notification_subscribers', '065_rule_evidence',
   '066_markdown_conditional_rules', '067_task_grouping', '068_chatgpt_import', '069_approval_branch_numbers',
   '070_approval_html_previews', '071_approval_preview_projects', '072_chatgpt_web_history',
-  '073_chatgpt_web_groups', '074_approval_auto_policy', '075_rule_change_scope', '037_plugin_outdated_notifications',
+  '073_chatgpt_web_groups', '074_approval_auto_policy', '075_rule_change_scope', '076_web_plugin_pairings',
+  '037_plugin_outdated_notifications',
 ];
 
 /**

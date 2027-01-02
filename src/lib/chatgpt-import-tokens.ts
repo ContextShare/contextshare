@@ -11,6 +11,7 @@ import { events } from './schema';
 import type { LifecycleTx } from './session-writer-lock';
 import { resolveExpiresAt } from './token-expiration';
 import { csrfMatches, CSRF_HEADER, SESSION_COOKIE, sha256Hex } from './web-session';
+import type { WebPluginToken } from './web-plugins-contract';
 
 export const issueTokenSchema = z.object({
   name:label(80).default('ChatGPT userscript'),
@@ -26,7 +27,7 @@ const metadata = sql`id,name,created_at,expires_at,last_used_at,
 // Read and validate the bounded body before taking any locks, then verify the
 // same session and owner again inside the transaction that performs the write.
 export async function withImportOwner<T>(request: NextRequest, read: () => Promise<T>,
-  run: (tx: LifecycleTx, owner: string, body: T) => Promise<object>, status = 200) {
+  run: (tx: LifecycleTx, owner: string, body: T, sessionHash: string) => Promise<object>, status = 200) {
   try {
     const auth = await authenticateUi(request);
     if ('error' in auth) return importResponse({code:auth.code,error:auth.error},auth.status);
@@ -35,9 +36,11 @@ export async function withImportOwner<T>(request: NextRequest, read: () => Promi
     }
     const body = await read();
     const result = await db.transaction(async tx => {
-      await lockImportOwner(tx,request,auth.userId);
-      return run(tx,auth.userId,body);
+      const sessionHash = await lockImportOwner(tx,request,auth.userId);
+      return run(tx,auth.userId,body,sessionHash);
     });
+    // A failed code check can still commit a bounded attempt counter.
+    if (result instanceof ImportFailure) return importError(result);
     return importResponse(result,status);
   } catch (error) {
     return importError(error);
@@ -47,43 +50,61 @@ export async function withImportOwner<T>(request: NextRequest, read: () => Promi
 async function lockImportOwner(tx: LifecycleTx, request: NextRequest, owner: string) {
   const cookie = request.cookies.get(SESSION_COOKIE)?.value;
   if (!cookie) throw new ImportFailure(401,'SESSION_EXPIRED','Please sign in again.');
-  const account = await activeAccount(tx,owner,sha256Hex(cookie),'share');
+  const sessionHash = sha256Hex(cookie);
+  const account = await activeAccount(tx,owner,sessionHash,'share');
   if (!account?.allowed || !account.oidc) throw new ImportFailure(403,'ACCOUNT_REQUIRED','Please sign in with your identity provider.');
   if (request.method !== 'GET' && !csrfMatches(request.headers.get(CSRF_HEADER),account.csrf_hash)) {
     throw new ImportFailure(403,'CSRF_REJECTED','Reload the page and try again.');
   }
+  return sessionHash;
+}
+
+export async function listImportTokens(tx: LifecycleTx, owner: string) {
+  const tokens = await tx.execute<WebPluginToken>(sql`SELECT ${metadata} FROM chatgpt_import_tokens
+    WHERE owner_id=${owner} ORDER BY created_at DESC,id`);
+  return Array.from(tokens);
+}
+
+async function auditToken(tx: LifecycleTx, actor: string, id: string, action: 'issued' | 'revoked') {
+  await tx.insert(events).values({id:createId('evt'),actor,
+    action:'chatgpt_import.'+action,detailsJson:{token_id:id}});
+}
+
+async function revokeImportToken(tx: LifecycleTx, owner: string, id: string, actor: string) {
+  const updated = await tx.execute(sql`UPDATE chatgpt_import_tokens SET revoked_at=clock_timestamp()
+    WHERE owner_id=${owner} AND id=${id}::uuid AND revoked_at IS NULL RETURNING id`);
+  if (updated.length) await auditToken(tx,actor,id,'revoked');
+  else {
+    const existing = await tx.execute(sql`SELECT 1 FROM chatgpt_import_tokens
+      WHERE owner_id=${owner} AND id=${id}::uuid`);
+    if (!existing.length) throw new ImportFailure(404,'NOT_FOUND','Import token not found.');
+  }
+  return {ok:true,id,revoked:true};
+}
+
+export async function issueImportToken(tx: LifecycleTx, owner: string, hash: string, change: z.infer<typeof issueTokenSchema>) {
+  const id = randomUUID(), now = new Date();
+  const expires = resolveExpiresAt(change.expires_in,now)!;
+  const [record] = await tx.execute<WebPluginToken>(sql`INSERT INTO chatgpt_import_tokens
+    (id,owner_id,token_hash,name,created_at,expires_at)
+    VALUES (${id}::uuid,${owner},${hash},${change.name},${now.toISOString()},${expires.toISOString()})
+    ON CONFLICT (token_hash) DO NOTHING
+    RETURNING ${metadata}`);
+  if (!record) throw new ImportFailure(409,'CREDENTIAL_IN_USE','Start a new pairing with a fresh credential.');
+  await auditToken(tx,'user:'+owner,id,'issued');
+  return record;
 }
 
 export async function manageImportTokens(tx: LifecycleTx, owner: string, change?: Change) {
-  if (!change) {
-    const tokens = await tx.execute(sql`SELECT ${metadata} FROM chatgpt_import_tokens
-      WHERE owner_id=${owner} ORDER BY created_at DESC,id`);
-    return {tokens:Array.from(tokens)};
-  }
-  const audit = async (id: string, action: 'issued' | 'revoked') => {
-    await tx.insert(events).values({id:createId('evt'),actor:'user:'+owner,
-      action:'chatgpt_import.'+action,detailsJson:{token_id:id}});
-  };
-  if ('revoke' in change) {
-    const id = change.token_id;
-    const updated = await tx.execute(sql`UPDATE chatgpt_import_tokens SET revoked_at=clock_timestamp()
-      WHERE owner_id=${owner} AND id=${id}::uuid AND revoked_at IS NULL RETURNING id`);
-    if (updated.length) await audit(id,'revoked');
-    else {
-      const existing = await tx.execute(sql`SELECT 1 FROM chatgpt_import_tokens
-        WHERE owner_id=${owner} AND id=${id}::uuid`);
-      if (!existing.length) throw new ImportFailure(404,'NOT_FOUND','Import token not found.');
-    }
-    return {ok:true,id,revoked:true};
-  }
-  const id = randomUUID(), token = 'pcp_cgpt_'+generateToken(), now = new Date();
-  const expires = resolveExpiresAt(change.expires_in,now)!;
-  const [record] = await tx.execute(sql`INSERT INTO chatgpt_import_tokens
-    (id,owner_id,token_hash,name,created_at,expires_at)
-    VALUES (${id}::uuid,${owner},${sha256Hex(token)},${change.name},${now.toISOString()},${expires.toISOString()})
-    RETURNING ${metadata}`);
-  await audit(id,'issued');
-  return {...record,token};
+  if (!change) return {tokens:await listImportTokens(tx,owner)};
+  if ('revoke' in change) return revokeImportToken(tx,owner,change.token_id,'user:'+owner);
+  const token = 'pcp_cgpt_'+generateToken();
+  return {...await issueImportToken(tx,owner,sha256Hex(token),change),token};
+}
+
+export async function disconnectImportToken(tx: LifecycleTx, request: Request) {
+  const {owner,id} = await lockImportToken(tx,readImportToken(request));
+  return revokeImportToken(tx,owner,id,'chatgpt:'+id);
 }
 
 export function readImportToken(request: Request) {
