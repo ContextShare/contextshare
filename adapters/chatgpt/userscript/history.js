@@ -24,7 +24,7 @@
   function failHandoff(op) {
     if (handoff!==op) return;
     abort();
-    tabError = 'Sync stopped because Tampermonkey could not verify this tab’s history queue. Reload the tab to retry.';
+    tabError = 'Sync stopped because Tampermonkey could not verify this tab’s history queue. Use Recover history queue to start over. Reload the tab if recovery fails.';
     endBatch(tabError);
     finishHandoff(op);
     // A save can have committed despite a lost callback or corrupt readback.
@@ -395,13 +395,18 @@
     return [completedHistory,messages].filter(Boolean).join(' ');
   }
 
-  function showStatus() {
+  function statusMessage() {
     const progress = queueProgress();
     const waiting = handoff && !batch && !storageBlocked ? 'Checking this tab’s history queue.' : status;
     const detail = config?.enabled && tabError || waiting;
     const summary = receiptSummary();
     const message = summary && detail===idleStatus ? summary : [detail,summary].filter(Boolean).join(' ');
-    window.alert('ContextShare v'+scriptVersion+' · '+progress+message);
+    return 'ContextShare v'+scriptVersion+' · '+progress+message;
+  }
+
+  function showStatus() {
+    updateControls(true);
+    window.alert(statusMessage());
   }
 
   function rejectionReason(http,code) {
@@ -447,6 +452,22 @@
     showStatus();
   }
 
+  function recoverTab() {
+    if (!tabError || handoff || !tabStorage || !sameConfiguration() || !config?.enabled) return;
+    if (!window.confirm('Clear this tab’s interrupted history queue and check storage? Start a new history sync to choose the chats again.')) return;
+    const op = beginHandoff();
+    readTab(op,()=>{
+      const done = ()=>{
+        tabError = undefined;
+        status = 'Tab access restored. Start history sync again.';
+      };
+      if ('contextShareHistory' in tab) return consumeQueue(op,tab.contextShareHistory,done);
+      finishHandoff(op);
+      done();
+      queue();
+    });
+  }
+
   function retryHistory() {
     if (!sameConfiguration() || document.hidden || suspended) return;
     if (!pausedPath) return window.alert('No history sync is paused in this tab.');
@@ -471,7 +492,7 @@
     return nav;
   }
 
-  function sidebarRows(panel) {
+  function sidebarRows(panel,includeAnchors=false) {
     // Only a recognized sidebar may supply the alternate section layout.
     const links = panel ? panel.querySelectorAll(historyLinks+',nav section a[href*="/c/"]') :
       document.querySelectorAll(historyLinks);
@@ -484,7 +505,7 @@
       if (!route) continue;
       const time = anchor.querySelector('time[datetime]');
       const date = instant(anchor.getAttribute('data-updated-at') ?? (shown(time) && time.getAttribute('datetime')));
-      rows.push({id:route.id,path,date});
+      rows.push({id:route.id,path,date,...(includeAnchors && {anchor})});
     }
     return rows;
   }
@@ -588,7 +609,18 @@
       job.bottom = job.stable = undefined;
       return wait('Waiting for the sidebar to finish loading.');
     }
-    const rows = sidebarRows(panel);
+    // A virtual list may still expose the old links long after scrollTop
+    // changes. Read their positions in this frame, but never keep the nodes
+    // across windows. A recycler can repurpose the very same anchors.
+    const links = sidebarRows(panel,true);
+    if (!links.length) {
+      job.bottom = job.stable = undefined;
+      return wait('Waiting for visible conversation links.');
+    }
+    const edge = panel.getClientRects()[0]?.top;
+    const first = links[0].anchor.getClientRects()[0]?.top-edge;
+    const last = links.at(-1).anchor.getClientRects()[0]?.bottom-edge;
+    const rows = links.map(({id,path,date})=>({id,path,date}));
     const signature = JSON.stringify([panel.scrollHeight,rows]);
     if (signature!==job.signature) {
       job.signature = signature;
@@ -596,7 +628,9 @@
     }
     if (!job.started) {
       // Let the top replace a potentially stale bottom window before moving.
-      if (panel.scrollTop>1) return wait('Waiting to reach the top of the sidebar.');
+      if (panel.scrollTop>1 || (job.initial>1 && first>=panel.clientHeight)) {
+        return wait('Waiting to reach the top of the sidebar.');
+      }
       job.stable ??= now;
       if (now-job.stable<1000) return wait('Checking the top of the sidebar.');
       job.started = true;
@@ -606,18 +640,29 @@
       job.bottom = undefined;
       return wait('Waiting for overlapping sidebar links.');
     }
+    if (merged.length>rows.length) job.virtual = true;
     if (merged.length>job.rows.length) job.progress = now;
     job.rows = merged;
     job.count = new Set(merged.map(row=>row.id)).size;
+    const stride = Math.max(1,Math.floor(panel.clientHeight*0.75));
     if (end-panel.scrollTop>1) {
       job.bottom = undefined;
-      panel.scrollTop = Math.min(end,panel.scrollTop+Math.max(1,Math.floor(panel.clientHeight*0.75)));
+      const step = Math.min(end-panel.scrollTop,stride);
+      // Keep at least one previous row in the next viewport. An unchanged
+      // full list can advance immediately, even over many screens.
+      if (last<=step) return wait('Waiting for the next sidebar links to render.');
+      job.previousTail = rows.at(-1).id;
+      panel.scrollTop += step;
       if (panel.scrollTop<=job.top) return wait('Waiting for the sidebar to scroll.');
       job.top = panel.scrollTop;
       job.progress = now;
       return wait('Loading older chats.');
     }
-    if (!job.count) return wait('Waiting for visible conversation links.');
+    // The final scroll can reach the spacer before it mounts the oldest
+    // window. Do not start the quiet interval on the previous overlap alone.
+    if (job.virtual && rows.at(-1).id===job.previousTail && last<stride) {
+      return wait('Waiting for the oldest sidebar links to render.');
+    }
     // Successive lazy loads can arrive many seconds apart. Restart the entire
     // quiet interval on any row, timestamp, height or loading-state change.
     if (job.bottom===undefined) job.bottom = job.progress = now;

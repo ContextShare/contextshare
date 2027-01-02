@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ContextShare for ChatGPT
 // @namespace    https://pcp.trance-0.com/
-// @version      1.1.23
+// @version      1.2.0
 // @description  Opt in to sync rendered turns from your open ChatGPT conversations to your private ContextShare account.
 // @match        https://chatgpt.com/*
 // @connect      pcp.trance-0.com
@@ -24,7 +24,7 @@
   'use strict';
   if (window.top !== window || location.origin !== 'https://chatgpt.com') return;
 
-  const settings = 'https://pcp.trance-0.com/settings#chatgpt-import';
+  const settings = 'https://pcp.trance-0.com/settings#installed-plugins';
   const endpoint = 'https://pcp.trance-0.com/api/v1/agent/chatgpt';
   const storage = 'contextshare-chatgpt-1';
   const tokenFormat = /^pcp_cgpt_[a-f0-9]{64}$/;
@@ -63,14 +63,14 @@
     '[data-is-streaming="true"]', '.result-streaming', '[aria-busy="true"]',
   ].join(',');
   const menus = [];
-  const received = new Map(), lastLeaf = new Map(), historyIds = new Set(), importedChats = new Set();
+  const received = new Map(), lastLeaf = new Map(), historyIds = new Set(), importedChats = new Map();
   const unresolved = new Map();
   const previews = new Map();
   // Remember IDs, never transcript text, even when a single-page navigation
   // replaces the old elements with copies before rendering the new chat.
   const bindings = new Map();
   const titleOwners = new WeakMap(), projectOwners = new WeakMap();
-  let config, timer, watch, observer, request, timeout, renderDeadline;
+  let config, timer, observer, request, timeout, renderDeadline;
   let current, pending, stopped, suspended = false, retryAt = 0, failures = 0;
   let status = 'Not configured.', storageBlocked = false;
   let tab, batch, moving = false, settledAt, walk, waitingSince, replyPeak, projectWait;
@@ -205,7 +205,12 @@
 
   const shown = element=>rendered(element) && !element.closest(omitted);
   const only = items=>items?.length===1 ? items[0] : undefined;
-  const signedIn = ()=>Array.from(document.querySelectorAll(profile)).some(rendered);
+  let sawAccount = false;
+  function signedIn() {
+    const active = Array.from(document.querySelectorAll(profile)).some(rendered);
+    if (active && !document.hidden && !suspended) sawAccount = true;
+    return active;
+  }
 
   function pane(route) {
     const panels = Array.from(document.querySelectorAll(timeline));
@@ -682,11 +687,30 @@
     }
     const route = chat();
     if (!document.hidden && route?.id!==reportChat) clearReport();
+    // Losing the signed-in surface invalidates an in-flight receipt and any
+    // approved navigation. Never reuse visible confirmations after sign-out.
+    if (!suspended && !document.hidden && sawAccount && (request || received.size || batch) && !signedIn()) {
+      sawAccount = false;
+      abort();
+      endBatch('History sync stopped because the signed-in account is unavailable.');
+      clearReport();
+      received.clear();
+      lastLeaf.clear();
+      importedChats.clear();
+      liveReceipt = undefined;
+      visitReceipts.clear();
+      clearMarks();
+      supplements.clear();
+    }
     if (batch && !moving && !suspended && !document.hidden) checkHistoryPage();
     if (pausedPath) return;
     // Track every turn before streaming checks, request limits or batching.
     // An excluded page can retain its DOM for seconds after a route change.
     if (renderedTurnsChanged || route?.id !== current) bindTurns(route);
+    if (route?.id !== current || !signedIn()) {
+      liveReceipt = undefined;
+      refreshMarks = true;
+    }
     if (route?.id === current) return;
     abort();
     supplements.clear();
@@ -707,6 +731,7 @@
     status = idleStatus;
     const view = bindTurns(route,true);
     const next = collect(route,view);
+    verifyLiveReceipt(route,view,next);
     if (!next) {
       pending = undefined;
       if (next===null) advanceBatch();
@@ -750,18 +775,22 @@
       received.set(key,receipt.ordered ? rechecking.ordered : rechecking.plain);
       if (batch && body.active_leaf_id===id) historyUpdates.set(id,{leaf:true,role});
     }
-    const job = {history:batch};
+    if (liveReceipt) liveReceipt.verified = false;
+    const job = {history:batch,revision:turnRevision};
     request = job;
     status = 'Syncing visible messages.';
     function finish(response) {
       if (request !== job || !sameConfiguration()) return;
       request = undefined;
       clearTimeout(timeout);
-      if (!config?.enabled || chat()?.id !== route.id) { navigate(); return; }
+      if (!config?.enabled || chat()?.id !== route.id || !signedIn()) { navigate(); return; }
       const result = response?.response;
       if (response?.status === 200 && (!response.finalUrl || response.finalUrl === endpoint) &&
         result?.ok === true && typeof result.session_id === 'string' && result.session_id &&
         Number.isInteger(result.accepted) && result.accepted >= 0 && result.accepted <= body.messages.length) {
+        if (!matchesReceipt(route.id,body,result)) {
+          return stopSync('The receipt did not match this conversation and branch. Check the saved session for edits before retrying.');
+        }
         const order = /^X-ContextShare-ChatGPT-Order:[ \t]*following_message_ids[ \t]*$/im.test(response.responseHeaders);
         if (batch && job.history===batch) chatAdded += result.accepted;
         reportChat = route.id;
@@ -777,8 +806,11 @@
           rejected.delete(route.id+'/'+id);
           previews.delete(id);
         }
-        if (body.active_leaf_id) lastLeaf.set(route.id,body.active_leaf_id);
-        importedChats.add(route.id);
+        if (body.active_leaf_id) {
+          lastLeaf.set(route.id,body.active_leaf_id);
+          recordReceipt(route,body.active_leaf_id,job.revision);
+        }
+        importedChats.set(route.id,result.session_id);
         projectWait = undefined;
         retryAt = failures = 0;
         status = idleStatus;
@@ -786,7 +818,7 @@
       } else if (response?.status === 401) {
         const history = Boolean(batch);
         if (!save({...config,enabled:false})) return;
-        status = 'Sync paused because the import token was rejected. Configure a new token.';
+        status = 'Sync paused because the connection was rejected. Unbind this browser and bind again.';
         if (history) showStatus();
       } else if (response?.status >= 400 && response.status < 500 && ![408,429].includes(response.status)) {
         if (batch && job.history===batch) chatRejected++;
@@ -808,80 +840,13 @@
     try {
       job.handle = GM_xmlhttpRequest({
         method:'POST', url:endpoint, anonymous:true, redirect:'error', nocache:true,
-        headers:{'Content-Type':'application/json',Authorization:'Bearer '+config.token},
+        headers:{'Content-Type':'application/json','X-ContextShare-ChatGPT-Receipt':'1',Authorization:'Bearer '+config.token},
         data:next, responseType:'json', timeout:30000,
         onload:finish, onerror:()=>finish(), ontimeout:()=>finish(), onabort:()=>finish(),
       });
     } catch { finish(); }
   }
 
-  function configure() {
-    // Another tab can change the connection while either dialog is open.
-    // Read storage even on an explicit retry after this tab stopped.
-    const before = readConfiguration();
-    if (before===undefined) return blockConfiguration();
-    const value = window.prompt('In ContextShare Settings → ChatGPT import, choose Create token. Paste that import token here or leave blank to open Settings. Never paste ChatGPT credentials.');
-    if (value === null) return;
-    const token = value.trim();
-    if (!token) { GM_openInTab(settings,{active:true}); return; }
-    if (!tokenFormat.test(token)) return window.alert('ContextShare could not enable ChatGPT sync because this is not an import-only token.');
-    if (!window.confirm('Sync visible user and assistant messages from signed-in ChatGPT conversations to pcp.trance-0.com? '+
-      'This includes earlier turns, the title, project, chat link, visible branch and available model, time, usage and tool activity. '+
-      'Chats already open in this or other tabs may sync. Full sidebar history requires the separate “Sync all sidebar history (oldest first)” command. '+
-      'Administrators can read imports. Redaction can miss secrets. Tampermonkey stores the token. Pause or disconnect here at any time.')) return;
-    const after = readConfiguration();
-    if (!matchesConfiguration(after,before)) return blockConfiguration(after!==undefined);
-    save({token,enabled:true});
-  }
-
-  function readConfiguration() {
-    try { return GM_getValue(storage,null); } catch { return undefined; }
-  }
-
-  function matchesConfiguration(saved,expected) {
-    return expected ? !!saved && saved.token===expected.token && saved.enabled===expected.enabled &&
-      saved.revision===expected.revision : saved===null;
-  }
-
-  // A failed write may leave the old enabled value in storage. A listener,
-  // stale menu command or restored page must not re-enable this document.
-  function blockConfiguration(changed=false) {
-    storageBlocked = true;
-    rememberCancellation();
-    reset();
-    if (changed) status = 'Configure canceled because another tab changed the connection. Sync stopped in this tab. Check your settings before using Configure again.';
-    notifyInterruption(status);
-    return false;
-  }
-
-  function save(value) {
-    let saved;
-    try {
-      if (value) {
-        value = {...value,revision:crypto.randomUUID()};
-        GM_setValue(storage,value);
-      } else GM_deleteValue(storage);
-      // Require the explicit missing-key default, not a failed empty read.
-      saved = GM_getValue(storage,null);
-    } catch { return blockConfiguration(); }
-    if (!matchesConfiguration(saved,value)) return blockConfiguration();
-    storageBlocked = false;
-    reset(value);
-    return true;
-  }
-
-  // A restored page can miss a cross-tab event. Never send on an old
-  // credential or let a late 401 restore a disconnected or replaced token.
-  function sameConfiguration({initial=false,stopping=false}={}) {
-    if (storageBlocked) return false;
-    const value = readConfiguration();
-    if (value===undefined) return blockConfiguration();
-    if (!initial && matchesConfiguration(value,config)) return true;
-    // Do not replace a newer credential or silently start using it on Pause.
-    if (stopping && value) return blockConfiguration();
-    reset(value);
-    return false;
-  }
 
   function syncCurrent() {
     if (!sameConfiguration() || scan || moving) return;
@@ -895,6 +860,8 @@
     // receipts protect against duplicates and preserve owner changes.
     // Repeated updates still need their original receipt to reconstruct the
     // right kind of retry, even when this command aborts the in-flight POST.
+    liveReceipt = undefined;
+    refreshMarks = true;
     const prefix = route.id+'/';
     for (const key of received.keys()) {
       if (key.startsWith(prefix) && !historyUpdates.has(key.slice(prefix.length))) received.delete(key);
@@ -910,40 +877,35 @@
     abort();
     supplements.clear();
     observer?.disconnect();
-    clearInterval(watch);
-    if (value?.token !== config?.token) { received.clear(); lastLeaf.clear(); previews.clear(); importedChats.clear(); }
+    resetReceipts(value);
+    if (value?.token !== config?.token || value?.bindingId!==config?.bindingId) {
+      received.clear(); lastLeaf.clear(); previews.clear(); importedChats.clear();
+    }
     current = stopped = undefined;
     config = tokenFormat.test(value?.token) && typeof value.enabled === 'boolean' ? value : undefined;
-    for (const id of menus.splice(0)) GM_unregisterMenuCommand(id);
-    const menu = (label,action)=>menus.push(GM_registerMenuCommand('ContextShare · '+label,action));
-    menu('Open import settings',()=>GM_openInTab(settings,{active:true}));
-    menu('Configure',configure);
-    if (config) {
-      const pause = config.enabled;
-      menu(pause?'Pause sync':'Resume sync',()=>{
-        if (sameConfiguration({stopping:pause}) && config?.enabled===pause) save({...config,enabled:!pause});
-      });
-      menu('Disconnect',()=>{
-        if (window.confirm('Stop syncing and remove this token from Tampermonkey? Disconnecting preserves imported messages. Revoke the token in ContextShare settings.') && sameConfiguration({stopping:true})) save();
-      });
-    }
-    menu('Status',()=>{
-      if (storageBlocked) return showStatus();
-      sameConfiguration();
-      if (!storageBlocked) showStatus();
-    });
+    updateMenu();
     if (storageBlocked) {
-      status = 'Sync stopped in this tab because Tampermonkey could not verify your settings. Other tabs or a reload may still sync. Revoke affected tokens in ContextShare Settings, then use Configure again.';
-      return;
+      status = 'Sync stopped in this tab because Tampermonkey could not verify your settings. Other tabs or a reload may still sync. Revoke affected connections in Connections, then use Bind again.';
+      return updateControls();
     }
-    if (!config?.enabled) { status = config?'Sync is paused.':'Not configured.'; return; }
-    menu('Sync this chat now',syncCurrent);
-    menu('Sync visible history (oldest first)',()=>startBatch(false));
-    menu('Sync all sidebar history (oldest first)',()=>startBatch(true));
-    menu('Retry paused history sync',retryHistory);
-    menu('Cancel history sync',cancelHistory);
+    if (!config?.enabled) {
+      status = config ? 'Sync is paused.' : 'Not configured.';
+      return updateControls();
+    }
     status = 'Waiting for a normal conversation tab.';
     observer = new MutationObserver(changes=>{
+      if (changes.some(change=>{
+        const target = change.target?.nodeType===3 ? change.target.parentElement : change.target;
+        return target?.closest?.(timeline+',main');
+      })) {
+        turnRevision++;
+        liveReceipt = undefined;
+        refreshMarks = true;
+      }
+      if (changes.some(change=>change.target?.closest?.('nav') || change.attributeName==='href' ||
+          change.attributeName==='data-updated-at' || (change.type==='childList' &&
+          Array.from(change.addedNodes ?? []).some(node=>node.matches?.('nav') || node.querySelector?.('nav'))))) refreshMarks = true;
+      if (syncControls && !onChatSurface()) updateControls();
       navigate(Boolean(batch) || changes.some(change=>
         (change.type==='childList' && !change.target?.closest?.(roles)) ||
         change.attributeName==='data-message-id' || change.attributeName==='data-message-author-role'));
@@ -959,13 +921,14 @@
         'data-duration-ms','data-tool-name','data-tool-call-id','data-tool-state','data-start-ms','data-end-ms',
         'data-turn-response','data-local-conversation-final-assistant','data-chatgpt-assistant-response',
         'data-response-annotation-conversation','data-selected-text-overlay-target','data-markdown-text-style',
-        'data-chatgpt-copy-code','data-code-block','data-language','data-markdown-copy']});
-    watch = setInterval(navigate,750);
+        'data-chatgpt-copy-code','data-code-block','data-language','data-markdown-copy','href','data-updated-at']});
     navigate(true);
+    updateControls();
   }
 
   GM_addValueChangeListener(storage,(_key,_old,_value,remote)=>{if (remote) sameConfiguration();});
   function resume() {
+    updateControls();
     if (storageBlocked && pendingNotice) return notifyInterruption(pendingNotice);
     if (!sameConfiguration() || !config?.enabled) return;
     navigate(true);
@@ -981,6 +944,7 @@
   },true);
   window.addEventListener('pagehide',()=>{
     suspended = true;
+    updateControls();
     clearReport();
     clearDeparture();
     if (!storageBlocked) pendingNotice = undefined;
@@ -996,4 +960,8 @@
   window.addEventListener('pageshow',()=>{suspended=false;resume();});
   sameConfiguration({initial:true});
   if (tabStorage) restoreBatch();
+  setInterval(()=>{
+    if (config?.enabled && sameConfiguration()) navigate();
+    updateControls();
+  },750);
 })();

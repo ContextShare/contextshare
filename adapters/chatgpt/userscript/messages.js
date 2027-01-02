@@ -429,7 +429,7 @@
 
   function rememberMetadata({id,role,content,...fields}) {
     if (!crypto.subtle) return;
-    const receipt = {role,fields:Object.keys(fields),until:Date.now()+60000};
+    const receipt = {role,fields:Object.keys(fields),usage:fields.usage,calls:fields.tool_calls,until:Date.now()+60000};
     if (supplements.size>=64) supplements.delete(supplements.keys().next().value);
     supplements.set(id,receipt);
     digestContent(content).then(digest=>{
@@ -438,6 +438,30 @@
       receipt.digest = digest;
       queue();
     });
+  }
+
+  // Accept a complete superset of the same observations, never a union of
+  // unrelated partial renders. A terminal tool state cannot move backwards.
+  function gainsDetails(previous,next) {
+    return next && Object.keys(next).length>Object.keys(previous).length &&
+      Object.entries(previous).every(([key,value])=>next[key]===value);
+  }
+
+  function advancesCalls(previous,next) {
+    if (!next || next.length<previous.length || next.some(call=>!call.id)) return false;
+    let changed = next.length>previous.length;
+    for (const [index,before] of previous.entries()) {
+      const after = next[index];
+      if (!before.id || before.id!==after.id || before.name!==after.name) return false;
+      for (const [field,value] of Object.entries(before)) {
+        if (after[field]===value) continue;
+        if (field!=='state' || !['running','unknown'].includes(value) ||
+            !['complete','failed','cancelled'].includes(after.state)) return false;
+        changed = true;
+      }
+      if (Object.keys(after).length>Object.keys(before).length) changed = true;
+    }
+    return changed;
   }
 
   function lateMetadata(main,messages,turns,body) {
@@ -450,9 +474,11 @@
       // for discovering new fields. Never extend the conversation deadline.
       if (!receipt?.digest || receipt.role!==role || (!update && Date.now()>receipt.until) || expandControl(entry)) continue;
       const additions = messageMetadata(main,turns,entry);
-      // A partial usage report or tool list should never be merged with a
-      // potentially different measurement from a later render.
-      for (const name of receipt.fields) delete additions[name];
+      for (const name of receipt.fields) {
+        if (name==='usage' && gainsDetails(receipt.usage,additions.usage)) continue;
+        if (name==='tool_calls' && advancesCalls(receipt.calls,additions.tool_calls)) continue;
+        delete additions[name];
+      }
       // A new top-level field can appear during backoff. Retry only the
       // original addition and verify its complete values, including arrays.
       if (update) for (const name of Object.keys(additions)) {

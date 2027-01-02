@@ -10,6 +10,6 @@ export function assembleUserscript(directory) {
   if (parts.length!==2) throw new Error('Cannot assemble the ChatGPT userscript because its insertion marker is missing or duplicated.');
   const version = parts[0].match(/^\/\/ @version +(\d+\.\d+\.\d+)$/m)?.[1];
   if (!version) throw new Error('The ChatGPT userscript needs a numeric version.');
-  const helpers = ['messages.js','history.js'].map(name=>read(name).replace(/\n$/,''));
+  const helpers = ['messages.js','history.js','pairing.js','connection.js','receipts.js','controls.js'].map(name=>read(name).replace(/\n$/,''));
   return parts[0]+`  const scriptVersion = '${version}';\n\n`+helpers.join('\n\n')+parts[1];
 }
