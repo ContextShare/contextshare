@@ -916,10 +916,14 @@ to list the pages and confirm a project link for a task-only folder.
 ## ChatGPT import
 
 The ChatGPT userscript v1.2.0 uses [web plugin pairing](protocol-connections.md#web-plugin-pairing).
-`GET /api/v1/web-plugins` lists the signed-in owner's providers and token
-metadata. Under that path, `POST /pair` starts a request, `POST /confirm`
-records OIDC approval with CSRF protection, `POST /poll` activates the
-browser credential once and `POST /disconnect` revokes it.
+
+| Method and path | Operation |
+| --- | --- |
+| `GET /api/v1/web-plugins` | List the signed-in owner's providers and credential metadata. |
+| `POST /api/v1/web-plugins/pair` | Start a browser pairing with a credential digest. |
+| `POST /api/v1/web-plugins/confirm` | Record the signed-in owner's approval with CSRF protection. |
+| `POST /api/v1/web-plugins/poll` | Check approval and activate the credential once. |
+| `POST /api/v1/web-plugins/disconnect` | Revoke the presenting browser credential. |
 
 The [browser import contract](protocol-connections.md#chatgpt-browser-import)
 covers `POST /api/v1/agent/chatgpt` with a `chatgpt:import` bearer token

@@ -1,20 +1,20 @@
 # End-of-round checklist
 
-Review this checklist before declaring a round complete. Use the
-[Jenkins push workflow](deployment-jenkins.md#main-job) for every test,
-type check, migration replay, browser check and build. Review source
-and prepare checks in the workspace. Never execute a local suite or build.
+Review source and write checks locally. Run all tests, type checks,
+migrations, browser checks and builds through the
+[Jenkins push workflow](deployment-jenkins.md#main-job).
 
-## Common mistakes seen in this project
+## Common mistakes
 
-- **Token leakage**: Accidentally logging or returning plaintext tokens
-- **Topic exposure**: Including topic fields in AI-facing APIs
-- **Mutable messages**: Attempting to update/delete existing messages instead of appending corrections
-- **Scoping bugs**: Session tokens that can access multiple sessions
-- **Migration failures**: Not testing migrations end-to-end before claiming success
-- **Env var gaps**: Missing required env vars (`DATABASE_URL`, `PCP_INSTANCE_SECRET`, `PCP_APP_URL`)
-- Claiming release readiness before Jenkins verifies the pushed revision
-- Rendering fixed overlays inside a transformed or filtered ancestor. Use the shared dialog portal and verify keyboard focus and Escape in the Jenkins browser workflow.
+- Logging or returning plaintext credentials
+- Exposing topics to agents
+- Replacing messages instead of appending corrections
+- Accepting a session token on another session
+- Skipping migration replay
+- Omitting `DATABASE_URL`, `PCP_INSTANCE_SECRET` or `PCP_APP_URL`
+- Claiming readiness before Jenkins verifies the push
+- Nesting fixed overlays under transforms or filters. Use the shared dialog
+  portal and verify keyboard focus and Escape in Jenkins.
 
 ## Round-end checklist
 
