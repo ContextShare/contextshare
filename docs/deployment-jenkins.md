@@ -7,6 +7,13 @@ read-only migration source, not the deployed runtime database.
 
 ## Controller, source and private env
 
+Core 0.4.107 adds migration 076 for web plugin pairing. In the disposable
+job, verify the credential digest, owner confirmation, one-time claim,
+browser disconnect and the upgrade from an existing import token. The
+runtime check requires the migration receipt and the sign-out cascade.
+At the public edge, forward the trusted HTTPS scheme to the application.
+The deployed web plugin endpoint should require sign-in on HTTPS.
+
 The five component jobs `contextapproval`, `contextartifacts`, `contextrules`,
 `contextsearch` and `contextstats` build the corresponding GitHub `main`
 branches independently on spark-e004. Each webhook runs the repository's

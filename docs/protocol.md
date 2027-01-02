@@ -915,13 +915,19 @@ to list the pages and confirm a project link for a task-only folder.
 
 ## ChatGPT import
 
-See the [browser import contract](protocol-connections.md#chatgpt-browser-import)
-for browser credentials and owner imports through
-`POST /api/v1/chatgpt-import/history`. The two paths share conversation
-IDs, message receipts and optional measurements. Each request allows
-500 KiB of UTF-8 JSON. Split between messages to keep each turn and
-its original ID together. The signed-in history endpoint accepts
-`active_leaf_id` only in a batch containing that message. A split upload may send
+The ChatGPT userscript v1.2.0 uses [web plugin pairing](protocol-connections.md#web-plugin-pairing).
+`GET /api/v1/web-plugins` lists the signed-in owner's providers and token
+metadata. Under that path, `POST /pair` starts a request, `POST /confirm`
+records OIDC approval with CSRF protection, `POST /poll` activates the
+browser credential once and `POST /disconnect` revokes it.
+
+The [browser import contract](protocol-connections.md#chatgpt-browser-import)
+covers `POST /api/v1/agent/chatgpt` with a `chatgpt:import` bearer token
+and `POST /api/v1/chatgpt-import/history` with an OIDC session and CSRF
+header. Both share conversation IDs, message receipts, tool aliases and
+optional measurements. Each request allows 500 KiB of UTF-8 JSON. Split
+between messages and send `active_leaf_id` only with its live turn.
+A split upload may send
 `following_message_ids` so Dashboard can show earlier turns before a
 verified message while preserving the recording cursor.
 For longer gaps, the signed-in form can check the positions of known

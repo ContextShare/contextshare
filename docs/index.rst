@@ -49,6 +49,7 @@
    plugin-feature-matrix
    plans/agent-plugin-migration
    plans/task-centric-collaboration
+   plans/task-coordination-and-commands
    agent-instructions
 
 .. toctree::

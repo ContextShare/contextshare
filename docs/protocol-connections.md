@@ -499,6 +499,66 @@ Only pins enter question history and plugin replies. The owner's
 [approval folders](protocol-components.md#private-approval-folders) provide
 the matching pages. Opening a preview never answers a question.
 
+## Web plugin pairing
+
+The [ChatGPT userscript](chatgpt-import.md) v1.2.0 pairs a browser directly
+with the ContextShare server over HTTPS. The server currently registers
+`chatgpt` with scope `chatgpt:import`. The browser cannot choose a scope,
+account or destination session. See [browser permissions](security.md#browser-import-credentials).
+
+The pairing POST paths below use the prefix `/api/v1/web-plugins`. Send bodies
+as `application/json`, up to 4 KiB, with exactly the fields shown and
+`provider` set to `chatgpt`. API requests reject query parameters. Responses
+use `Cache-Control: private, no-store`. For local development the server
+accepts HTTP only on `localhost`, `127.0.0.1` or `[::1]` when the request
+host and port match the HTTP loopback origin in `PCP_APP_URL`, or the
+request origin if unset. The distributed userscript uses HTTPS.
+
+1. **Start in the browser.** Generate 32 random bytes locally. Prefix their
+   64 lowercase hex digits with `pcp_cgpt_`. Compute `credential_hash` as
+   the lowercase hex SHA-256 digest of that entire UTF-8 token, including
+   the prefix. Send `POST /pair` with `{provider, credential_hash}`.
+   No session is required. The 201 response contains `pair_id` (UUID),
+   `device_code` (64 lowercase hex digits), `user_code` (three groups of
+   four hex digits separated by hyphens), `verification_uri`,
+   `expires_in:600` and `interval:5`. Both times are in seconds.
+2. **Approve in ContextShare.** Open the relative
+   `/settings/web-plugins?pair_id=<uuid>` on the same server. Keep the
+   device code in the requesting browser. The user signs in through OIDC,
+   checks the account and types the displayed user code. The approval
+   page sends `POST /confirm` with `{provider, pair_id, user_code}` and
+   `X-PCP-CSRF`. A 200 response with `{ok:true, provider}` records approval.
+   The credential remains inactive until the browser claims it.
+3. **Claim once.** Send `POST /poll` with `{provider, pair_id, device_code}`
+   without a session. Wait the advertised interval between polls. A 202
+   response returns `{status:"pending", interval}`. An early poll returns
+   `429 SLOW_DOWN` with an interval increased by five seconds, up to 60.
+   After approval the 200 response contains
+   `{status:"paired", provider, token_id, expires_at}`.
+   Use the locally generated token for
+   [browser imports](#chatgpt-browser-import). It expires after 30 days.
+
+| Result | Next step |
+| --- | --- |
+| `400 INVALID_CODE` | Check the code in the initiating tab. The fifth incorrect code ends the request with `429 ATTEMPTS_EXCEEDED`. |
+| `409 ALREADY_CONFIRMED` | Return to the requesting browser to finish polling. |
+| `403 ACCESS_DENIED` | Check the approving session and account access before starting over. |
+| `404 PAIR_NOT_FOUND` | The request is missing, already consumed or has a different device code. If the success response was lost, review existing connections before pairing again. |
+| `410 PAIR_EXPIRED` | Start over in the requesting browser. |
+| `409 PAIR_EXISTS` or `409 CREDENTIAL_IN_USE` | Start over with a fresh browser credential. |
+| `429 PAIR_LIMIT` | The server has 1,000 outstanding requests. Retry later. |
+
+`GET /api/v1/web-plugins` requires an OIDC session. It returns
+`{providers:[{id, name, scope, tokens}]}`. Each token entry includes
+`id`, `name`, `created_at`, `expires_at`, `last_used_at` and `status`
+(`active`, `expired` or `revoked`). A successful import updates
+`last_used_at` even if every message was already recorded. That time
+alone cannot establish whether a whole conversation is current.
+
+`POST /disconnect` with `{provider}` and the import bearer token revokes
+only that credential and returns `{ok:true, id, revoked:true}`. Owners
+can also revoke a token by ID through the settings API below.
+
 ## ChatGPT browser import
 
 `GET /api/v1/chatgpt-import` lists the signed-in owner's token metadata. An OIDC
@@ -534,7 +594,7 @@ The optional conversation fields are listed below.
 | `project_id` | ChatGPT folder identifier formed from `g-p-` followed by 32 hexadecimal digits or a UUID. Omit any URL slug. |
 | `source_url` | Only `https://chatgpt.com/c/<conversation_id>` with the matching lowercase UUID is accepted. The owner’s resume link is derived from the private mapping. |
 | `created_at`, `updated_at` | Source instants in ISO 8601 format with a time zone. |
-| `active_leaf_id` | UUID of the selected branch tip. Send it only with its message. The signed-in history endpoint rejects a tip missing from `messages`. |
+| `active_leaf_id` | UUID of the selected branch tip. If supplied, both routes require that message in the same batch or return 400. |
 | `following_message_ids` | An ordered list of 1–20 distinct UUIDs for turns following this chunk. Omit IDs in `messages`. These IDs are optional ordering hints and do not count as imported messages. |
 
 Every message needs a UUID `id`, `role` (`user`, `assistant` or `tool`) and
@@ -550,6 +610,22 @@ for a known source instant. Missing model names and provider times stay unset.
 `start_ms`, `end_ms` and `duration_ms`. Keep the original order when IDs are
 unavailable. Exclude arguments, credentials and raw API payloads. Report a
 tool result in a separate `tool` message without counting its call twice.
+
+Both routes match repeated calls by ID. If either copy lacks an ID,
+the importer can match the same position and tool name. The following
+names are equivalent for both calls and tool results.
+
+| Observed name | Equivalent name |
+| --- | --- |
+| `web_search` | `web.search` |
+| `image_generation` | `image_gen` |
+| `python` | `code_interpreter` |
+
+An alias can supply missing details while preserving the first name.
+Distinct call IDs stay separate. Reusing a call ID for another tool
+or changing the call ID of an existing result returns `409 MESSAGE_CONFLICT`
+and rolls back the batch. Sharing a Stats category does not make tools
+equivalent.
 
 Optional message measurements include `duration_ms` and a `usage` object
 with one or more of `input_tokens`, `output_tokens`, `cached_tokens`,
@@ -572,6 +648,18 @@ accepted. Retries across tabs, authentication methods and replacement tokens
 can fill in missing details. Existing message positions, owner edits and
 deletions survive. A changed role or text for an existing ID returns 409 and
 rolls back the whole batch. Revoked or expired import credentials return 401.
+
+The userscript requests a delivery receipt with
+`X-ContextShare-ChatGPT-Receipt: 1`. This adds `receipt` with the submitted
+`conversation_id`, ordered `message_ids` and `active_leaf_id` (null when
+omitted). A protected edit, removed message or superseded branch returns
+a null receipt. No other branch ID is returned. The script checks every
+field and the destination session before marking a chat or advancing its queue.
+
+A new turn or an unchanged, live replay can set the branch tip. A receipt
+for an edited, removed or compacted turn cannot select it again. An older
+`updated_at` cannot move the tip back. Split uploads send `active_leaf_id`
+only in the chunk containing that turn.
 
 For each run of new turns, the server checks the next already recorded
 message in the batch, then the optional following IDs. A match requires

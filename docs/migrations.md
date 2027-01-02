@@ -570,3 +570,25 @@ in a new migration and keep historical SQL and receipt names intact.
 Jenkins checks the original statement boundaries, content and order for
 both startup and setup. The order differs for sync receipts and plugin
 binding. Triggers and one-time updates retain their separate execution paths.
+
+## 076 Web plugin pairings
+
+The ChatGPT userscript v1.2.0 uses
+[web plugin pairing](protocol-connections.md#web-plugin-pairing).
+`drizzle/076_web_plugin_pairings.sql` adds a pending request table and
+expiry index. The registry in `scripts/database-schema.js` applies it
+after `075_rule_change_scope` and before the final notification reconciliation.
+The ledger records `076_web_plugin_pairings` with checksum
+`web_plugin_pairings_v1`. Existing import tokens, device settings,
+conversation mappings and receipts need no conversion.
+
+On Jenkins, check a fresh database and a restored upgrade. Repeat setup,
+verify the single ledger entry and check that an existing import token
+still appears with its original metadata. Verify the
+[pairing columns](data-model.md#browser-conversation-imports) and the
+cascading foreign key to `web_sessions`. Signing out before the claim
+must cancel it. Two concurrent claims must activate only one credential.
+
+For rollback, stop new pairings and retain the table and ledger entry.
+Activated credentials use the existing import token table. Owners can
+still revoke them through the ChatGPT import settings API.

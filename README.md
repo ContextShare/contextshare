@@ -86,8 +86,12 @@ at `/s/<sessionId>`. Review the [security model](docs/security.md) before sharin
 
 ### Import and export
 
-Bring in a [ChatGPT conversation](docs/chatgpt-import.md)
-or use the session’s **Import / Export** panel. If the agent cannot upload,
+Under **Settings → Connections**, install the [ChatGPT web plugin](docs/chatgpt-import.md).
+Choose **Sync → Bind** in the chat and confirm the short code in ContextShare.
+The browser can sync one conversation or work through the sidebar oldest
+first. Check the receipt beside each chat. You can also import an export file.
+
+For other sessions, use **Import / Export**. If the agent cannot upload,
 ask it for a `<PCP_TRANSCRIPT>` block. **Wild** allows redaction and
 **Strict** can include secrets. Review the text before using the clipboard
 button beside **Session settings** to paste it. Export a session as Markdown

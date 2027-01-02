@@ -32,6 +32,8 @@ and prepare checks in the workspace. Never execute a local suite or build.
 - [ ] Verify that project names, selection controls and action labels stay distinct through filtering and pagination.
 - [ ] Check title, first prompt and explicit L1 against their own task and session. Verify delegated registration and recovery.
 - [ ] Verify offline installer upgrades from the older and currently published packages in separate profiles.
+- [ ] Verify web pairing, expiry, revocation, isolated import access and the Connections table on desktop and phone.
+- [ ] Exercise the two userscript menu toggles, in-page queue, branch changes and stale receipt marks. Verify live imports separately by aggregate receipts.
 - [ ] Check table gutters at desktop widths and 44-pixel controls on narrow screens and touch devices.
 - [ ] Check both ends of rule access history and page in each direction at 320 pixels.
 - [ ] If token flows changed: verified token hashing + validation

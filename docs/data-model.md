@@ -951,13 +951,34 @@ The mapping is consulted only when a new task needs a parent.
 
 ## Browser conversation imports
 
+The [pairing flow](protocol-connections.md#web-plugin-pairing) in the
+ChatGPT userscript v1.2.0 uses `web_plugin_pairings` from
+[migration 076](migrations.md#076-web-plugin-pairings). Each request has
+a UUID `pair_id`, a provider, creation and expiry times and three SHA-256
+digests. `credential_hash` covers the complete browser token, `device_hash`
+covers the polling secret and `code_hash` covers `pair_id`, a colon and the
+uppercase hyphenated user code. The first two digests are unique.
+
+`failed_attempts` tracks incorrect codes. `next_poll_at` and `poll_interval`
+control retries. Approval sets `owner_id`, `approved_session_hash` and
+`approved_at` together. Deleting the user or approving web session
+cascades to the pending request. A successful claim consumes the row
+and inserts the digest in `chatgpt_import_tokens` in one transaction.
+Pairing creates no `plugin_instances` row or conversation.
+
 `chatgpt_import_tokens` stores a token digest, owner, display name, timestamps
-and revocation state. `chatgpt_conversations` maps the owner's conversation
-UUID to one private session. `chatgpt_import_receipts` records the original
+and revocation state for both paired and manually issued credentials.
+`last_used_at` records the latest successful bearer import, including
+a retry that accepted zero new messages.
+
+`chatgpt_conversations` maps the owner's conversation UUID to one private
+session. `chatgpt_import_receipts` records the original
 digest and ordinal for each session and message UUID. Retries preserve
 owner edits, removals and compaction. Writers skip ordinals of removed
 imports when allocating positions. Tokens can rotate independently of
-the session and message identities.
+the session and message identities. Both import routes can set
+`active_leaf_id` only from a new or unchanged live message in that batch.
+An old receipt alone cannot select an edited or deleted branch tip.
 
 ## Approval branches and private examples
 

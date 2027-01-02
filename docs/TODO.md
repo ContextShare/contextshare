@@ -4,6 +4,10 @@ Owner-visible future work for Personal Context Protocol. Keep this list focused 
 
 ## Task-centric collaboration
 
+The [taskboard and command proposals](plans/task-coordination-and-commands.md)
+compare root tasks, manager roles and explicit command routing. Review each
+decision before starting its pilot.
+
 The [December 12 design](plans/task-centric-collaboration.md) supersedes older
 plans for temporary links, manual uploads and transferable coding sessions.
 
@@ -11,6 +15,7 @@ plans for temporary links, manual uploads and transferable coding sessions.
 - [ ] Enforce immutable device bindings and same-task continuation; retire legacy access after migration checks.
 - [ ] Verify shared knowledge, resource retrieval and access changes across tasks.
 - [ ] Extend adapter coverage, artifact storage and independent vault integration.
+- [ ] Compare the shared web plugin flow with a second provider before adding another browser adapter. Keep each provider's scope, identifiers and import receipts separate.
 
 ## Task context inheritance
 
