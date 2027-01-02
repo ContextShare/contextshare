@@ -5,14 +5,28 @@ const path = n=>'/c/'+id(n);
 const origin = 'https://chatgpt.com';
 const revision = id(7);
 const receipts = '2 messages confirmed in this chat.';
-const statusPrefix = 'ContextShare v1.1.23 · ';
+const statusPrefix = 'ContextShare v1.2.0 · ';
 
-// Match the entire requested alert so private titles, IDs and tokens cannot slip through.
-const readStatus = page=>page.evaluate(()=>{
-  const {alerts} = window.fixture, index = alerts.length;
-  window.command('Status');
-  return alerts.splice(index,1)[0];
-});
+const trigger = page=>page.getByRole('button',{name:'ContextShare sync',exact:true});
+const region = page=>page.getByRole('region',{name:'ContextShare sync',exact:true});
+const control = (page,name)=>region(page).getByRole('button',{name,exact:true});
+async function openPanel(page) {
+  const button=trigger(page);
+  if (await button.getAttribute('aria-expanded')!=='true') await button.press('Enter');
+  await region(page).waitFor();
+}
+
+async function runAction(page,name) {
+  await openPanel(page);
+  await control(page,name).press('Enter');
+}
+
+// Match the entire status so private titles, IDs and tokens cannot slip through.
+async function readStatus(page) {
+  if (await region(page).isVisible()) await trigger(page).press('Escape');
+  await openPanel(page);
+  return region(page).getByRole('status').textContent();
+}
 
 // The first sidebar row is deliberately oldest, so reversing the DOM would
 // visit the wrong chat. Both the sidebar and the older transcript overflow.
@@ -51,23 +65,29 @@ function documentFor(n,alternate) {
     </main>`;
 }
 
-async function openChat(page,source,n,{tab={},accepted=[],alternate=false,values={}}={}) {
+async function openChat(page,source,n,{tab={},accepted=[],alternate=false,values={},bindingId}={}) {
   await page.goto('about:blank');
   await page.setContent(documentFor(n,alternate));
-  await page.evaluate(({origin,pathname,revision,tab,accepted,values})=>{
+  await page.evaluate(({origin,pathname,revision,tab,accepted,values,bindingId})=>{
+    // Open only the fixture's shadow roots for accessibility inspection.
+    // Keep the unmodified installer and require real keyboard or pointer events.
+    const attach=Element.prototype.attachShadow;
+    Element.prototype.attachShadow=function(init){return attach.call(this,{...init,mode:'open'});};
     const token = 'pcp_cgpt_'+'0'.repeat(64);
     const menus = new Map(), seen = new Set(accepted);
+    let config={token,revision,enabled:true,bindingId};
     const main = document.querySelector('main');
     main.scrollTop = main.scrollHeight;
     const log = window.fixture = {initialTop:main.scrollTop,posts:[],saved:[],routes:[],confirmations:[],alerts:[],tabEvents:[],values};
     Object.assign(window,{
       syntheticLocation:{origin,pathname,search:'',assign:url=>{ log.tabEvents.push('navigate'); log.routes.push(url); }},
-      command:name=>menus.get('ContextShare · '+name)(),
+      menuLabels:()=>Array.from(menus.keys()),
       alert:text=>log.alerts.push(text),
       confirm:text=>{ log.confirmations.push(text); return window.approveHistory===true; },
-      GM_getValue:key=>key==='contextshare-chatgpt-1' ? {token,revision,enabled:true} : structuredClone(values[key]),
-      GM_setValue:(key,value)=>{ values[key] = structuredClone(value); },
-      GM_deleteValue:key=>{ delete values[key]; },
+      GM_getValue:(key,fallback)=>key==='contextshare-chatgpt-1' ? config ?? fallback : structuredClone(values[key]),
+      GM_setValue:(key,value)=>{ if(key==='contextshare-chatgpt-1') config=value; else values[key] = structuredClone(value); },
+      GM_deleteValue:key=>{ if(key==='contextshare-chatgpt-1') config=undefined; else delete values[key]; },
+      GM_unregisterMenuCommand:label=>menus.delete(label),
       GM_addValueChangeListener:()=>{},
       GM_registerMenuCommand:(label,action)=>{ menus.set(label,action); return label; },
       // A read started before the save callback must see the previous value.
@@ -82,7 +102,8 @@ async function openChat(page,source,n,{tab={},accepted=[],alternate=false,values
       },
       GM_xmlhttpRequest:request=>{
         const valid = request.url==='https://pcp.trance-0.com/api/v1/agent/chatgpt' &&
-          request.method==='POST' && request.anonymous && request.headers.Authorization==='Bearer '+token;
+          request.method==='POST' && request.anonymous && request.headers.Authorization==='Bearer '+token &&
+          request.headers['X-ContextShare-ChatGPT-Receipt']==='1';
         const body = JSON.parse(request.data);
         const post = {valid,body,top:main.scrollTop};
         log.posts.push(post);
@@ -91,14 +112,16 @@ async function openChat(page,source,n,{tab={},accepted=[],alternate=false,values
           const before = seen.size;
           for (const message of body.messages) seen.add(message.id);
           post.accepted = seen.size-before;
-          request.onload({status,finalUrl:request.url,response:{ok:true,session_id:'fictional',accepted:post.accepted}});
+          const receipt = {conversation_id:body.conversation_id,active_leaf_id:body.active_leaf_id ?? null,
+            message_ids:body.messages.map(m=>m.id)};
+          request.onload({status,finalUrl:request.url,response:{ok:true,session_id:'fictional',accepted:post.accepted,receipt}});
         };
         if (window.holdLeaf && body.active_leaf_id) window.finishLeaf = finish;
         else queueMicrotask(finish);
         return {abort:()=>{}};
       },
     });
-  },{origin,pathname:path(n),revision,tab,accepted,values});
+  },{origin,pathname:path(n),revision,tab,accepted,values,bindingId});
   // Run the reviewed installer verbatim inside a lexical location binding.
   // No provider URL ever becomes a browser navigation or network request.
   await page.addScriptTag({content:'((location)=>{\n'+source+'\n})(window.syntheticLocation);'});
@@ -121,10 +144,10 @@ function handoff(log,paths,total=2,{messages=2,rejectedUploads=0}={}) {
   return saved;
 }
 
-const startScan = page=>page.evaluate(()=>{
-  window.approveHistory = true;
-  window.command('Sync all sidebar history (oldest first)');
-});
+async function startScan(page) {
+  await page.evaluate(()=>{ window.approveHistory = true; });
+  await runAction(page,'Sync all sidebar history (oldest first)');
+}
 
 async function verifyLateLayout(page,source,expected) {
   // Changing a stylesheet rule leaves the DOM untouched. A mutation alone
@@ -191,14 +214,12 @@ async function verifyDelayedSidebar(page,source) {
 async function verifyCancelledNavigation(page,source) {
   await openChat(page,source,2);
   await page.clock.runFor(100);
-  await page.evaluate(()=>{
-    window.approveHistory = true;
-    window.command('Sync visible history (oldest first)');
-  });
+  await page.evaluate(()=>{ window.approveHistory = true; });
+  await runAction(page,'Sync visible history (oldest first)');
   await page.clock.runFor(300);
   // Discard the departing document before its asynchronous cleanup can run.
+  await runAction(page,'Cancel history sync');
   const departed = await page.evaluate(()=>{
-    window.command('Cancel history sync');
     window.dispatchEvent(new PageTransitionEvent('pagehide'));
     return window.fixture;
   });
@@ -233,7 +254,7 @@ async function verifyInterruptedBranch(page,leaf) {
   assert.deepEqual(stopped.saved,[{}]);
   assert.match(stopped.alerts.at(-1),/Chat 1 of 2.*paused.*unconfirmed message update.*Retry paused history sync/);
   await selectReply(leaf.body.active_leaf_id);
-  await page.evaluate(()=>window.command('Retry paused history sync'));
+  await runAction(page,'Retry paused history sync');
   await page.clock.runFor(20000);
   const recovered = await page.evaluate(()=>window.fixture);
   assert.deepEqual(recovered.posts.at(-1),leaf);
@@ -265,7 +286,7 @@ async function verifyStalledHistory(page,source,queue,accepted,expected) {
   assert.equal(paused.alerts.length,1);
   assert.match(paused.alerts[0],/Chat 1 of 2.*paused.*current reply.*Retry paused history sync/);
   assert.doesNotMatch(paused.alerts[0],/Lake|pcp_cgpt_/);
-  await page.evaluate(()=>window.command('Retry paused history sync'));
+  await runAction(page,'Retry paused history sync');
   await page.clock.runFor(20000);
   const resumed = await page.evaluate(()=>window.fixture);
   assert.deepEqual(resumed.posts,expected);
@@ -294,17 +315,15 @@ async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
     assert.equal(paused.alerts.length,1);
     assert.match(paused.alerts[0],/Chat 1 of 2.*409.*registered writer.*Retry paused history sync/);
     assert.doesNotMatch(paused.alerts[0],/Private diagnostic|Lake 1|pcp_cgpt_/);
-    await page.evaluate(cancel=>{
-      if (cancel) window.command('Cancel history sync');
-      window.command('Retry paused history sync');
-    },cancel);
+    await runAction(page,cancel?'Cancel history sync':'Retry paused history sync');
     await page.clock.runFor(15000);
     const retry = await page.evaluate(()=>window.fixture);
     assert.deepEqual(retry.saved,[{}]);
     assert.deepEqual(retry.routes,[]);
     if (cancel) {
       assert.deepEqual(retry.posts,paused.posts);
-      assert.match(retry.alerts.at(-1),/No history sync is paused/);
+      assert.equal(await control(page,'Retry paused history sync').count(),0);
+      assert.match(await readStatus(page),/History sync cancelled/);
       continue;
     }
     const attempts = retry.posts.slice(paused.posts.length);
@@ -324,6 +343,67 @@ async function verifyPausedHistory(page,source,queue,accepted,[first,leaf]) {
     assert.deepEqual(resumed.alerts,paused.alerts);
     handoff(resumed,[path(2)],2,{rejectedUploads:1});
   }
+}
+
+async function verifyControls(page,source) {
+  const bindingId = id(15);
+  await page.setViewportSize({width:320,height:568});
+  await page.emulateMedia({colorScheme:'dark'});
+  await openChat(page,source,2,{bindingId});
+  await page.clock.runFor(5000);
+  const marker = name=>page.locator('nav a[href="'+path(2)+'"]').getByRole('img',{name});
+  const marks = page.getByRole('img',{name:/^ContextShare · /});
+  assert.deepEqual(await page.evaluate(()=>window.menuLabels()),['ContextShare · Disable','ContextShare · Unbind']);
+  assert.equal(await marker(/Visible branch confirmed/).count(),1);
+  const values = await page.evaluate(()=>window.fixture.values);
+  assert.deepEqual(Object.keys(values),['contextshare-chatgpt-1-receipt-'+bindingId+'-'+id(2)]);
+  assert.ok(Number.isSafeInteger(Object.values(values)[0]));
+  await openPanel(page);
+  const box = await region(page).boundingBox();
+  assert.ok(box && box.x>=0 && box.y>=0 && box.x+box.width<=320 && box.y+box.height<=568);
+  const current = control(page,'Sync this chat now');
+  for (const item of [trigger(page),current,control(page,'Sync all sidebar history (oldest first)'),
+    control(page,'Sync visible history (oldest first)'),control(page,'Open Connections')]) {
+    const rect = await item.boundingBox();
+    assert.ok(rect && rect.width>=44 && rect.height>=44);
+  }
+  assert.doesNotMatch(await region(page).innerText(),/Lake|Private|pcp_cgpt_|00000000-/);
+  await current.evaluate(el=>el.click());
+  await page.clock.runFor(3500);
+  assert.equal(await page.evaluate(()=>window.fixture.posts.length),1,'An untrusted page action started a sync');
+  await current.press('Space');
+  await page.clock.runFor(1100);
+  assert.equal(await marker(/Earlier receipt/).count(),1);
+  await page.clock.runFor(4000);
+  assert.deepEqual(await page.evaluate(()=>window.fixture.posts.map(p=>p.accepted)),[2,0]);
+  assert.equal(await marker(/Visible branch confirmed/).count(),1);
+  await current.press('Escape');
+  assert.ok(!await region(page).isVisible());
+  assert.ok(await trigger(page).evaluate(el=>el.matches(':focus')));
+
+  // A server-confirmed branch is historical on reload. A newer sidebar date
+  // makes it stale before this page has sent anything to ContextShare.
+  await openChat(page,source,2,{values,bindingId});
+  assert.equal(await marker(/Earlier receipt/).count(),1);
+  await page.locator('nav a[href="'+path(2)+'"]').evaluate(el=>{
+    el.dataset.updatedAt='2026-04-01T00:00:00Z';
+  });
+  await page.clock.runFor(1000);
+  assert.equal(await marker(/Chat updated after/).count(),1);
+  assert.equal(await page.evaluate(()=>window.fixture.posts.length),0);
+  await page.evaluate(()=>{ window.syntheticLocation.search='?temporary-chat=true'; });
+  await page.clock.runFor(3000);
+  assert.equal(await trigger(page).count(),0);
+  assert.equal(await marks.count(),0);
+  assert.equal(await page.evaluate(()=>window.fixture.posts.length),0);
+
+  await openChat(page,source,2,{values,bindingId:id(16)});
+  assert.equal(await marks.count(),0,'A prior binding must never supply marks');
+  await page.evaluate(()=>{ document.querySelector('[data-testid="accounts-profile-button"]').remove(); });
+  await page.clock.runFor(4000);
+  assert.equal(await trigger(page).count(),0);
+  assert.equal(await marks.count(),0);
+  assert.equal(await page.evaluate(()=>window.fixture.posts.length),0);
 }
 
 export async function verifyChatgptUserscript(browser,source) {
@@ -350,7 +430,7 @@ export async function verifyChatgptUserscript(browser,source) {
       {id:id(6),role:'assistant',content:'Lake 2 is blue.',parent_id:id(4),model:'example',usage:{input_tokens:3,output_tokens:2}},
     ]);
 
-    await page.evaluate(()=>window.command('Sync visible history (oldest first)'));
+    await runAction(page,'Sync visible history (oldest first)');
     const canceled = await page.evaluate(()=>window.fixture);
     assert.match(canceled.confirmations[0],/2 visible history chats in this tab, by oldest update first/);
     assert.deepEqual(canceled.saved,[]);
@@ -397,6 +477,7 @@ export async function verifyChatgptUserscript(browser,source) {
     await verifyCancelledNavigation(page,source);
     await verifyDelayedSidebar(page,source);
     await verifyLateLayout(page,source,automatic.posts);
+    await verifyControls(page,source);
     assert.deepEqual(context.pages(),[page]);
     assert.deepEqual(errors,[]);
   } finally {

@@ -134,7 +134,7 @@ testEach('a stale retry command cannot revive a cancelled, expired or ineligible
   ['cancel','changed','expired','sign-out','rotated','401','pagehide','temporary'],reason=>{
     const app=browser({history:true});
     app.tick();
-    const restart=[...app.menus.values()].find(item=>item.name==='ContextShare · '+retry).fn;
+    const restart=app.command(retry);
     app.respond(reason==='401'?401:409);
     if (reason==='cancel') app.action('Cancel history sync');
     if (reason==='changed') app.navigate('/c/'+id(99));
@@ -752,7 +752,8 @@ function acknowledgeOrder(app) {
   const {details,data}=app.requests.at(-1);
   details.onload({status:200,finalUrl:details.url,
     responseHeaders:'Content-Type: application/json\r\nx-contextshare-chatgpt-order: following_message_ids\r\n',
-    response:{ok:true,session_id:'synthetic',accepted:data.messages.length}});
+    response:{ok:true,session_id:'synthetic',accepted:data.messages.length,receipt:{conversation_id:data.conversation_id,
+      active_leaf_id:data.active_leaf_id ?? null,message_ids:data.messages.map(m=>m.id)}}});
 }
 
 test('a prepend found after delivery is anchored to the acknowledged beginning before leaving the chat',()=>{
@@ -970,7 +971,7 @@ test('cancel, pause, account rotation, a different chat or an import conflict st
     if (action==='empty') current.render([]);
     current.tick();
     if (action==='cancel') current.action('Cancel history sync');
-    if (action==='pause') current.action('Pause sync');
+    if (action==='pause') current.action('Disable');
     if (action==='rotate') current.remote({...setup,token:'pcp_cgpt_'+'a'.repeat(64)});
     if (action==='navigate') current.navigate(mainPath);
     if (action==='hidden') current.hide(true);

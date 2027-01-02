@@ -6,7 +6,30 @@ import { randomUUID, randomFillSync } from 'node:crypto';
 import { assembleUserscript } from './userscript/assemble.mjs';
 
 const source = assembleUserscript(fileURLToPath(new URL('./userscript/',import.meta.url)));
-const adapter = new Script(source);
+// Keep direct references for stale-command and hidden-document scenarios.
+// Only this in-memory VM gets these handles. The real browser tests exercise
+// the assembled installer through its rendered controls and trusted gestures.
+const adapter = new Script(source.replace('  sameConfiguration({initial:true});',`
+  if (window.pairMock) pairBrowser = window.pairMock;
+  if (window.unpairMock) unpairBrowser = window.unpairMock;
+  window.scenario = {
+    'Sync this chat now':syncCurrent,
+    'Sync all sidebar history (oldest first)':()=>startBatch(true),
+    'Sync visible history (oldest first)':()=>startBatch(false),
+    'Cancel history sync':cancelHistory,
+    'Retry paused history sync':retryHistory,
+    'Recover history queue':recoverTab,
+    'Cancel pairing':cancelBinding,
+    'Open Connections':()=>GM_openInTab(settings,{active:true}),
+    Status:()=>{
+      if (storageBlocked) return showStatus();
+      sameConfiguration();
+      if (!storageBlocked) showStatus();
+    },
+    detail:()=>pairingStatus || statusMessage(),
+    refresh:()=>updateControls(true),
+  };
+  sameConfiguration({initial:true});`));
 const token = 'pcp_cgpt_'+'e'.repeat(64);
 const origin = 'https://chatgpt.com';
 const id = n=>'a654d321-8765-4567-9876-'+String(n).padStart(12,'0');
@@ -147,6 +170,7 @@ function mathSample(text,{codePreview=false,type='button',editable='false',acces
 
 const historyLink = (href,date,hidden=false)=>element({
   getAttribute:attributes({href,'data-updated-at':date}),getClientRects:()=>hidden?[]:[{}],
+  append(node){node.parentNode=this;node.isConnected=true;this.childNodes.push(node);},
 });
 function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) {
   const selections=[], bodies=[], finalReplies=[], groups=new Map();
@@ -249,8 +273,8 @@ function panel(conversation,turns,{hidden=false,atEnd=true,streaming=false}={}) 
 }
 
 function browser({config=setup,path=mainPath,host=origin,frame=false,visible=true,tab={},tabIO={},values=new Map(),
-  panels=[],start=1000,subtle,history=false}={}) {
-  const prompts=[], answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
+  panels=[],start=1000,subtle,history=false,pairMock,unpairMock,onRequest}={}) {
+  const answers=[], alerts=[], tabs=[], menus=new Map(), timers=new Map(), requests=[], events={};
   let counter=0, listener, records, watch, now=start;
   const state={account:true,streaming:false,turns:[turn(message(1,'Question'))],label:null,config,
     tab,panels,history:[],historyReads:0,navigations:[],confirmations:[],mainAttributes:{}};
@@ -261,8 +285,20 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
         state.turns.filter(item=>['user','assistant'].includes(item.getAttribute('data-message-author-role'))):
       state.streaming?[element()]:[]});
   const titleElement={firstChild:textNode('Checkout – ChatGPT')};
+  function node(tag) {
+    const attrs=new Map();
+    const item=element({tagName:tag.toUpperCase(),textContent:'',listeners:{},
+      append(...nodes){for (const n of nodes) {n.parentNode=item;n.isConnected=true;item.childNodes.push(n);}},
+      remove(){item.isConnected=false;item.parentNode=undefined;},
+      attachShadow(){return item.shadow=node('shadow');},
+      setAttribute:(k,v)=>attrs.set(k,v),getAttribute:k=>attrs.get(k),
+      toggleAttribute:(k,present)=>present?attrs.set(k,''):attrs.delete(k),
+      addEventListener:(key,f)=>{item.listeners[key]=f;},focus(){},
+    });
+    return item;
+  }
   const document={
-    hidden:!visible,body:element(),
+    hidden:!visible,body:node('body'),createElement:node,
     get title(){return titleElement.firstChild.nodeValue;},
     set title(value){titleElement.firstChild=textNode(value);},
     querySelector:selector=>selector==='main'?main:selector==='title'?titleElement:
@@ -279,9 +315,11 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     },
     addEventListener:(type,fn)=>{events[type]=fn;},
   };
-  const window={addEventListener:document.addEventListener,
+  const window={pairMock,unpairMock,addEventListener:document.addEventListener,
+    removeEventListener:(type,f)=>{if (events[type]===f) delete events[type];},
     alert:text=>alerts.push(text),confirm:text=>{state.confirmations.push(text);return answers.shift();},
-    prompt:()=>prompts.shift() ?? null};
+    prompt:()=>assert.fail('ChatGPT must never prompt for a token'),
+  };
   window.top=frame?{}:window;
   const location={origin:host,pathname:path,search:'',assign:url=>state.navigations.push(url)};
   function schedule(fn,delay) {
@@ -335,6 +373,11 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
     GM_registerMenuCommand:(name,fn)=>{const key=++counter;menus.set(key,{name,fn});return key;},
     GM_unregisterMenuCommand:key=>menus.delete(key),
     GM_xmlhttpRequest:details=>{
+      if (details.url.includes('/web-plugins/')) {
+        if (onRequest) return onRequest(details);
+        // The production disconnect request is separate from transcript traffic.
+        return details.onerror();
+      }
       const sent={details,data:JSON.parse(details.data)};
       requests.push(sent);
       return {abort:()=>{sent.aborted=true;details.onabort();}};
@@ -355,12 +398,17 @@ function browser({config=setup,path=mainPath,host=origin,frame=false,visible=tru
   }
   function respond(status=200,index=requests.length-1,result) {
     const {details,data}=requests[index];
+    const receipt={conversation_id:data.conversation_id,active_leaf_id:data.active_leaf_id ?? null,
+      message_ids:data.messages.map(m=>m.id)};
     details.onload({status,finalUrl:details.url,
-      response:result ?? {ok:true,session_id:'synthetic',accepted:data.messages.length}});
+      response:{receipt,...(result ?? {ok:true,session_id:'synthetic',accepted:data.messages.length})}});
   }
-  const action=label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label).fn();
+  const command=label=>[...menus.values()].find(m=>m.name==='ContextShare · '+label)?.fn ?? window.scenario?.[label];
+  const action=label=>command(label)();
   const change=()=>records?.([{type:'characterData'}]);
-  const app={state,document,location,tick,respond,prompts,answers,alerts,tabs,requests,menus,action,change,
+  const app={state,document,location,tick,respond,answers,alerts,tabs,requests,menus,action,change,command,
+    status:()=>window.scenario.detail(),refresh:()=>window.scenario.refresh(),
+    menuLabels:()=>[...menus.values()].map(m=>m.name),
     // Count the entire request log, including aborted uploads.
     tickAndCheckUploads:(total,delay,reason)=>{tick(delay);assert.equal(requests.length,total,reason);},
     tickWithoutUploads:delay=>{tick(delay);assert.deepEqual(requests,[]);},

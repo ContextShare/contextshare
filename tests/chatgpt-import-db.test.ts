@@ -331,20 +331,49 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
     expect((await raw`SELECT count(*)::int AS n FROM chatgpt_import_receipts WHERE session_id=${id}`)[0].n).toBe(10);
   });
 
-  it('records a signed-in branch tip only when its message arrives, including on retry',async()=>{
+  it('only confirms a matching live branch with the submitted message order',async()=>{
+    const {token}=await issue(), data=conversation();
+    const body={...data,active_leaf_id:data.messages[1].id,updated_at:'2026-01-03T00:00:00.000Z'};
+    const post=(batch:object)=>send(token,batch,200,{'X-ContextShare-ChatGPT-Receipt':'1'});
+    const receipt={conversation_id:data.conversation_id,active_leaf_id:body.active_leaf_id,message_ids:data.messages.map(m=>m.id)};
+    const initial=await post(body);
+    expect(initial).toMatchObject({accepted:2,receipt});
+    expect(await post(body)).toMatchObject({accepted:0,session_id:initial.session_id,receipt});
+    const otherTip=await post({...body,active_leaf_id:data.messages[0].id,updated_at:'2026-01-02T00:00:00.000Z'});
+    expect(otherTip.receipt).toBeNull();
+    expectJsonExcludes(otherTip,body.active_leaf_id);
+    await raw`UPDATE messages SET content='Owner edit' WHERE session_id=${initial.session_id} AND ordinal=1`;
+    expect((await post(body)).receipt).toBeNull();
+    await raw`DELETE FROM messages WHERE session_id=${initial.session_id} AND ordinal=2`;
+    expect((await post({...body,messages:[data.messages[1]]})).receipt).toBeNull();
+  });
+
+  it.each(['browser','signed-in'])('selects a live branch tip only in its own %s batch',async mode=>{
+    const token=mode==='browser' ? (await issue()).token : '';
+    const post=(body:object,status=200)=>mode==='browser' ? send(token,body,status) : submitHistory(body,owner,status);
     const data=conversation(), answer=data.messages[1];
     const messages=[...Array.from({length:20},()=>prompt()),answer];
     const {batches}=historyPlan(JSON.stringify({...data,active_leaf_id:answer.id,messages}));
     expect(batches).toHaveLength(2);
-    await submitHistory({...batches[0],active_leaf_id:answer.id},owner,400);
+    await post({...batches[0],active_leaf_id:answer.id},400);
     await expectNotImported(data);
-    const {session_id}=await submitHistory(batches[0]);
+    const {session_id}=await post(batches[0]);
     const leaf=async()=>(await raw`SELECT active_leaf_id FROM chatgpt_conversations WHERE session_id=${session_id}`)[0].active_leaf_id;
     expect(await leaf()).toBeNull();
-    expect((await submitHistory(batches[0])).accepted).toBe(0);
+    expect((await post(batches[0])).accepted).toBe(0);
     expect(await leaf()).toBeNull();
-    expect((await submitHistory(batches[1])).accepted).toBe(1);
+    expect((await post(batches[1])).accepted).toBe(1);
     expect(await leaf()).toBe(answer.id);
+    await raw`DELETE FROM messages WHERE session_id=${session_id} AND ordinal=1`;
+    await raw`UPDATE messages SET content='Owner edit' WHERE session_id=${session_id} AND ordinal=2`;
+    for (const message of messages.slice(0,2)) {
+      expect((await post({...data,messages:[message],active_leaf_id:message.id})).accepted).toBe(0);
+      expect(await leaf()).toBe(answer.id);
+    }
+    const saved=await rows(session_id);
+    expect(saved).toHaveLength(20);
+    expect(saved[0]).toMatchObject({ordinal:2,content:'Owner edit'});
+    expect(await raw`SELECT ordinal FROM chatgpt_import_receipts WHERE session_id=${session_id}`).toHaveLength(21);
   });
 
   it('checks split history lookahead against the same live conversation and safely resumes',async()=>{
@@ -471,6 +500,33 @@ postgresSuite('chatgpt_import', 'Owner-only ChatGPT import (isolated PostgreSQL)
       expect(stats).toHaveLength(2);
       expect(stats[0]).toMatchObject({kind:'message',input_tokens:12,output_tokens:4,total_tokens:null});
       expect(stats[1]).toMatchObject({kind:'tool',state:'complete'});
+    }
+  });
+
+  it('rejects conflicting call IDs atomically and enriches an alias under the original name',async()=>{
+    const {token}=await issue(), batch=conversation(), answer=batch.messages[1];
+    const start=1704067200000;
+    const call={name:'web.search',id:'call-1',state:'running',start_ms:start};
+    const first={...answer,tool_calls:[call]};
+    const result={...prompt('Result'),role:'tool',tool_name:call.name,tool_call_id:call.id};
+    const {session_id:id}=await submitHistory({...batch,messages:[first,result]});
+    const replay=(name:string)=>({...answer,tool_calls:[{name,id:call.id,state:'complete',end_ms:start+500}]});
+    const saved=async()=>(await raw`SELECT metadata_json FROM messages WHERE session_id=${id} AND ordinal=1`)[0].metadata_json;
+    const recorded=await saved();
+    const conflict=await send(token,{...batch,messages:[prompt('New'),replay('web.open')]},409);
+    expect(conflict.code).toBe('MESSAGE_CONFLICT');
+    for (const other of [{tool_name:'web.open'},{tool_call_id:'different'}]) {
+      await send(token,{...batch,messages:[{...result,...other,duration_ms:500}]},409);
+    }
+    expect(await rows(id)).toHaveLength(2);
+    expect(await saved()).toEqual(recorded);
+    expect((await send(token,{...batch,messages:[replay('web_search'),{...result,tool_name:'web_search'}]})).accepted).toBe(0);
+    expect((await saved()).tool_calls).toEqual([{name:call.name,id:call.id,state:'complete',
+      ...(!standalone && {start_ms:start,end_ms:start+500})}]);
+    if (!standalone) {
+      const stats=await raw`SELECT state,start_ms::text AS start,end_ms::text AS finish FROM session_stats
+        WHERE session_id=${id} AND kind='tool'`;
+      expect(stats).toEqual([{state:'complete',start:String(start),finish:String(start+500)}]);
     }
   });
 

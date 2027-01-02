@@ -126,6 +126,72 @@ test('a virtual sidebar joins overlapping windows after returning from a stale b
   assert.deepEqual(app.state.tab.contextShareHistory.paths,[1,2,3,4,5,6].map(path));
 });
 
+// The scroll position changes immediately. The same four DOM nodes keep
+// their previous contents and document offsets until the next render.
+function recyclingSidebar() {
+  const rows=links(4,3,2,1);
+  const {app,view,panel}=sidebarPage({rows,top:900,height:1300});
+  panel.getClientRects=()=>[{top:120,bottom:520}];
+  let offset=panel.scrollTop;
+  rows.forEach((link,index)=>{
+    link.getAttribute=key=>key==='href'?path(13-offset/100-index):null;
+    link.getClientRects=()=>{
+      const top=120+offset+100*index-panel.scrollTop;
+      return [{top,bottom:top+100}];
+    };
+  });
+  return {app,view,panel,render:()=>{offset=panel.scrollTop;}};
+}
+
+test('delayed recycling at the top, between windows and at the bottom preserves every link',()=>{
+  const {app,view,panel,render}=recyclingSidebar();
+  app.answers.push(true);
+  app.action(command);
+  assertNoDiscoveryHandoff(app,3000);
+  assert.equal(panel.scrollTop,0);
+  for (const position of [300,600,900]) {
+    render();
+    assertNoDiscoveryHandoff(app,position===900?23000:4000);
+    assert.equal(panel.scrollTop,position);
+  }
+  render();
+  assertNoDiscoveryHandoff(app,19500);
+  app.tick(1500);
+  assert.deepEqual(view.moves,[0,300,600,900,900]);
+  assert.deepEqual(app.state.tab.contextShareHistory.paths,Array.from({length:13},(_,i)=>path(i+1)));
+  assert.deepEqual(app.state.navigations,[origin+path(1)]);
+});
+
+test('a recycler stuck before the oldest window cannot offer a partial queue',()=>{
+  const {app,render}=recyclingSidebar();
+  app.action(command);
+  render();
+  app.tick(1500);
+  render();
+  app.tick(500);
+  render();
+  assertNoDiscoveryHandoff(app,47000);
+  assert.match(app.alerts.at(-1),/45 seconds without progress.*oldest sidebar links/);
+});
+
+test('a fully mounted sidebar advances every poll without waiting for row changes',()=>{
+  const rows=links(...Array.from({length:64},(_,i)=>64-i));
+  const {app,view,panel}=sidebarPage({rows,top:6000,height:6400});
+  panel.getClientRects=()=>[{top:120,bottom:520}];
+  rows.forEach((link,index)=>{
+    link.getClientRects=()=>{
+      const top=120+100*index-panel.scrollTop;
+      return [{top,bottom:top+100}];
+    };
+  });
+  app.answers.push(true);
+  app.action(command);
+  assertNoDiscoveryHandoff(app,10500);
+  assert.deepEqual(view.moves,Array.from({length:21},(_,i)=>i*300));
+  app.tick(21000);
+  assert.deepEqual(app.state.tab.contextShareHistory.paths,Array.from({length:64},(_,i)=>path(i+1)));
+});
+
 test('the scan pauses ordinary sync and uses the existing receipt gate after confirmation',()=>{
   const {app}=sidebarPage({rows:links(50,91),active:mainPath});
   app.answers.push(true);
@@ -174,7 +240,7 @@ test('eligibility, visibility, configuration and sidebar changes invalidate an o
     app.answers.push(true);
     app.action(command);
     app.tick(5000);
-    if (change==='pause') app.action('Pause sync');
+    if (change==='pause') app.action('Disable');
     if (change==='rotated') app.remote({...setup,revision:'another'});
     if (change==='revoked') app.state.config=undefined;
     if (change==='signed-out') app.state.account=false;

@@ -214,6 +214,26 @@ describe('ChatGPT history review',()=>{
     }
   });
 
+  it.each([['image_gen','image_generation'],['code_interpreter','python'],['web.search','web_search']])(
+    'pairs %s with %s without accepting a different tool under the same call ID',(recipient,alias)=>{
+      const prompt=turn('user','Question',null);
+      const archive=(name:string,late:boolean)=>{
+        const call=turn('assistant','private arguments',prompt.id,{recipient,create_time:1704067200,
+          metadata:late ? {} : {call_id:'same'}});
+        const result=turn('tool','private result',call.id,{author:{role:'tool',name},metadata:{tool_call_id:'same'},
+          create_time:1704067201,status:'finished_successfully'});
+        const answer=turn('assistant','Answer',result.id);
+        const mapping=Object.fromEntries([prompt,call,result,answer].map(row=>[row.id,row]));
+        return plan({id:randomUUID(),mapping,current_node:answer.id});
+      };
+      for (const late of [true,false]) {
+        expect(archive(alias,late).batches[0].messages.at(-1)?.tool_calls).toEqual([
+          {id:'same',name:recipient,state:'complete',start_ms:1704067200000,end_ms:1704067201000},
+        ]);
+      }
+      expect(()=>archive('web.open',false)).toThrow('Conflicting tool identity');
+    });
+
   it('pairs late archive tool IDs once and preserves repeated calls and distinct provider IDs',()=>{
     const prompt=turn('user','Question',null);
     const call=(parent:string,at:number,call_id?:string)=>turn('assistant','private input',parent,
@@ -241,7 +261,9 @@ describe('ChatGPT history review',()=>{
 
   it('rejects invalid input before upload and cannot accept a forged destination',()=>{
     const chat = conversation('2025-06-05T04:03:02Z');
-    expect(plan({...chat,active_leaf_id:randomUUID()}).batches).toEqual([chat]);
+    const missingTip={...chat,active_leaf_id:randomUUID()};
+    expect(importSchema.safeParse(missingTip).success).toBe(false);
+    expect(plan(missingTip).batches).toEqual([chat]);
     expect(()=>plan([chat,{...chat,owner_id:'other'}])).toThrow();
     expect(()=>plan({...chat,source_url:'https://other.test'})).toThrow();
     const id=randomUUID();

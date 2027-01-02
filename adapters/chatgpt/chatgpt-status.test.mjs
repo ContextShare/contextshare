@@ -18,7 +18,7 @@ function status(app) {
 }
 
 function assertSummary(app,summary) {
-  assert.equal(status(app),'ContextShare v1.1.23 · '+summary);
+  assert.equal(status(app),'ContextShare v1.2.0 · '+summary);
 }
 
 function finalChat() {
@@ -73,7 +73,7 @@ test('a single confirmed queue carries only numeric progress across pages and co
   assertNoQueuedNavigation(final);
   assert.equal(final.state.confirmations.length,0);
   assert.doesNotMatch([...initial.alerts,...final.alerts].join(' '),/Private|pcp_cgpt_|https:|a654d321|synthetic|active/);
-  final.action('Pause sync');
+  final.action('Disable');
   assertSummary(final,'Sync is paused.');
 });
 
@@ -107,6 +107,56 @@ testEach('a busy transcript root holds automatic and queued uploads until the fi
     if (history) assertHistoryAdvance(app);
     else assertNoQueuedNavigation(app);
   });
+
+testEach('a mismatched delivery receipt never marks the chat or advances history',
+  ['missing','conversation','leaf','order'],variant=>{
+    const values=new Map();
+    const app=browser({config:{...config,bindingId:id(65)},values});
+    app.render(turns);
+    confirmHistory(app);
+    app.tickAndCheckUploads(1);
+    const {data,details}=app.requests[0];
+    assert.equal(details.headers['X-ContextShare-ChatGPT-Receipt'],'1');
+    const receipt={conversation_id:data.conversation_id,active_leaf_id:data.active_leaf_id ?? null,
+      message_ids:data.messages.map(m=>m.id)};
+    if (variant==='conversation') receipt.conversation_id=id(72);
+    if (variant==='leaf') receipt.active_leaf_id=id(73);
+    if (variant==='order') receipt.message_ids.reverse();
+    app.respond(200,0,{ok:true,session_id:'synthetic',accepted:0,receipt:variant==='missing'?null:receipt});
+    assert.match(status(app),/receipt did not match/);
+    assert.equal(values.size,0);
+    app.tick(5000);
+    assertNoQueuedNavigation(app);
+  });
+
+testEach('permanent marks require the same binding, a signed-in account and a successful active leaf',
+  ['accepted','duplicate','rejected','stale','sign-out','partial','legacy'],variant=>{
+    const values = new Map();
+    const bindingId = id(65);
+    const app = browser({config:variant==='legacy'?config:{...config,bindingId},values});
+    if (variant==='partial') app.render(Array.from({length:21},(_,i)=>message(i+1,'Synthetic turn')));
+    app.tickAndCheckUploads(1);
+    if (variant==='stale') app.remote({...config,token:'pcp_cgpt_'+'b'.repeat(64),bindingId:id(66)});
+    if (variant==='sign-out') {app.state.account=false;app.change();}
+    if (variant==='duplicate') app.acknowledgeDuplicate(0);
+    else app.respond(variant==='rejected'?409:200);
+    if (variant!=='accepted' && variant!=='duplicate') return assert.equal(values.size,0);
+    assert.deepEqual([...values.keys()],['contextshare-chatgpt-1-receipt-'+bindingId+'-'+id(91)]);
+    assert.ok(Number.isSafeInteger([...values.values()][0]));
+    app.tickAndCheckUploads(1,5000);
+    const repeat=browser({config:{...config,bindingId},values});
+    repeat.tickAndCheckUploads(1);
+    assert.deepEqual(repeat.requests[0].data,app.requests[0].data);
+  });
+
+test('a failed mark write does not lose or repeat the acknowledged transcript',()=>{
+  const values=new Map();
+  values.set=()=>{throw Error('private diagnostic');};
+  const app=browser({config:{...config,bindingId:id(65)},values});
+  app.tick();app.respond();app.tickAndCheckUploads(1,5000);
+  assertSummary(app,one);
+  assert.equal(values.size,0);
+});
 
 test('automatic sync reports unique receipts on demand after unrelated renders without another upload',()=>{
   const app=browser({config});
@@ -251,8 +301,8 @@ testEach('an old completion and its counts never follow another chat, account, p
   app=>{app.state.account=false;app.change();},
   app=>app.remote({...config,revision:'rotated'}),
   app=>app.remote({...config,token:'pcp_cgpt_'+'a'.repeat(64)}),
-  app=>{app.leave();app.restore();},app=>app.action('Pause sync'),
-  app=>{app.answers.push(true);app.action('Disconnect');},
+  app=>{app.leave();app.restore();},app=>app.action('Disable'),
+  app=>{app.answers.push(true);app.action('Unbind');},
 ],change=>{
   const app=finalChat();
   assertSummary(app,completed);
@@ -280,10 +330,10 @@ test('only the newly opened chat contributes after a single-page navigation',()=
   assert.doesNotMatch(status(app),/confirmed in this chat|finished for/);
 });
 
-testEach('the Status menu checks for a missed pause, disconnect or rotation before reporting receipts',
+testEach('the status panel checks for a missed pause, disconnect or rotation before reporting receipts',
   [undefined,{...config,enabled:false},{...config,revision:'rotated'}],value=>{
     const app=finalChat();
-    const stale=[...app.menus.values()].find(item=>item.name==='ContextShare · Status').fn;
+    const stale=app.command('Status');
     assertSummary(app,completed);
     app.state.config=value;
     stale();

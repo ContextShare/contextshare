@@ -6,22 +6,20 @@ import {
 
 const active = {...setup,revision:'original'};
 const replacement = 'pcp_cgpt_'+'b'.repeat(64);
-const warning = /Sync stopped in this tab.*Tampermonkey.*Other tabs.*Revoke.*Settings.*Configure/;
-const command = (app,label)=>[...app.menus.values()].find(item=>item.name==='ContextShare · '+label).fn;
+const warning = /Sync stopped in this tab.*Tampermonkey.*Other tabs.*Revoke.*Connections.*Bind/;
+const paired = {token:replacement,bindingId:id(72),expiresAt:'2032-05-10T00:00:00Z'};
+const unbound = {config:null,pairMock:async()=>paired,unpairMock:async()=>true};
 
-function configure(app) {
-  app.prompts.push(replacement);
+function bind(app) {
   app.answers.push(true);
-  app.action('Configure');
+  return app.action('Bind');
 }
 
 function assertStopped(app,uploads=0) {
   assert.equal(app.alerts.length,1);
   assert.match(app.alerts[0],warning);
   assert.doesNotMatch(app.alerts[0],/pcp_cgpt_|private diagnostic/i);
-  assert.deepEqual([...app.menus.values()].map(item=>item.name),[
-    'ContextShare · Open import settings','ContextShare · Configure','ContextShare · Status',
-  ]);
+  assert.deepEqual(app.menuLabels(),['ContextShare · Enable','ContextShare · Bind']);
   app.state.storageUnavailable=false;
   app.remote(active);
   app.hide(true);app.hide(false);
@@ -34,14 +32,14 @@ function assertStopped(app,uploads=0) {
   assert.deepEqual(app.alerts,[app.alerts[0],app.alerts[0]]);
 }
 
-for (const action of ['Pause sync','Disconnect','Configure','Resume sync','Token rejection']) {
+for (const action of ['Disable','Unbind','Bind','Enable','Token rejection']) {
   for (const failure of ['throws','discards the change','fails on readback']) {
-    test(action+' stops this tab when the settings write '+failure,()=>{
-      const resume=action==='Resume sync';
-      const original=resume?{...active,enabled:false}:active;
-      const app=browser({config:original});
-      const stale=resume?command(app,action):command(app,'Sync this chat now');
-      app.tickAndCheckUploads(resume?0:1);
+    test(action+' stops this tab when the settings write '+failure,async()=>{
+      const original=action==='Enable'?{...active,enabled:false}:action==='Bind'?null:active;
+      const app=browser({...unbound,config:original});
+      const stale=app.command(original?.enabled?'Sync this chat now':'Enable');
+      const uploads=original?.enabled?1:0;
+      app.tickAndCheckUploads(uploads);
       app.state.writeConfig=value=>{
         if (failure==='throws') throw Error('private diagnostic '+token);
         if (failure==='discards the change') return original;
@@ -49,30 +47,30 @@ for (const action of ['Pause sync','Disconnect','Configure','Resume sync','Token
         return value;
       };
       if (action==='Token rejection') app.respond(401);
-      else if (action==='Configure') configure(app);
       else {
-        if (action==='Disconnect') app.answers.push(true);
-        app.action(action);
+        if (action==='Unbind'||action==='Bind') app.answers.push(true);
+        await app.action(action);
       }
-      if (!resume && action!=='Token rejection') {
+      if (uploads && action!=='Token rejection') {
         assert.equal(app.requests[0].aborted,true);
         app.respond(401);
       }
       stale();
-      assertStopped(app,resume?0:1);
+      assertStopped(app,uploads);
     });
   }
 }
 
-testEach('Configure checks the exact token, enabled flag and fresh revision',[
+testEach('binding checks the exact credential, enabled flag, binding identity, expiry and fresh revision',[
   value=>({...value,token}),value=>({...value,enabled:false}),value=>({...value,revision:'original'}),
-],change=>{
-  const app=browser({config:active});
+  value=>({...value,bindingId:id(74)}),value=>({...value,expiresAt:undefined}),
+],async change=>{
+  const app=browser(unbound);
   app.state.writeConfig=change;
-  configure(app);
+  await bind(app);
   assertStopped(app);
   app.state.writeConfig=undefined;
-  configure(app);
+  await bind(app);
   app.tickAndCheckUploads(1);
   assert.equal(app.requests[0].details.headers.Authorization,'Bearer '+replacement);
   assert.match(app.state.confirmations.at(-1),/already open.*other tabs.*separate.*Sync all sidebar history \(oldest first\)/);
@@ -80,63 +78,82 @@ testEach('Configure checks the exact token, enabled flag and fresh revision',[
   assertNoQueuedNavigation(app);
 });
 
-testEach('Configure preserves a change made in another tab while a dialog is open',[
-  [active,undefined], [active,{...active,enabled:false}], [active,{...active,token:replacement}],
-  [active,{...active,revision:'newer'}], [null,active],
-],([config,newer])=>{
-  const app=browser({config});
-  // Simulate a missed storage event during confirmation and a delivered one during entry.
-  if (config) app.answers.shift=()=>{app.state.config=newer;return true;};
-  else app.prompts.shift=()=>{app.remote(newer);return replacement;};
-  configure(app);
-  assert.equal(app.state.config,newer);
-  assert.match(app.alerts[0],/Configure canceled.*another tab.*Configure again/);
+testEach('binding preserves a change made in another tab during consent or polling',[
+  'consent','polling','listener',
+],async phase=>{
+  const revoked=[];
+  const app=browser({...unbound,pairMock:async()=>{
+    if (phase==='listener') app.remote(active);
+    else app.state.config=active;
+    return paired;
+  },unpairMock:async value=>{revoked.push(value.bindingId);return true;}});
+  if (phase==='consent') app.answers.shift=()=>{app.state.config=active;return true;};
+  await bind(app);
+  assert.equal(app.state.config,active);
+  assert.deepEqual(revoked,phase==='consent'?[]:[paired.bindingId]);
+  assert.match(app.alerts[0],/Binding canceled.*another tab.*Bind again/);
   assert.doesNotMatch(app.alerts[0],/pcp_cgpt_/);
   app.tickWithoutUploads(60000);
   assertNoQueuedNavigation(app);
 });
 
-test('declining Configure leaves the paused connection unchanged',()=>{
-  const paused={...active,enabled:false};
-  const app=browser({config:paused});
-  app.prompts.push(replacement);
+test('declining a binding request or unbind preserves the prior state',async()=>{
+  const app=browser(unbound);
   app.answers.push(false);
-  app.action('Configure');
-  assert.equal(app.state.config,paused);
+  await app.action('Bind');
+  assert.equal(app.state.config,null);
   app.tickWithoutUploads();
+  const paused={...active,enabled:false};
+  const other=browser({config:paused});
+  other.answers.push(false);
+  await other.action('Unbind');
+  assert.equal(other.state.config,paused);
+  other.tickWithoutUploads();
 });
 
-testEach('Configure stops on a failed settings read until an explicit retry',['entry','confirmation'],stage=>{
-  const app=browser({config:null});
+testEach('binding stops on a failed settings read until an explicit retry',['entry','confirmation'],async stage=>{
+  const app=browser(unbound);
   if (stage==='entry') app.state.storageUnavailable=true;
-  else {
-    app.prompts.push(replacement);
-    app.answers.shift=()=>{app.state.storageUnavailable=true;return true;};
-  }
-  app.action('Configure');
+  else app.answers.shift=()=>{app.state.storageUnavailable=true;return true;};
+  await app.action('Bind');
   assert.equal(app.state.config,null);
   assert.equal(app.state.confirmations.length,stage==='entry'?0:1);
   assertStopped(app);
   delete app.answers.shift;
-  configure(app);
+  await bind(app);
   app.tickAndCheckUploads(1);
   assert.equal(app.requests[0].details.headers.Authorization,'Bearer '+replacement);
 });
 
-testEach('a missed connection change cannot make a stop command adopt or overwrite the replacement',
-  ['Pause sync','Disconnect'],action=>{
+testEach('a missed connection change cannot make a stop command adopt or overwrite a replacement',
+  ['Disable','Unbind'],async action=>{
     const app=browser({config:active});
     const newer={...active,token:replacement,revision:'newer'};
     app.state.config=newer;
-    if (action==='Disconnect') app.answers.push(true);
-    app.action(action);
+    if (action==='Unbind') app.answers.push(true);
+    await app.action(action);
     assert.equal(app.state.config,newer);
     assertStopped(app);
   });
 
+test('two menu toggles follow state and a failed revoke leaves no local access',async()=>{
+  const app=browser({...unbound,unpairMock:async()=>false});
+  await bind(app);
+  assert.deepEqual(app.menuLabels(),['ContextShare · Disable','ContextShare · Unbind']);
+  app.action('Disable');
+  assert.deepEqual(app.menuLabels(),['ContextShare · Enable','ContextShare · Unbind']);
+  app.action('Enable');
+  app.answers.push(true);
+  await app.action('Unbind');
+  assert.deepEqual(app.menuLabels(),['ContextShare · Enable','ContextShare · Bind']);
+  assert.equal(app.state.config,undefined);
+  assert.match(app.status(),/Disconnected here.*Connections/);
+  app.tickWithoutUploads();
+});
+
 test('a failed Status read warns once and rejects stale history commands after storage recovers',()=>{
   const app=browser({config:active});
-  const stale=command(app,batchCommand);
+  const stale=app.command(batchCommand);
   app.state.storageUnavailable=true;
   app.action('Status');
   app.state.storageUnavailable=false;
@@ -177,7 +194,7 @@ test('a failed pause during departure marks the approved transfer cancelled befo
   const app=browser({path:'/',config:active,history:true,values,tabIO:{read:[{},{},{},{delay:2000}]}});
   const {transfer,until}=app.state.tab.contextShareHistory;
   app.state.writeConfig=()=>active;
-  app.action('Pause sync');
+  app.action('Disable');
   app.leave();
   assert.deepEqual([...values.values()],[{transfer,until}]);
   assert.match(app.alerts[0],warning);

@@ -13,6 +13,8 @@ const expected = Object.values(contract).flatMap(c => c.host)
   .map(file => file.slice('src/app'.length).replace(/\.tsx?$/, ''));
 for (const path of expected) assert.equal(Object.hasOwn(routes, path), published, path);
 for (const path of ['/dashboard/page', '/api/v1/plugin/sync/route', '/api/v1/search/route',
+  '/settings/web-plugins/page', '/api/v1/web-plugins/route', '/api/v1/web-plugins/pair/route',
+  '/api/v1/web-plugins/confirm/route', '/api/v1/web-plugins/poll/route', '/api/v1/web-plugins/disconnect/route',
   '/contextshare-chatgpt.user.js/route', '/api/v1/chatgpt-import/route', '/api/v1/agent/chatgpt/route']) assert.ok(routes[path]);
 if (!published) {
   for (const path of Object.keys(routes)) {

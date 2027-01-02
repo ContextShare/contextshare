@@ -7,22 +7,20 @@ import {
   metadata, origin, panel, setup, testEach, textNode, token, tool,
 } from './chatgpt-fixture.mjs';
 
-test('runs only in the top-level ChatGPT origin and asks before enabling',()=>{
+test('runs only in the top-level ChatGPT origin and asks before enabling',async()=>{
   for (const options of [{host:'https://chatgpt.com.example.test'},{frame:true}]) {
     const app=browser(options);app.tick();
     assert.equal(app.menus.size,0);
     assert.deepEqual(app.requests,[]);
   }
-  const app=browser({config:null});
+  const app=browser({config:null,pairMock:async()=>({token,bindingId:id(60)})});
   app.tick();assert.equal(app.requests.length,0);
-  app.action('Open import settings');
-  assert.equal(app.tabs.pop(),'https://pcp.trance-0.com/settings#chatgpt-import');
-  app.prompts.push('');app.action('Configure');
-  assert.deepEqual(app.tabs,['https://pcp.trance-0.com/settings#chatgpt-import']);
-  app.prompts.push('wrong-key');app.action('Configure');
-  app.prompts.push(token);app.answers.push(false);app.action('Configure');
+  assert.deepEqual(app.menuLabels(),['ContextShare · Enable','ContextShare · Bind']);
+  app.action('Open Connections');
+  assert.equal(app.tabs.pop(),'https://pcp.trance-0.com/settings#installed-plugins');
+  app.answers.push(false);await app.action('Bind');
   app.tick();assert.equal(app.requests.length,0);
-  app.prompts.push(token);app.answers.push(true);app.action('Configure');
+  app.answers.push(true);await app.action('Bind');
   app.tick();assert.equal(app.requests.length,1);
   assert.equal(app.state.config.token,token);
   assert.ok(!app.alerts.join(' ').includes(token));
@@ -102,13 +100,13 @@ test('unsettled responses do not leak into another chat or resume after pause an
   app.navigate('/c/'+id(81));
   assert.ok(app.requests[0].aborted);app.respond();app.tickAndCheckUploads(1);
   app.render([message(2,'New chat')]);app.tick();assert.equal(app.requests[1].data.conversation_id,id(81));
-  app.action('Pause sync');assert.ok(app.requests[1].aborted);
+  app.action('Disable');assert.ok(app.requests[1].aborted);
   app.change();app.tick();assert.equal(app.requests.length,2);
-  app.action('Resume sync');app.tick();assert.equal(app.requests.length,3);
+  app.action('Enable');app.tick();assert.equal(app.requests.length,3);
   app.hide(true);assert.ok(app.requests[2].aborted);
   app.hide(false);app.tick();assert.equal(app.requests.length,4);
   app.remote({token,enabled:false});assert.ok(app.requests[3].aborted);
-  app.answers.push(true);app.action('Disconnect');app.tick();
+  app.answers.push(true);app.action('Unbind');app.tick();
   assert.equal(app.state.config,undefined);
   assert.equal(app.requests.length,4);
 });
@@ -116,7 +114,7 @@ test('unsettled responses do not leak into another chat or resume after pause an
 test('a rejected token pauses, conflicts stop the chat and retryable failures retry the same IDs',()=>{
   const app=browser();app.tick();app.respond(401);
   assert.equal(app.state.config.enabled,false);app.tick(60000);assert.equal(app.requests.length,1);
-  app.action('Resume sync');app.tick();app.respond(409);app.change();app.tick(60000);
+  app.action('Enable');app.tick();app.respond(409);app.change();app.tick(60000);
   assert.equal(app.requests.length,2);
   app.action('Sync this chat now');app.tick();app.respond(503);
   app.tick(4000);assert.equal(app.requests.length,3);
@@ -322,7 +320,7 @@ test('an expired render window does not carry over to the next conversation',()=
 });
 
 testEach('late rendering cannot sync after leaving the chat or disabling sync',[
-  app=>app.hide(true),app=>app.leave(),app=>app.action('Pause sync'),
+  app=>app.hide(true),app=>app.leave(),app=>app.action('Disable'),
   app=>app.navigate('/share/'+id(91)),app=>{app.location.search='?temporary-chat=true';},
 ],leave=>{
   const app=browser();app.state.account=false;app.tick(3000);
@@ -556,6 +554,26 @@ test('one stable replay adds only missing metadata to identical redacted text',a
   app.render([{...late,attributes:{'data-parent-id':id(1)}}]);app.tick(5000);await flushDigests();
   assert.equal(app.requests.length,2);
   assert.deepEqual(app.state.tab,{});
+});
+
+test('one late replay can complete an unchanged usage count and the same running tool',async()=>{
+  const app=browser({subtle});
+  const answer=(state,fields,call='call_1')=>({...message(2,'Answer','assistant'),
+    attributes:{'data-input-tokens':'10',...fields},
+    tools:[tool({'data-tool-name':'web.search','data-tool-call-id':call,'data-tool-state':state})]});
+  app.render([answer('running')]);app.tick();app.respond();await flushDigests();
+  app.render([answer('complete',{'data-input-tokens':'13','data-output-tokens':'2'},'another')]);
+  app.tickAndCheckUploads(1,4000);
+  app.render([answer('complete',{'data-output-tokens':'2'})]);
+  app.tick();await flushDigests();
+  assert.deepEqual(app.requests[1].data.messages[0].usage,{input_tokens:10,output_tokens:2});
+  assert.deepEqual(app.requests[1].data.messages[0].tool_calls,[{name:'web.search',id:'call_1',state:'complete'}]);
+  app.acknowledgeDuplicate(1);
+  app.render([answer('complete',{'data-output-tokens':'2','data-total-tokens':'12'})]);
+  app.tickAndCheckUploads(2,5000);
+  app.action('Sync this chat now');app.tickAndCheckUploads(3);
+  assert.equal(app.requests[2].data.messages[0].usage.total_tokens,12);
+  assert.deepEqual(app.requests[2].data.messages[0].tool_calls,app.requests[1].data.messages[0].tool_calls);
 });
 
 testEach('late metadata cannot replay edited, stale or unverifiable text',

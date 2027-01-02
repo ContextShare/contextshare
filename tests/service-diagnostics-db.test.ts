@@ -205,7 +205,8 @@ postgresSuite('diagnostics', 'service diagnostics and first administrator sign-i
       ON CONFLICT (id) DO UPDATE SET version=excluded.version`;
     const browser = await web.createWebSession('admin');
     for (const script of ['057_remembered_devices','058_recovery_login','059_oidc_provider','060_service_diagnostics',
-      '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups','074_approval_auto_policy','075_rule_change_scope']) {
+      '071_approval_preview_projects','072_chatgpt_web_history','073_chatgpt_web_groups','074_approval_auto_policy',
+      '075_rule_change_scope','076_web_plugin_pairings']) {
       await client.unsafe(await readFile('drizzle/'+script+'.sql','utf8'));
     }
     expect((await web.lookupWebSession(browser.sessionValue)).found).toBe(true);

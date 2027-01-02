@@ -1,6 +1,6 @@
 // Only the job-private synthetic application. Never open a provider page or access a real conversation.
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assembleUserscript } from './chatgpt-userscript/assemble.mjs';
 import { verifyChatgptUserscript } from './chatgpt_script_browser.mjs';
@@ -25,12 +25,64 @@ const batch = {conversation_id:randomUUID(),title:name,
   messages:[{id:randomUUID(),role:'user',content:'Example request'},
     {id:randomUUID(),role:'assistant',content:'Example answer '.repeat(7_000)+'✓'}]};
 const tokens = page => role(page, 'list', 'Import tokens');
-const secret = page => role(page, 'textbox', 'New import token');
+const secret = page => page.getByLabel('New import token',{exact:true});
+const manual = page => page.getByText('Advanced · Manual import credentials',{exact:true});
 const sizes = [1280,320];
 const tokenIds = new Set();
 let phase = 'userscript installation';
 let browser;
 const errors = [];
+
+async function verifyWebPlugin(page) {
+  const web = api + 'web-plugins';
+  const token = 'pcp_cgpt_' + randomBytes(32).toString('hex');
+  const provider = 'chatgpt', credential_hash = createHash('sha256').update(token).digest('hex');
+  const start = await mutate(web+'/pair','POST',{}, {provider,credential_hash});
+  assert.equal(start.status,201);
+  const {pair_id,device_code,user_code,verification_uri} = await start.json();
+  assert.ok(verification_uri==='/settings/web-plugins?pair_id='+pair_id);
+  assert.equal((await mutate(incoming,'POST',auth(token),batch)).status,401);
+  await page.goto(host+verification_uri);
+  const field = page.getByLabel('Pairing code',{exact:true});
+  const approve = button(page,'Approve import');
+  await field.waitFor();
+  assert.ok(await approve.isDisabled());
+  await field.fill(user_code.replaceAll('-','').toLowerCase());
+  await fitsScreen(page);
+  await expectResponse(page,'POST',web+'/confirm',200,()=>approve.click());
+  await role(page,'heading','Request approved').waitFor();
+  assert.ok(!page.url().includes(user_code));
+  const poll = ()=>mutate(web+'/poll','POST',{}, {provider,pair_id,device_code});
+  const granted = await poll();
+  assert.equal(granted.status,200);
+  const result = await granted.json();
+  assert.ok(result.token_id && !result.token && !result.credential_hash && result.provider===provider);
+  tokenIds.add(result.token_id);
+  assert.equal((await poll()).status,404);
+  await role(page,'link','View connections').click();
+  const panel = selectedSettings(page);
+  await role(panel,'heading','Connections').waitFor();
+  const install = role(panel,'region','ChatGPT web plugin');
+  assert.equal(await role(install,'link','Install userscript').getAttribute('href'),'/contextshare-chatgpt.user.js');
+  const row = role(panel,'table','Connections').locator('#plugin-'+result.token_id);
+  await row.getByText('Unused',{exact:true}).filter({visible:true}).waitFor();
+  assert.equal(await row.getByRole('button',{name:/Rename|Edit/}).count(),0);
+  await button(row,'Details').click();
+  const details = panel.getByRole('dialog',{name:/Connection details for ChatGPT browser/});
+  await details.getByText('Import only',{exact:true}).waitFor();
+  assert.equal(await details.getByText('Allow Codex activity reports').count(),0);
+  await fitsScreen(page);
+  await page.keyboard.press('Escape');
+  await details.waitFor({state:'detached'});
+  await button(row,'Disconnect').click();
+  const confirm = panel.getByRole('dialog',{name:/Disconnect for ChatGPT browser/});
+  await expectResponse(page,'PATCH',endpoint,200,()=>button(confirm,'Confirm disconnect').click());
+  await row.getByText('Disconnected',{exact:true}).filter({visible:true}).waitFor();
+  assert.equal((await mutate(incoming,'POST',auth(token),batch)).status,401);
+  assert.ok(!await page.evaluate(()=>/pcp_cgpt_/.test(JSON.stringify([localStorage,sessionStorage,document.cookie,document.body.textContent]))));
+  await fitsScreen(page);
+}
+
 try {
   const script = await get(host+'/contextshare-chatgpt.user.js');
   assert.equal(script.status,200);
@@ -53,10 +105,14 @@ try {
       failure: 'unexpected page error',
     });
     page.on('request',r=>{ if (!r.url().startsWith(host+'/') || r.url().includes('pcp_cgpt_')) errors.push('unexpected URL'); });
+    phase = 'web plugin approval and Connections on '+width+'px';
+    await verifyWebPlugin(page);
+    phase = 'personal Settings on '+width+'px';
     await page.goto(host+'/settings#chatgpt-import');
     const panel = selectedSettings(page);
     await role(panel, 'heading', 'ChatGPT import').waitFor();
     assert.equal(await panel.getByRole('link',{name:'Install userscript'}).getAttribute('href'),'/contextshare-chatgpt.user.js');
+    await manual(page).click();
     const personalName = name+' '+width;
     await page.getByRole('textbox',{name:'Browser name'}).fill(personalName);
     await page.getByRole('combobox',{name:'Expires in'}).selectOption('1h');
@@ -89,6 +145,8 @@ try {
       await role(settingsNav(page), 'link', 'General').click();
       await secret(page).waitFor({state:'detached'});
       await page.goBack();
+      await manual(page).waitFor();
+      if (!await button(page,'Create token').isVisible()) await manual(page).click();
       await button(page,'Create token').waitFor();
     } else {
       await button(page,'Dismiss').click();
@@ -149,7 +207,7 @@ try {
     await page.context().close();
   }
   assert.deepEqual(errors,[]);
-  console.log('Verified installer, one-time token display, CSRF, import deduplication, revocation and 320px layout.');
+  console.log('Verified code pairing, scoped web connections, installer, one-time token display, CSRF, import deduplication, revocation and 320px layout.');
 } catch (error) {
   // Keep responses and browser arguments out of CI logs.
   const line = error.stack?.match(/chatgpt_script_browser\.mjs:(\d+):/);

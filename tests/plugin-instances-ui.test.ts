@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { expectFragments, renderHtml } from './render-html';
 import { ConnectionDialog } from '../src/components/connections/dialog';
 import { ConnectionsTable } from '../src/components/connections/table';
-import { connectionStatus, type Instance } from '../src/components/connections/connection';
+import { canConfigure, connectionRows, connectionStatus, refreshDirectory, type Instance } from '../src/components/connections/connection';
+import { WebPluginSetup } from '../src/components/connections/web-plugins';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -21,6 +22,50 @@ const table = {
 const dialog = {
   ...controls, row, disconnect: false, sessions: [], close: vi.fn(), save: vi.fn(), authorize: vi.fn(),
 };
+
+it('lists browsers beside devices without inferring a confirmed branch from last use', () => {
+  const token = {id: 'browser-1', name: 'Example browser', status: 'active' as const, created_at: '2026-09-01T10:00:00Z',
+    expires_at: '2999-12-30T00:00:00Z', last_used_at: '2026-12-30T10:00:00Z'};
+  const instances = connectionRows([row], [{
+    id: 'chatgpt', name: 'ChatGPT', scope: 'chatgpt:import',
+    tokens: [token, {...token, id: 'browser-2', last_used_at: null}, {...token, id: 'browser-3', status: 'revoked'}],
+  }]);
+  expect(instances.map(item => item.id)).toEqual([row.id, 'browser-1', 'browser-3', 'browser-2']);
+  const web = instances[1];
+  expect(canConfigure(web)).toBe(false);
+  expect(web.last_confirmed_sync_at).toBeNull();
+  expect(connectionStatus(web)).toBe('Active');
+  expect(connectionStatus(instances[2])).toBe('Disconnected');
+  expect(connectionStatus(instances[3])).toBe('Unused');
+  const [expired] = connectionRows([], [{id: 'chatgpt', name: 'ChatGPT', scope: 'chatgpt:import',
+    tokens: [{...token, status: 'expired'}]}]);
+  expect(connectionStatus(expired, Date.parse(token.created_at))).toBe('Expired');
+  const markup = renderHtml(ConnectionsTable, {...table, instances});
+  expectFragments(markup, 'ChatGPT', 'Web plugin', 'Last used', 'Unused', 'id="plugin-browser-1"');
+  expect(markup).not.toContain('Rename Example browser');
+  const read = renderHtml(ConnectionDialog, {...dialog, row: web});
+  expectFragments(read, 'Import only', 'Last used', 'Connection ID');
+  expect(read).not.toMatch(/activity reports|Save settings|Last confirmed sync/);
+  expectFragments(renderHtml(ConnectionDialog, {...dialog, row: web, disconnect: true}), 'Confirm disconnect', 'Imported conversations');
+});
+
+it('keeps a device draft reachable across partial poll failures and honors an empty successful response', () => {
+  const initial = refreshDirectory(null, table);
+  const partial = refreshDirectory(initial, undefined, [{id: 'chatgpt', name: 'ChatGPT', scope: 'chatgpt:import', tokens: []}]);
+  expect(partial.devices).toBe(table);
+  const instances = connectionRows(partial.devices!.instances, partial.providers);
+  expectFragments(renderHtml(ConnectionsTable, {...table, instances, editor: {row, mode: 'rename'}}), 'Cancel rename');
+  const updated = refreshDirectory(partial, {instances: [], release: table.release});
+  expect(updated.providers).toBe(partial.providers);
+  expect(updated.devices?.instances).toEqual([]);
+});
+
+it('offers install and history import before a browser has connected', () => {
+  const markup = renderHtml(WebPluginSetup, {provider: 'chatgpt'});
+  expectFragments(markup, 'ChatGPT web plugin', 'Sync → Bind', 'href="/contextshare-chatgpt.user.js"',
+    'href="https://chatgpt.com/"', 'href="#chatgpt-import"');
+  expect(markup).not.toContain('pcp_cgpt_');
+});
 
 it('renders one table row per instance with a descending sync header and device actions', () => {
   const markup = renderHtml(ConnectionsTable, {

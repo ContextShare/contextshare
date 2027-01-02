@@ -64,6 +64,21 @@ function assertRecoveredChat(app,chat,delay,tab=other) {
   assert.deepEqual(app.state.navigations,[origin+mainPath]);
 }
 
+test('recovery confirms a fresh read and discards the interrupted queue before ordinary sync',()=>{
+  const app=browser({config,tab:arriving,tabIO:{read:[{error:true}]}});
+  assertPendingTab(app,5000,arriving);
+  app.assertStatus(storageError);
+  app.answers.push(false);
+  app.action('Recover history queue');
+  assertPendingTab(app,5000,arriving);
+  app.answers.push(true);
+  app.action('Recover history queue');
+  app.tickAndCheckUploads(1);
+  app.respond();app.tick(5000);
+  assertNoQueuedNavigation(app,other);
+  assert.equal(app.requests[0].data.conversation_id,id(91));
+});
+
 test('waits for the save callback and readback before navigating exactly once',()=>{
   const app=startDeparture({
     save:[{delay:1200,repeat:10}],read:[{},{},{delay:800,repeat:10}],
@@ -117,7 +132,7 @@ testEach('a hidden departure waits for visibility and never forces another navig
   });
 
 testEach('cancelling, pausing or changing configuration disarms a pending departure',[
-  app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
+  app=>app.action('Cancel history sync'),app=>app.action('Disable'),
   app=>app.remote({...config,revision:'new'}),
 ],interrupt=>{
   const app=startDeparture();
@@ -404,7 +419,7 @@ testEach('unverified restoration stays stopped across mutations, retries and del
 });
 
 testEach('cancelling a pending write cannot leave an approved queue or navigate after it settles',[
-  app=>app.action('Cancel history sync'),app=>app.action('Pause sync'),
+  app=>app.action('Cancel history sync'),app=>app.action('Disable'),
   app=>app.remote({...config,revision:'changed'}),app=>{app.state.account=false;},
   app=>{app.hide(true);app.hide(false);},app=>{app.leave();app.restore();},
   app=>{app.navigate('/g/g-different');app.navigate('/');},app=>{app.location.search='?temporary-chat=true';},
